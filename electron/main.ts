@@ -1,0 +1,348 @@
+import { app, BrowserWindow, ipcMain, dialog, shell } from "electron";
+import * as path from "node:path";
+import * as fs from "node:fs";
+import { fileURLToPath } from "node:url";
+
+/**
+ * 本文件编译成 ESM（package.json 是 type: module），而 **ESM 没有 `__dirname`**。
+ *
+ * 直接用 `__dirname` 会在建窗口时抛
+ *   ReferenceError: __dirname is not defined
+ * 这个错误发生在 whenReady 回调里，被 Electron 吞掉 —— 表现为
+ * **窗口永远不出现、控制台没有任何有用信息**（我在这上面耗了很久）。
+ *
+ * 所以从 import.meta.url 派生。注意 `import.meta` 只在 ESM 下有效，
+ * 这也是主进程必须是 ESM 的直接后果。
+ */
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+import {
+  PiRuntime,
+  type RuntimeEvent,
+  type TrustLevel,
+  type RuntimeSnapshot,
+  type ModelSnapshot,
+  type ConversationSnapshot,
+  type GuardProbeResult,
+  type TraceRecord,
+} from "./pi-runtime.js";
+import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
+
+/**
+ * 是否加载开发服务器。
+ *
+ * 不能只用 `!app.isPackaged`：用 `electron .` 直接跑未打包目录时
+ * isPackaged 也是 false，但它并没有 vite dev server 在跑 —— 会白屏并报
+ * ERR_CONNECTION_REFUSED。这里改成显式开关，默认加载 dist2 构建产物。
+ */
+const useDevServer = process.env.CEREBRO_DEV_SERVER === "1";
+
+/** 当前会话的 Runtime。单窗口单会话，桌面版一期先这样。 */
+let runtime: PiRuntime | null = null;
+let win: BrowserWindow | null = null;
+let settings: Settings = DEFAULT_SETTINGS;
+
+/** Cerebro 会话身份：默认从环境变量继承，界面可覆盖。 */
+const identity = {
+  tenantId: process.env.CEREBRO_TENANT_ID || "tenant-east-gov",
+  conversationId: process.env.CEREBRO_CONVERSATION_ID || `task-${Date.now()}`,
+  projectRoot: process.env.CEREBRO_PROJECT_ROOT || undefined,
+};
+
+function push(e: RuntimeEvent) {
+  win?.webContents.send("pi:event", e);
+}
+
+/**
+ * 把预设真正应用到运行时。
+ *
+ * 「选择一个智能体」在这套架构里不是切换模型或切换进程，而是三件
+ * **都能验证**的事：工具集（setActiveToolsByName）、信任级别（gateShell）、
+ * 系统提示（before_agent_start 注入画像）。三者都改完再把 SDK 的真实
+ * 状态读回来返回 —— 界面显示的是应用结果，不是应用意图。
+ */
+function applyPreset(preset: AgentPreset): { activeTools: string[]; trust: TrustLevel; persona: string } {
+  if (!runtime) throw new Error("Pi Runtime 未启动");
+  runtime.setTrust(preset.trust);
+  runtime.setPersona(preset.persona);
+  const activeTools = runtime.setActiveTools(preset.tools);
+  return { activeTools, trust: preset.trust, persona: preset.persona };
+}
+
+function createWindow() {
+  // 受限宿主（CI / 某些沙箱）里 Chromium 的子进程沙箱会 init 失败，
+  // 表现为 GPU/network service 反复崩溃。这是环境限制，不是应用缺陷。
+  if (process.env.CEREBRO_DISABLE_CHROMIUM_SANDBOX === "1") {
+    app.commandLine.appendSwitch("no-sandbox");
+    app.commandLine.appendSwitch("disable-gpu");
+    app.commandLine.appendSwitch("disable-dev-shm-usage");
+  }
+
+  win = new BrowserWindow({
+    width: 1440,
+    height: 920,
+    minWidth: 1100,
+    minHeight: 700,
+    title: "Cerebro",
+    backgroundColor: "#f4f7fc",
+    titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      // preload 只用 ipcRenderer，不开 node；SDK 只在主进程侧
+      sandbox: true,
+    },
+  });
+
+  if (useDevServer) void win.loadURL("http://127.0.0.1:5173");
+  else void win.loadFile(path.join(__dirname, "../dist2/index.html"));
+
+  win.on("closed", () => {
+    win = null;
+  });
+}
+
+app.whenReady().then(() => {
+  /* ─────────── 设置持久化 ─────────── */
+  settings = loadSettings(app.getPath("userData"));
+  // 环境身份仍可覆盖，但界面上的选择优先（用户改过就以用户为准）
+  if (settings.tenantId) identity.tenantId = settings.tenantId;
+  if (settings.conversationId) identity.conversationId = settings.conversationId;
+
+  /* ─────────── 基础 IPC ─────────── */
+  ipcMain.handle("app:version", () => app.getVersion());
+
+  /** 关于页的真实环境数据（不是写死的版本号）。 */
+  ipcMain.handle("app:env", () => ({
+    appVersion: app.getVersion(),
+    electron: process.versions.electron ?? "",
+    node: process.versions.node ?? "",
+    chrome: process.versions.chrome ?? "",
+    platform: `${process.platform}/${process.arch}`,
+    userData: app.getPath("userData"),
+  }));
+
+  ipcMain.handle("dialog:choose-directory", async () => {
+    const r = await dialog.showOpenDialog({ properties: ["openDirectory"] });
+    return r.canceled ? null : r.filePaths[0] ?? null;
+  });
+
+  ipcMain.handle("shell:open-path", async (_e, target: string) => {
+    await shell.openPath(target);
+  });
+
+  /* ─────────── Cerebro / Pi Runtime ─────────── */
+
+  ipcMain.handle("cerebro:identity", () => identity);
+
+  ipcMain.handle("cerebro:settings", () => settings);
+
+  /** 保存设置。UI 开关（侧栏/面板/紧凑）与智能体预设都落这里。 */
+  ipcMain.handle("cerebro:settings:save", (_e, patch: Partial<Settings>) => {
+    settings = saveSettings(app.getPath("userData"), { ...settings, ...patch });
+    if (patch.tenantId) identity.tenantId = patch.tenantId;
+    if (patch.conversationId) identity.conversationId = patch.conversationId;
+    return settings;
+  });
+
+  /**
+   * 启动 Pi Runtime。
+   *
+   * 为什么由 Renderer 触发而不是 app ready 就启动：
+   * 租户/会话身份可能由用户在界面上选，且信任级别在启动时要确定。
+   * 启动失败必须把**原始错误**回给 Renderer —— 静默降级成"演示模式"
+   * 是本项目明确拒绝的失败形态。
+   */
+  ipcMain.handle(
+    "pi:start",
+    async (_e, opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string }) => {
+      try {
+        runtime?.dispose();
+        const tenantId = opts.tenantId || identity.tenantId;
+        const conversationId = opts.conversationId || identity.conversationId;
+
+        runtime = new PiRuntime(
+          {
+            tenantId,
+            conversationId,
+            trust: opts.trust ?? settings.trust,
+            cwd: opts.cwd,
+          },
+          push,
+        );
+        await runtime.start();
+
+        // 启动后接着应用当前预设（预设是本进程持有的真实状态，不是 UI 装饰）
+        const preset = settings.agents.find((a) => a.id === settings.activeAgentId);
+        if (preset) {
+          try {
+            applyPreset(preset);
+          } catch (e) {
+            console.warn(`[cerebro] 应用预设失败：${(e as Error).message}`);
+          }
+        }
+
+        return {
+          ok: true as const,
+          workspace: runtime.workspace,
+          tenantId,
+          conversationId,
+          model: runtime.modelName,
+        };
+      } catch (e) {
+        runtime = null;
+        return { ok: false as const, error: (e as Error).message };
+      }
+    },
+  );
+
+  ipcMain.handle("pi:prompt", async (_e, text: string) => {
+    if (!runtime) return { ok: false, error: "Pi Runtime 未启动" };
+    try {
+      await runtime.prompt(text);
+      return { ok: true as const };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  ipcMain.handle("pi:abort", async () => {
+    await runtime?.abort();
+    return { ok: true as const };
+  });
+
+  ipcMain.handle("pi:compact", async (_e, instructions?: string) => {
+    try {
+      await runtime?.compact(instructions);
+      return { ok: true as const };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  ipcMain.handle("pi:trust", (_e, trust: TrustLevel) => {
+    runtime?.setTrust(trust);
+    settings = saveSettings(app.getPath("userData"), { ...settings, trust });
+    return { ok: true as const };
+  });
+
+  ipcMain.handle("pi:fork-points", () => runtime?.getUserMessages() ?? []);
+
+  ipcMain.handle("pi:navigate", async (_e, entryId: string) => {
+    try {
+      await runtime?.navigateTree(entryId);
+      return { ok: true as const };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /* ─────────── 二级页面的真实数据源 ─────────── */
+
+  /** 全量快照：智能体 / 会话树 / 任务中心 / 工具箱 / 设置 都从这里取。 */
+  ipcMain.handle("cerebro:snapshot", (): RuntimeSnapshot | null => runtime?.snapshot() ?? null);
+
+  /** 可用模型 + 凭据状态。 */
+  ipcMain.handle("pi:models", (): ModelSnapshot[] => runtime?.listModels() ?? []);
+
+  /** 磁盘上真实存在的会话目录。 */
+  ipcMain.handle("cerebro:conversations", (): ConversationSnapshot[] => runtime?.listConversations() ?? []);
+
+  /** 切换/启用工具，返回 SDK 的真实 active 名单。 */
+  ipcMain.handle("pi:tools:set", (_e, names: string[]) => {
+    try {
+      return { ok: true as const, active: runtime?.setActiveTools(names) ?? [] };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /** 应用一个智能体预设（工具集 + 信任 + 画像，三项都真实生效）。 */
+  ipcMain.handle("pi:preset:apply", (_e, preset: AgentPreset) => {
+    try {
+      settings = saveSettings(app.getPath("userData"), { ...settings, activeAgentId: preset.id });
+      return { ok: true as const, ...applyPreset(preset) };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  ipcMain.handle("pi:persona", (_e, persona: string) => {
+    runtime?.setPersona(persona);
+    return { ok: true as const };
+  });
+
+  ipcMain.handle("pi:session-name", (_e, name: string) => {
+    runtime?.setSessionName(name);
+    return { ok: true as const };
+  });
+
+  /** 读会话内文件（走真实路径守卫）。 */
+  ipcMain.handle("cerebro:read-file", (_e, relPath: string) => {
+    if (!runtime) return { ok: false as const, error: "Pi Runtime 未启动" };
+    return runtime.readFile(relPath);
+  });
+
+  /** 路径守卫自检：真的跑一遍 decidePath。 */
+  ipcMain.handle("cerebro:guard-probe", (): GuardProbeResult[] => runtime?.guardProbe() ?? []);
+
+  /** 证据链（本地 JSONL）。 */
+  ipcMain.handle("cerebro:trace", (_e, limit?: number): TraceRecord[] => runtime?.traceTail(limit ?? 80) ?? []);
+
+  /** 导出 Pi 会话（SDK 原生）。 */
+  ipcMain.handle("cerebro:export-session", () => {
+    try {
+      return { ok: true as const, path: runtime?.exportSession() ?? "" };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /** 会话工作区文件树（只读，供 UI 展示）。 */
+  ipcMain.handle("cerebro:filetree", async () => {
+    const ws = runtime?.workspace;
+    if (!ws) return { ok: false as const, error: "未启动" };
+    try {
+      return { ok: true as const, tree: readTree(ws, 0) };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  createWindow();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  runtime?.dispose();
+  if (process.platform !== "darwin") app.quit();
+});
+
+interface TreeNode {
+  name: string;
+  kind: "dir" | "file";
+  size?: number;
+  children?: TreeNode[];
+}
+
+/** 递归读目录，限深，跳过明显的噪音目录。 */
+function readTree(root: string, depth: number): TreeNode[] {
+  if (depth > 3) return [];
+  const IGNORE = new Set(["node_modules", ".git", ".venv", "__pycache__", ".DS_Store", ".cerebro"]);
+  const out: TreeNode[] = [];
+  for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+    if (IGNORE.has(ent.name)) continue;
+    if (ent.isDirectory()) {
+      out.push({ name: ent.name, kind: "dir", children: readTree(path.join(root, ent.name), depth + 1) });
+    } else {
+      let size = 0;
+      try { size = fs.statSync(path.join(root, ent.name)).size; } catch { /* 忽略 */ }
+      out.push({ name: ent.name, kind: "file", size });
+    }
+  }
+  return out.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "dir" ? -1 : 1));
+}

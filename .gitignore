@@ -1,0 +1,30 @@
+# ── 依赖 ──
+node_modules/
+
+# ── 构建产物 ──
+dist/
+dist2/
+dist-electron/
+release/
+*.tsbuildinfo
+
+# ── 模型网关凭据与运行期状态（不可入库）──
+# .env.local 里是真实 apiKey，config/models.json 里只存 $CEREBRO_LLM_API_KEY 引用
+.env.local
+.agentdir/
+config/models-store.json
+config/models-store.json.lock
+# models.json 是 provider 描述（不含真实密钥），需要入库
+!config/models.json
+
+# ── 测试与截图产物 ──
+.e2e-shots/
+.shot/
+
+# ── 系统与编辑器垃圾 ──
+.DS_Store
+**/.DS_Store
+*.log
+*.swp
+.idea/
+.vscode/

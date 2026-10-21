@@ -1,0 +1,24 @@
+{
+  "providers": {
+    "baizhi": {
+      "name": "百智 AI 网关",
+      "baseUrl": "https://your-gateway.example.com/api/openai",
+      "api": "openai-completions",
+      "apiKey": "$CEREBRO_LLM_API_KEY",
+      "compat": {
+        "supportsDeveloperRole": false
+      },
+      "models": [
+        {
+          "id": "deepseek-v4-flash",
+          "name": "DeepSeek V4 Flash",
+          "reasoning": true,
+          "input": ["text"],
+          "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+          "contextWindow": 128000,
+          "maxTokens": 8192
+        }
+      ]
+    }
+  }
+}

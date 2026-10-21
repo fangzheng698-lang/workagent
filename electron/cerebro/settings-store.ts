@@ -1,0 +1,174 @@
+/**
+ * 桌面端设置与智能体预设的持久化。
+ *
+ * ## 为什么要有这一层
+ *
+ * 「设置页六个 tab 全是 toast 待实现」本质上是没有落点：改了什么、存在哪、
+ * 重开还在不在，都说不清。这里给一个明确的落点：
+ * `app.getPath("userData")/cerebro-settings.json`。
+ *
+ * ## 智能体预设为什么不是"模型选择"
+ *
+ * Pi 只有一套引擎，换不了模型人格。能在运行时真实改变的是三件事：
+ *   · **工具集** —— `session.setActiveToolsByName()`
+ *   · **信任级别** —— 决定 bash 是否被真阻断
+ *   · **系统提示** —— 扩展的 `before_agent_start` 注入画像
+ * 预设就是这三项的组合，应用后把 SDK 的真实状态读回来，界面显示结果而非意图。
+ *
+ * 所以预设里**没有 model 字段**：写了就是骗人（改不动的东西不能出现在配置里）。
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+export type TrustLevel = "partial" | "full";
+
+/** 一个智能体配置 = 工具集 + 信任级别 + 画像。三项都能真实生效。 */
+export interface AgentPreset {
+  id: string;
+  name: string;
+  desc: string;
+  /** 启用的工具名（未知名会被 SDK 忽略，应用后以回读结果为准）。 */
+  tools: string[];
+  trust: TrustLevel;
+  /** 追加到系统提示的画像；空串 = 不注入。 */
+  persona: string;
+  /** 内置预设不可删除（可以改名/改工具集）。 */
+  builtIn: boolean;
+  tone: "blue" | "violet" | "green" | "amber";
+}
+
+export interface Settings {
+  tenantId: string;
+  conversationId: string;
+  trust: TrustLevel;
+  activeAgentId: string;
+  agents: AgentPreset[];
+  ui: {
+    navOpen: boolean;
+    inspectorOpen: boolean;
+    /** 紧凑模式：聊天区收窄、工具块默认折叠。 */
+    compact: boolean;
+  };
+}
+
+/** Pi 的 7 个文件/命令工具（默认激活 4 个，这里把 ls/grep/find 补齐）。 */
+const ALL_TOOLS = ["read", "write", "edit", "bash", "ls", "grep", "find"];
+const READ_ONLY_TOOLS = ["read", "ls", "grep", "find"];
+const NO_SHELL_TOOLS = ["read", "write", "edit", "ls", "grep", "find"];
+
+export const DEFAULT_SETTINGS: Settings = {
+  tenantId: "",
+  conversationId: "",
+  trust: "partial",
+  activeAgentId: "coding",
+  agents: [
+    {
+      id: "coding",
+      name: "Pi 编码",
+      desc: "完整工具集 + 完全信任：可以改文件、也可以执行命令。",
+      tools: ALL_TOOLS,
+      trust: "full",
+      persona: "",
+      builtIn: true,
+      tone: "blue",
+    },
+    {
+      id: "review",
+      name: "只读审阅",
+      desc: "只有 read / ls / grep / find，不写不改，适合排查与代码评审。",
+      tools: READ_ONLY_TOOLS,
+      trust: "partial",
+      persona:
+        "你处于只读审阅模式：只能读取与检索，不得创建、修改或删除任何文件，" +
+        "也不得执行任何命令。需要改动时，把改动方案写成建议交给用户。",
+      builtIn: true,
+      tone: "violet",
+    },
+    {
+      id: "batch",
+      name: "批处理",
+      desc: "可写文件但不执行 shell：无人值守跑批，命令一律阻断。",
+      tools: NO_SHELL_TOOLS,
+      trust: "partial",
+      persona:
+        "你处于批处理模式：可以读写会话目录内的文件，但不得执行 shell 命令。" +
+        "产出要落盘成文件，并在最后给出一份结果清单。",
+      builtIn: true,
+      tone: "green",
+    },
+  ],
+  ui: { navOpen: true, inspectorOpen: true, compact: false },
+};
+
+const FILE = "cerebro-settings.json";
+
+/**
+ * 读设置。读不到/损坏就用默认值 —— 但**损坏要说出来**（stderr），
+ * 不然用户改了半天发现没生效，却没有任何痕迹。
+ */
+export function loadSettings(userData: string): Settings {
+  const p = path.join(userData, FILE);
+  if (!fs.existsSync(p)) return structuredClone(DEFAULT_SETTINGS);
+  try {
+    const raw = JSON.parse(fs.readFileSync(p, "utf-8")) as Partial<Settings>;
+    return normalize(raw);
+  } catch (e) {
+    console.warn(`[cerebro] 设置文件损坏，已回默认：${p}（${(e as Error).message}）`);
+    return structuredClone(DEFAULT_SETTINGS);
+  }
+}
+
+/** 写设置。返回写回后的完整对象（调用方以返回值准，不靠自己拼）。 */
+export function saveSettings(userData: string, next: Settings): Settings {
+  const normalized = normalize(next);
+  const p = path.join(userData, FILE);
+  try {
+    fs.mkdirSync(userData, { recursive: true });
+    fs.writeFileSync(p, `${JSON.stringify(normalized, null, 2)}\n`);
+  } catch (e) {
+    // 设置写不进去要让 UI 有机会报错，不能静默
+    throw new Error(`设置写入失败：${p}（${(e as Error).message}）`);
+  }
+  return normalized;
+}
+
+/**
+ * 归一化：外部传入的对象可能是旧版本、缺字段、或被改坏。
+ *
+ * 逐字段校验而不是整体 `as Settings` —— 否则一个拼错的字段名
+ * 会让整个设置页读出来全是 undefined，症状和"功能没实现"一模一样。
+ */
+function normalize(raw: Partial<Settings> | null | undefined): Settings {
+  const base = structuredClone(DEFAULT_SETTINGS);
+  if (!raw || typeof raw !== "object") return base;
+
+  if (typeof raw.tenantId === "string") base.tenantId = raw.tenantId;
+  if (typeof raw.conversationId === "string") base.conversationId = raw.conversationId;
+  if (raw.trust === "partial" || raw.trust === "full") base.trust = raw.trust;
+
+  if (Array.isArray(raw.agents)) {
+    const custom = raw.agents.filter((a): a is AgentPreset => Boolean(a) && typeof a.id === "string");
+    // 内置预设始终以代码为准（升级时新增字段不会丢），自定义预设保留用户的
+    const builtInIds = new Set(base.agents.map((a) => a.id));
+    base.agents = [
+      ...base.agents.map((b) => {
+        const saved = custom.find((c) => c.id === b.id);
+        return saved ? { ...b, ...saved, builtIn: true } : b;
+      }),
+      ...custom.filter((c) => !builtInIds.has(c.id)).map((c) => ({ ...c, builtIn: false })),
+    ];
+  }
+
+  if (raw.ui && typeof raw.ui === "object") {
+    if (typeof raw.ui.navOpen === "boolean") base.ui.navOpen = raw.ui.navOpen;
+    if (typeof raw.ui.inspectorOpen === "boolean") base.ui.inspectorOpen = raw.ui.inspectorOpen;
+    if (typeof raw.ui.compact === "boolean") base.ui.compact = raw.ui.compact;
+  }
+
+  const ids = new Set(base.agents.map((a) => a.id));
+  if (typeof raw.activeAgentId === "string" && ids.has(raw.activeAgentId)) {
+    base.activeAgentId = raw.activeAgentId;
+  }
+  return base;
+}

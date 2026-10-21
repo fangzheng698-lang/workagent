@@ -1,0 +1,75 @@
+import { contextBridge, ipcRenderer } from "electron";
+
+/**
+ * Renderer 能看到的**全部**能力。
+ *
+ * 这里刻意只有窄接口：发 prompt、中止、压缩、读事件、查快照。
+ * 拿不到 session 对象、拿不到 SDK、拿不到 fs —— 隔离假设不依赖 Renderer 自律。
+ *
+ * 补充的这些查询方法（snapshot / conversations / read-file / trace …）
+ * 全部是**主进程代劳再回传结果**：Renderer 仍然碰不到任何 Node API，
+ * 也不会因为要显示"真实数据"而被迫打开 nodeIntegration。
+ */
+contextBridge.exposeInMainWorld("cerebro", {
+  getAppVersion: (): Promise<string> => ipcRenderer.invoke("app:version"),
+  env: (): Promise<{
+    appVersion: string; electron: string; node: string; chrome: string; platform: string; userData: string;
+  }> => ipcRenderer.invoke("app:env"),
+  chooseDirectory: (): Promise<string | null> => ipcRenderer.invoke("dialog:choose-directory"),
+  openPath: (p: string): Promise<void> => ipcRenderer.invoke("shell:open-path", p),
+
+  identity: () => ipcRenderer.invoke("cerebro:identity"),
+
+  settings: () => ipcRenderer.invoke("cerebro:settings"),
+  saveSettings: (patch: Record<string, unknown>) => ipcRenderer.invoke("cerebro:settings:save", patch),
+
+  /** 启动 Pi Runtime。失败返回原始错误，不降级成"演示模式"。 */
+  start: (opts: { tenantId?: string; conversationId?: string; trust?: "partial" | "full"; cwd?: string }) =>
+    ipcRenderer.invoke("pi:start", opts),
+
+  prompt: (text: string) => ipcRenderer.invoke("pi:prompt", text),
+  abort: () => ipcRenderer.invoke("pi:abort"),
+  compact: (instructions?: string) => ipcRenderer.invoke("pi:compact", instructions),
+  setTrust: (trust: "partial" | "full") => ipcRenderer.invoke("pi:trust", trust),
+
+  forkPoints: () => ipcRenderer.invoke("pi:fork-points"),
+  navigate: (entryId: string) => ipcRenderer.invoke("pi:navigate", entryId),
+
+  /** 全量运行时快照（二级页面的唯一真实数据源）。 */
+  snapshot: () => ipcRenderer.invoke("cerebro:snapshot"),
+
+  /** 可用模型 + 凭据状态。 */
+  models: () => ipcRenderer.invoke("pi:models"),
+
+  /** 磁盘上真实存在的会话目录。 */
+  conversations: () => ipcRenderer.invoke("cerebro:conversations"),
+
+  /** 设置工具集，返回 SDK 的真实 active 名单。 */
+  setTools: (names: string[]) => ipcRenderer.invoke("pi:tools:set", names),
+
+  /** 应用智能体预设（工具集 + 信任 + 画像）。 */
+  applyPreset: (preset: unknown) => ipcRenderer.invoke("pi:preset:apply", preset),
+
+  setPersona: (persona: string) => ipcRenderer.invoke("pi:persona", persona),
+  setSessionName: (name: string) => ipcRenderer.invoke("pi:session-name", name),
+
+  /** 读会话内文件（主进程走真实路径守卫）。 */
+  readFile: (relPath: string) => ipcRenderer.invoke("cerebro:read-file", relPath),
+
+  /** 路径守卫自检（真的跑一遍 decidePath）。 */
+  guardProbe: () => ipcRenderer.invoke("cerebro:guard-probe"),
+
+  /** 本地证据链（JSONL）。 */
+  trace: (limit?: number) => ipcRenderer.invoke("cerebro:trace", limit),
+
+  exportSession: () => ipcRenderer.invoke("cerebro:export-session"),
+
+  filetree: () => ipcRenderer.invoke("cerebro:filetree"),
+
+  /** 订阅运行时事件，返回取消函数。 */
+  onEvent: (cb: (e: unknown) => void) => {
+    const listener = (_e: unknown, payload: unknown) => cb(payload);
+    ipcRenderer.on("pi:event", listener);
+    return () => ipcRenderer.removeListener("pi:event", listener);
+  },
+});

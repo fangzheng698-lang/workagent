@@ -1,0 +1,137 @@
+import {
+  AlertTriangle, ArrowRight, Ban, Check, FileText, FolderOpen, RefreshCw, Search,
+  ShieldAlert, Sparkles, SquareTerminal, Wrench, X, CircleDot, Inbox,
+} from "lucide-react";
+import type { ChatBlock, ToolInvocation } from "./usePiRuntime";
+
+export function Dot({ tone }: { tone: string }) {
+  return <span className={`status-dot ${tone}`} />;
+}
+
+export function ToolIcon({ id, size = 15 }: { id: string; size?: number }) {
+  const map: Record<string, typeof FileText> = {
+    read: FileText, write: FileText, edit: FileText, ls: FolderOpen,
+    grep: Search, find: Search, bash: SquareTerminal, powershell: SquareTerminal,
+  };
+  const Icon = map[id] ?? Wrench;
+  return <Icon size={size} />;
+}
+
+/** 空态：统一说清"为什么是空的"，不允许用假数据把页面填满。 */
+export function EmptyState({ title, hint }: { title: string; hint?: string }) {
+  return (
+    <div className="empty-state">
+      <Inbox size={22} />
+      <b>{title}</b>
+      {hint ? <span>{hint}</span> : null}
+    </div>
+  );
+}
+
+/** 单个工具调用块 —— 数据全部来自真实 Runtime 事件。 */
+export function ToolCallCard({ call }: { call: ToolInvocation }) {
+  const phase = call.blocked ? "blocked" : call.phase;
+  return (
+    <div className={`tool-call ${phase}`}>
+      <div className="tool-call-head">
+        <span className={`tool-call-icon ${phase}`}><ToolIcon id={call.tool} /></span>
+        <b>{call.tool}</b>
+        <code>{call.arg || "—"}</code>
+        <span className={`tool-call-result ${phase}`}>
+          {phase === "running" && <><RefreshCw size={12} className="spin" /> 执行中</>}
+          {phase === "ok" && <><Check size={12} /> 完成{call.durationMs != null ? ` · ${fmtDuration(call.durationMs)}` : ""}</>}
+          {phase === "error" && !call.blocked && <><X size={12} /> 失败</>}
+          {phase === "blocked" && <><Ban size={12} /> 已拦截</>}
+        </span>
+      </div>
+
+      {call.rewrite && (
+        <div className="rewrite">
+          <span className="rw-label">路径改写</span>
+          <span className="rw-from">{call.rewrite.from}</span>
+          <ArrowRight size={11} />
+          <span className="rw-to">{call.rewrite.to}</span>
+        </div>
+      )}
+
+      {call.blocked && (
+        <div className="block-reason">
+          <AlertTriangle size={13} />
+          <div>
+            <b>{call.blocked.reason}</b>
+            <span>如需访问会话内文件，请改用相对路径或会话目录下的绝对路径。</span>
+          </div>
+        </div>
+      )}
+
+      {call.result && !call.blocked && (
+        <div className="tool-result">
+          <pre>{call.result}</pre>
+        </div>
+      )}
+      {call.error && !call.blocked && (
+        <div className="tool-result error"><pre>{call.error}</pre></div>
+      )}
+    </div>
+  );
+}
+
+export function BlockView({ b }: { b: ChatBlock }) {
+  switch (b.kind) {
+    case "user":
+      return <div className="message user"><div className="message-content">{b.text}</div></div>;
+    case "assistant":
+      return (
+        <div className="message assistant">
+          <div className="message-avatar"><Sparkles size={15} /></div>
+          <div className="message-content">{b.text}</div>
+        </div>
+      );
+    case "tool":
+      return b.call ? <ToolCallCard call={b.call} /> : null;
+    case "compaction":
+      return (
+        <div className="compaction-note">
+          <RefreshCw size={13} /> {b.text}
+        </div>
+      );
+    case "error":
+      return (
+        <div className="error-note">
+          <ShieldAlert size={14} />
+          <div><b>运行时错误</b><span>{b.text}</span></div>
+        </div>
+      );
+    case "notice":
+      return <div className="compaction-note"><CircleDot size={13} /> {b.text}</div>;
+    default:
+      return null;
+  }
+}
+
+/** ctx 圆环：按真实百分比上色。 */
+export function ringStyle(percent: number | null): React.CSSProperties {
+  const p = Math.max(0, Math.min(100, percent ?? 0));
+  return { background: `conic-gradient(#4779f5 0 ${p}%, #e3e9f2 ${p}% 100%)` };
+}
+
+export function shortenPath(p: string): string {
+  if (p.startsWith("/Users/")) {
+    const parts = p.split("/");
+    if (parts.length > 4) return "…/" + parts.slice(-2).join("/");
+  }
+  return p;
+}
+
+export function fmtDuration(ms: number): string {
+  if (ms < 1000) return `${ms}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const m = Math.floor(ms / 60_000);
+  return `${m}m${Math.floor((ms % 60_000) / 1000)}s`;
+}
+
+export function fmtTime(ts: number | string): string {
+  const d = typeof ts === "string" ? new Date(ts) : new Date(ts);
+  if (Number.isNaN(d.getTime())) return "—";
+  return d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
