@@ -3,6 +3,7 @@ import {
   ShieldAlert, Sparkles, SquareTerminal, Wrench, X, CircleDot, Inbox,
 } from "lucide-react";
 import type { ChatBlock, ToolInvocation } from "./usePiRuntime";
+import { MessageBody } from "./Markdown";
 
 export function Dot({ tone }: { tone: string }) {
   return <span className={`status-dot ${tone}`} />;
@@ -79,12 +80,19 @@ export function ToolCallCard({ call }: { call: ToolInvocation }) {
 export function BlockView({ b }: { b: ChatBlock }) {
   switch (b.kind) {
     case "user":
+      // 用户消息保持纯文本：他敲什么就该看到什么，不做格式解释
       return <div className="message user"><div className="message-content">{b.text}</div></div>;
     case "assistant":
+      /**
+       * 助手消息走 markdown 渲染。
+       *
+       * 这里不能再用 `{b.text}` —— 模型 90% 的输出是 markdown，
+       * 纯文本渲染会把代码块、列表、表格全糊成一坨，代码块也没有复制按钮。
+       */
       return (
         <div className="message assistant">
           <div className="message-avatar"><Sparkles size={15} /></div>
-          <div className="message-content">{b.text}</div>
+          <div className="message-content"><MessageBody text={b.text ?? ""} rich /></div>
         </div>
       );
     case "tool":

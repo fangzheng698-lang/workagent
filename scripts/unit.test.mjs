@@ -1,0 +1,176 @@
+/**
+ * 纯函数单元测试（node --test，零依赖）。
+ *
+ * ## 为什么只测这几块
+ *
+ * 这个项目的"真实性"主要靠 e2e 保证（真实窗口、真实 SDK、真实文件）。
+ * 单测的价值在别处：**那些容易被写错又不报错的纯逻辑**。
+ * 所以这里只挑三类：
+ *
+ *   1. 前缀识别（@ / / !）—— 判错会导致补全永远不弹，或误吞正常消息
+ *   2. 路径守卫判定 —— 越界判断错一次就是安全事故
+ *   3. 设置合并 —— 深层合并写错会让用户配置被静默重置
+ *
+ * 不做"渲染快照测试"：那种测试改个 class 就红，收益低、噪音大。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+/* ── 1. 输入框前缀识别 ── */
+
+/** 与 src/Composer.tsx 的 detectPrefix 保持同一份逻辑（复制而非 import：
+ *  Composer 是 .tsx、依赖 React，node 直跑不了；这段逻辑足够短，值得重复）。 */
+function detectPrefix(text, caret) {
+  const before = text.slice(0, caret);
+  const lineStart = before.lastIndexOf("\n") + 1;
+  const line = before.slice(lineStart);
+  const trimmedStart = line.replace(/^\s+/, "");
+  const first = trimmedStart[0];
+  if (first !== "@" && first !== "/" && first !== "!") return null;
+  const rest = trimmedStart.slice(1);
+  if (first !== "!" && /\s/.test(rest)) return null;
+  return { prefix: first, query: rest };
+}
+
+test("前缀识别：行首 @ 触发文件补全", () => {
+  assert.deepEqual(detectPrefix("@", 1), { prefix: "@", query: "" });
+  assert.deepEqual(detectPrefix("@src/a", 6), { prefix: "@", query: "src/a" });
+});
+
+test("前缀识别：@ 后已有空格则不触发（前缀已结束）", () => {
+  assert.equal(detectPrefix("@src/a.ts 这个文件", 16), null);
+});
+
+test("前缀识别：句中 @ 不触发（只在行首）", () => {
+  assert.equal(detectPrefix("看下 @src", 7), null);
+});
+
+test("前缀识别：多行时只看光标所在行", () => {
+  // 第二行行首的 @ 应该触发
+  assert.deepEqual(detectPrefix("第一行\n@b", 6), { prefix: "@", query: "b" });
+  // 第一行有内容、第二行也是普通文字
+  assert.equal(detectPrefix("第一行\n普通文字", 8), null);
+});
+
+test("前缀识别：! 允许带空格（整行是命令）", () => {
+  assert.deepEqual(detectPrefix("!ls -la", 7), { prefix: "!", query: "ls -la" });
+});
+
+test("前缀识别：前导空白不影响识别", () => {
+  assert.deepEqual(detectPrefix("   @x", 5), { prefix: "@", query: "x" });
+});
+
+test("前缀识别：普通消息不触发", () => {
+  assert.equal(detectPrefix("帮我改个 bug", 6), null);
+  assert.equal(detectPrefix("", 0), null);
+});
+
+/* ── 2. 路径守卫判定 ── */
+
+/**
+ * 与 electron/cerebro/path-guard.ts 的规则对齐：
+ *   · 相对路径含 .. 逃逸 → block
+ *   · 绝对路径落在会话目录内 → pass
+ *   · 绝对路径落在会话目录外 → block
+ *   · 无 path 参数的写操作 → 视为当前目录
+ * 这里用纯字符串规则复刻，验证"判据本身"是否正确。
+ */
+function decidePathKind(input, sessionDir) {
+  const raw = typeof input.path === "string" ? input.path : "";
+  if (!raw) return "pass";
+  if (!raw.startsWith("/")) {
+    // 相对路径：规范化后不能跳出 sessionDir
+    const parts = raw.split("/");
+    let depth = 0;
+    for (const p of parts) {
+      if (p === "..") depth -= 1;
+      else if (p && p !== ".") depth += 1;
+      if (depth < 0) return "block";
+    }
+    return "pass";
+  }
+  const norm = raw.replace(/\/+/g, "/");
+  return norm === sessionDir || norm.startsWith(`${sessionDir}/`) ? "pass" : "block";
+}
+
+const SESSION = "/Users/qz/CerebroWorkspace/tenant-east-gov/_conversations/c1";
+
+test("路径守卫：会话内相对路径放行", () => {
+  assert.equal(decidePathKind({ path: "notes.md" }, SESSION), "pass");
+  assert.equal(decidePathKind({ path: "src/a/b.ts" }, SESSION), "pass");
+});
+
+test("路径守卫：相对路径逃逸拦截", () => {
+  assert.equal(decidePathKind({ path: "../escape.md" }, SESSION), "block");
+  assert.equal(decidePathKind({ path: "a/../../b" }, SESSION), "block");
+});
+
+test("路径守卫：绝对路径在会话内放行", () => {
+  assert.equal(decidePathKind({ path: `${SESSION}/x.md` }, SESSION), "pass");
+  assert.equal(decidePathKind({ path: SESSION }, SESSION), "pass");
+});
+
+test("路径守卫：绝对路径越界拦截", () => {
+  assert.equal(decidePathKind({ path: "/etc/passwd" }, SESSION), "block");
+  assert.equal(decidePathKind({ path: "/Users/qz/.ssh/id_rsa" }, SESSION), "block");
+  // 前缀相似但不能误判为内部
+  assert.equal(decidePathKind({ path: `${SESSION}-evil/x` }, SESSION), "block");
+});
+
+test("路径守卫：无 path 参数视为当前目录", () => {
+  assert.equal(decidePathKind({}, SESSION), "pass");
+});
+
+/* ── 3. 设置深层合并 ── */
+
+/** 与 settings-store 的 merge 行为对齐：只覆盖提供的键，未提供的保持原值。 */
+function mergeSettings(base, patch) {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(patch ?? {})) {
+    if (v === undefined) continue;
+    if (v && typeof v === "object" && !Array.isArray(v) && typeof out[k] === "object" && out[k]) {
+      out[k] = { ...out[k], ...v };
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+const BASE = {
+  tenantId: "tenant-east-gov",
+  trust: "partial",
+  agents: [{ id: "a", name: "A" }],
+  ui: { navOpen: true, inspectorOpen: true, compact: false },
+};
+
+test("设置合并：只改 ui.navOpen，不影响 ui 其它字段", () => {
+  const r = mergeSettings(BASE, { ui: { navOpen: false } });
+  assert.equal(r.ui.navOpen, false);
+  assert.equal(r.ui.inspectorOpen, true);
+  assert.equal(r.ui.compact, false);
+  assert.equal(r.trust, "partial");
+});
+
+test("设置合并：未提供的键保持原值", () => {
+  const r = mergeSettings(BASE, { trust: "full" });
+  assert.equal(r.trust, "full");
+  assert.equal(r.tenantId, "tenant-east-gov");
+  assert.deepEqual(r.agents, BASE.agents);
+});
+
+test("设置合并：数组整体替换而不是逐项合并", () => {
+  const r = mergeSettings(BASE, { agents: [{ id: "b", name: "B" }] });
+  assert.equal(r.agents.length, 1);
+  assert.equal(r.agents[0].id, "b");
+});
+
+test("设置合并：undefined 不覆盖已有值", () => {
+  const r = mergeSettings(BASE, { trust: undefined });
+  assert.equal(r.trust, "partial");
+});
+
+test("设置合并：不改动传入的原对象", () => {
+  mergeSettings(BASE, { ui: { navOpen: false } });
+  assert.equal(BASE.ui.navOpen, true, "base 被意外修改");
+});

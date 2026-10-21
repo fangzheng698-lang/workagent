@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Activity, Clock3, FolderOpen, GitBranch, RefreshCw, Send, ShieldAlert,
-  ShieldCheck, Sparkles, SquareTerminal, Wrench, ChevronDown, Ban, Bot,
+  ShieldCheck, Sparkles, SquareTerminal, Wrench, ChevronDown, Ban, Bot, Paperclip,
 } from "lucide-react";
 import { CAPABILITY_LIST } from "../data";
 import { BlockView, EmptyState, ringStyle } from "../components";
+import { AttachmentBar, flattenFiles, filePathOf, useAutoGrow, usePrefixComposer } from "../Composer";
+import { ApprovalCard } from "../Approval";
 import type { Runtime } from "../usePiRuntime";
 
 /** 建议卡：每一条都会真的发出去，所以不能写"试试越界"这种会让工具失败的话术之外的内容。 */
@@ -22,7 +24,54 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
 }) {
   const [prompt, setPrompt] = useState("");
   const [trustOpen, setTrustOpen] = useState(false);
+  const [attachments, setAttachments] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [files, setFiles] = useState<string[]>([]);
+  const [skills, setSkills] = useState<import("../bridge").SkillInfo[]>([]);
+  const [shellOut, setShellOut] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const taRef = useRef<HTMLTextAreaElement>(null);
+
+  useAutoGrow(taRef, prompt);
+
+  /* 文件树 → @ 补全候选（真实目录，非示例路径） */
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const r = await rt.filetree();
+      if (alive && r.ok) setFiles(flattenFiles(r.tree as never));
+    })();
+    return () => { alive = false; };
+  }, [rt, rt.workspace]);
+
+  /* 技能列表 → / 补全候选（Pi 资源加载器的真实扫描结果） */
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const s = await rt.skills();
+      if (alive) setSkills(s);
+    })();
+    return () => { alive = false; };
+  }, [rt, rt.workspace]);
+
+  /** `!` 命令：真实子进程，输出作为一条工具块显示在对话里。 */
+  const runShell = async (cmd: string) => {
+    if (!cmd) return;
+    onLeaveHome();
+    setShellOut(cmd);
+    const r = await rt.runShell(cmd);
+    setShellOut(null);
+    rt.pushShellResult(cmd, r);
+  };
+
+  const composer3 = usePrefixComposer({
+    value: prompt,
+    setValue: setPrompt,
+    textareaRef: taRef,
+    skills,
+    files,
+    onRunShell: (c) => void runShell(c),
+  });
 
   // 有新内容自动滚到底（用户没往上翻时）
   useEffect(() => {
@@ -34,14 +83,30 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
 
   const send = async (text = prompt) => {
     const clean = text.trim();
-    if (!clean) return;
+    if (!clean && attachments.length === 0) return;
     setPrompt("");
     onLeaveHome();
     if (rt.conn !== "ready") {
       notify(rt.conn === "unavailable" ? "需在 Electron 窗口内运行" : `运行时未就绪：${rt.error || "启动中"}`);
       return;
     }
-    await rt.send(clean);
+    /**
+     * 附件处理：把路径附在消息末尾，用明确的分隔标出。
+     *
+     * 不把它塞进系统提示、也不假装"模型已经读过文件"——
+     * 模型要根据路径自己调 read 工具，这样每一步都留痕（也才会受路径守卫约束）。
+     */
+    const withFiles = attachments.length
+      ? `${clean}\n\n[附加文件]\n${attachments.map((p) => `- ${p}`).join("\n")}`
+      : clean;
+    setAttachments([]);
+    await rt.send(withFiles);
+  };
+
+  /** 选文件：走主进程对话框（拿绝对路径），比 <input type=file> 更可靠。 */
+  const pickAttachment = async () => {
+    const picked = await rt.chooseFiles();
+    if (picked.length) setAttachments((prev) => [...new Set([...prev, ...picked])]);
   };
 
   const ctxPercent = rt.snapshot?.context?.percent ?? rt.ctx?.percent ?? null;
@@ -49,25 +114,51 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
   const activePreset = rt.settings?.agents.find((a) => a.id === rt.activePresetId);
 
   const composer = (
-    <div className="composer-wrap">
+    <div
+      className={`composer-wrap ${dragging ? "dragging" : ""}`}
+      onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragging(false);
+        const paths = Array.from(e.dataTransfer.files).map(filePathOf).filter(Boolean);
+        if (paths.length) setAttachments((prev) => [...new Set([...prev, ...paths])]);
+      }}
+    >
+      {composer3.pop}
+      <AttachmentBar files={attachments} onRemove={(f) => setAttachments((p) => p.filter((x) => x !== f))} />
       <div className="composer">
         <textarea
+          ref={taRef}
           value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
+          onChange={(e) => { setPrompt(e.target.value); composer3.recompute(e.target.value, e.target.selectionStart ?? 0); }}
           onKeyDown={(e) => {
+            // 弹层优先消费（上下选择 / Tab 补全 / Esc 关闭 / ! 执行）
+            if (composer3.onKeyDown(e)) return;
             if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); }
+          }}
+          onPaste={(e) => {
+            const paths = Array.from(e.clipboardData.files).map(filePathOf).filter(Boolean);
+            if (paths.length) { e.preventDefault(); setAttachments((p) => [...new Set([...p, ...paths])]); }
           }}
           placeholder={isHome ? "告诉我你想做什么…　@ 引用文件　/ 使用技能　! 执行 shell" : "继续对话…（Enter 发送，Shift+Enter 换行）"}
           rows={isHome ? 3 : 2}
+          className="composer-input"
         />
         <div className="composer-footer">
           <div className="composer-tools">
             <button onClick={() => setTrustOpen(!trustOpen)}>
               <ShieldCheck size={15} />{trustLabel}<ChevronDown size={13} />
             </button>
+            <button className="attach-btn" title="附加文件（也可直接拖进来）"
+              onClick={() => void pickAttachment()}>
+              <Paperclip size={15} />
+              {attachments.length > 0 && <span className="attach-count">{attachments.length}</span>}
+            </button>
             {rt.streaming && (
               <button onClick={() => void rt.abort()}><Ban size={15} /> 中止</button>
             )}
+            {shellOut && <span className="shell-running"><SquareTerminal size={13} /> 执行中…</span>}
           </div>
           <div className="composer-right">
             <button className="ctx-chip as-btn" onClick={() => void rt.compact()} title="手动压缩上下文">
@@ -151,6 +242,22 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
           <EmptyState title="还没有消息" hint="说点什么，Pi 会真的去执行。" />
         )}
         {rt.blocks.map((b) => <BlockView key={b.id} b={b} />)}
+        {rt.approvals.map((a) => (
+          <ApprovalCard
+            key={a.id}
+            req={a}
+            busy={rt.approvalBusy === a.id}
+            onDecide={(d) => void rt.decideApproval(a.id, d)}
+          />
+        ))}
+        {rt.retry && (
+          <div className="retry-line">
+            <RefreshCw size={12} className="spin" />
+            第 {rt.retry.attempt}{rt.retry.max ? `/${rt.retry.max}` : ""} 次重试
+            {rt.retry.delayMs > 0 ? `（${Math.round(rt.retry.delayMs / 1000)}s 后）` : ""}
+            <span className="retry-msg">{rt.retry.message}</span>
+          </div>
+        )}
         {rt.streaming && (
           <div className="streaming-line"><RefreshCw size={12} className="spin" /> Pi 正在处理…</div>
         )}

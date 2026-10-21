@@ -806,3 +806,199 @@ td b { color: #405372; font-weight: 600; }
 .app-shell.compact .chat-page { padding-left: 18px; padding-right: 18px; }
 .app-shell.compact .composer-wrap, .app-shell.compact .suggestions { max-width: 660px; }
 .app-shell.compact .tool-result pre { max-height: 90px; }
+
+/* ══════════════ Markdown 渲染 ══════════════ */
+.md-body { font-size: 12.5px; line-height: 1.7; color: #26313f; }
+.md-body .md-p { margin: 0 0 7px; }
+.md-body .md-p:last-child { margin-bottom: 0; }
+.md-body strong { font-weight: 500; color: #121e2e; }
+.md-body a { color: #2f5fd0; text-decoration: none; }
+.md-body a:hover { text-decoration: underline; }
+.md-body ul, .md-body ol { margin: 4px 0 8px; padding-left: 20px; }
+.md-body li { margin: 2px 0; }
+.md-body h1, .md-body h2, .md-body h3 {
+  font-size: 13px; font-weight: 500; margin: 10px 0 6px; color: #121e2e;
+}
+.md-body blockquote {
+  margin: 6px 0; padding: 4px 10px; border-left: 2px solid var(--line);
+  color: #5b6b82; background: #fafbfd;
+}
+.md-body table { border-collapse: collapse; margin: 8px 0; font-size: 11.5px; }
+.md-body th, .md-body td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; }
+.md-body th { background: #f6f8fb; font-weight: 500; }
+.md-body hr { border: none; border-top: 1px solid var(--line); margin: 10px 0; }
+
+.inline-code {
+  font-family: var(--mono); font-size: 11px; padding: 1px 5px; border-radius: 4px;
+  background: #eef1f6; color: #b03a3a;
+}
+
+/* 代码块：边界 + 语言标签 + 复制，三者缺一都会让"看代码"变难受 */
+.code-block {
+  margin: 8px 0; border: 1px solid var(--line); border-radius: 8px;
+  overflow: hidden; background: #fbfcfd;
+}
+.code-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 5px 9px; background: #f2f5f9; border-bottom: 1px solid var(--line);
+}
+.code-lang {
+  font-family: var(--mono); font-size: 10px; letter-spacing: .04em;
+  color: #7b899f; text-transform: lowercase;
+}
+.code-copy {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: none; background: transparent; cursor: pointer;
+  font-size: 10.5px; color: #7b899f; padding: 2px 5px; border-radius: 5px;
+}
+.code-copy:hover { background: #e6ebf3; color: #3d4f6c; }
+.code-copy.done { color: #1c7d55; }
+.code-block pre {
+  margin: 0; padding: 10px 11px; overflow-x: auto;
+  font-family: var(--mono); font-size: 11px; line-height: 1.6; color: #2b3a4d;
+}
+.code-block code { font-family: inherit; }
+
+/* highlight.js 轻量配色（不引主题文件，避免多加 20KB CSS） */
+.hljs-keyword, .hljs-selector-tag, .hljs-built_in { color: #8a3fa8; }
+.hljs-string, .hljs-attr { color: #1c7d55; }
+.hljs-number, .hljs-literal { color: #b0562a; }
+.hljs-comment, .hljs-quote { color: #8d99ab; font-style: italic; }
+.hljs-function, .hljs-title { color: #2f5fd0; }
+.hljs-variable, .hljs-params { color: #2b3a4d; }
+.hljs-type, .hljs-class { color: #a67a2c; }
+
+/* ══════════════ 输入框前缀交互 ══════════════ */
+.composer-input { resize: none; overflow-y: auto; }
+.composer-wrap.dragging { outline: 2px dashed #85b7eb; outline-offset: 3px; border-radius: 12px; }
+
+.suggest-pop {
+  position: absolute; bottom: calc(100% + 6px); left: 0; right: 0;
+  max-height: 240px; overflow-y: auto; z-index: 40;
+  background: #fff; border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(24, 40, 72, .12); padding: 4px;
+}
+.suggest-row {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  border: none; background: transparent; cursor: pointer; text-align: left;
+  padding: 6px 8px; border-radius: 7px; font-size: 11.5px; color: #26313f;
+}
+.suggest-row b { font-weight: 400; font-family: var(--mono); font-size: 11px; }
+.suggest-row small { color: #8d99ab; font-size: 10.5px; margin-left: auto;
+  max-width: 55%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggest-row.active, .suggest-row:hover { background: #eef3fb; }
+.suggest-ic { color: #7b899f; display: inline-flex; }
+.suggest-empty { padding: 10px; font-size: 11px; color: #8d99ab; text-align: center; }
+
+.attach-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 6px; }
+.attach-chip {
+  display: inline-flex; align-items: center; gap: 5px; max-width: 220px;
+  background: #eef3fb; color: #2f5fd0; border-radius: 6px; padding: 3px 6px; font-size: 10.5px;
+}
+.attach-chip span, .attach-chip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-chip button {
+  border: none; background: transparent; cursor: pointer; color: inherit;
+  display: inline-flex; padding: 0; opacity: .65;
+}
+.attach-chip button:hover { opacity: 1; }
+.attach-btn { position: relative; display: inline-flex; align-items: center; }
+.attach-count {
+  position: absolute; top: -3px; right: -5px; min-width: 13px; height: 13px;
+  border-radius: 7px; background: #4779f5; color: #fff; font-size: 9px;
+  display: inline-flex; align-items: center; justify-content: center; padding: 0 3px;
+}
+.shell-running { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: #a67a2c; }
+
+/* ══════════════ 审批卡 ══════════════ */
+.approval-card {
+  border: 1px solid #f0c9a8; background: #fdf8f3; border-radius: 10px;
+  padding: 11px 13px; margin: 8px 0; max-width: 100%;
+}
+.approval-head { display: flex; gap: 9px; align-items: flex-start; }
+.approval-ic { color: #b0562a; display: inline-flex; margin-top: 1px; }
+.approval-head b { display: block; font-size: 12px; font-weight: 500; color: #6b3616; }
+.approval-head span { display: block; font-size: 11px; color: #8a6242; margin-top: 2px; line-height: 1.55; }
+.approval-cmd {
+  display: flex; align-items: flex-start; gap: 7px; margin: 9px 0;
+  background: #fff; border: 1px solid #f0dccb; border-radius: 7px; padding: 7px 9px;
+  color: #4a3520;
+}
+.approval-cmd code {
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.55;
+  white-space: pre-wrap; word-break: break-all; color: #26313f;
+}
+.approval-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.approve-btn {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  border: 1px solid var(--line); background: #fff; color: #3d4f6c;
+  font-size: 11px; padding: 5px 10px; border-radius: 7px;
+}
+.approve-btn:hover:not(:disabled) { background: #f6f8fb; }
+.approve-btn:disabled { opacity: .5; cursor: default; }
+.approve-btn.primary { background: #2f5fd0; border-color: #2f5fd0; color: #fff; }
+.approve-btn.primary:hover:not(:disabled) { background: #2851b8; }
+.approve-btn.danger { color: #b03a3a; border-color: #f0c9c9; }
+.approve-btn.danger:hover:not(:disabled) { background: #fdf2f2; }
+.approval-note { font-size: 10px; color: #a08060; margin: 8px 0 0; line-height: 1.5; }
+
+/* 自动重试提示：比"一直转圈"更能解释当前状态 */
+.retry-line {
+  display: flex; align-items: center; gap: 7px; margin: 8px 0;
+  font-size: 11px; color: #a67a2c; background: var(--amber-soft, #fdf6e8);
+  border-radius: 7px; padding: 6px 10px;
+}
+.retry-msg { color: #8d99ab; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60%; }
+
+/* ══════════════ 扩展页（MCP + 技能） ══════════════ */
+.panel {
+  border: 1px solid var(--line); border-radius: 11px; background: #fff;
+  padding: 13px 14px; margin-bottom: 14px;
+}
+.panel-head {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 12px; margin-bottom: 11px;
+}
+.panel-head b { display: flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 500; color: #1b2837; }
+.panel-head span { display: block; font-size: 10.5px; color: #8d99ab; margin-top: 3px;
+  font-family: var(--mono); word-break: break-all; }
+.panel-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+.mcp-list, .skill-list { display: flex; flex-direction: column; gap: 7px; }
+.mcp-item {
+  display: flex; align-items: center; gap: 10px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+}
+.mcp-item.bad { border-color: #f0c9c9; background: #fdf7f7; }
+.mcp-main { min-width: 0; flex: 1; }
+.mcp-main b { display: block; font-size: 11.5px; font-weight: 500; color: #1b2837; }
+.mcp-main code {
+  display: block; font-family: var(--mono); font-size: 10px; color: #7b899f;
+  margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.mcp-meta { display: flex; gap: 4px; flex-shrink: 0; }
+.tag.ok { background: var(--green-soft, #eaf6ef); color: #1c7d55; }
+.tag.danger { background: var(--red-soft, #fcebeb); color: #b03a3a; display: inline-flex; align-items: center; gap: 3px; }
+
+.skill-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+}
+.skill-item b { font-size: 11.5px; font-weight: 500; color: #1b2837; font-family: var(--mono); }
+.skill-item span { display: block; font-size: 10.5px; color: #7b899f; margin-top: 2px; line-height: 1.5; }
+.skill-meta { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+
+.mcp-form { border: 1px dashed var(--line); border-radius: 9px; padding: 11px; margin-bottom: 11px; background: #fafbfd; }
+.mcp-row { display: flex; align-items: center; gap: 9px; margin-bottom: 7px; }
+.mcp-row label { width: 42px; font-size: 11px; color: #7b899f; flex-shrink: 0; }
+.mcp-row input, .mcp-row select {
+  flex: 1; font-size: 11.5px; padding: 5px 8px; border-radius: 6px;
+  border: 1px solid var(--line); background: #fff; color: #26313f; font-family: var(--mono);
+}
+.mcp-form-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 9px; }
+.form-note { font-size: 10px; color: #a08060; margin: 8px 0 0; line-height: 1.5; }
+.primary-button {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  background: #2f5fd0; color: #fff; border: 1px solid #2f5fd0;
+  font-size: 11px; padding: 5px 11px; border-radius: 7px;
+}
+.icon-button.danger { color: #b03a3a; }

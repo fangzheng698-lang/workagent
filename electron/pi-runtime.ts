@@ -24,6 +24,7 @@
 
 import { app } from "electron";
 import * as fs from "node:fs";
+import { spawn } from "node:child_process";
 import * as path from "node:path";
 import {
   createAgentSession,
@@ -127,6 +128,33 @@ export interface TraceRecord {
 }
 
 /** 二级页面的唯一真实数据源。 */
+/** 审批结果。timeout 单独一档：语义是"没人确认"，必须按拒绝处理。 */
+type ApprovalDecision = "allow" | "always" | "deny" | "timeout";
+
+/**
+ * 审批等待上限。
+ *
+ * 60s 是个折中：短于这个值，用户去接杯水回来就超时了；
+ * 长于它，一旦用户离开，模型会长时间挂在那里把整个 turn 拖死。
+ * 超时按**拒绝**处理（fail-closed）—— 审批的意义是"没人确认就不动"。
+ */
+const APPROVAL_TIMEOUT_MS = 60_000;
+
+/**
+ * 历史消息（从 session 文件回读，用于切换会话后重建界面）。
+ *
+ * ⚠️ 这里刻意只出四种 kind：user / assistant / tool / notice。
+ * 不把 Pi 的原始 entry 结构透给 Renderer —— 那是 SDK 内部格式，
+ * 版本升级就会变；UI 需要的是一个稳定、够渲染的最小集合。
+ */
+export interface HistoryMessage {
+  kind: "user" | "assistant" | "tool" | "notice";
+  text?: string;
+  /** 工具块：名称 + 结果摘要。 */
+  tool?: { name: string; arg?: string; ok?: boolean; result?: string };
+  at?: string;
+}
+
 export interface RuntimeSnapshot {
   workspace: string;
   trust: TrustLevel;
@@ -161,6 +189,10 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string }
+  | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
+  /** 网络/网关失败后的自动重试状态。Pi 内置指数退避，这里只负责让它可见。 */
+  | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
   | { type: "snapshot"; snapshot: RuntimeSnapshot }
   | { type: "turn-end" }
   | { type: "compaction"; phase: "start" | "end"; reason: string; tokensBefore?: number; tokensAfter?: number }
@@ -201,6 +233,14 @@ export class PiRuntime {
   private callStartedAt = new Map<string, number>();
   /** 智能体画像：真实注入系统提示，空串表示不注入。 */
   private persona = "";
+  /** 资源加载器（技能/提示模板/扩展都在它里面，供 listSkills 查询）。 */
+  private resourceLoader: DefaultResourceLoader | null = null;
+  /** 待审批的 shell 调用（callId → resolve）。用 Map 而非队列，支持并发审批。 */
+  private pendingApprovals = new Map<string, (d: ApprovalDecision) => void>();
+  /** 审批元信息（供重开后恢复审批卡）。 */
+  private approvalMeta = new Map<string, { tool: string; command: string }>();
+  /** 本会话内用户选择「总是允许」的工具集合。 */
+  private alwaysAllow = new Set<string>();
 
   constructor(opts: RuntimeOptions, emit: (e: RuntimeEvent) => void) {
     this.opts = opts;
@@ -216,14 +256,53 @@ export class PiRuntime {
       : "未配置（走 Pi 自带 provider）");
   }
 
-  /** 找到 .env.local 所在的项目根。 */
-  private projectRootForEnv(): string {
-    // app.getAppPath() 在开发时是项目根，打包后是 asar 内根 —— 两者都含 .env.local（若存在）
+  /**
+   * 应用根（asar 内）：config/models.json 等随包发布的只读资源在这里。
+   *
+   * 与 projectRootForEnv 分开是因为两者在**打包后不是同一个目录**：
+   * 一个在 asar 内（只读、随包），一个在 Contents/Resources（可写、可替换凭据）。
+   * 混用的症状是"开发正常、装包后某个配置找不到"。
+   */
+  private appRoot(): string {
     try {
       return app.getAppPath();
     } catch {
       return process.cwd();
     }
+  }
+
+  /**
+   * 找到 .env.local 所在的项目根。
+   *
+   * ## 开发 vs 打包，两个位置
+   *
+   *   开发：app.getAppPath() 就是项目根，.env.local 在那儿。
+   *   打包：asar 内的 app 路径是只读的，凭据不能塞进去（也不该进构建产物），
+   *         所以 .env.local 通过 electron-builder 的 extraResources 放在
+   *         `<App>.app/Contents/Resources/` —— 即 process.resourcesPath。
+   *
+   * 只查 getAppPath() 的症状：开发一切正常，装完包提示"未配置模型网关"，
+   * 用户会以为打包版本坏了。所以两个位置都要探，谁先有 .env.local 用谁。
+   */
+  private projectRootForEnv(): string {
+    const candidates: string[] = [];
+    try {
+      candidates.push(app.getAppPath());
+    } catch {
+      /* 非 Electron 环境（单测）时忽略 */
+    }
+    if (process.resourcesPath) candidates.push(process.resourcesPath);
+    candidates.push(process.cwd());
+
+    for (const dir of candidates) {
+      try {
+        if (fs.existsSync(path.join(dir, ".env.local"))) return dir;
+      } catch {
+        /* 路径不可读就试下一个 */
+      }
+    }
+    // 都没有：返回第一个候选，让 resolveGateway 走"未配置"分支（显式降级）
+    return candidates[0] ?? process.cwd();
   }
 
   /** 会话工作区上下文（与 cerebro-pi 同一套规则）。 */
@@ -282,7 +361,12 @@ export class PiRuntime {
     let modelRuntime: ModelRuntime | undefined;
     let pinnedModel: ResolvedModel | undefined;
     if (this.gateway) {
-      const modelsPath = path.join(this.projectRootForEnv(), "config", "models.json");
+      /**
+       * 注意：models.json 走**另一个**根 —— 它随 `build.files` 打进 asar，
+       * 而 .env.local 走 extraResources（asar 外）。混用同一个根会导致
+       * 打包后一个找得到、另一个找不到。
+       */
+      const modelsPath = path.join(this.appRoot(), "config", "models.json");
       if (!fs.existsSync(modelsPath)) {
         throw new Error(
           `已配置模型网关，但找不到 ${modelsPath}。\n` +
@@ -359,11 +443,37 @@ export class PiRuntime {
       ],
     });
     await loader.reload();
+    this.resourceLoader = loader;
+
+    /**
+     * 会话存储：放进**会话工作区**内，而不是 Pi 默认的 ~/.pi/agent/sessions。
+     *
+     * 两个理由，都不是洁癖：
+     *
+     * 1. **租户隔离**。默认路径是 ~/.pi/agent/sessions/<encoded-cwd>/，
+     *    但 encoded-cwd 只是把路径里的 / 换成 -，不同租户的目录名高度相似，
+     *    靠路径编码做隔离太脆弱。落在 ws/.cerebro/sessions/ 下，
+     *    "会话数据不出会话目录"就和"文件不出会话目录"是同一条边界。
+     *
+     * 2. **可恢复**。open() 需要知道确切文件路径；把目录定死在会话内，
+     *    下一个进程只凭 ws 就能找到，不需要额外记账。
+     */
+    const sessionDir = path.join(ws, ".cerebro", "sessions");
+    fs.mkdirSync(sessionDir, { recursive: true });
+
+    /**
+     * 恢复语义：同一会话目录下已有 session 文件 → 继续它；没有 → 新建。
+     *
+     * 这里**必须**走 continueRecent 而不是 create：create 每次都产新 id，
+     * 用户切走会话再切回来历史就没了（实测 2026-10-21：id 从 ...4b55 变 ...cc75）。
+     */
+    const sessionManager = SessionManager.continueRecent(ws, sessionDir);
+    const resumed = sessionManager.getEntryCount() > 0;
 
     const { session } = await createAgentSession({
       cwd: ws,
       agentDir,
-      sessionManager: SessionManager.create(ws),
+      sessionManager,
       resourceLoader: loader,
       // 钉死模型：不传则 Pi 自己挑"第一个可用"，可能不是配置里指定的
       ...(modelRuntime ? { modelRuntime } : {}),
@@ -514,7 +624,25 @@ export class PiRuntime {
         return;
 
       case "auto_retry_start":
-        this.emit({ type: "error", message: `请求失败，${e.delayMs}ms 后重试（${e.attempt}/${e.maxAttempts}）：${e.errorMessage}` });
+        this.emit({
+          type: "retry",
+          phase: "start",
+          attempt: e.attempt,
+          maxAttempts: e.maxAttempts,
+          delayMs: e.delayMs,
+          message: e.errorMessage,
+        });
+        return;
+
+      case "auto_retry_end":
+        // 注意：end 事件只有 { success, attempt, finalError? }，没有 maxAttempts。
+        // 早期按 start 的字段照抄会拿到 undefined，UI 上显示 "3/undefined"。
+        this.emit({
+          type: "retry",
+          phase: e.success ? "end" : "failed",
+          attempt: e.attempt,
+          message: e.finalError ?? "",
+        });
         return;
 
       default:
@@ -684,7 +812,7 @@ export class PiRuntime {
       pi.on("tool_call", (event) => {
         // bash / powershell：路径管不了，按信任级别准入
         if (!PATH_TOOLS.has(event.toolName)) {
-          return this.gateShell(event.toolName, event.input);
+          return this.gateShell(event.toolName, event.input, event.toolCallId);
         }
 
         const input = event.input as Record<string, unknown>;
@@ -752,25 +880,119 @@ export class PiRuntime {
    * （含其他租户目录、~/.ssh）。在"部分信任"语义下放行它，等于后面
    * 所有文件级隔离都可以被一行 `cat` 绕过。
    */
-  private gateShell(tool: string, input: unknown): { block: true; reason: string } | undefined {
+  /**
+   * shell 类工具的准入控制 —— **真正的逐次审批**。
+   *
+   * ## 之前为什么只能整档拦
+   *
+   * 早前这里写着"`tool_call` hook 同步返回，无法 await 用户决定"，
+   * 于是退化成"部分信任下 bash 一律阻断"。那个判断是**错的**：
+   * `ExtensionHandler` 的签名是 `(event, ctx) => Promise<R | void> | R | void`
+   * —— handler 本身可以是 async，返回 Promise 会被 await。
+   * 所以"弹审批、等用户点、按结果放行"在 SDK 层面完全可行。
+   *
+   * ## 现在的三级策略
+   *
+   *   full         → 直接放行（用户已明确接受风险）
+   *   partial      → 挂起，等 UI 审批；超时/无人应答则拒绝（fail-closed）
+   *   partial+免打扰 → 用户此前选了「本会话总是允许」，按记录放行
+   *
+   * 关键点：**超时必须拒绝而不是放行**。审批的意义在于"没人确认就不动"，
+   * 如果超时放行，那审批只是延迟，不是控制。
+   */
+  private async gateShell(
+    tool: string,
+    input: unknown,
+    callId: string,
+  ): Promise<{ block: true; reason: string } | undefined> {
     if (this.opts.trust === "full") return undefined;
     if (!SHELL_TOOLS.has(tool)) return undefined;
 
-    const cmd = summarizeArgs(input);
+    const cmd = summarizeArgs(input) || "(空命令)";
+
+    // 本会话内用户已授权该工具
+    if (this.alwaysAllow.has(tool)) {
+      this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "会话内已授权" });
+      return undefined;
+    }
+
     this.callStartedAt.set(`shell:${tool}`, Date.now());
+    const id = callId || `gate-${Date.now()}-${++this.toolSeq}`;
+
+    // 挂起，等 Renderer 回审批结果
+    const decision = await this.requestApproval({ id, tool, command: cmd });
+
+    if (decision === "allow") {
+      this.emit({ type: "approval-resolved", id, allowed: true, scope: "once" });
+      this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "本次审批通过" });
+      return undefined;
+    }
+
+    if (decision === "always") {
+      this.alwaysAllow.add(tool);
+      this.emit({ type: "approval-resolved", id, allowed: true, scope: "session" });
+      this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "本会话已授权" });
+      return undefined;
+    }
+
     const reason =
-      `当前为「部分信任」：${tool} 命令不会被执行。\n` +
-      `原因：${tool} 不受会话目录约束，可访问本机任意路径（含其他租户目录与 ~/.ssh）。\n` +
-      `请改用文件工具（read / write / edit / ls / grep / find）完成同样的工作 —— ` +
-      `它们会被限制在当前会话目录内。\n` +
-      `如果确实需要执行命令，请把信任级别切换为「完全信任」。`;
+      decision === "timeout"
+        ? `审批超时（${APPROVAL_TIMEOUT_MS / 1000}s 无人确认），为保证安全已拒绝执行 ${tool}。\n` +
+          `如果这确实是你要做的操作，请重新发起，并在弹出的审批卡上点「允许本次」。`
+        : `用户拒绝执行该 ${tool} 命令。\n` +
+          `请改用文件工具（read / write / edit / ls / grep / find）完成同样的工作 —— ` +
+          `它们会被限制在当前会话目录内。`;
 
-    // 阻断必须**看得见**：发真事件 + 落证据链，否则用户以为命令跑了。
-    this.emit({ type: "shell-blocked", tool, command: cmd || "(空命令)", reason });
-    this.appendTrace({ type: "blocked", tool, requested: cmd, blocked: true, reason });
+    this.emit({ type: "shell-blocked", tool, command: cmd, reason });
+    this.appendTrace({ type: "blocked", tool, requested: cmd, blocked: true, reason: reason.split("\n")[0] });
     this.pushSnapshot();
-
     return { block: true, reason };
+  }
+
+  /**
+   * 请求一次审批，返回用户决定。
+   *
+   * 用 Map<id, resolve> 而不是队列：审批是**并发**的（一个 batch 里可能
+   * 连发三条命令），用队列会让第二个请求等的 resolve 错位 —— 症状是
+   * "点了允许，但放行的是另一条命令"。这类错配在审批场景里非常危险。
+   */
+  private requestApproval(req: { id: string; tool: string; command: string }): Promise<ApprovalDecision> {
+    return new Promise<ApprovalDecision>((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.pendingApprovals.delete(req.id)) resolve("timeout");
+      }, APPROVAL_TIMEOUT_MS);
+
+      this.pendingApprovals.set(req.id, (d) => {
+        clearTimeout(timer);
+        this.pendingApprovals.delete(req.id);
+        this.approvalMeta.delete(req.id);
+        resolve(d);
+      });
+      this.approvalMeta.set(req.id, { tool: req.tool, command: req.command });
+
+      this.emit({
+        type: "approval-request",
+        id: req.id,
+        tool: req.tool,
+        target: req.command,
+      });
+    });
+  }
+
+  /** Renderer 回传审批结果。返回 false 表示 id 已失效（超时或重复点击）。 */
+  resolveApproval(id: string, decision: "allow" | "always" | "deny"): boolean {
+    const fn = this.pendingApprovals.get(id);
+    if (!fn) return false;
+    fn(decision);
+    return true;
+  }
+
+  /** 当前待审批列表（重连/重开后能恢复审批卡，不至于卡死）。 */
+  pendingApprovalList(): Array<{ id: string; tool: string; command: string }> {
+    return [...this.pendingApprovals.keys()].map((id) => {
+      const p = this.approvalMeta.get(id);
+      return { id, tool: p?.tool ?? "", command: p?.command ?? "" };
+    });
   }
 
   /* ─────────────────── 真实查询（供二级页面） ─────────────────── */
@@ -836,6 +1058,114 @@ export class PiRuntime {
     };
   }
 
+  /**
+   * 历史消息：从 session 文件回读，用于切换会话 / 重开应用后重建界面。
+   *
+   * ## 为什么必须单独一个方法，而不是复用事件流
+   *
+   * 事件流（subscribe）只覆盖"本次进程内新发生的事"。恢复的 session 里
+   * 那些历史消息**不会**重放事件 —— 这是对的（否则每次启动都要重画一遍），
+   * 但 UI 需要它们才能显示之前的对话。两者是互补关系，不是重复。
+   *
+   * ## 过滤规则
+   *
+   * 只出四种：user / assistant（纯文本）/ tool（工具调用摘要）/ notice（压缩点）。
+   * 跳过：thinking（推理过程不该长期存档显示）、usage / model_change /
+   * label 等纯元数据 entry、以及 compaction 的原文（只留一条 notice 提示）。
+   */
+  history(): HistoryMessage[] {
+    const sm = this.session?.sessionManager;
+    if (!sm) return [];
+    const out: HistoryMessage[] = [];
+
+    for (const entry of sm.getEntries()) {
+      if (entry.type === "compaction") {
+        out.push({ kind: "notice", text: "（此处上下文已压缩）", at: entry.timestamp });
+        continue;
+      }
+      if (entry.type !== "message") continue;
+
+      const msg = entry.message as {
+        role?: string;
+        content?: unknown;
+        toolName?: string;
+        toolCallId?: string;
+        isError?: boolean;
+        command?: string;
+        output?: string;
+      };
+      const role = msg.role;
+      const at = entry.timestamp;
+
+      if (role === "user") {
+        const text = flattenContent(msg.content);
+        if (text) out.push({ kind: "user", text, at });
+        continue;
+      }
+
+      if (role === "assistant") {
+        /**
+         * assistant 的 content 是**内容块数组**，典型形态：
+         *   [{ type:"thinking", thinking:"..." },
+         *    { type:"text", text:"..." },
+         *    { type:"toolCall", name:"bash", arguments:{...} }]
+         *
+         * 之前只做 flatten 取 text，结果这套会话里 assistant 全是
+         * 纯 toolCall（没有 text 块）→ 一条都没被导出，
+         * 界面上只剩用户的提问和工具结果，看着像"模型从没回过话"。
+         * 实测（2026-10-21）：文件里 assistant 有 9 条，history() 返回 0 条。
+         *
+         * 现在按块类型分别处理：text 出 assistant 块、toolCall 出 tool 块
+         * （与实时事件流的视觉一致）、thinking 默认丢弃但保留可读提示。
+         */
+        const blocks = Array.isArray(msg.content) ? msg.content : [];
+        const texts: string[] = [];
+        for (const c of blocks) {
+          if (!c || typeof c !== "object") continue;
+          const o = c as { type?: string; text?: string; name?: string; arguments?: unknown };
+          if (o.type === "text" && typeof o.text === "string" && o.text.trim()) {
+            texts.push(o.text);
+          } else if (o.type === "toolCall" && o.name) {
+            // 工具调用：名字 + 参数摘要（参数是对象，取最有信息量的字段）
+            out.push({
+              kind: "tool",
+              at,
+              tool: { name: o.name, arg: summarizeArgs(o.arguments), ok: true },
+            });
+          }
+        }
+        if (texts.length) out.push({ kind: "assistant", text: texts.join("\n\n"), at });
+        continue;
+      }
+
+      // 工具结果消息：Pi 用 role:"tool" 或 "toolResult"，两种都收
+      if (role === "tool" || role === "toolResult" || role === "tool_result") {
+        out.push({
+          kind: "tool",
+          at,
+          tool: {
+            name: msg.toolName ?? "tool",
+            arg: "",
+            ok: !msg.isError,
+            result: flattenContent(msg.content).slice(0, 600),
+          },
+        });
+        continue;
+      }
+
+      // `!` 命令的产物
+      if (role === "bashExecution" && msg.command) {
+        out.push({
+          kind: "tool",
+          at,
+          tool: { name: "bash", arg: msg.command, ok: true, result: (msg.output ?? "").slice(0, 600) },
+        });
+      }
+    }
+
+    return out;
+  }
+
   /** Pi 的模型注册表。session 自带 modelRuntime，所以有无网关都能拿到。 */
   private registry(): ModelRegistry | undefined {
     const rt = this.session?.modelRuntime;
@@ -891,6 +1221,211 @@ export class PiRuntime {
       });
     }
     return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  /**
+   * 当前实际可用的技能（skills）。
+   *
+   * 数据来自 Pi 的资源加载器扫描结果（项目 .pi/skills + 用户 agentDir/skills），
+   * 不是我们编的清单。没有就是空数组 —— 空态比假清单诚实。
+   *
+   * 用途：输入框的 `/` 补全据此弹列表；用户选中后把技能名写进消息。
+   */
+  listSkills(): Array<{ name: string; description: string; file: string; modelMayInvoke: boolean }> {
+    const loader = this.resourceLoader;
+    if (!loader) return [];
+    // 注意：getSkills() 返回 `{ skills, diagnostics }`，不是裸数组。
+    // 早期写成 `loader.getSkills() ?? []` 会拿到对象，`.map` 直接抛 TypeError。
+    const res = loader.getSkills();
+    const skills = (res?.skills ?? []) as Array<{
+      name?: string;
+      description?: string;
+      filePath?: string;
+      disableModelInvocation?: boolean;
+    }>;
+    return skills
+      .filter((s) => Boolean(s?.name))
+      .map((s) => ({
+        name: s.name as string,
+        description: s.description ?? "",
+        file: s.filePath ?? "",
+        modelMayInvoke: !s.disableModelInvocation,
+      }));
+  }
+
+  /**
+   * MCP 服务器清单（读 agentDir/mcp.json，即 Pi 实际会连的配置）。
+   *
+   * ## 为什么要在应用内管这个
+   *
+   * MCP 之前是"能用但不可见"：开关靠 `noExtensions:false` 保留下来的 ~/.pi 配置，
+   * 用户既不知道装了哪些、也不知道加了有没有生效。可见性本身就是能力的一部分。
+   *
+   * 这里只做**读取 + 校验**，不自己实现 MCP 协议 —— 连接由 Pi 的 MCP 扩展负责，
+   * 我们只负责让配置文件可编辑、错误可解释。
+   */
+  listMcpServers(): Array<{
+    name: string;
+    kind: "stdio" | "http";
+    target: string;
+    exposure: string;
+    enabled: boolean;
+    error?: string;
+  }> {
+    const file = this.mcpConfigPath();
+    if (!fs.existsSync(file)) return [];
+    let raw: unknown;
+    try {
+      raw = JSON.parse(fs.readFileSync(file, "utf-8"));
+    } catch (e) {
+      return [{
+        name: "(配置文件解析失败)", kind: "stdio", target: file, exposure: "-", enabled: false,
+        error: (e as Error).message,
+      }];
+    }
+    const servers = (raw as { mcpServers?: Record<string, unknown> })?.mcpServers ?? {};
+    const out = [];
+    for (const [name, cfgRaw] of Object.entries(servers)) {
+      // 逐项校验而不是整体 try：一个写坏的 server 不该让整个列表消失
+      const checked = validateMcpServerConfig(name, cfgRaw);
+      if (typeof checked === "string") {
+        out.push({ name, kind: "stdio" as const, target: "", exposure: "-", enabled: false, error: checked });
+        continue;
+      }
+      const c = checked as {
+        command?: string;
+        args?: string[];
+        url?: string;
+        exposure?: string;
+        enabled?: boolean;
+      };
+      out.push({
+        name,
+        kind: c.url ? ("http" as const) : ("stdio" as const),
+        target: c.url ?? [c.command, ...(c.args ?? [])].join(" "),
+        exposure: c.exposure ?? "codemode",
+        enabled: c.enabled !== false,
+      });
+    }
+    return out;
+  }
+
+  /** mcp.json 的绝对路径（agentDir 下，跟 gateway 配置同处）。 */
+  mcpConfigPath(): string {
+    const agentDir = this.gateway ? path.join(app.getPath("userData"), "agent") : getAgentDir();
+    return path.join(agentDir, "mcp.json");
+  }
+
+  /**
+   * 增/删 MCP 服务器，写回 mcp.json。
+   *
+   * 只改 `mcpServers` 这一个键，其余字段原样保留 ——
+   * 用户的配置文件里可能有我们不认识的键（Pi 版本升级新增的），
+   * 全量重写等于把它们静默删掉。
+   */
+  upsertMcpServer(name: string, cfg: unknown | null): { ok: true; servers: number } | { ok: false; error: string } {
+    const checked = cfg === null ? null : validateMcpServerConfig(name, cfg);
+    if (typeof checked === "string") return { ok: false, error: checked };
+
+    const file = this.mcpConfigPath();
+    let doc: Record<string, unknown> = {};
+    if (fs.existsSync(file)) {
+      try {
+        doc = JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, unknown>;
+      } catch (e) {
+        // 文件坏了不要静默覆盖 —— 那会毁掉用户手写的内容
+        return { ok: false, error: `现有 mcp.json 无法解析，已拒绝写入以免覆盖：${(e as Error).message}` };
+      }
+    }
+    const servers = { ...((doc.mcpServers as Record<string, unknown>) ?? {}) };
+    if (checked === null) delete servers[name];
+    else servers[name] = checked;
+
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ ...doc, mcpServers: servers }, null, 2), "utf-8");
+    return { ok: true, servers: Object.keys(servers).length };
+  }
+
+  /**
+   * 直接执行一条 shell 命令（对应输入框的 `!` 前缀）。
+   *
+   * ## 为什么这条路径**不**受信任级别阻断
+   *
+   * 这不是"模型偷偷跑命令"，是**用户自己敲的**、看得见结果的命令。
+   * 信任级别管的是"模型能自己决定执行什么"；用户显式输入的命令是知情操作，
+   * 拦掉只会让人莫名其妙（我已经知道我要跑什么，为什么不让跑）。
+   *
+   * 但仍然有边界：cwd 固定在会话目录，且超时硬上限，避免卡死或跑到别处。
+   * `!!` 前缀（不带 `!`）表示结果不进模型上下文 —— 语义与 Pi 的 BashExecutionMessage
+   * 保持一致，避免用户在两套工具间形成矛盾预期。
+   */
+  async runShell(command: string, opts?: { excludeFromContext?: boolean }): Promise<{
+    ok: boolean;
+    output: string;
+    exitCode: number | null;
+    truncated: boolean;
+    durationMs: number;
+  }> {
+    const cwd = this.workspace;
+    if (!cwd) throw new Error("会话工作区未就绪，无法执行命令");
+    const started = Date.now();
+    const TIMEOUT_MS = 120_000;
+    const MAX_OUT = 60_000;
+
+    return new Promise((resolve) => {
+      // 不引 shell:true 之外任何东西；命令原样交给用户 shell 语义
+      const child = spawn(command, {
+        cwd,
+        shell: true,
+        env: { ...process.env, CEREBRO_SESSION_DIR: cwd },
+      });
+      let out = "";
+      let killed = false;
+      const timer = setTimeout(() => {
+        killed = true;
+        child.kill("SIGKILL");
+      }, TIMEOUT_MS);
+
+      child.stdout?.on("data", (d) => { out += String(d); });
+      child.stderr?.on("data", (d) => { out += String(d); });
+      child.on("error", (e) => {
+        clearTimeout(timer);
+        resolve({ ok: false, output: String(e.message), exitCode: null, truncated: false, durationMs: Date.now() - started });
+      });
+      child.on("close", (code) => {
+        clearTimeout(timer);
+        const truncated = out.length > MAX_OUT;
+        const body = truncated ? out.slice(0, MAX_OUT) : out;
+        const finalText = killed
+          ? `${body}\n\n[命令超时（${TIMEOUT_MS / 1000}s）已被终止]`.trim()
+          : body;
+
+        this.emit({
+          type: "tool-end",
+          callId: `shell-${Date.now()}`,
+          tool: "bash",
+          ok: !killed && code === 0,
+          result: finalText.slice(0, 4000),
+        });
+        this.appendTrace({
+          type: "tool",
+          tool: "bash",
+          requested: command,
+          ok: !killed && code === 0,
+          durationMs: Date.now() - started,
+        });
+
+        // 不回显进模型上下文时，也照样给界面一条结果块（用户要看得见）
+        resolve({
+          ok: !killed && code === 0,
+          output: finalText,
+          exitCode: code,
+          truncated,
+          durationMs: Date.now() - started,
+        });
+        void opts;
+      });
+    });
   }
 
   /**
@@ -1121,6 +1656,73 @@ function summarizeArgs(args: unknown): string {
     if (typeof o[k] === "string") return o[k] as string;
   }
   return "";
+}
+
+/**
+ * 校验一条 MCP 服务器配置。返回规范化后的对象，或错误字符串。
+ *
+ * ## 为什么不直接用 SDK 的 validateMcpServerConfig
+ *
+ * 它没有从包顶层导出（只有 `core/mcp-servers` 内部模块有），
+ * 而深路径 import 在 SDK 升级时会断（内部结构不承诺稳定）。
+ * 所以这里自己写一份**保守**校验：只认 `url`（http）或 `command`（stdio）
+ * 两种形态，其余字段原样透传 —— 宁可少校验，也不要在版本升级时炸掉。
+ */
+function validateMcpServerConfig(
+  name: string,
+  raw: unknown,
+): { [k: string]: unknown } | string {
+  if (!name.trim()) return "服务器名称不能为空";
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return `${name}: 配置必须是对象`;
+  }
+  const o = raw as Record<string, unknown>;
+  const hasUrl = typeof o.url === "string" && o.url.trim() !== "";
+  const hasCmd = typeof o.command === "string" && o.command.trim() !== "";
+  if (!hasUrl && !hasCmd) {
+    return `${name}: 需要 url（http）或 command（stdio）之一`;
+  }
+  if (hasUrl) {
+    const url = String(o.url);
+    // SDK 的规则：非 loopback 必须 https（凭据会随请求发出）
+    const isLoopback = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/.test(url);
+    if (!/^https:\/\//.test(url) && !isLoopback) {
+      return `${name}: 非本机地址必须用 https（凭据会随请求发出）`;
+    }
+    return { ...o, url };
+  }
+  const args = o.args;
+  if (args !== undefined && !Array.isArray(args)) {
+    return `${name}: args 必须是数组`;
+  }
+  return {
+    ...o,
+    command: String(o.command),
+    args: Array.isArray(args) ? args.map(String) : [],
+  };
+}
+
+/**
+ * 把消息 content 压平成纯文本。
+ *
+ * content 可能是 string，也可能是 `(TextContent | ImageContent)[]`。
+ * 图片不能显示成 "[object Object]"，也不能静默丢掉（用户会以为消息是空的），
+ * 所以用占位符标出"这里原本有一张图"。
+ */
+function flattenContent(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((c) => {
+      if (typeof c === "string") return c;
+      if (c && typeof c === "object") {
+        const o = c as { type?: string; text?: string };
+        if (o.type === "image") return "［图片］";
+        if (typeof o.text === "string") return o.text;
+      }
+      return "";
+    })
+    .join("");
 }
 
 function summarizeResult(result: unknown): string {

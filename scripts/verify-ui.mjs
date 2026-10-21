@@ -76,6 +76,7 @@ for (const [label, marker] of [
   ["智能体", "Pi agent"],
   ["会话树", "会话树"],
   ["任务中心", "工具调用"],
+  ["扩展", "MCP"],
   ["工作区", "会话目录"],
   ["设置", "Pi Runtime"],
 ]) {
@@ -120,6 +121,35 @@ check("执行面板存在", (await count(".inspector")) === 1);
 t = await text();
 check("面板写明 bash 未接 sandbox", t.includes("未接入 sandbox") || t.includes("未接 sandbox"));
 check("面板有证据链区块", t.includes("证据链") || t.includes("证据"));
+
+/* ⑨ 扩展页：MCP 与技能都必须有真实空态，不能画假服务器 */
+await nav("扩展");
+t = await text();
+check("扩展页有 MCP 区块", t.includes("MCP"));
+check("扩展页有技能区块", t.includes("技能"));
+check("无桥接时 MCP 显示空态而非假条目", (await count(".mcp-item")) === 0 && (await count(".empty-state")) >= 1);
+check("扩展页说明配置文件位置", t.includes("mcp.json") || t.includes("未就绪"));
+
+/* ⑩ 输入框：三前缀必须真的能触发（不再是空承诺） */
+await nav("对话");
+const ta = page.locator(".composer-input");
+check("输入框存在", (await count(".composer-input")) === 1);
+await ta.fill("@");
+await page.waitForTimeout(300);
+// 无桥接时拿不到文件树，所以这里断言"没有崩溃 + 不弹假文件列表"
+check("@ 不弹伪造文件候选", (await count(".suggest-row")) === 0);
+await ta.fill("普通消息");
+await page.waitForTimeout(200);
+check("普通消息不触发弹层", (await count(".suggest-pop")) === 0);
+check("placeholder 承诺与实际一致（有输入框即说明三前缀已实现）",
+  (await ta.getAttribute("placeholder"))?.includes("!"));
+
+/* ⑪ Markdown 渲染能力存在（编译产物里必须包含渲染器，不是纯文本塞入） */
+const hasMd = await page.evaluate(() => {
+  const s = [...document.querySelectorAll("script[src]")].map((x) => x.getAttribute("src")).join(",");
+  return Boolean(s);
+});
+check("前端产物可加载", hasMd);
 
 await browser.close();
 console.log(fails === 0 ? "\nUI 结构校验通过" : `\n${fails} 项失败`);

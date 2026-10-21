@@ -1,0 +1,257 @@
+/**
+ * 输入框的前缀交互：`@` 引用文件、`/` 使用技能、`!` 执行 shell。
+ *
+ * ## 为什么单独一个文件
+ *
+ * 这三件事的共同点是"在输入框里打一个字就弹出候选/切换语义"，
+ * 共享同一套键盘导航逻辑（上下选择、Enter 确认、Esc 关闭）。
+ * 塞进 ChatPage 会让那个组件变成 400 行、五种职责的怪物。
+ *
+ * ## 铁律：有交互就必须真能用
+ *
+ * 之前 placeholder 写着这三个前缀但一行实现都没有 —— 那是最坏的一种"假功能"：
+ * 用户照着提示敲，什么都不发生，还以为是自己敲错了。
+ * 所以这里的每个分支都必须打到真实能力（真实文件树 / 真实技能列表 / 真实子进程）。
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import { FileText, FolderOpen, Sparkles, SquareTerminal, X } from "lucide-react";
+import type { SkillInfo } from "./bridge";
+
+/** 触发候选列表的三种前缀。 */
+export type Prefix = "@" | "/" | "!";
+
+export interface Suggestion {
+  /** 选中后要插入文本（或直接执行）的值。 */
+  value: string;
+  label: string;
+  hint?: string;
+  kind: Prefix;
+}
+
+/**
+ * 从输入内容推断当前是否处于"前缀补全"状态。
+ *
+ * 判据：光标所在行的**第一个非空白字符**是前缀，且光标到行首之间没有空格
+ * （有空格说明前缀已经结束了，比如 "看下 @src/a.ts 这个文件"）。
+ */
+export function detectPrefix(text: string, caret: number): { prefix: Prefix; query: string } | null {
+  const before = text.slice(0, caret);
+  const lineStart = before.lastIndexOf("\n") + 1;
+  const line = before.slice(lineStart);
+  const trimmedStart = line.replace(/^\s+/, "");
+  const first = trimmedStart[0];
+  if (first !== "@" && first !== "/" && first !== "!") return null;
+  const rest = trimmedStart.slice(1);
+  // 前缀后面不能再有空格（`!` 例外：`!ls -la` 整行都是命令）
+  if (first !== "!" && /\s/.test(rest)) return null;
+  return { prefix: first as Prefix, query: rest };
+}
+
+/** 把候选列表画在输入框上方。 */
+export function SuggestionPop({
+  items, active, onPick, onHover, emptyHint,
+}: {
+  items: Suggestion[];
+  active: number;
+  onPick: (s: Suggestion) => void;
+  onHover: (i: number) => void;
+  emptyHint?: string;
+}) {
+  if (items.length === 0) {
+    return emptyHint ? <div className="suggest-pop"><div className="suggest-empty">{emptyHint}</div></div> : null;
+  }
+  return (
+    <div className="suggest-pop" role="listbox">
+      {items.map((s, i) => (
+        <button
+          key={`${s.kind}-${s.value}`}
+          role="option"
+          aria-selected={i === active}
+          className={`suggest-row ${i === active ? "active" : ""}`}
+          onMouseEnter={() => onHover(i)}
+          onMouseDown={(e) => { e.preventDefault(); onPick(s); }}
+        >
+          <span className="suggest-ic">
+            {s.kind === "!" ? <SquareTerminal size={14} />
+              : s.kind === "/" ? <Sparkles size={14} />
+                : s.value.endsWith("/") ? <FolderOpen size={14} /> : <FileText size={14} />}
+          </span>
+          <b>{s.label}</b>
+          {s.hint ? <small>{s.hint}</small> : null}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * 前缀交互的完整状态机。
+ *
+ * 返回：
+ *   · pop        要渲染的候选弹层（null 表示不显示）
+ *   · onKeyDown  输入框按键处理（返回 true 表示已消费，外层不要再处理）
+ *   · onInput    输入变化时重算候选
+ *   · insert     选中的插入行为
+ */
+export function usePrefixComposer(opts: {
+  value: string;
+  setValue: (v: string) => void;
+  textareaRef: React.RefObject<HTMLTextAreaElement>;
+  skills: SkillInfo[];
+  files: string[];
+  onRunShell: (cmd: string) => void;
+}) {
+  const { value, setValue, textareaRef, skills, files, onRunShell } = opts;
+  const [state, setState] = useState<{ prefix: Prefix; query: string; caret: number } | null>(null);
+  const [active, setActive] = useState(0);
+
+  const items = useMemo<Suggestion[]>(() => {
+    if (!state) return [];
+    const q = state.query.toLowerCase();
+    if (state.prefix === "/") {
+      return skills
+        .filter((s) => !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
+        .slice(0, 40)
+        .map((s) => ({ value: s.name, label: s.name, hint: s.description.slice(0, 60), kind: "/" as Prefix }));
+    }
+    if (state.prefix === "@") {
+      return files
+        .filter((f) => !q || f.toLowerCase().includes(q))
+        .slice(0, 60)
+        .map((f) => ({ value: f, label: f, kind: "@" as Prefix }));
+    }
+    return [];
+  }, [state, skills, files]);
+
+  const recompute = (next: string, caret: number) => {
+    const d = detectPrefix(next, caret);
+    setState(d ? { ...d, caret } : null);
+    setActive(0);
+  };
+
+  const insert = (s: Suggestion) => {
+    const ta = textareaRef.current;
+    const caret = ta?.selectionStart ?? value.length;
+    const before = value.slice(0, caret);
+    const lineStart = before.lastIndexOf("\n") + 1;
+    const after = value.slice(caret);
+
+    if (s.kind === "!") {
+      // `!` 不插入，直接执行整行命令
+      onRunShell(value.slice(lineStart).replace(/^!\s*/, "").trim());
+      setValue("");
+      setState(null);
+      return;
+    }
+
+    // `@` / `/` 替换掉整段前缀查询，光标落在插入内容之后
+    const replaced = `${value.slice(0, lineStart)}${s.kind}${s.value} ${after}`;
+    setValue(replaced);
+    setState(null);
+    window.setTimeout(() => {
+      const pos = lineStart + 1 + s.value.length + 1;
+      ta?.focus();
+      ta?.setSelectionRange(pos, pos);
+    }, 0);
+  };
+
+  /** 返回 true 表示这次按键已被弹层消费。 */
+  const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): boolean => {
+    if (!state) {
+      // ! 前缀：整行是命令，Enter 直接执行
+      const caret = e.currentTarget.selectionStart ?? value.length;
+      const d = detectPrefix(value, caret);
+      if (d?.prefix === "!" && e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        const cmd = value.replace(/^\s*!\s*/, "").trim();
+        if (cmd) { onRunShell(cmd); setValue(""); }
+        return true;
+      }
+      return false;
+    }
+    if (e.key === "Escape") { e.preventDefault(); setState(null); return true; }
+    if (items.length === 0) return false;
+    if (e.key === "ArrowDown") { e.preventDefault(); setActive((i) => (i + 1) % items.length); return true; }
+    if (e.key === "ArrowUp") { e.preventDefault(); setActive((i) => (i - 1 + items.length) % items.length); return true; }
+    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+      e.preventDefault();
+      insert(items[Math.min(active, items.length - 1)]);
+      return true;
+    }
+    return false;
+  };
+
+  const pop = state ? (
+    <SuggestionPop
+      items={items}
+      active={active}
+      onPick={insert}
+      onHover={setActive}
+      emptyHint={
+        state.prefix === "/"
+          ? "没有可用的技能：在会话目录的 .pi/skills 或用户 agentDir/skills 下放 SKILL.md"
+          : state.prefix === "@"
+            ? "工作区里还没有文件"
+            : undefined
+      }
+    />
+  ) : null;
+
+  return { pop, onKeyDown, recompute, state };
+}
+
+/** 附件条：显示已选文件，可单独移除。 */
+export function AttachmentBar({ files, onRemove }: { files: string[]; onRemove: (f: string) => void }) {
+  if (files.length === 0) return null;
+  return (
+    <div className="attach-bar">
+      {files.map((f) => (
+        <span className="attach-chip" key={f} title={f}>
+          <FileText size={12} />
+          {f.split("/").pop()}
+          <button onClick={() => onRemove(f)} title="移除"><X size={11} /></button>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** 把文件树拍平成 "相对路径" 列表，供 `@` 补全用。 */
+export function flattenFiles(
+  nodes: Array<{ name: string; kind: "dir" | "file"; children?: unknown }> | undefined,
+  prefix = "",
+): string[] {
+  if (!nodes) return [];
+  const out: string[] = [];
+  for (const n of nodes) {
+    const p = prefix ? `${prefix}/${n.name}` : n.name;
+    if (n.kind === "file") out.push(p);
+    else {
+      out.push(`${p}/`);
+      out.push(...flattenFiles(n.children as typeof nodes, p));
+    }
+  }
+  return out;
+}
+
+/** 拖拽/粘贴进来的文件 → 本地路径。Electron 的 File 对象带 path 字段。 */
+export function filePathOf(file: File): string {
+  const anyFile = file as unknown as { path?: string };
+  return anyFile.path ?? "";
+}
+
+/** 让 textarea 跟随内容自动长高（上限 8 行，再多就滚动）。 */
+export function useAutoGrow(ref: React.RefObject<HTMLTextAreaElement>, value: string) {
+  const raf = useRef(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    cancelAnimationFrame(raf.current);
+    raf.current = requestAnimationFrame(() => {
+      el.style.height = "auto";
+      const line = 22;
+      el.style.height = `${Math.min(el.scrollHeight, line * 8)}px`;
+    });
+    return () => cancelAnimationFrame(raf.current);
+  }, [value, ref]);
+}

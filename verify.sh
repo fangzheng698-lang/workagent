@@ -5,10 +5,12 @@
 # 会被 SIGTERM（实测），所以每段必须能独立重跑。
 #
 #   bash verify.sh type    类型检查（app + electron + preload）+ preload 改名
+#   bash verify.sh unit    纯函数单元测试（前缀识别 / 路径守卫 / 设置合并）
 #   bash verify.sh runtime Pi SDK 真实建 session + 工具集 + 路径守卫
 #   bash verify.sh ui      UI 结构校验（Playwright + 进程内路由）
 #   bash verify.sh e2e     真实 Electron 窗口端到端（能力层 + 页面可达）
-#   bash verify.sh all     依次跑四段（可能被沙箱打断，优先分段跑）
+#   bash verify.sh pack    打包成 dmg 并验证产物结构
+#   bash verify.sh all     依次跑五段（可能被沙箱打断，优先分段跑）
 #
 # ⚠️ type 段末尾必须跑 fix-preload.mjs：
 # 它把 preload.js 改名为 preload.cjs（type:module 下 preload 必须是 CJS）。
@@ -48,18 +50,33 @@ run_e2e() {
     node scripts/electron-e2e.mjs || FAILED=1
 }
 
+run_unit() {
+  node --test scripts/unit.test.mjs || FAILED=1
+}
+
+run_pack() {
+  # 打包不是"能出文件"就算过：必须验证产物里真的有运行所需的东西。
+  # 之前 build.files 漏了 config/models.json —— 出包能成功，
+  # 但装上去一启动就报"找不到 provider 描述"，这种问题只有验产物才能发现。
+  npm run pack:dmg || { echo "打包失败"; FAILED=1; return; }
+  node scripts/verify-package.mjs || FAILED=1
+}
+
 case "$PART" in
   type)    step "typecheck"; run_type ;;
+  unit)    step "单元测试"; run_unit ;;
   runtime) step "Pi Runtime 真实性"; run_runtime ;;
   ui)      step "UI 结构"; run_ui ;;
   e2e)     step "Electron 端到端"; run_e2e ;;
+  pack)    step "打包验证"; run_pack ;;
   all)
-    step "1/4 typecheck"; run_type
-    step "2/4 Pi Runtime"; run_runtime
-    step "3/4 UI 结构"; run_ui
-    step "4/4 Electron 端到端"; run_e2e
+    step "1/5 typecheck"; run_type
+    step "2/5 单元测试"; run_unit
+    step "3/5 Pi Runtime"; run_runtime
+    step "4/5 UI 结构"; run_ui
+    step "5/5 Electron 端到端"; run_e2e
     ;;
-  *) echo "用法: bash verify.sh [type|runtime|ui|e2e|all]"; exit 2 ;;
+  *) echo "用法: bash verify.sh [type|unit|runtime|ui|e2e|pack|all]"; exit 2 ;;
 esac
 
 echo

@@ -11,13 +11,17 @@
     "electron:dev": "CEREBRO_DEV_SERVER=1 concurrently -k \"vite --host 127.0.0.1\" \"wait-on http://127.0.0.1:5173 && electron .\"",
     "electron:build-watch": "tsc -b tsconfig.electron.json --watch --preserveWatchOutput",
     "electron:start": "electron .",
-    "typecheck": "tsc -b --pretty && node scripts/fix-preload.mjs",    "verify": "node scripts/verify-runtime.mjs",
+    "typecheck": "tsc -b --pretty && node scripts/fix-preload.mjs",
+    "verify": "node scripts/verify-runtime.mjs",
     "shot": "node scripts/shot.mjs",
     "verify:ui": "node scripts/verify-ui.mjs",
     "preview": "vite preview",
     "postbuild:electron": "node scripts/fix-preload.mjs",
     "electron:build": "tsc -b tsconfig.electron.json tsconfig.preload.json && node scripts/fix-preload.mjs",
     "e2e": "node scripts/electron-e2e.mjs",
+    "test": "node --test scripts/unit.test.mjs",
+    "pack:dmg": "npm run typecheck && npm run build:ui && node scripts/fix-preload.mjs && electron-builder --mac dmg --publish never",
+    "verify:package": "node scripts/verify-package.mjs",
     "verify:gateway": "node scripts/probe-compat.mjs && node scripts/e2e-gateway.mjs",
     "e2e:gateway": "node scripts/e2e-gateway.mjs"
   },
@@ -26,6 +30,8 @@
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "zustand": "^5.0.2"
   },
   "devDependencies": {
@@ -50,12 +56,20 @@
       "dist2/**",
       "dist-electron/**",
       "electron/bootstrap.cjs",
+      "config/models.json",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": ".env.local",
+        "to": ".env.local"
+      }
     ],
     "mac": {
       "target": [
         "dmg"
-      ]
+      ],
+      "category": "public.app-category.developer-tools"
     },
     "win": {
       "target": [
@@ -65,7 +79,8 @@
     "linux": {
       "target": [
         "AppImage"
-      ]
+      ],
+      "category": "Development"
     }
   },
   "type": "module"
