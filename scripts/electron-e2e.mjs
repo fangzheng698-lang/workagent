@@ -147,7 +147,7 @@ if (started?.ok) {
 
 await win.waitForTimeout(600);
 const header = await win.locator(".topbar").innerText();
-check("顶栏显示已连接", header.includes("Pi 已连接"), header.replace(/\n/g, " ").slice(0, 60));
+check("顶栏显示已连接", header.includes("Cortex 已连接"), header.replace(/\n/g, " ").slice(0, 60));
 
 section("能力层快照（真实 SDK 查询）");
 const snap = await win.evaluate(() => window.cerebro.snapshot());

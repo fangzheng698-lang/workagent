@@ -53,7 +53,7 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
                 <span className={`tag ${rt.workspace ? "" : "muted"}`}>{rt.workspace ? "已解析" : "未配置"}</span>
               </div>
               <div className="setting-row">
-                <div><b>Pi Runtime</b><small>主进程内 createAgentSession + 真实 AgentSession</small></div>
+                <div><b>Cortex Runtime</b><small>主进程内 createAgentSession + 真实 AgentSession</small></div>
                 <span className={`task-status ${rt.conn === "ready" ? "已完成" : rt.conn === "error" ? "失败" : "待审批"}`}>{connText}</span>
               </div>
 
@@ -96,13 +96,13 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
               <div className="setting-row">
                 <div>
                   <b>模型网关</b>
-                  <small>{rt.snapshot?.gateway ? `${rt.snapshot.gateway.providerId} @ ${rt.snapshot.gateway.baseUrl}` : "未配置（走 Pi 自带 provider）"}</small>
+                  <small>{rt.snapshot?.gateway ? `${rt.snapshot.gateway.providerId} @ ${rt.snapshot.gateway.baseUrl}` : "未配置（走 Cortex 自带 provider）"}</small>
                 </div>
-                <span className={`tag ${rt.snapshot?.gateway ? "" : "muted"}`}>{rt.snapshot?.gateway ? "已钉模型" : "Pi 自选"}</span>
+                <span className={`tag ${rt.snapshot?.gateway ? "" : "muted"}`}>{rt.snapshot?.gateway ? "已钉模型" : "Cortex 自选"}</span>
               </div>
 
               {rt.models.length === 0 ? (
-                <EmptyState title="读不到模型列表" hint="需要 Pi Runtime 就绪；模型的凭据状态由 ModelRegistry 真实探测。" />
+                <EmptyState title="读不到模型列表" hint="需要 Cortex 就绪；模型的凭据状态由 ModelRegistry 真实探测。" />
               ) : (
                 <div className="table-card">
                   <table>
@@ -147,7 +147,7 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
                 </span>
               </div>
               <p className="muted-text">
-                为什么不做"每次命令弹窗确认"：Pi 的 <code>tool_call</code> hook 是同步返回，
+                为什么不做"每次命令弹窗确认"：Cortex 的 <code>tool_call</code> hook 是同步返回，
                 无法 await 用户决定。发通知但照常执行 = 假审批，比没有审批更危险。
                 所以按信任级别真的阻断，并把理由交给模型让它改用文件工具。
               </p>
@@ -165,7 +165,7 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
                 下面是本次运行对这几条路径真实调用 <code>decidePath()</code> 的结果 —— 换会话或换工作区，结果会跟着变。
               </p>
               {rt.guard.length === 0 ? (
-                <EmptyState title="未取到守卫结果" hint="需要 Pi Runtime 就绪。" />
+                <EmptyState title="未取到守卫结果" hint="需要 Cortex 就绪。" />
               ) : (
                 <div className="guard-list">
                   {rt.guard.map((g, i) => (

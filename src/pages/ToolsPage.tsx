@@ -30,7 +30,7 @@ export default function ToolsPage({ rt, notify }: { rt: Runtime; notify: (m: str
       <div className="content-title">
         <div>
           <h2>工具箱</h2>
-          <p>{connected ? "Pi 注册表中的真实工具；开关直接改模型的工具视野" : "Pi 的内置工具清单（运行时未连接，开关暂不可用）"}</p>
+          <p>{connected ? "Cortex 注册表中的真实工具；开关直接改模型的工具视野" : "Cortex 的内置工具清单（运行时未连接，开关暂不可用）"}</p>
         </div>
       </div>
 
@@ -45,7 +45,7 @@ export default function ToolsPage({ rt, notify }: { rt: Runtime; notify: (m: str
       </div>
 
       {!connected && (
-        <EmptyState title="运行时未连接" hint="下面列出的是 Pi 的内置工具；连上后可看到扩展/MCP 注册的工具并实时开关。" />
+        <EmptyState title="运行时未连接" hint="下面列出的是 Cortex 的内置工具；连上后可看到扩展/MCP 注册的工具并实时开关。" />
       )}
 
       <div className="tool-grid">

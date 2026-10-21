@@ -62,7 +62,7 @@ export default function ExtensionsPage({ rt, notify }: { rt: Runtime; notify: (m
       <div className="content-title">
         <div>
           <h2>扩展</h2>
-          <p>MCP 服务器与技能 —— 都是 Pi 运行时真实加载的东西</p>
+          <p>MCP 服务器与技能 —— 都是 Cortex 运行时真实加载的东西</p>
         </div>
         <button className="secondary-button" disabled={busy} onClick={() => void reload()}>
           <RefreshCw size={14} className={busy ? "spin" : ""} /> 重新扫描
