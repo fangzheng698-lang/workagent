@@ -28,3 +28,4 @@ config/models-store.json.lock
 *.swp
 .idea/
 .vscode/
+release-*/

@@ -30,11 +30,22 @@ if (!fs.existsSync(releaseDir)) {
 }
 
 const entries = fs.readdirSync(releaseDir);
-const dmg = entries.find((f) => f.endsWith(".dmg"));
-check("产出了 dmg", Boolean(dmg), dmg ?? entries.join(","));
+/**
+ * dmg 判定。
+ *
+ * ⚠️ 不能只看"文件名以 .dmg 结尾"：hdiutil 失败时会留下一个 1-3KB 的残壳，
+ * 文件名正常但内容无效。实测踩过：`Cerebro-0.1.0-arm64.dmg` 3KB，
+ * `file` 显示 "data" 而不是 "zlib compressed data"。
+ *
+ * 所以判据是**体积**：带 Chromium 的完整镜像不可能小于 50MB。
+ */
+const dmg = entries.find((f) => f.endsWith(".dmg") && fs.statSync(path.join(releaseDir, f)).size > 50 * 1024 * 1024);
+const anyDmg = entries.find((f) => f.endsWith(".dmg"));
+check("产出了有效 dmg（> 50MB，含 Chromium）", Boolean(dmg),
+  dmg ? dmg : anyDmg ? `${anyDmg} 存在但体积过小（可能是失败残壳）` : entries.join(","));
 if (dmg) {
   const size = fs.statSync(path.join(releaseDir, dmg)).size;
-  check("dmg 体积合理（> 50MB，含 Chromium）", size > 50 * 1024 * 1024, `${(size / 1024 / 1024).toFixed(0)} MB`);
+  check("dmg 体积合理", size > 50 * 1024 * 1024, `${(size / 1024 / 1024).toFixed(0)} MB`);
 }
 
 // mac 上 unpacked 目录在 release/mac*/ 下，直接查 asar 内容
