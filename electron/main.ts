@@ -16,11 +16,27 @@ import { fileURLToPath } from "node:url";
  */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+/**
+ * 可选的 userData 覆盖（供 e2e / 多开隔离用）。
+ *
+ * ⚠️ 必须在任何 `app.getPath("userData")` 调用之前设置：
+ * Electron 会缓存这个路径，晚设置的无效。这里在模块顶层执行，
+ * 早于 whenReady，所以是安全的。
+ *
+ * 为什么需要它：e2e 会真实写入设置（trust / conversationId / agents）。
+ * 不隔离的话跑一次测试就把用户的真实配置改了 —— 实测发生过：
+ * 测试把 conversationId 写成 "resume-test-A"，用户下次打开直接进测试会话。
+ */
+if (process.env.CEREBRO_USER_DATA) {
+  app.setPath("userData", process.env.CEREBRO_USER_DATA);
+}
 import {
   PiRuntime,
   type RuntimeEvent,
   type TrustLevel,
   type RuntimeSnapshot,
+  type HistoryMessage,
   type ModelSnapshot,
   type ConversationSnapshot,
   type GuardProbeResult,
@@ -242,6 +258,79 @@ app.whenReady().then(() => {
 
   /** 全量快照：智能体 / 会话树 / 任务中心 / 工具箱 / 设置 都从这里取。 */
   ipcMain.handle("cerebro:snapshot", (): RuntimeSnapshot | null => runtime?.snapshot() ?? null);
+
+  /**
+   * 历史消息：切换会话 / 重开应用后回填界面。
+   *
+   * 与事件流互补 —— 事件流只覆盖本次进程内新发生的事，
+   * 恢复出来的会话不会重放事件，必须靠这里读一次。
+   */
+  ipcMain.handle("cerebro:history", (): HistoryMessage[] => runtime?.history() ?? []);
+
+  /**
+   * 可用技能（skills）。输入框 `/` 补全的数据源。
+   * 来自 Pi 的资源加载器扫描结果，没装技能就是空数组。
+   */
+  ipcMain.handle("cerebro:skills", () => runtime?.listSkills() ?? []);
+
+  /**
+   * 执行用户自己敲的 shell 命令（输入框 `!` 前缀）。
+   *
+   * 注意：**不**经过信任级别的模型侧阻断 —— 这是用户的知情操作，
+   * 不是模型自主决定。边界仍由 cwd（会话目录）+ 超时保证。
+   */
+  ipcMain.handle("cerebro:shell", async (_e, command: string) => {
+    try {
+      return { ok: true as const, ...(await runtime?.runShell(command)) };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /**
+   * 选文件（附件）。返回绝对路径数组。
+   *
+   * 为什么用主进程 dialog 而不是 renderer 的 `<input type="file">`：
+   * 后者拿到的是 File 对象，路径要靠非标准的 `file.path`，
+   * 而且拿不到会话目录外的文件（安全策略会拦）。主进程 dialog 一步到位。
+   */
+  ipcMain.handle("cerebro:choose-files", async (): Promise<string[]> => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    const r = await dialog.showOpenDialog(win, {
+      title: "选择要附加的文件",
+      properties: ["openFile", "multiSelections"],
+    });
+    return r.canceled ? [] : r.filePaths;
+  });
+
+  /**
+   * 回传审批决定。
+   *
+   * 返回 false 表示该 id 已失效（超时、或用户重复点击）——
+   * 让 UI 能区分"决定了"和"点晚了"，而不是静默吞掉。
+   */
+  ipcMain.handle("cerebro:approve", (_e, id: string, decision: "allow" | "always" | "deny") => {
+    const applied = runtime?.resolveApproval(id, decision) ?? false;
+    return { ok: applied };
+  });
+
+  /** 当前待审批列表（重开窗口后能恢复审批卡，避免模型永远挂着）。 */
+  ipcMain.handle("cerebro:pending-approvals", () => runtime?.pendingApprovalList() ?? []);
+
+  /** MCP 服务器清单（读真实 mcp.json，逐项校验）。 */
+  ipcMain.handle("cerebro:mcp", () => runtime?.listMcpServers() ?? []);
+
+  /** 增/删 MCP 服务器（只改 mcpServers 键，其余字段保留）。 */
+  ipcMain.handle("cerebro:mcp:save", (_e, name: string, cfg: unknown | null) => {
+    try {
+      return runtime?.upsertMcpServer(name, cfg) ?? { ok: false as const, error: "运行时未启动" };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /** mcp.json 的绝对路径（UI 上给"在 Finder 中显示"用）。 */
+  ipcMain.handle("cerebro:mcp:path", () => runtime?.mcpConfigPath() ?? "");
 
   /** 可用模型 + 凭据状态。 */
   ipcMain.handle("pi:models", (): ModelSnapshot[] => runtime?.listModels() ?? []);

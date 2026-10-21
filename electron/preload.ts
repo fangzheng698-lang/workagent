@@ -38,6 +38,34 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 全量运行时快照（二级页面的唯一真实数据源）。 */
   snapshot: () => ipcRenderer.invoke("cerebro:snapshot"),
 
+  /** 历史消息（恢复的会话不回放事件，必须单独读）。 */
+  history: () => ipcRenderer.invoke("cerebro:history"),
+
+  /** 可用技能（`/` 补全的数据源）。 */
+  skills: () => ipcRenderer.invoke("cerebro:skills"),
+
+  /** 执行用户敲的 shell 命令（`!` 前缀）。 */
+  shell: (command: string) => ipcRenderer.invoke("cerebro:shell", command),
+
+  /** 选文件（附件）。 */
+  chooseFiles: () => ipcRenderer.invoke("cerebro:choose-files"),
+
+  /** 回传审批决定（allow / always / deny）。 */
+  approve: (id: string, decision: "allow" | "always" | "deny") =>
+    ipcRenderer.invoke("cerebro:approve", id, decision),
+
+  /** 当前待审批列表。 */
+  pendingApprovals: () => ipcRenderer.invoke("cerebro:pending-approvals"),
+
+  /** MCP 服务器清单。 */
+  mcpServers: () => ipcRenderer.invoke("cerebro:mcp"),
+
+  /** 增/删 MCP 服务器（cfg 传 null 表示删除）。 */
+  saveMcpServer: (name: string, cfg: unknown | null) => ipcRenderer.invoke("cerebro:mcp:save", name, cfg),
+
+  /** mcp.json 绝对路径。 */
+  mcpConfigPath: () => ipcRenderer.invoke("cerebro:mcp:path"),
+
   /** 可用模型 + 凭据状态。 */
   models: () => ipcRenderer.invoke("pi:models"),
 

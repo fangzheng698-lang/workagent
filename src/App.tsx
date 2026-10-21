@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Bot, ChevronRight, GitBranch, ListTodo, MessageSquare, MoreHorizontal, PanelLeftClose,
   PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Settings, ShieldCheck,
-  Wrench, X, FolderTree, CircleHelp,
+  Wrench, X, FolderTree, CircleHelp, Plug,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
@@ -12,6 +12,7 @@ import AgentsPage from "./pages/AgentsPage";
 import TreePage from "./pages/TreePage";
 import TasksPage from "./pages/TasksPage";
 import ToolsPage from "./pages/ToolsPage";
+import ExtensionsPage from "./pages/ExtensionsPage";
 import WorkspacePage from "./pages/WorkspacePage";
 import SettingsPage from "./pages/SettingsPage";
 
@@ -25,6 +26,7 @@ const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
   { id: "tree", label: "会话树", icon: GitBranch },
   { id: "tasks", label: "任务中心", icon: ListTodo },
   { id: "tools", label: "工具箱", icon: Wrench },
+  { id: "extensions", label: "扩展", icon: Plug },
   { id: "workspace", label: "工作区", icon: FolderTree },
   { id: "settings", label: "设置", icon: Settings },
 ];
@@ -46,7 +48,19 @@ export default function App() {
 
   /** 启动时拉起 Pi Runtime（真实会话目录 + 真 pi agent）。 */
   useEffect(() => {
-    void rt.start();
+    void (async () => {
+      const ok = await rt.start();
+      /**
+       * 有历史就直接进对话页，不要停在欢迎页。
+       *
+       * 之前的行为：恢复成功、历史也读出来了，但界面停在 isHome=true 的
+       * 欢迎页，blocks 一条都不渲染 —— 用户会以为记录丢了（实测踩到）。
+       * 判据用"历史里有没有消息"，不用 blocks（blocks 可能还在异步回填中）。
+       */
+      if (!ok) return;
+      const hist = await rt.historyCount();
+      if (hist > 0) setIsHome(false);
+    })();
     // 只跑一次；身份变化由设置页/侧边栏显式重启
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -200,6 +214,7 @@ export default function App() {
         {page === "会话树" && <TreePage rt={rt} notify={notify} />}
         {page === "任务中心" && <TasksPage rt={rt} notify={notify} />}
         {page === "工具箱" && <ToolsPage rt={rt} notify={notify} />}
+        {page === "扩展" && <ExtensionsPage rt={rt} notify={notify} />}
         {page === "工作区" && <WorkspacePage rt={rt} notify={notify} />}
         {page === "设置" && <SettingsPage rt={rt} notify={notify} />}
 

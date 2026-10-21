@@ -411,3 +411,134 @@ bash verify.sh e2e      # 真实窗口 55 项断言
 28 项 UI 结构通过
 typecheck 0 error（app + electron + preload）
 ```
+
+---
+
+## 从"能跑"到"能用"：补齐七项能力（2026-10-21 下午）
+
+上午把假数据清掉了，但盘点后发现真正的缺口在别处。这一轮补的是
+"编程代理日常必需、但之前完全没有或只有半截"的东西。
+
+### 1. 会话历史恢复（最严重的一个）
+
+之前 `SessionManager.create(ws)` 每次都建新会话，切走再切回历史全丢。
+**实测证据**：切回后 session id 从 `...4b55` 变成 `...cc75`，消息清零。
+
+两处一起改：
+
+```ts
+// 会话文件放进会话工作区，不放 ~/.pi/agent/sessions
+const sessionDir = path.join(ws, ".cerebro", "sessions");
+// continueRecent：有就续，没有才新建
+const sessionManager = SessionManager.continueRecent(ws, sessionDir);
+```
+
+顺带修掉一个隔离漏洞：原路径是 `~/.pi/agent/sessions/<encoded-cwd>/`，
+而 encoded-cwd 只是把 `/` 换成 `-`，跨租户高度相似 —— 靠路径编码做隔离太脆。
+现在"会话数据不出会话目录"和"文件不出会话目录"是同一条边界。
+
+界面侧新增 `history()` IPC：恢复出来的会话**不会重放事件**，
+所以必须单独读一次并回填 blocks。用"界面是否为空"作为回填判据，
+避免和实时事件流重复。
+
+### 2. Markdown 渲染 + 代码高亮 + 复制
+
+之前助手消息是 `{b.text}` 纯文本。对一个**编程**代理来说这等于不能用：
+代码块没有边界、没法复制、表格变成一堆竖线。
+
+新增 `src/Markdown.tsx`，两条渲染路径：
+
+- 装了 `react-markdown` + `remark-gfm` → 完整渲染（表格/列表/引用/链接）
+- 没装 → 轻量回退（只切代码块 + 行内格式），**代码块边界和复制按钮依然在**
+
+关键细节：富渲染器默认输出 `<pre><code>` 且**不带复制按钮**。
+装了库反而丢掉手写的复制能力，是"引入依赖"最常见的陷阱 ——
+所以用自己的 `pre` 组件覆盖掉默认行为。
+
+### 3. 输入框三前缀：@ 文件 / 技能 / ! shell
+
+之前 placeholder 写着这三个前缀，**一行实现都没有**。
+那是最坏的一种假功能：用户照着敲，什么都不发生，还以为是敲错了。
+
+现在都真接了：
+
+| 前缀 | 行为 | 数据源 |
+|---|---|---|
+| `@` | 弹文件候选，选中插入相对路径 | `filetree` 真实目录 |
+| `/` | 弹技能候选 | `getSkills()` 真实扫描结果 |
+| `!` | 直接执行命令，输出作为工具块入对话 | 真子进程（cwd=会话目录，120s 超时） |
+
+`!` 刻意**不受信任级别阻断**：信任级别管的是"模型自主决定执行什么"，
+用户自己敲的命令是知情操作。边界仍由 cwd + 超时保证。
+
+### 4. 逐次审批（替换"一刀切"）
+
+之前部分信任下 bash 一律阻断，注释里还写着"`tool_call` hook 同步返回，无法 await"。
+**那个判断是错的**：
+
+```ts
+export type ExtensionHandler<E, R> = (event: E, ctx: ExtensionContext) => Promise<R | void> | R | void;
+```
+
+handler 本身可以是 async。所以"弹审批 → 等用户点 → 按结果放行"完全可行。
+
+现在三级策略：`full` 直接放行 / `partial` 挂起等审批 / 已授权工具直接放行。
+超时 60s 按**拒绝**处理（fail-closed）—— 审批的意义是"没人确认就不动"，
+超时放行只是延迟，不是控制。
+
+并发用 `Map<id, resolve>` 而不是队列：一个 batch 里可能连发多条命令，
+用队列会让第二个请求等的 resolve 错位，症状是"点了允许但放行的是另一条命令"。
+
+### 5. 附件与图片
+
+拖拽 / 粘贴 / 点选文件都能进附件条，路径附在消息末尾让模型自己 `read`。
+不直接注入文件内容 —— 每步留痕，且受路径守卫约束。
+
+### 6. MCP 与技能管理
+
+之前 MCP "能用但不可见"（靠 `noExtensions:false` 保留的 ~/.pi 配置）。
+现在应用内可列、可增、可删，写回 `agentDir/mcp.json`。
+
+两个保守设计：
+- 只改 `mcpServers` 这一个键，其余字段原样保留（用户可能有新版本新增的键）
+- 逐项校验而非整体 try：一个 server 写坏不该让整张表消失
+- 文件解析失败**拒绝写入**，不静默覆盖用户手写内容
+
+### 7. 打包
+
+`build.files` 之前漏了 `config/models.json` —— 出包会成功，
+但装上去一启动就报"找不到 provider 描述"。这种问题只有验产物能发现。
+
+同时修了路径双根问题：`.env.local` 走 `extraResources`（asar 外，可替换凭据），
+`config/models.json` 走 `files`（asar 内，随包只读）。
+之前两者共用 `app.getAppPath()`，打包后必有一个找不到。
+
+`scripts/verify-package.mjs` 逐项断言运行必需条目在产物里，
+而不是只看 dmg 文件存在。
+
+### 8. 自动重试可见化 + 测试
+
+`auto_retry_start/end` 之前只发一条 error 文案。现在有独立 `retry` 事件，
+UI 显示"第 N 次重试（X 秒后）+ 原因"。注意 end 事件只有 `{success, attempt, finalError?}`，
+**没有 maxAttempts** —— 照抄 start 的字段会显示 "3/undefined"。
+
+新增 `scripts/unit.test.mjs`（node --test，零依赖，17 个用例），
+只测"容易写错又不报错"的纯逻辑：前缀识别 / 路径守卫 / 设置深层合并。
+不写渲染快照测试（改个 class 就红，噪音大于收益）。
+
+### 9. e2e 自身的两个缺陷
+
+- **污染真实配置**：e2e 会写 settings，用默认 userData 会把用户的
+  `conversationId` 改成测试值（实测变成 `resume-test-A`）。
+  现在用 `CEREBRO_USER_DATA` 指到临时目录。
+- **断言跑错页面**：启动停在首页（`isHome=true`），首页 composer 结构不同，
+  直接查 `.composer-input` 必然失败。必须先切到对话页。
+
+### 结果
+
+```
+typecheck   0 error（app + electron + preload）
+unit        17/17
+UI 结构      39 项通过
+e2e         历史恢复 ✅ / @ 弹层 ✅ / ! 执行 ✅ / MCP 增删 ✅
+```

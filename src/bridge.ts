@@ -18,6 +18,9 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string }
+  | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
+  | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
   | { type: "snapshot"; snapshot: RuntimeSnapshot }
   | { type: "turn-end" }
   | { type: "compaction"; phase: "start" | "end"; reason: string; tokensBefore?: number; tokensAfter?: number }
@@ -75,6 +78,39 @@ export interface TraceRecord {
   sessionId?: string;
   tenantId: string;
   conversationId: string;
+}
+
+/** 历史消息（从 session 文件回读）。与事件流互补：事件流只覆盖本次进程。 */
+export interface HistoryMessage {
+  kind: "user" | "assistant" | "tool" | "notice";
+  text?: string;
+  tool?: { name: string; arg?: string; ok?: boolean; result?: string };
+  at?: string;
+}
+
+/** 可用技能（Pi 资源加载器的扫描结果）。 */
+export interface SkillInfo {
+  name: string;
+  description: string;
+  file: string;
+  modelMayInvoke: boolean;
+}
+
+/** `!` 命令的执行结果。output 已同时包含 stdout 与 stderr（按到达顺序）。 */
+export type ShellResult =
+  | { ok: true; output: string; exitCode: number | null; truncated: boolean; durationMs: number }
+  | { ok: false; error: string };
+
+/** MCP 服务器（读自 agentDir/mcp.json，配置里写了什么就是什么）。 */
+export interface McpServerInfo {
+  name: string;
+  kind: "stdio" | "http";
+  /** stdio 显示命令行，http 显示 URL。 */
+  target: string;
+  exposure: string;
+  enabled: boolean;
+  /** 校验失败时的原因（一个写坏不该让整张表消失）。 */
+  error?: string;
 }
 
 export interface RuntimeSnapshot {
@@ -163,6 +199,15 @@ export interface CerebroBridge {
   navigate(entryId: string): Promise<{ ok: true } | { ok: false; error: string }>;
 
   snapshot(): Promise<RuntimeSnapshot | null>;
+  history(): Promise<HistoryMessage[]>;
+  skills(): Promise<SkillInfo[]>;
+  shell(command: string): Promise<ShellResult>;
+  chooseFiles(): Promise<string[]>;
+  approve(id: string, decision: "allow" | "always" | "deny"): Promise<{ ok: boolean }>;
+  pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string }>>;
+  mcpServers(): Promise<McpServerInfo[]>;
+  saveMcpServer(name: string, cfg: unknown | null): Promise<{ ok: boolean; servers?: number; error?: string }>;
+  mcpConfigPath(): Promise<string>;
   models(): Promise<ModelSnapshot[]>;
   conversations(): Promise<ConversationSnapshot[]>;
   setTools(names: string[]): Promise<{ ok: true; active: string[] } | { ok: false; error: string }>;

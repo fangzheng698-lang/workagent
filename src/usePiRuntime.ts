@@ -76,6 +76,12 @@ export function usePiRuntime() {
   const [stats, setStats] = useState<StatsState | null>(null);
   const [streaming, setStreaming] = useState(false);
   const [trust, setTrustState] = useState<TrustLevel>("partial");
+  /** 待审批请求。并发可能多条，所以是数组。 */
+  const [approvals, setApprovals] = useState<import("./Approval").ApprovalRequest[]>([]);
+  /** 正在处理中的审批 id（防重复点击）。 */
+  const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
+  /** 自动重试状态（null = 没在重试）。 */
+  const [retry, setRetry] = useState<{ attempt: number; max: number; delayMs: number; message: string } | null>(null);
 
   /* ── 二级页面的真实数据源 ── */
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot | null>(null);
@@ -110,6 +116,51 @@ export function usePiRuntime() {
     setGuard(gp);
   }, []);
 
+  /**
+   * 回填历史消息。
+   *
+   * ⚠️ 只在**会话切换 / 首次启动**时调用，不能在每次 refresh 里调：
+   * 本进程内新增的消息已经由事件流实时画出来了，再回填一次会重复。
+   * 判据是"界面当前是否为空" —— 空则回填，非空说明事件流已在管。
+   */
+  const hydrateHistory = useCallback(async (opts?: { force?: boolean }) => {
+    const b = bridge();
+    if (!b) return 0;
+    const hist = await b.history();
+    if (!hist.length) return 0;
+    let filled = 0;
+    setBlocks((prev) => {
+      // force（切会话）一定重填；否则只在空界面时填
+      if (prev.length > 0 && !opts?.force) return prev;
+      filled = hist.length;
+      return hist.map((h, i) => {
+        const id = `h${i}`;
+        if (h.kind === "tool") {
+          return {
+            id,
+            kind: "tool" as const,
+            at: h.at ? Date.parse(h.at) : Date.now(),
+            call: {
+              callId: id,
+              tool: h.tool?.name ?? "tool",
+              arg: h.tool?.arg ?? "",
+              phase: (h.tool?.ok === false ? "error" : "ok") as "ok" | "error",
+              result: h.tool?.result,
+            } satisfies ToolInvocation,
+          };
+        }
+        if (h.kind === "user") {
+          return { id, kind: "user" as const, text: h.text ?? "", at: h.at ? Date.parse(h.at) : Date.now() };
+        }
+        if (h.kind === "assistant") {
+          return { id, kind: "assistant" as const, text: h.text ?? "", at: h.at ? Date.parse(h.at) : Date.now() };
+        }
+        return { id, kind: "notice" as const, text: h.text ?? "", at: h.at ? Date.parse(h.at) : Date.now() };
+      });
+    });
+    return filled;
+  }, []);
+
   useEffect(() => {
     const b = bridge();
     if (!b) {
@@ -133,6 +184,8 @@ export function usePiRuntime() {
           setError("");
           void b.models().then(setModels).catch(() => setModels([]));
           void refresh();
+          // 恢复的会话不会重放事件，这里补读一次历史（界面为空才填）
+          void hydrateHistory();
           return;
 
         case "text":
@@ -191,6 +244,46 @@ export function usePiRuntime() {
           void refresh();
           return;
         }
+
+        /** 审批请求：挂到待决列表，UI 渲染审批卡。 */
+        case "approval-request":
+          setApprovals((prev) => [...prev.filter((a) => a.id !== e.id), { id: e.id, tool: e.tool, target: e.target }]);
+          return;
+
+        case "approval-resolved":
+          setApprovals((prev) => prev.filter((a) => a.id !== e.id));
+          setBlocks((prev) => [
+            ...prev,
+            {
+              id: nextId(),
+              kind: "notice",
+              at: Date.now(),
+              text: e.allowed
+                ? `已允许执行（${e.scope === "session" ? "本会话后续同类命令自动放行" : "仅本次"}）`
+                : "已拒绝执行",
+            },
+          ]);
+          return;
+
+        /** 自动重试：让用户看到"在重试"而不是一直转圈。 */
+        case "retry":
+          setRetry(
+            e.phase === "start"
+              ? { attempt: e.attempt, max: e.maxAttempts ?? 0, delayMs: e.delayMs ?? 0, message: e.message }
+              : null,
+          );
+          if (e.phase === "failed") {
+            setBlocks((prev) => [
+              ...prev,
+              {
+                id: nextId(),
+                kind: "error",
+                at: Date.now(),
+                text: `自动重试 ${e.attempt} 次后仍失败：${e.message || "未知错误"}\n可以检查网络或模型凭据后重试。`,
+              },
+            ]);
+          }
+          return;
 
         /** bash 被真阻断 —— 必须看得见，否则用户以为命令跑了。 */
         case "shell-blocked":
@@ -327,12 +420,19 @@ export function usePiRuntime() {
       setWorkspace(r.workspace);
       setConn("ready");
       await refresh();
+      /**
+       * 首次启动也要回填：上次关掉应用时这个会话里已有的对话，
+       * 不能让用户重开后看到一片空白（那会让人以为记录丢了）。
+       * hydrateHistory 内部有"界面非空就不覆盖"的保护，
+       * 所以这里直接调不会和事件流打架。
+       */
+      await hydrateHistory();
       return true;
     }
     setConn("error");
     setError(r.error);
     return false;
-  }, [trust, refresh]);
+  }, [trust, refresh, hydrateHistory]);
 
   const send = useCallback(async (text: string) => {
     const b = bridge();
@@ -381,16 +481,20 @@ export function usePiRuntime() {
     return r ?? { ok: false as const, error: "无桥接" };
   }, [refresh]);
 
-  /** 切换会话 = 用新的 conversationId 重启运行时（真实换目录）。 */
+  /** 切换会话 = 用新的 conversationId 重启运行时（真实换目录），并回填该会话历史。 */
   const switchConversation = useCallback(async (conversationId: string) => {
     setBlocks([]);
     setTurnEndedAt(null);
     const b = bridge();
     if (b) await b.saveSettings({ conversationId });
     const ok = await start({ conversationId });
-    if (ok) await refresh();
+    if (ok) {
+      await refresh();
+      // 切会话必须 force：界面刚被清空，历史是唯一内容来源
+      await hydrateHistory({ force: true });
+    }
     return ok;
-  }, [start, refresh]);
+  }, [start, refresh, hydrateHistory]);
 
   const newConversation = useCallback(async () => {
     return switchConversation(`task-${Date.now()}`);
@@ -401,6 +505,128 @@ export function usePiRuntime() {
     if (!b) return { ok: false as const, error: "无桥接：仅在 Electron 窗口内可用" };
     return b.readFile(relPath);
   }, []);
+
+  /** 会话目录文件树（`@` 补全与工作区页面共用，同一份真实数据）。 */
+  const filetree = useCallback(async () => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    return b.filetree();
+  }, []);
+
+  /** 可用技能（Pi 资源加载器扫描结果）。 */
+  const skills = useCallback(async () => {
+    const b = bridge();
+    if (!b) return [] as import("./bridge").SkillInfo[];
+    return b.skills();
+  }, []);
+
+  /** 系统文件选择对话框（附件用）。 */
+  const chooseFiles = useCallback(async () => {
+    const b = bridge();
+    if (!b) return [] as string[];
+    return b.chooseFiles();
+  }, []);
+
+  /** 历史条数（App 用来判断"要不要跳过欢迎页"）。 */
+  const historyCount = useCallback(async () => {
+    const b = bridge();
+    if (!b) return 0;
+    const h = await b.history();
+    return h.length;
+  }, []);
+
+  /** 用系统默认程序打开一个路径（MCP 配置、技能文件）。 */
+  const openPath = useCallback(async (p: string) => {
+    const b = bridge();
+    if (!b || !p) return;
+    await b.openPath(p);
+  }, []);
+
+  /** MCP 服务器清单。 */
+  const mcpServers = useCallback(async () => {
+    const b = bridge();
+    if (!b) return [] as import("./bridge").McpServerInfo[];
+    return b.mcpServers();
+  }, []);
+
+  /** 增/删 MCP 服务器（cfg 传 null 表示删除）。 */
+  const saveMcpServer = useCallback(async (name: string, cfg: unknown | null) => {
+    const b = bridge();
+    if (!b) return { ok: false, error: "无桥接" };
+    return b.saveMcpServer(name, cfg);
+  }, []);
+
+  const mcpConfigPath = useCallback(async () => {
+    const b = bridge();
+    if (!b) return "";
+    return b.mcpConfigPath();
+  }, []);
+
+  /**
+   * 回传审批决定。
+   *
+   * 主进程返回 { ok:false } 表示该 id 已失效（超时了）——
+   * 这时必须把卡片撤掉并告知，否则用户会对着一个点不动的卡片反复点。
+   */
+  const decideApproval = useCallback(async (id: string, decision: "allow" | "always" | "deny") => {
+    const b = bridge();
+    if (!b) return;
+    setApprovalBusy(id);
+    const r = await b.approve(id, decision);
+    setApprovalBusy(null);
+    if (!r.ok) {
+      setApprovals((prev) => prev.filter((a) => a.id !== id));
+      setBlocks((prev) => [
+        ...prev,
+        { id: nextId(), kind: "notice", at: Date.now(), text: "审批已超时失效（60s 无人确认），该次执行已按拒绝处理" },
+      ]);
+    }
+  }, []);
+
+  /**
+   * 执行用户敲的 `!` 命令。
+   *
+   * 结果同时做两件事：
+   *   1. 推一条工具块到界面（用户要立刻看见输出）
+   *   2. 由主进程写 trace（证据链不区分"谁发起的"）
+   */
+  const runShell = useCallback(async (command: string): Promise<import("./bridge").ShellResult> => {
+    const b = bridge();
+    if (!b) return { ok: false, error: "无桥接：仅在 Electron 窗口内可用" };
+    return b.shell(command);
+  }, []);
+
+  /** 把 `!` 命令结果画进对话（工具块形态，和模型发起的调用视觉一致）。 */
+  const pushShellResult = useCallback(
+    (command: string, r: Awaited<ReturnType<typeof runShell>>) => {
+      /**
+       * ShellResult 是带 `ok` 判别字段的联合类型。
+       * 不能先算一个 boolean 再用 `"error" in r` 二次判断 ——
+       * 那样收窄路径会互相打架，TS 会把分支推成 never
+       * （报错"Property 'output' does not exist on type 'never'"）。
+       * 直接按 `r.ok` 收窄，两个分支的类型就都是确定的。
+       */
+      const text = r.ok ? (r.output || "(无输出)") : r.error;
+      setBlocks((prev) => [
+        ...prev,
+        {
+          id: nextId(),
+          kind: "tool",
+          at: Date.now(),
+          call: {
+            callId: `shell-${Date.now()}`,
+            tool: "bash",
+            arg: command,
+            phase: r.ok ? "ok" : "error",
+            result: text,
+            error: r.ok ? undefined : text,
+            durationMs: r.ok ? r.durationMs : undefined,
+          },
+        },
+      ]);
+    },
+    [],
+  );
 
   /** 持久化设置（落 userData/cerebro-settings.json），返回写回后的真实对象。 */
   const saveSettings = useCallback(async (patch: Partial<Settings>) => {
@@ -418,7 +644,10 @@ export function usePiRuntime() {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, guard, settings, env, activePresetId, tasks,
     start, send, abort, compact, setTrust, setTools, applyPreset, saveSettings,
-    switchConversation, newConversation, readFile, refresh,
+    switchConversation, newConversation, readFile, refresh, hydrateHistory,
+    filetree, skills, chooseFiles, runShell, pushShellResult,
+    approvals, approvalBusy, decideApproval, retry,
+    openPath, mcpServers, saveMcpServer, mcpConfigPath, historyCount,
     bridgeAvailable: Boolean(bridge()),
   };
 }
