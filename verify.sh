@@ -58,8 +58,13 @@ run_pack() {
   # 打包不是"能出文件"就算过：必须验证产物里真的有运行所需的东西。
   # 之前 build.files 漏了 config/models.json —— 出包能成功，
   # 但装上去一启动就报"找不到 provider 描述"，这种问题只有验产物才能发现。
+  #
+  # ⚠️ 这条链路依赖"不挂载卷"的 dmg 生成方式（scripts/make-dmg.mjs）。
+  # electron-builder 自己的 dmg 阶段要挂载可写卷并往 /Volumes 删临时文件，
+  # 在受管宿主里会被文件策略拒（见脚本头注释）。
   npm run pack:dmg || { echo "打包失败"; FAILED=1; return; }
   node scripts/verify-package.mjs || FAILED=1
+  node scripts/verify-packaged-app.mjs || FAILED=1
 }
 
 case "$PART" in
