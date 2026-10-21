@@ -1,9 +1,10 @@
 import {
   AlertTriangle, ArrowRight, Ban, Check, FileText, FolderOpen, RefreshCw, Search,
-  ShieldAlert, Sparkles, SquareTerminal, Wrench, X, CircleDot, Inbox,
+  ShieldAlert, SquareTerminal, Wrench, X, CircleDot, Inbox,
 } from "lucide-react";
 import type { ChatBlock, ToolInvocation } from "./usePiRuntime";
 import { MessageBody } from "./Markdown";
+import { CortexAvatar } from "./CortexAvatar";
 
 export function Dot({ tone }: { tone: string }) {
   return <span className={`status-dot ${tone}`} />;
@@ -91,7 +92,7 @@ export function BlockView({ b }: { b: ChatBlock }) {
        */
       return (
         <div className="message assistant">
-          <div className="message-avatar"><Sparkles size={15} /></div>
+          <div className="message-avatar"><CortexAvatar size={17} /></div>
           <div className="message-content"><MessageBody text={b.text ?? ""} rich /></div>
         </div>
       );

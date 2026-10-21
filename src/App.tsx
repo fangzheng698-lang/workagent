@@ -6,6 +6,7 @@ import {
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
+import { CortexAvatar } from "./CortexAvatar";
 import { Dot, ToolIcon, fmtTime, shortenPath } from "./components";
 import ChatPage from "./pages/ChatPage";
 import AgentsPage from "./pages/AgentsPage";
@@ -122,14 +123,19 @@ export default function App() {
           </button>
         </div>
 
-        <button className="new-chat" onClick={() => { setPage("对话"); setIsHome(true); }}>
-          <Plus size={17} />{navOpen && "新建对话"}
-        </button>
-
         <nav className="nav-list">
           {NAV.map(({ id, label, icon: Icon }) => (
             <button key={id} data-nav={id} className={`nav-item ${page === label ? "active" : ""}`}
-              title={label} onClick={() => setPage(label)}>
+              title={label}
+              onClick={() => {
+                /**
+                 * 「对话」是唯一有"回到起点"语义的入口：再点一次回到欢迎页
+                 * 开新对话。这样侧栏就不需要单独一个"新建对话"按钮 ——
+                 * 之前两个入口并排（新建对话 / 对话），语义重叠，用户会困惑。
+                 */
+                if (label === "对话" && page === "对话") setIsHome(true);
+                setPage(label);
+              }}>
               {/* 图标包在圆角底座里 —— 对照设计稿的图标风格（浅蓝方块 + 蓝色线性图标） */}
               <span className="nav-ic"><Icon size={15} /></span>
               {navOpen && <span>{label}</span>}
@@ -239,7 +245,7 @@ export default function App() {
           <div className="inspector-section">
             <div className="section-title">运行状态</div>
             <div className="current-agent">
-              <div className="agent-icon blue"><Bot size={20} /></div>
+              <div className="agent-icon blue"><CortexAvatar size={24} /></div>
               <div>
                 <b>{rt.conn === "ready" ? "Cortex" : connBadge.text}</b>
                 <small title={rt.workspace}>{rt.workspace ? shortenPath(rt.workspace) : "工作区未解析"}</small>
