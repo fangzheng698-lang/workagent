@@ -48,7 +48,19 @@ process.on("uncaughtException", (err) => {
 
 app.whenReady().then(async () => {
   try {
-    // 编译产物在 dist-electron/，bootstrap.cjs 在 electron/
+    /**
+     * 编译产物在 dist-electron/，bootstrap.cjs 在 electron/。
+     *
+     * ⚠️ 打包后这个相对路径**依然正确**，不要"修"它：
+     * electron-builder 按项目根保留目录结构，asar 内布局是
+     *   app.asar/electron/bootstrap.cjs
+     *   app.asar/dist-electron/main.js
+     * 所以 __dirname (= app.asar/electron) + "../dist-electron/main.js"
+     * 正好落在 app.asar/dist-electron/main.js。
+     *
+     * 曾经怀疑这里打包后会指到 asar 之外 —— 是错的。
+     * 真正让打包版本起不来的是 build.files 漏了 config/models.json。
+     */
     const entry = path.join(__dirname, "..", "dist-electron", "main.js");
     await import(entry);
   } catch (e) {
