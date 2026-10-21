@@ -1,0 +1,248 @@
+import { useState } from "react";
+import { Check, RefreshCw, ShieldCheck } from "lucide-react";
+import { EmptyState } from "../components";
+import type { Runtime } from "../usePiRuntime";
+
+type Tab = "常规" | "模型与凭据" | "信任与审批" | "隔离与沙箱" | "外观" | "关于";
+const TABS: Tab[] = ["常规", "模型与凭据", "信任与审批", "隔离与沙箱", "外观", "关于"];
+
+/**
+ * 设置页。
+ *
+ * 之前六个 tab 点下去全是 toast「待实现」。现在每个 tab 都有真实内容：
+ *   常规       —— 租户/会话身份可改，改完真实重启 Runtime 换目录
+ *   模型与凭据 —— 网关配置、可用模型、每个 provider 的凭据状态（真实探测）
+ *   信任与审批 —— 信任级别真实切换，并写明 bash 在各档下的真实行为
+ *   隔离与沙箱 —— guardProbe 的真实裁决（不是描述）+ sandbox 现状
+ *   外观       —— 侧栏/面板/紧凑模式，写入设置文件并即时生效
+ *   关于       —— Electron / Node / Chromium 版本（进程真实值）
+ */
+export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
+  const [tab, setTab] = useState<Tab>("常规");
+  const [tenant, setTenant] = useState(rt.settings?.tenantId ?? "");
+  const [conv, setConv] = useState(rt.settings?.conversationId ?? "");
+
+  const connText = rt.conn === "ready" ? "已连接" : rt.conn === "error" ? "启动失败" : rt.conn === "unavailable" ? "非 Electron 环境" : "启动中";
+
+  const applyIdentity = async () => {
+    if (!tenant.trim()) {
+      notify("租户 ID 不能为空：空租户会让会话工作区无法解析（fail-closed）");
+      return;
+    }
+    const ok = await rt.start({ tenantId: tenant.trim(), conversationId: conv.trim() || undefined });
+    notify(ok ? `已切换到 ${tenant.trim()}/${conv.trim() || "(无会话)"}` : `切换失败：${rt.error}`);
+  };
+
+  return (
+    <section className="content-page" data-page="settings">
+      <div className="content-title"><div><h2>设置</h2><p>运行时状态与真实能力边界</p></div></div>
+
+      <div className="settings-layout">
+        <div className="settings-menu">
+          {TABS.map((x) => (
+            <button key={x} className={tab === x ? "active" : ""} onClick={() => setTab(x)}>{x}</button>
+          ))}
+        </div>
+
+        <div className="settings-panel">
+          {tab === "常规" && (
+            <>
+              <h3>常规设置</h3>
+              <div className="setting-row">
+                <div><b>会话工作区</b><small>{rt.workspace || "未就绪"}</small></div>
+                <span className={`tag ${rt.workspace ? "" : "muted"}`}>{rt.workspace ? "已解析" : "未配置"}</span>
+              </div>
+              <div className="setting-row">
+                <div><b>Pi Runtime</b><small>主进程内 createAgentSession + 真实 AgentSession</small></div>
+                <span className={`task-status ${rt.conn === "ready" ? "已完成" : rt.conn === "error" ? "失败" : "待审批"}`}>{connText}</span>
+              </div>
+
+              <div className="field-row">
+                <label>租户 ID</label>
+                <input value={tenant} placeholder="tenant-east-gov" onChange={(e) => setTenant(e.target.value)} />
+              </div>
+              <div className="field-row">
+                <label>会话 ID</label>
+                <input value={conv} placeholder="留空 = 落到租户根" onChange={(e) => setConv(e.target.value)} />
+              </div>
+              <div className="editor-actions">
+                <button className="primary-button" onClick={() => void applyIdentity()}>
+                  <RefreshCw size={14} /> 应用并重启 Runtime
+                </button>
+                <span className="muted-text">改身份会真实重建会话目录，当前对话块会清空。</span>
+              </div>
+
+              <div className="setting-row">
+                <div><b>证据链</b><small>{rt.snapshot?.trace.file || "未落盘"}</small></div>
+                <span className={`tag ${rt.snapshot && rt.snapshot.trace.count > 0 ? "" : "muted"}`}>
+                  {rt.snapshot ? `${rt.snapshot.trace.count} 条` : "—"}
+                </span>
+              </div>
+            </>
+          )}
+
+          {tab === "模型与凭据" && (
+            <>
+              <h3>模型与凭据</h3>
+              <div className="setting-row">
+                <div>
+                  <b>当前模型</b>
+                  <small>{rt.snapshot?.model ? `${rt.snapshot.model.provider}/${rt.snapshot.model.id}` : "未选定"}</small>
+                </div>
+                <span className={`tag ${rt.snapshot?.model?.hasAuth ? "" : "danger"}`}>
+                  {rt.snapshot?.model?.hasAuth ? "凭据可用" : "无凭据"}
+                </span>
+              </div>
+              <div className="setting-row">
+                <div>
+                  <b>模型网关</b>
+                  <small>{rt.snapshot?.gateway ? `${rt.snapshot.gateway.providerId} @ ${rt.snapshot.gateway.baseUrl}` : "未配置（走 Pi 自带 provider）"}</small>
+                </div>
+                <span className={`tag ${rt.snapshot?.gateway ? "" : "muted"}`}>{rt.snapshot?.gateway ? "已钉模型" : "Pi 自选"}</span>
+              </div>
+
+              {rt.models.length === 0 ? (
+                <EmptyState title="读不到模型列表" hint="需要 Pi Runtime 就绪；模型的凭据状态由 ModelRegistry 真实探测。" />
+              ) : (
+                <div className="table-card">
+                  <table>
+                    <thead><tr><th>Provider</th><th>模型</th><th>上下文</th><th>凭据</th></tr></thead>
+                    <tbody>
+                      {rt.models.slice(0, 40).map((m) => (
+                        <tr key={`${m.provider}/${m.id}`}>
+                          <td>{m.provider}</td>
+                          <td><b>{m.id}</b></td>
+                          <td>{m.contextWindow ? `${Math.round(m.contextWindow / 1000)}k` : "—"}</td>
+                          <td>
+                            <span className={m.hasAuth ? "good" : "bad-text"}>{m.hasAuth ? "已配置" : "未配置"}</span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === "信任与审批" && (
+            <>
+              <h3>信任与审批</h3>
+              <div className="setting-row">
+                <div>
+                  <b>信任级别</b>
+                  <small>partial = bash / powershell 真阻断；full = 放行</small>
+                </div>
+                <div className="seg">
+                  <button className={rt.trust === "partial" ? "selected" : ""} onClick={() => void rt.setTrust("partial")}>部分信任</button>
+                  <button className={rt.trust === "full" ? "selected" : ""} onClick={() => void rt.setTrust("full")}>完全信任</button>
+                </div>
+              </div>
+              <div className="setting-row">
+                <div><b>bash 当前行为</b>
+                  <small>{rt.snapshot?.bash === "blocked" ? "命令不会执行，理由回给模型" : "命令可执行，可触达本机任意路径"}</small>
+                </div>
+                <span className={`tag ${rt.snapshot?.bash === "blocked" ? "" : "danger"}`}>
+                  {rt.snapshot?.bash === "blocked" ? "已阻断" : "未隔离"}
+                </span>
+              </div>
+              <p className="muted-text">
+                为什么不做"每次命令弹窗确认"：Pi 的 <code>tool_call</code> hook 是同步返回，
+                无法 await 用户决定。发通知但照常执行 = 假审批，比没有审批更危险。
+                所以按信任级别真的阻断，并把理由交给模型让它改用文件工具。
+              </p>
+              <div className="setting-row">
+                <div><b>文件写入</b><small>任何信任级别下都受会话目录约束</small></div>
+                <span className="task-status 已完成">始终隔离</span>
+              </div>
+            </>
+          )}
+
+          {tab === "隔离与沙箱" && (
+            <>
+              <h3>隔离与沙箱</h3>
+              <p className="muted-text">
+                下面是本次运行对这几条路径真实调用 <code>decidePath()</code> 的结果 —— 换会话或换工作区，结果会跟着变。
+              </p>
+              {rt.guard.length === 0 ? (
+                <EmptyState title="未取到守卫结果" hint="需要 Pi Runtime 就绪。" />
+              ) : (
+                <div className="guard-list">
+                  {rt.guard.map((g, i) => (
+                    <div className={`guard-row ${g.kind}`} key={`${g.tool}-${i}`}>
+                      <span className="guard-tool">{g.tool}</span>
+                      <code className="guard-input">{g.input}</code>
+                      <span className={`guard-kind ${g.kind}`}>
+                        {g.kind === "block" ? "拦截" : g.kind === "rewrite" ? "改写" : "放行"}
+                      </span>
+                      <span className="guard-note">{g.kind === "block" ? g.reason : (g.path ?? "")}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="setting-row" style={{ marginTop: 12 }}>
+                <div><b>bash 沙箱 gRPC</b><small>sandbox 链路可用，但宿主与容器卷不是同一块盘</small></div>
+                <span className="task-status 失败">未接入</span>
+              </div>
+              <p className="muted-text">
+                未接入就是未接入：在统一挂载之前，bash 只能靠"部分信任下阻断"这一条硬规则兜底。
+              </p>
+            </>
+          )}
+
+          {tab === "外观" && (
+            <>
+              <h3>外观</h3>
+              {!rt.settings ? (
+                <EmptyState title="设置不可写" hint="外观偏好要落盘到 userData，浏览器预览下不可用。" />
+              ) : (
+                <>
+                  <div className="setting-row">
+                    <div><b>侧边栏默认展开</b><small>写入设置文件，下次启动保持</small></div>
+                    <button className={`switch ${rt.settings.ui.navOpen ? "on" : ""}`}
+                      onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, navOpen: !rt.settings!.ui.navOpen } })}>
+                      {rt.settings.ui.navOpen ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="setting-row">
+                    <div><b>执行面板默认展开</b><small>右侧 runtime 面板</small></div>
+                    <button className={`switch ${rt.settings.ui.inspectorOpen ? "on" : ""}`}
+                      onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, inspectorOpen: !rt.settings!.ui.inspectorOpen } })}>
+                      {rt.settings.ui.inspectorOpen ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="setting-row">
+                    <div><b>紧凑模式</b><small>工具结果默认折叠，聊天区更窄</small></div>
+                    <button className={`switch ${rt.settings.ui.compact ? "on" : ""}`}
+                      onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, compact: !rt.settings!.ui.compact } })}>
+                      {rt.settings.ui.compact ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                </>
+              )}
+              <p className="muted-text"><ShieldCheck size={12} /> 主题色沿用 pi-agent-desktop 设计系统，不提供自定义（避免做出改不动的开关）。</p>
+            </>
+          )}
+
+          {tab === "关于" && (
+            <>
+              <h3>关于</h3>
+              {!rt.env ? (
+                <EmptyState title="读不到进程信息" hint="需要 Electron 主进程提供。" />
+              ) : (
+                <>
+                  <div className="setting-row"><div><b>应用版本</b><small>Cerebro Desktop</small></div><span>{rt.env.appVersion}</span></div>
+                  <div className="setting-row"><div><b>Electron</b><small>需 ≥ 37（内置 Node ≥ 22.19，Pi SDK 硬要求）</small></div><span>{rt.env.electron}</span></div>
+                  <div className="setting-row"><div><b>Node</b><small>进程真实版本</small></div><span>{rt.env.node}</span></div>
+                  <div className="setting-row"><div><b>Chromium</b><small>渲染进程</small></div><span>{rt.env.chrome}</span></div>
+                  <div className="setting-row"><div><b>平台</b><small>platform/arch</small></div><span>{rt.env.platform}</span></div>
+                  <div className="setting-row"><div><b>userData</b><small>设置文件位置</small></div><code>{rt.env.userData}</code></div>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
