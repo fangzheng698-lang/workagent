@@ -92,7 +92,7 @@ export default function App() {
 
   const connBadge = useMemo(() => {
     switch (rt.conn) {
-      case "ready": return { tone: "green", text: "Pi 已连接" };
+      case "ready": return { tone: "green", text: "Cortex 已连接" };
       case "starting": return { tone: "amber", text: "启动中" };
       case "error": return { tone: "red", text: "启动失败" };
       case "unavailable": return { tone: "gray", text: "非 Electron 环境" };
@@ -112,8 +112,8 @@ export default function App() {
           <div className="brand-mark">C</div>
           {navOpen && (
             <div>
-              <div className="brand-name">Cerebro</div>
-              <div className="brand-sub">Pi agent 驱动</div>
+              <div className="brand-name">Cortex</div>
+              <div className="brand-sub">你的 AI 生产力伙伴</div>
             </div>
           )}
           <button className="icon-button collapse-button" title={navOpen ? "收起" : "展开"}
@@ -130,7 +130,8 @@ export default function App() {
           {NAV.map(({ id, label, icon: Icon }) => (
             <button key={id} data-nav={id} className={`nav-item ${page === label ? "active" : ""}`}
               title={label} onClick={() => setPage(label)}>
-              <Icon size={18} />
+              {/* 图标包在圆角底座里 —— 对照设计稿的图标风格（浅蓝方块 + 蓝色线性图标） */}
+              <span className="nav-ic"><Icon size={15} /></span>
               {navOpen && <span>{label}</span>}
               {navOpen && label === "任务中心" && rt.snapshot?.stats?.toolCalls ? (
                 <span className="nav-count">{rt.snapshot.stats.toolCalls}</span>
@@ -185,8 +186,8 @@ export default function App() {
       <main className="main-area">
         <header className="topbar">
           <div className="page-heading">
-            <span className="eyebrow">CEREBRO WORKSPACE</span>
-            <h1>{page === "对话" ? (isHome ? "Pi Agent" : "对话") : page}</h1>
+            <span className="eyebrow">CORTEX WORKSPACE</span>
+            <h1>{page === "对话" ? (isHome ? "Cortex" : "对话") : page}</h1>
           </div>
           <div className="top-actions">
             {rt.snapshot?.model && (
@@ -219,7 +220,7 @@ export default function App() {
         {page === "设置" && <SettingsPage rt={rt} notify={notify} />}
 
         <footer className="app-footer">
-          <span><span className="footer-mark">C</span> Cerebro <span className="footer-muted">· Pi agent 驱动</span></span>
+          <span><span className="footer-mark">C</span> Cortex <span className="footer-muted">· 让 AI 成为你的生产力伙伴</span></span>
           <span>
             {rt.conn === "ready" ? "运行时已连接" : connBadge.text}
             {rt.snapshot ? ` · 证据 ${rt.snapshot.trace.count} 条` : ""} · Electron · React
@@ -240,7 +241,7 @@ export default function App() {
             <div className="current-agent">
               <div className="agent-icon blue"><Bot size={20} /></div>
               <div>
-                <b>{rt.conn === "ready" ? "Pi agent" : connBadge.text}</b>
+                <b>{rt.conn === "ready" ? "Cortex" : connBadge.text}</b>
                 <small title={rt.workspace}>{rt.workspace ? shortenPath(rt.workspace) : "工作区未解析"}</small>
               </div>
               <Dot tone={connBadge.tone} />
@@ -291,7 +292,7 @@ export default function App() {
               <span>{rt.snapshot?.context?.tokens != null ? `${rt.snapshot.context.tokens} tok` : "—"}</span>
               <b>{ctxPercent != null ? `${Math.round(ctxPercent)}%` : "—"}</b>
             </div>
-            <div className="mini-row"><span>70% 自动压缩</span><b className="good">Pi 内置</b></div>
+            <div className="mini-row"><span>70% 自动压缩</span><b className="good">Cortex 内置</b></div>
           </div>
 
           <div className="inspector-section">

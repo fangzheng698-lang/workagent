@@ -65,7 +65,7 @@ export const DEFAULT_SETTINGS: Settings = {
   agents: [
     {
       id: "coding",
-      name: "Pi 编码",
+      name: "Cortex 编码",
       desc: "完整工具集 + 完全信任：可以改文件、也可以执行命令。",
       tools: ALL_TOOLS,
       trust: "full",

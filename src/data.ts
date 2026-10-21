@@ -52,8 +52,8 @@ export interface FileNode {
 
 /** 首页能力说明 —— 每一条都对应一个已接通的真实能力。 */
 export const CAPABILITY_LIST = [
-  { id: "fork", label: "会话树 fork", detail: "getUserMessagesForForking / navigateTree（Pi 原生）" },
-  { id: "compact", label: "上下文压缩", detail: "getContextUsage + compact（Pi 原生）" },
+  { id: "fork", label: "会话树 fork", detail: "getUserMessagesForForking / navigateTree（Cortex 原生）" },
+  { id: "compact", label: "上下文压缩", detail: "getContextUsage + compact（Cortex 原生）" },
   { id: "exec", label: "代码执行", detail: "bash 在完全信任下可用，部分信任下真阻断" },
   { id: "isolate", label: "文件级隔离", detail: "tool_call 就地改写 input.path，越界拦截" },
   { id: "trace", label: "证据链", detail: "每次工具调用落 .cerebro/trace.jsonl" },

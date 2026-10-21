@@ -81,7 +81,7 @@ export default function AgentsPage({ rt, notify }: { rt: Runtime; notify: (m: st
       <div className="content-title">
         <div>
           <h2>智能体中心</h2>
-          <p>Pi agent 只有一套引擎。所谓配置 = 工具集 + 信任级别 + 系统提示画像，三项都在运行时真实生效。</p>
+          <p>Cortex 只有一套引擎。所谓配置 = 工具集 + 信任级别 + 系统提示画像，三项都在运行时真实生效。</p>
         </div>
         <button className="primary-button" onClick={startCreate} disabled={!rt.settings}>
           <Plus size={16} /> 新建配置
@@ -177,7 +177,7 @@ export default function AgentsPage({ rt, notify }: { rt: Runtime; notify: (m: st
           </div>
           <div className="field-row">
             <label>系统提示画像</label>
-            <textarea rows={3} placeholder="追加到 Pi 系统提示之后；留空 = 不注入"
+            <textarea rows={3} placeholder="追加到 Cortex 系统提示之后；留空 = 不注入"
               value={draft.persona} onChange={(e) => setDraft({ ...draft, persona: e.target.value })} />
           </div>
           <div className="editor-actions">

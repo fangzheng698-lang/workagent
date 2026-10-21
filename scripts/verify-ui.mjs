@@ -50,11 +50,11 @@ check(
   "无桥接时明示非 Electron 环境",
   t.includes("非 Electron 环境") || t.includes("只在 Electron 窗口中可用"),
 );
-check("没有假装已连接", !t.includes("Pi 已连接"));
+check("没有假装已连接", !t.includes("Cortex 已连接"));
 check("顶栏保持真实隔离状态", t.includes("文件工具已隔离") && /bash\s*(已阻断|未隔离)/.test(t));
 
 /* ② 首页 */
-check("首页欢迎语", t.includes("你好，我是 Pi"));
+check("首页欢迎语", t.includes("你好，Cortex"));
 check("能力芯片 5 个", (await count(".capability-row span")) === 5);
 check("建议卡 6 个", (await count(".suggestion-card")) === 6);
 check("上下文指示存在", (await count(".ctx-chip")) >= 1);
@@ -73,12 +73,12 @@ check("无硬编码演示会话", !t.includes("修复 stats.py 平均分") && !t
 
 /* ⑤ 各页可达 */
 for (const [label, marker] of [
-  ["智能体", "Pi agent"],
+  ["智能体", "Cortex"],
   ["会话树", "会话树"],
   ["任务中心", "工具调用"],
   ["扩展", "MCP"],
   ["工作区", "会话目录"],
-  ["设置", "Pi Runtime"],
+  ["设置", "Cortex Runtime"],
 ]) {
   await nav(label);
   t = await text();

@@ -11,12 +11,12 @@ import type { Runtime } from "../usePiRuntime";
 
 /** 建议卡：每一条都会真的发出去，所以不能写"试试越界"这种会让工具失败的话术之外的内容。 */
 const SUGGESTIONS = [
-  { icon: FolderOpen, tone: "blue", title: "看看工作区里有什么", sub: "让 Pi 用 ls 列出会话目录并解释每个文件" },
+  { icon: FolderOpen, tone: "blue", title: "看看工作区里有什么", sub: "让 Cortex 用 ls 列出会话目录并解释每个文件" },
   { icon: Activity, tone: "green", title: "写个脚本算统计数据", sub: "生成脚本 + 数据文件，每步工具调用都可见" },
   { icon: GitBranch, tone: "violet", title: "从这里 fork 一个分支", sub: "发完这条后到「会话树」页看真实 fork 点" },
   { icon: Wrench, tone: "amber", title: "试着读 /etc/passwd", sub: "会被路径守卫拦下，理由会显示在工具块里" },
   { icon: SquareTerminal, tone: "gray", title: "跑一条 shell 命令", sub: "部分信任下会被阻断并回给模型理由" },
-  { icon: Clock3, tone: "gray", title: "继续上次会话", sub: "Pi 的会话文件会自动恢复上下文" },
+  { icon: Clock3, tone: "gray", title: "继续上次会话", sub: "Cortex 的会话文件会自动恢复上下文" },
 ];
 
 export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
@@ -184,15 +184,15 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
       <div className="chat-page">
         <div className="welcome">
           <div className="orb"><Sparkles size={30} /></div>
-          <h2>你好，我是 Pi</h2>
+          <h2>你好，Cortex</h2>
           <p>
             {rt.conn === "ready"
-              ? "真实的 Pi agent 已就绪，工作区已隔离。"
+              ? "我可以帮你完成任务，从问题解答到复杂的工作流协作。"
               : rt.conn === "unavailable"
-                ? "当前在浏览器里预览，Pi Runtime 只在 Electron 窗口中可用。"
+                ? "当前在浏览器里预览，Cortex 只在 Electron 窗口中可用。"
                 : rt.conn === "error"
                   ? "运行时启动失败，请看下方错误。"
-                  : "正在启动 Pi agent…"}
+                  : "正在启动 Cortex…"}
           </p>
           <div className="capability-row">
             {CAPABILITY_LIST.map(({ id, label }) => (
@@ -206,7 +206,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
         {rt.error && (
           <div className="startup-error">
             <ShieldAlert size={16} />
-            <div><b>Pi Runtime 启动失败</b><span>{rt.error}</span></div>
+            <div><b>Cortex 启动失败</b><span>{rt.error}</span></div>
             <button className="secondary-button" onClick={() => void rt.start()}>重试</button>
           </div>
         )}
@@ -239,7 +239,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
     <div className="chat-page conversation-page">
       <div className="conversation" ref={scrollRef}>
         {rt.blocks.length === 0 && (
-          <EmptyState title="还没有消息" hint="说点什么，Pi 会真的去执行。" />
+          <EmptyState title="还没有消息" hint="说点什么，Cortex 会真的去执行。" />
         )}
         {rt.blocks.map((b) => <BlockView key={b.id} b={b} />)}
         {rt.approvals.map((a) => (
@@ -259,7 +259,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
           </div>
         )}
         {rt.streaming && (
-          <div className="streaming-line"><RefreshCw size={12} className="spin" /> Pi 正在处理…</div>
+          <div className="streaming-line"><RefreshCw size={12} className="spin" /> Cortex 正在处理…</div>
         )}
       </div>
       {composer}
