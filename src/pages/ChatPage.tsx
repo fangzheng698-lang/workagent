@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import { CAPABILITY_LIST } from "../data";
 import { BlockView, EmptyState, ringStyle } from "../components";
+import { CortexAvatar } from "../CortexAvatar";
 import { AttachmentBar, flattenFiles, filePathOf, useAutoGrow, usePrefixComposer } from "../Composer";
 import { ApprovalCard } from "../Approval";
 import type { Runtime } from "../usePiRuntime";
@@ -183,7 +184,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
     return (
       <div className="chat-page">
         <div className="welcome">
-          <div className="orb"><Sparkles size={30} /></div>
+          <div className="orb"><CortexAvatar size={38} /></div>
           <h2>你好，Cortex</h2>
           <p>
             {rt.conn === "ready"
