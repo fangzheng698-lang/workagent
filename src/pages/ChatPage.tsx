@@ -184,7 +184,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
     return (
       <div className="chat-page">
         <div className="welcome">
-          <div className="orb"><CortexAvatar size={38} /></div>
+          <div className="orb"><CortexAvatar size={58} /></div>
           <h2>你好，Cortex</h2>
           <p>
             {rt.conn === "ready"
