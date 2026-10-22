@@ -60,7 +60,23 @@ code { font-family: var(--mono); }
 .collapsed .brand-row { padding-left: 0; justify-content: center; }
 /* 收起时只有 76px 宽，红绿灯(~70px)会盖住整行 —— 把 mark 挪到灯下面 */
 .collapsed .brand-row { flex-direction: column; gap: 4px; padding-top: 40px; }
-.collapsed .collapse-button { display: none; }
+/**
+ * 收起后这个按钮**必须还在**。
+ *
+ * 它原本写着 `display: none` —— 后果是死锁：点一下收起了侧栏，按钮随即
+ * 被隐藏，而侧栏里再没有任何地方能把 navOpen 改回 true（nav-item 只能
+ * 换页面，不能展开）。用户只能绕去「设置 → 侧栏」把开关打开，如果那份
+ * 配置本来就是关的，每次启动都是收起态，看起来就是"永远打不开"。
+ *
+ * 收起态下它就是唯一的展开入口，所以给个实心底色 + 居中，让它一眼可见。
+ */
+.collapsed .collapse-button {
+  margin: 6px auto 0;
+  width: 34px; height: 34px;
+  background: #eef3fd; color: #4772e8;
+  border-radius: 9px;
+}
+.collapsed .collapse-button:hover { background: #e2eafc; color: #3560d8; }
 .new-chat, .primary-button {
   border: 0; color: #fff; background: linear-gradient(110deg, #477fff, #655ff5);
   border-radius: 9px; display: flex; align-items: center; justify-content: center; gap: 8px;

@@ -94,6 +94,22 @@ export default function App() {
     setInspectorOpen(ui.inspectorOpen);
   }, [ui]);
 
+  /**
+   * 折叠/展开侧栏 —— 同时写盘。
+   *
+   * 只改内存 state 有个隐性后果：设置页里那个「侧栏」开关读的是磁盘值，
+   * 于是两处显示会不一致（这里收起了，设置里仍写着"开"）；而且任何一次
+   * settings 刷新都会把上面的 effect 重跑，把用户刚折叠的状态顶回磁盘值。
+   *
+   * 写盘用 saveSettings（它内部会 setSettings，effect 再同步回来，值一致）。
+   * 失败不提示：折叠只是外观，为它弹错误没意义。
+   */
+  const toggleNav = () => {
+    const next = !navOpen;
+    setNavOpen(next);
+    if (ui) void rt.saveSettings({ ui: { ...ui, navOpen: next } });
+  };
+
   const switchConversation = async (id: string) => {
     setBusy(id);
     const ok = await rt.switchConversation(id);
@@ -137,8 +153,14 @@ export default function App() {
               <div className="brand-sub">你的 AI 生产力伙伴</div>
             </div>
           )}
-          <button className="icon-button collapse-button" title={navOpen ? "收起" : "展开"}
-            onClick={() => setNavOpen(!navOpen)}>
+          {/*
+            收起态下这个按钮是唯一的展开入口 —— 绝不能被隐藏
+            （旧 CSS `.collapsed .collapse-button { display: none }` 造成了
+            收起后无法再展开的死锁，用户反馈"永远就是收缩情况"）。
+          */}
+          <button className="icon-button collapse-button" title={navOpen ? "收起侧栏" : "展开侧栏"}
+            aria-label={navOpen ? "收起侧栏" : "展开侧栏"}
+            onClick={toggleNav}>
             {navOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
           </button>
         </div>
