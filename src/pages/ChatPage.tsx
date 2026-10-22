@@ -307,8 +307,17 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
           pass 不渲染 —— 每轮都弹一条"质量没问题"是纯噪音，
           用户需要的是"这次可能有问题"的警报，不是确认。
         */}
-        {rt.selfReview && rt.selfReview.verdict !== "pass" && (
-          <SelfReviewNote review={rt.selfReview} />
+        {/*
+          完成门禁失败时不与自评重复：门禁更具体（指名哪次调用没成、
+          缺什么证据），所以优先显示它；自评的问题列表并入同一条，
+          避免出现两条"这次有问题"的提示互相打架。
+        */}
+        {rt.gate?.decision === "fail" ? (
+          <GateNote gate={rt.gate} review={rt.selfReview} />
+        ) : (
+          rt.selfReview && rt.selfReview.verdict !== "pass" && (
+            <SelfReviewNote review={rt.selfReview} />
+          )
         )}
       </div>
       {composer}
@@ -363,6 +372,39 @@ function SelfReviewNote({ review }: {
       {open && review.issues.length > 0 && (
         <ul className="sr-issues">
           {review.issues.map((x, i) => <li key={i}>{x}</li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 完成门禁提示条。
+ *
+ * 与自评的分工：自评看**答复内容**（说得对不对），门禁看**执行证据**
+ * （做没做成）。两者都失败时合并成一条，门禁的失败项在前（更具体）。
+ *
+ * 用琥珀色而非红色：桌面版是诊断式门禁，不阻断 —— 答复已经给用户了，
+ * 这条只是"你可能还想追问一下"的提示。
+ */
+function GateNote({ gate, review }: {
+  gate: { decision: string; failures: string[]; reason: string };
+  review: { confidence: number; verdict: string; issues: string[] } | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const extra = review && review.verdict !== "pass" ? review.issues : [];
+  const items = [...gate.failures, ...extra];
+  return (
+    <div className="self-review fail gate">
+      <button className="sr-head" onClick={() => setOpen(!open)}>
+        <AlertTriangle size={13} />
+        <span>完成度检查：{gate.failures.length} 项未达标</span>
+        <small>{gate.reason}</small>
+        {open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+      </button>
+      {open && items.length > 0 && (
+        <ul className="sr-issues">
+          {items.map((x, i) => <li key={i}>{x}</li>)}
         </ul>
       )}
     </div>

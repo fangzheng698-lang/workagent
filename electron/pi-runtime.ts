@@ -44,6 +44,7 @@ import {
 import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import { selfReview } from "./cerebro/self-review.js";
+import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
 import { resolveGateway, type GatewayConfig } from "./cerebro/gateway.js";
 
 /**
@@ -188,6 +189,8 @@ export type RuntimeEvent =
   | { type: "thinking"; delta: string }
   /** 完成自评结论（同一模型复核本轮答复，fail-open 可能永远不出现）。 */
   | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
+  /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
+  | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
   | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string }
   | { type: "path-rewritten"; tool: string; from: string; to: string }
@@ -256,6 +259,8 @@ export class PiRuntime {
   private turnUserText = "";
   private turnToolCalls: Array<{ callId: string; tool: string; arg: string; ok: boolean }> = [];
   private turnAssistantText = "";
+  /** 本轮是否被用户中止（门禁据此跳过完成判定）。 */
+  private turnAborted = false;
 
   constructor(opts: RuntimeOptions, emit: (e: RuntimeEvent) => void) {
     this.opts = opts;
@@ -1715,10 +1720,11 @@ export class PiRuntime {
   private async runSelfReview(): Promise<void> {
     const userTask = this.turnUserText;
     const answer = this.turnAssistantText;
-    // 没答复（被中止、纯工具轮次）就不评 —— 没东西可评
-    if (!userTask.trim() || !answer.trim()) return;
-    // 太短的答复不值得评（"好的""已完成"这种，评了也是噪音）
-    if (answer.trim().length < 40) return;
+    // 完全没动静（无答复且无工具调用）才跳过
+    if (!userTask.trim() || (!answer.trim() && this.turnToolCalls.length === 0)) return;
+    // 太短的答复不值得**自评**（"好的""已完成"这种），但门禁仍要跑 ——
+    // 所以这里不 return，交给 selfReview 内部的长度判断 + 下面的门禁。
+    const tooShortForReview = answer.trim().length < 40;
 
     const gw = this.gateway;
     const target = gw
@@ -1726,9 +1732,38 @@ export class PiRuntime {
       : null;
     if (!target) return;
 
-    const result = await selfReview(target, userTask, answer);
-    if (!result) return;
-    this.emit({ type: "self-review", result });
+    /**
+     * ★ 门禁与自评解耦：自评可能因答复太短/解析失败而返回 null，
+     * 但门禁看的是**执行证据**（工具调用成功与否），与答复长短无关。
+     *
+     * 曾经把 emitGate 写在 `if (!result) return` 之后 —— 后果是
+     * 答复一短（"改不了，路径被拦截"）门禁就整个不跑，恰恰漏掉了
+     * 最该报警的场景（操作失败）。这个顺序必须反过来：
+     *   1. 先跑自评（可能 null）
+     *   2. 无论自评结果如何，门禁都跑
+     */
+    const result = tooShortForReview ? null : await selfReview(target, userTask, answer);
+    if (result) this.emit({ type: "self-review", result });
+    this.emitGate(result);
+  }
+
+  /**
+   * 完成门禁：诊断式，只产出结论，不阻断。
+   *
+   * 为什么单独一个 emit：前端要把它画成"这次做得怎么样"的结论条，
+   * 与自评（"答复质量"）是两个维度 —— 自评看内容，门禁看证据。
+   */
+  private emitGate(selfReviewResult: {
+    confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[];
+  } | null): void {
+    const gate: GateResult = checkCompletionGate({
+      taskClass: inferTaskClass(this.turnToolCalls),
+      toolCalls: this.turnToolCalls.map((c) => ({ tool: c.tool, ok: c.ok })),
+      answer: this.turnAssistantText,
+      selfReview: selfReviewResult,
+      aborted: this.turnAborted,
+    });
+    this.emit({ type: "completion-gate", gate });
   }
 
   private writeDiaryEntry(): void {
@@ -2121,10 +2156,12 @@ export class PiRuntime {
     this.turnUserText = text;
     this.turnToolCalls = [];
     this.turnAssistantText = "";
+    this.turnAborted = false;
     await this.session.prompt(text);
   }
 
   async abort(): Promise<void> {
+    this.turnAborted = true;
     await this.session?.abort();
   }
 
