@@ -92,6 +92,10 @@ export function usePiRuntime() {
   const [gate, setGate] = useState<{
     decision: "pass" | "fail" | "skip"; failures: string[]; reason: string;
   } | null>(null);
+  /** 绕过审计发现（没有可提醒项时为空数组）。 */
+  const [bypass, setBypass] = useState<Array<{
+    ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string;
+  }>>([]);
   const [trust, setTrustState] = useState<TrustLevel>("partial");
   /** 待审批请求。并发可能多条，所以是数组。 */
   const [approvals, setApprovals] = useState<import("./Approval").ApprovalRequest[]>([]);
@@ -213,6 +217,11 @@ export function usePiRuntime() {
         case "completion-gate":
           // skip 不渲染（纯问答/低风险没必要提示），前端自行判断
           setGate(e.gate);
+          return;
+
+        case "bypass-audit":
+          // 主进程只在有可提醒项时才发，这里直接覆盖
+          setBypass(e.findings);
           return;
 
         case "text":
@@ -506,6 +515,7 @@ export function usePiRuntime() {
     setAborted(false);
     setSelfReview(null);
     setGate(null);
+    setBypass([]);
     const r = await b.prompt(clean);
     if (!r.ok) {
       setStreaming(false);
@@ -782,7 +792,7 @@ export function usePiRuntime() {
   return {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, guard, settings, env, activePresetId, tasks,
-    start, send, abort, aborted, selfReview, gate, compact, setTrust, setTools, applyPreset, saveSettings,
+    start, send, abort, aborted, selfReview, gate, bypass, compact, setTrust, setTools, applyPreset, saveSettings,
     switchConversation, newConversation, readFile, refresh, hydrateHistory,
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
