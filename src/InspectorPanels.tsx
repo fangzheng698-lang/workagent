@@ -108,6 +108,7 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
   const [memOpen, setMemOpen] = useState(false);
   const [dirs, setDirs] = useState<Array<{ name: string; kind: string }>>([]);
   const [skills, setSkills] = useState<SkillInfoLite[]>([]);
+  const [diary, setDiary] = useState<{ path: string; exists: boolean; content: string } | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -123,6 +124,17 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
     // 专家面板打开时拉一次；记忆保存后由本地状态接管
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /**
+   * 日记随轮次刷新：blocks 变化（= 有新回复/工具结果落地）就重读日记文件。
+   * agent_end 落盘在主进程侧，轮次结束后这里拉到的就是最新一条。
+   */
+  useEffect(() => {
+    void (async () => {
+      const d = await rt.diary();
+      setDiary(d);
+    })();
+  }, [rt, rt.blocks]);
 
   return (
     <>
@@ -201,23 +213,20 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
         )}
       </div>
 
-      {/* 日记（= trace 活动记录；诚实标注数据来源） */}
+      {/* 日记（agent_end 自动落盘的轮次记录，读最近 2 天） */}
       <div className="inspector-section">
         <div className="section-title">
-          <span className="sec-ic"><FileText size={12} /></span> 日记（活动记录）
+          <span className="sec-ic"><FileText size={12} /></span> 日记
+          <span className="muted-text">每轮自动记录</span>
         </div>
-        {rt.trace.length === 0 ? (
-          <p className="muted-text">暂无活动。</p>
+        {diary === null ? (
+          <p className="muted-text">读取中…</p>
+        ) : !diary.path ? (
+          <p className="muted-text">租户未配置，日记无处安放。</p>
+        ) : !diary.content ? (
+          <p className="muted-text">今天还没有记录——每轮对话结束会自动写一条。</p>
         ) : (
-          <div className="expert-dirlist">
-            {rt.trace.slice(-6).reverse().map((t, i) => (
-              <div className="dir-row" key={`${t.ts}-${i}`}>
-                <span className={`tl-dot tool ${t.type === "blocked" ? "error" : "ok"}`} />
-                <span>{t.tool ?? t.type}{t.requested ? ` ${t.requested}` : ""}</span>
-                <small>{new Date(t.ts).toLocaleTimeString("zh-CN", { hour12: false })}</small>
-              </div>
-            ))}
-          </div>
+          <div className="diary-body">{diary.content}</div>
         )}
       </div>
 

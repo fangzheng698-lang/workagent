@@ -49,6 +49,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   memorySave: (payload: { content: string; enabled: boolean }) =>
     ipcRenderer.invoke("cerebro:memory:save", payload),
 
+  /** 日记（agent_end 自动落盘的轮次记录）。 */
+  diary: () => ipcRenderer.invoke("cerebro:diary"),
+
   /** 新建技能（沉淀为可复用的 /技能）。 */
   skillCreate: (payload: { name: string; description: string }) =>
     ipcRenderer.invoke("cerebro:skill:create", payload),
