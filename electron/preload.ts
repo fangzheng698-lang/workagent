@@ -55,6 +55,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 删除会话（连目录一起删；当前活跃会话会被拒绝）。 */
   deleteConversation: (id: string) => ipcRenderer.invoke("cerebro:conversations:delete", id),
 
+  /** 上下文用量分布（按消息来源分类）。 */
+  contextBreakdown: () => ipcRenderer.invoke("cerebro:context-breakdown"),
+
   /** 新建技能（沉淀为可复用的 /技能）。 */
   skillCreate: (payload: { name: string; description: string }) =>
     ipcRenderer.invoke("cerebro:skill:create", payload),

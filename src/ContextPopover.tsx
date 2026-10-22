@@ -1,0 +1,135 @@
+/**
+ * 上下文用量详情弹层 —— 点输入框右下角的 ctx chip 打开。
+ *
+ * 之前那个 chip 点一下直接触发压缩，用户完全不知道自己在压什么。
+ * 现在改成：先看清楚（总量/窗口/按来源的分布/消息与工具条数），
+ * 再决定要不要压。
+ *
+ * 数据口径必须诚实：总量是 SDK `getContextUsage()` 的真实值；
+ * 分项 token 是按字符量估算后**等比缩放到真实总量**的，
+ * 所以分项相加恰好等于总量，且每个分项标注「估算」。
+ */
+import { useEffect, useState } from "react";
+import { RefreshCw, Minimize2, X } from "lucide-react";
+import type { ContextBreakdown } from "./bridge";
+import type { Runtime } from "./usePiRuntime";
+
+const TONE: Record<string, string> = {
+  system: "#8b9dc4",
+  user: "#4779f5",
+  assistant: "#35a87c",
+  thinking: "#a78bfa",
+  toolCall: "#e5a341",
+  toolResult: "#f0716f",
+};
+
+export function ContextPopover({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
+  const [data, setData] = useState<ContextBreakdown | null>(null);
+  const [busy, setBusy] = useState(true);
+
+  const load = async () => {
+    setBusy(true);
+    setData(await rt.contextBreakdown());
+    setBusy(false);
+  };
+
+  useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
+
+  const total = data?.total ?? 0;
+  const win = data?.window ?? 0;
+  const percent = data?.percent ?? (win > 0 ? (total / win) * 100 : 0);
+  // 只显示有内容的分类，避免一排 0 噪声
+  const shown = (data?.buckets ?? []).filter((b) => b.tokens > 0).sort((a, b) => b.tokens - a.tokens);
+  const biggest = shown[0];
+
+  return (
+    <div className="ctx-pop" onClick={(e) => e.stopPropagation()}>
+      <div className="ctx-pop-head">
+        <b>上下文用量</b>
+        <div className="ctx-pop-actions">
+          <button className="icon-button" title="刷新" onClick={() => void load()}>
+            <RefreshCw size={13} className={busy ? "spin" : ""} />
+          </button>
+          <button className="icon-button" title="关闭" onClick={onClose}><X size={14} /></button>
+        </div>
+      </div>
+
+      {data === null ? (
+        <p className="muted-text">{busy ? "读取中…" : "读不到上下文用量（运行时未就绪）"}</p>
+      ) : (
+        <>
+          <div className="ctx-pop-total">
+            <span className="ctx-pop-pct">{percent.toFixed(0)}%</span>
+            <span className="ctx-pop-num">
+              {fmt(total)} / {fmt(win)} tok
+            </span>
+          </div>
+          <div className="ctx-pop-bar">
+            <span style={{ width: `${Math.min(100, percent)}%` }} />
+          </div>
+
+          {shown.length === 0 ? (
+            <p className="muted-text">还没有内容进入上下文。</p>
+          ) : (
+            <>
+              <div className="ctx-pop-stack">
+                {shown.map((b) => (
+                  <span
+                    key={b.key}
+                    style={{
+                      width: `${total > 0 ? (b.tokens / total) * 100 : 0}%`,
+                      background: TONE[b.key] ?? "#c8d4e8",
+                    }}
+                    title={`${b.label} ${fmt(b.tokens)} tok`}
+                  />
+                ))}
+              </div>
+              <div className="ctx-pop-legend">
+                {shown.map((b) => (
+                  <div className="ctx-legend-row" key={b.key}>
+                    <span className="ctx-swatch" style={{ background: TONE[b.key] ?? "#c8d4e8" }} />
+                    <span className="ctx-legend-label">{b.label}</span>
+                    {b.count > 0 && <small>{b.count} 项</small>}
+                    <b>{fmt(b.tokens)}</b>
+                    <small className="ctx-approx">≈{total > 0 ? Math.round((b.tokens / total) * 100) : 0}%</small>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+
+          <div className="ctx-pop-meta">
+            <span>{data.messageCount} 条消息</span>
+            <span>{data.toolResultCount} 个工具结果</span>
+            <span>{data.compactionCount} 次压缩</span>
+          </div>
+
+          {biggest && (
+            <p className="ctx-pop-hint">
+              占比最大的是<b>{biggest.label}</b>（{total > 0 ? Math.round((biggest.tokens / total) * 100) : 0}%）
+              {biggest.key === "toolResult" ? "——压缩前可先看工具结果是否还能精简" : ""}
+            </p>
+          )}
+
+          <p className="ctx-pop-note">
+            总量为运行时真实值；分项 token 为按字符量估算后等比缩放到总量，故相加等于总量，非模型精确分词。
+          </p>
+
+          <div className="ctx-pop-foot">
+            <button className="secondary-button" onClick={() => void (async () => {
+              await rt.compact();
+              await load();
+            })}>
+              <Minimize2 size={13} /> 立即压缩
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+function fmt(n: number): string {
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}

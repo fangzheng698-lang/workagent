@@ -147,6 +147,16 @@ export interface AgentPreset {
   tone: "blue" | "violet" | "green" | "amber";
 }
 
+export interface ContextBreakdown {
+  total: number | null;
+  window: number;
+  percent: number | null;
+  buckets: Array<{ key: string; label: string; tokens: number; count: number; approximate: boolean }>;
+  messageCount: number;
+  toolResultCount: number;
+  compactionCount: number;
+}
+
 export interface Settings {
   tenantId: string;
   conversationId: string;
@@ -162,7 +172,19 @@ export interface Settings {
   };
   /** 长期记忆注入开关（记忆文件在租户工作区 memory/MEMORY.md）。 */
   memoryEnabled?: boolean;
+  /** 用户自定义模型库（可多端点，一键切换）。 */
+  models?: CustomModel[];
   ui: { navOpen: boolean; inspectorOpen: boolean; compact: boolean };
+}
+
+/** 用户自定义的模型条目（OpenAI 兼容端点）。 */
+export interface CustomModel {
+  id: string;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  providerId: string;
 }
 
 export interface AppEnv {
@@ -215,6 +237,9 @@ export interface CerebroBridge {
     Promise<{ ok: boolean; path?: string; error?: string }>;
   diary(): Promise<{ path: string; exists: boolean; content: string }>;
   deleteConversation(id: string): Promise<{ ok: boolean; error?: string }>;
+
+  /** 上下文用量分布（token 分项为估算，总量来自 SDK 真实值）。 */
+  contextBreakdown(): Promise<ContextBreakdown | null>;
   skillCreate(payload: { name: string; description: string }):
     Promise<{ ok: boolean; file?: string; error?: string }>;
   shell(command: string): Promise<ShellResult>;
