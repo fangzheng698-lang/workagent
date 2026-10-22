@@ -7,10 +7,10 @@
  *              （filetree）/ 日记（trace 活动记录）/ 技能 / 工具
  */
 import { useEffect, useState } from "react";
-import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw } from "lucide-react";
+import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw, ShieldAlert } from "lucide-react";
 import { CortexAvatar } from "./CortexAvatar";
 import type { Runtime } from "./usePiRuntime";
-import type { WorkspaceStats } from "./bridge";
+import type { WorkspaceStats, TraceRecord } from "./bridge";
 
 /* ══════════════ 对话信息 ══════════════ */
 
@@ -88,15 +88,59 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
       </div>
 
       <div className="inspector-section">
-        <div className="section-title">证据链</div>
-        <div className="mini-row">
-          <span>{rt.snapshot?.trace.file ? ".cerebro/trace.jsonl" : "未落盘"}</span>
-          <b>{rt.snapshot ? `${rt.snapshot.trace.count} 条` : "—"}</b>
+        <div className="section-title">
+          <span>证据链</span>
+          <b className="sec-count">{rt.snapshot ? `${rt.snapshot.trace.count} 条` : "—"}</b>
         </div>
+        {rt.trace.length === 0 ? (
+          <p className="muted-text">还没有工具调用记录。</p>
+        ) : (
+          <div className="conv-evidence">
+            {rt.trace.slice().reverse().map((r, i) => {
+              const info = evidenceLine(r);
+              return (
+                <div className={`ev-row ev-${info.tone}`} key={`${r.ts}-${i}`}>
+                  <span className={`ev-dot ${info.tone}`} />
+                  <span className="ev-time">{fmtTime(r.ts)}</span>
+                  <span className="ev-text" title={info.summary}>{info.summary}</span>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
     </>
   );
+}
+
+/** 把一条 trace 记录压缩成面板里的一行可读摘要。 */
+function evidenceLine(r: TraceRecord): { summary: string; tone: "ok" | "bad" | "warn" | "info" } {
+  const short = (s: string) => (s.length > 46 ? `${s.slice(0, 46)}…` : s);
+  switch (r.type) {
+    case "tool":
+      return {
+        summary: `${r.tool ?? "?"} · ${r.ok ? "成功" : "失败"}${r.resolved ? ` → ${short(r.resolved)}` : ""}`,
+        tone: r.ok ? "ok" : "bad",
+      };
+    case "blocked":
+      return { summary: `${r.tool ?? "?"} 被拦截 · ${short(r.reason ?? "")}`, tone: "warn" };
+    case "error":
+      return { summary: `错误 · ${short(r.message ?? "")}`, tone: "bad" };
+    case "compaction":
+      return { summary: `上下文压缩 · ${short(r.message ?? "")}`, tone: "info" };
+    case "prompt":
+      return { summary: short(r.message ?? r.requested ?? "提示"), tone: "info" };
+    default:
+      return { summary: short(r.message ?? r.type), tone: "info" };
+  }
+}
+
+function fmtTime(ts: string): string {
+  const d = new Date(ts);
+  if (isNaN(d.getTime())) return "";
+  const p = (n: number) => `${n}`.padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 /* ══════════════ 空间管理（真实递归统计 + 白名单清理） ══════════════ */
@@ -160,15 +204,16 @@ export function SpaceSection({ rt }: { rt: Runtime }) {
                 <b>{b.bytes > 0 ? fmtBytes(b.bytes) : "空"}</b>
                 {b.cleanable && b.bytes > 0 && (
                   <button className={`space-clean ${armed === b.key ? "arm" : ""}`}
+                    title={armed === b.key ? "再点一次确认删除" : b.hint}
                     onClick={() => void (async () => {
-                      if (armed !== b.key) { setArmed(b.key); window.setTimeout(() => setArmed(null), 2500); return; }
+                      if (armed !== b.key) { setArmed(b.key); window.setTimeout(() => setArmed(null), 3000); return; }
                       setBusy(true);
                       const r = await rt.workspaceClean(b.key);
                       setBusy(false);
                       setArmed(null);
                       if (r.ok) await load();
                     })()}>
-                    {armed === b.key ? "确认" : "清理"}
+                    {armed === b.key ? "确认删除？" : "清理"}
                   </button>
                 )}
               </div>

@@ -79,7 +79,7 @@ for (const [label, marker] of [
   ["会话树", "会话树"],
   ["任务中心", "工具调用"],
   ["工作区", "会话目录"],
-  ["设置", "租户 ID"],
+  ["设置", "会话工作区"],
 ]) {
   await nav(label);
   t = await text();
