@@ -77,6 +77,8 @@ export function usePiRuntime() {
   const [ctx, setCtx] = useState<ContextState | null>(null);
   const [stats, setStats] = useState<StatsState | null>(null);
   const [streaming, setStreaming] = useState(false);
+  /** 用户主动中止过本轮（用于显示"已中止"与续跑提示）。 */
+  const [aborted, setAborted] = useState(false);
   const [trust, setTrustState] = useState<TrustLevel>("partial");
   /** 待审批请求。并发可能多条，所以是数组。 */
   const [approvals, setApprovals] = useState<import("./Approval").ApprovalRequest[]>([]);
@@ -468,8 +470,20 @@ export function usePiRuntime() {
     if (!b || !text.trim()) return;
     const clean = text.trim();
     setBlocks((prev) => [...prev, { id: nextId(), kind: "user", text: clean, at: Date.now() }]);
+    /**
+     * ★ 发送即进入"执行中"，不等首个 text/thinking 事件。
+     *
+     * 之前只在收到 text_delta / thinking_delta 时才 setStreaming(true)。
+     * 后果：纯工具执行阶段（尤其 bash 长命令）一个文本事件都没有，
+     * streaming 始终 false → 中止按钮不渲染 → 用户**无法打断**。
+     * 实测复现：发"bash sleep 8"，3 秒后查 UI，streaming=false、
+     * 按钮列表里只有"完全信任"，中止按钮压根不存在。
+     */
+    setStreaming(true);
+    setAborted(false);
     const r = await b.prompt(clean);
     if (!r.ok) {
+      setStreaming(false);
       setBlocks((prev) => [...prev, { id: nextId(), kind: "error", at: Date.now(), text: r.error }]);
     }
   }, []);
@@ -477,7 +491,20 @@ export function usePiRuntime() {
   const abort = useCallback(async () => {
     await bridge()?.abort();
     setStreaming(false);
-  }, []);
+    setAborted(true);
+    /**
+     * 中止后必须留一条可见痕迹。
+     *
+     * 为什么不是静默：续跑时用户需要知道"上一轮是被我主动停的、停在哪"。
+     * 没有这条记录，下一轮的模型看到的是半截上下文，容易重复已完成的
+     * 步骤或答非所问。这条 notice 同时充当 UI 上的续跑提示。
+     */
+    setBlocks((prev) => [
+      ...prev,
+      { id: nextId(), kind: "notice", text: "已中止本轮执行。输入内容可继续 —— 会在中断处往下接。", at: Date.now() },
+    ]);
+    void refresh();
+  }, [refresh]);
 
   const compact = useCallback(async () => {
     const r = await bridge()?.compact();
@@ -730,7 +757,7 @@ export function usePiRuntime() {
   return {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, guard, settings, env, activePresetId, tasks,
-    start, send, abort, compact, setTrust, setTools, applyPreset, saveSettings,
+    start, send, abort, aborted, compact, setTrust, setTools, applyPreset, saveSettings,
     switchConversation, newConversation, readFile, refresh, hydrateHistory,
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,

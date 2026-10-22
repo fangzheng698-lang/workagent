@@ -141,7 +141,30 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
           onKeyDown={(e) => {
             // 弹层优先消费（上下选择 / Tab 补全 / Esc 关闭 / ! 执行）
             if (composer3.onKeyDown(e)) return;
-            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); }
+            /**
+             * ★ 输入法组字期间的 Enter 绝不能当发送。
+             *
+             * 中文/日文输入法选字时按 Enter 是"确认候选词"，此时
+             * `isComposing === true`（或 keyCode 229）。不拦的话，用户
+             * 打"doc"选中文候选的瞬间消息就发出去了 —— 内容还是半截拼音。
+             * 这是中文用户最痛的一类 bug，必须两条判据都挡：
+             *   · e.nativeEvent.isComposing（现代浏览器）
+             *   · keyCode === 229（部分 IME / macOS 老版本只给这个）
+             */
+            const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+            if (composing) return;
+
+            // Esc：执行中则中止本轮（弹层已在上面的 onKeyDown 里优先消费）
+            if (e.key === "Escape" && rt.streaming) {
+              e.preventDefault();
+              void rt.abort();
+              return;
+            }
+
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              void send();
+            }
           }}
           onPaste={(e) => {
             const paths = Array.from(e.clipboardData.files).map(filePathOf).filter(Boolean);
@@ -162,7 +185,14 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
               {attachments.length > 0 && <span className="attach-count">{attachments.length}</span>}
             </button>
             {rt.streaming && (
-              <button onClick={() => void rt.abort()}><Ban size={15} /> 中止</button>
+              /**
+               * 执行中必须有一个一眼能找到的停止入口。
+               * 之前只是普通工具条按钮，实测用户找不到/以为不能停。
+               * 红色 + 右侧常驻 + Esc 快捷键，三重可达。
+               */
+              <button className="abort-btn" onClick={() => void rt.abort()} title="中止本轮执行（Esc）">
+                <Ban size={15} /> 中止
+              </button>
             )}
             {shellOut && <span className="shell-running"><SquareTerminal size={13} /> 执行中…</span>}
           </div>

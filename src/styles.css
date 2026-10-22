@@ -1420,3 +1420,17 @@ body { min-width: 0; min-height: 560px; }
  */
 .conversation > * { flex-shrink: 0; }
 .conversation > .tool-call { min-height: 42px; }
+
+/* ══════════════ 中止按钮：执行中一眼可见 ══════════════ */
+.abort-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid #f3d3d3 !important; background: #fdf3f3 !important;
+  color: #c0504d !important; border-radius: 8px; padding: 4px 10px;
+  font-size: 11px; font-weight: 500;
+  animation: abort-pulse 1.8s ease-in-out infinite;
+}
+.abort-btn:hover { background: #fbe6e6 !important; border-color: #e8b4b4 !important; }
+@keyframes abort-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 #c0504d00; }
+  50% { box-shadow: 0 0 0 3px #c0504d14; }
+}
