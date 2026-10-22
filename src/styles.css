@@ -1119,3 +1119,13 @@ td b { color: #405372; font-weight: 600; }
   background: #fff;
 }
 .mem-preview { white-space: pre-wrap; }
+
+/* 日记正文（专家信息 tab） */
+.diary-body {
+  font-size: 10.5px; line-height: 1.7; color: #4d5c74;
+  max-height: 240px; overflow-y: auto;
+  white-space: pre-wrap; word-break: break-word;
+  font-family: var(--mono);
+  background: #fafbfd; border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px;
+}

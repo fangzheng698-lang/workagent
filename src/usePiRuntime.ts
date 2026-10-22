@@ -534,6 +534,13 @@ export function usePiRuntime() {
     return b.memorySave(payload);
   }, []);
 
+  /** 日记（agent_end 自动落盘的轮次记录，最近 2 天）。 */
+  const diary = useCallback(async () => {
+    const b = bridge();
+    if (!b) return { path: "", exists: false, content: "" };
+    return b.diary();
+  }, []);
+
   /** 新建技能（沉淀为可复用的 /技能）。 */
   const skillCreate = useCallback(async (payload: { name: string; description: string }) => {
     const b = bridge();
@@ -669,7 +676,7 @@ export function usePiRuntime() {
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
-    memory, memorySave, skillCreate, historyCount,
+    memory, memorySave, skillCreate, diary, historyCount,
     bridgeAvailable: Boolean(bridge()),
   };
 }

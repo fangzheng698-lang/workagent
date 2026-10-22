@@ -345,6 +345,11 @@ app.whenReady().then(() => {
     runtime?.memoryInfo() ?? { path: "", exists: false, content: "", enabled: true },
   );
 
+  /** 日记（agent_end 自动落盘的轮次记录，读最近 2 天）。 */
+  ipcMain.handle("cerebro:diary", () =>
+    runtime?.diaryInfo() ?? { path: "", exists: false, content: "" },
+  );
+
   ipcMain.handle("cerebro:memory:save", (_e, payload: { content: string; enabled: boolean }) => {
     // 开关也要落盘：下次启动保持用户的选择
     settings = saveSettings(app.getPath("userData"), { ...settings, memoryEnabled: payload.enabled });

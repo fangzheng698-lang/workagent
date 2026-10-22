@@ -248,6 +248,10 @@ export class PiRuntime {
   private approvalMeta = new Map<string, { tool: string; command: string }>();
   /** 本会话内用户选择「总是允许」的工具集合。 */
   private alwaysAllow = new Set<string>();
+  /** 本轮日记素材：用户问题 / 工具调用 / 助手回复（agent_end 时汇总落盘）。 */
+  private turnUserText = "";
+  private turnToolCalls: Array<{ callId: string; tool: string; arg: string; ok: boolean }> = [];
+  private turnAssistantText = "";
 
   constructor(opts: RuntimeOptions, emit: (e: RuntimeEvent) => void) {
     this.opts = opts;
@@ -560,6 +564,7 @@ export class PiRuntime {
           assistantMessageEvent?: { type?: string; delta?: string; content?: string };
         }).assistantMessageEvent;
         if (ame?.type === "text_delta" && ame.delta) {
+          this.turnAssistantText += ame.delta;
           this.emit({ type: "text", delta: ame.delta });
         } else if (ame?.type === "thinking_delta" && ame.delta) {
           this.emit({ type: "thinking", delta: ame.delta });
@@ -573,6 +578,7 @@ export class PiRuntime {
         const arg = summarizeArgs((e as { args?: unknown }).args);
         this.lastCallByTool.set(tool, callId);
         this.callStartedAt.set(callId, Date.now());
+        this.turnToolCalls.push({ callId, tool, arg, ok: false });
         this.emit({ type: "tool-start", callId, tool, arg });
         return;
       }
@@ -581,6 +587,9 @@ export class PiRuntime {
         const callId = (e as { toolCallId?: string }).toolCallId;
         const tool = (e as { toolName?: string }).toolName ?? "unknown";
         const isError = Boolean((e as { isError?: boolean }).isError);
+        // 日记素材：把本轮对应调用的结果标记上
+        const turnCall = this.turnToolCalls.find((c) => c.callId === callId);
+        if (turnCall) turnCall.ok = !isError;
         this.emit({
           type: "tool-end",
           callId: callId ?? "",
@@ -604,6 +613,7 @@ export class PiRuntime {
       }
 
       case "agent_end":
+        this.writeDiaryEntry();
         this.emit({ type: "turn-end" });
         this.pushContext();
         this.pushStats();
@@ -1393,6 +1403,83 @@ export class PiRuntime {
     return { ok: true, path: p };
   }
 
+  /* ─────────── 日记（每轮自动记录） ─────────── */
+
+  /**
+   * 日记目录：租户级 `<workspace>/<tenant>/diary/`，一天一个文件。
+   *
+   * 与记忆的区别：记忆是"长期有效的事实"（会注入提示），日记是
+   * "做过什么的流水账"（只读回看，不注入 —— 注入会让上下文膨胀）。
+   * 每轮 agent_end 时由真实轮次数据落盘：用户问题、回复摘要、
+   * 工具调用及结果、产出文件。
+   */
+  private diaryPath(date = new Date()): string {
+    if (!this.opts.tenantId) return "";
+    const y = date.getFullYear();
+    const m = String(date.getMonth() + 1).padStart(2, "0");
+    const d = String(date.getDate()).padStart(2, "0");
+    return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "diary", `${y}-${m}-${d}.md`);
+  }
+
+  /**
+   * agent_end 时把本轮真实数据写成一条日记。
+   * 写失败只打日志 —— 日记绝不能反过来弄挂对话。
+   */
+  private writeDiaryEntry(): void {
+    const p = this.diaryPath();
+    if (!p || (!this.turnUserText && !this.turnAssistantText && this.turnToolCalls.length === 0)) return;
+
+    const now = new Date();
+    const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const q = this.turnUserText.replace(/\s+/g, " ").trim().slice(0, 120) || "（无文字输入）";
+    const reply = this.turnAssistantText
+      .split("\n")
+      .filter((l) => !l.trim().startsWith("```"))
+      .join(" ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 200);
+    const toolLine = this.turnToolCalls.length === 0
+      ? "无工具调用"
+      : this.turnToolCalls.map((c) => `${c.tool}${c.ok ? "" : "✕"}`).join("、");
+    const files = [...new Set(
+      this.turnToolCalls
+        .filter((c) => (c.tool === "write" || c.tool === "edit") && c.ok && c.arg.trim())
+        .map((c) => c.arg.trim().split(/\s+/).pop() as string),
+    )];
+
+    const entry = [
+      `## ${hhmm} ${q}`,
+      reply ? `- 回复：${reply}${this.turnAssistantText.length > 200 ? "…" : ""}` : "- 回复：（无文本输出）",
+      `- 工具：${toolLine}`,
+      files.length > 0 ? `- 产出：${files.join("、")}` : null,
+      "",
+    ].filter(Boolean).join("\n") + "\n";
+
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.appendFileSync(p, entry);
+    } catch (e) {
+      console.warn(`[cerebro] 日记写入失败：${(e as Error).message}`);
+    }
+  }
+
+  /** 日记面板数据：最近 2 天的文件内容（新的在前）。 */
+  diaryInfo(): { path: string; exists: boolean; content: string } {
+    const today = this.diaryPath();
+    if (!today) return { path: "", exists: false, content: "" };
+    const yesterday = this.diaryPath(new Date(Date.now() - 86_400_000));
+    let content = "";
+    for (const p of [today, yesterday]) {
+      try {
+        if (fs.existsSync(p)) content += fs.readFileSync(p, "utf-8");
+      } catch {
+        /* 读不到就跳过那天 */
+      }
+    }
+    return { path: today, exists: fs.existsSync(today), content: content.slice(-8 * 1024) };
+  }
+
   /* ─────────── 技能沉淀 ─────────── */
 
   /**
@@ -1724,6 +1811,10 @@ export class PiRuntime {
   async prompt(text: string): Promise<void> {
     if (!this.session) throw new Error("Pi Runtime 未启动");
     this.appendTrace({ type: "prompt", message: text.slice(0, 200) });
+    // 开始新一轮记录（日记在 agent_end 时落盘）
+    this.turnUserText = text;
+    this.turnToolCalls = [];
+    this.turnAssistantText = "";
     await this.session.prompt(text);
   }
 

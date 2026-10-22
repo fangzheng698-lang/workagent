@@ -213,6 +213,7 @@ export interface CerebroBridge {
   memory(): Promise<{ path: string; exists: boolean; content: string; enabled: boolean }>;
   memorySave(payload: { content: string; enabled: boolean }):
     Promise<{ ok: boolean; path?: string; error?: string }>;
+  diary(): Promise<{ path: string; exists: boolean; content: string }>;
   skillCreate(payload: { name: string; description: string }):
     Promise<{ ok: boolean; file?: string; error?: string }>;
   shell(command: string): Promise<ShellResult>;
