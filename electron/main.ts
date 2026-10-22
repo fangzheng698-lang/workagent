@@ -254,6 +254,7 @@ app.whenReady().then(() => {
             // 网关覆盖（设置页写入的优先于 .env.local / 环境变量）
             gateway: settings.gateway,
             memoryEnabled: settings.memoryEnabled !== false,
+            memoryAutoExtract: settings.memoryAutoExtract === true,
           },
           push,
         );
@@ -402,6 +403,28 @@ app.whenReady().then(() => {
     settings = saveSettings(app.getPath("userData"), { ...settings, memoryEnabled: payload.enabled });
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
     return runtime.saveMemory(payload.content, payload.enabled);
+  });
+
+  /** 用户画像层（USER.md）保存。 */
+  ipcMain.handle("cerebro:memory:save-profile", (_e, payload: { content: string }) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.saveUserProfile(payload.content);
+  });
+
+  /** 手动触发一次自动萃取（force=true 绕过节流）。 */
+  ipcMain.handle("cerebro:memory:extract", async () => {
+    if (!runtime) return { applied: 0, skipped: 0 };
+    return await runtime.runMemoryExtract(true);
+  });
+
+  /** 自动萃取开关：落盘 + 即时生效。 */
+  ipcMain.handle("cerebro:memory:auto", (_e, payload: { enabled: boolean }) => {
+    settings = saveSettings(app.getPath("userData"), {
+      ...settings,
+      memoryAutoExtract: payload.enabled === true,
+    });
+    runtime?.setMemoryAutoExtract(payload.enabled === true);
+    return { ok: true as const, enabled: payload.enabled === true };
   });
 
   /* ─────────── 技能沉淀（对话里的做法 → 可复用的 /技能） ─────────── */

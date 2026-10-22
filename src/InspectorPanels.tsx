@@ -7,10 +7,10 @@
  *              （filetree）/ 日记（trace 活动记录）/ 技能 / 工具
  */
 import { useEffect, useState } from "react";
-import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw, ShieldAlert } from "lucide-react";
+import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw } from "lucide-react";
 import { CortexAvatar } from "./CortexAvatar";
 import type { Runtime } from "./usePiRuntime";
-import type { WorkspaceStats, TraceRecord } from "./bridge";
+import type { WorkspaceStats, TraceRecord, MemoryInfo } from "./bridge";
 
 /* ══════════════ 对话信息 ══════════════ */
 
@@ -242,7 +242,7 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
   const preset = rt.settings?.agents.find((a) => a.id === rt.activePresetId);
   const activeTools = (rt.snapshot?.tools ?? []).filter((t) => t.active).map((t) => t.name);
 
-  const [mem, setMem] = useState<{ path: string; content: string; enabled: boolean } | null>(null);
+  const [mem, setMem] = useState<MemoryInfo | null>(null);
   const [memDraft, setMemDraft] = useState<string | null>(null);
   const [memOpen, setMemOpen] = useState(false);
   const [dirs, setDirs] = useState<Array<{ name: string; kind: string }>>([]);
@@ -307,6 +307,18 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
           <span className="sec-ic"><Brain size={12} /></span> 记忆
           <button onClick={() => setMemOpen(!memOpen)}>{memOpen ? "收起" : "编辑"}</button>
         </div>
+        {/* 两层真实计数：语义（项目事实，MEMORY.md）与画像（关于人，USER.md） */}
+        {mem && mem.path && (
+          <div className="mini-row">
+            <span>语义 / 画像</span>
+            <b>{mem.semanticCount} / {mem.userCount} 条</b>
+          </div>
+        )}
+        {mem?.autoExtract && (
+          <p className="muted-text">
+            自动萃取已开启{mem.lastExtractAt ? `，上次新增 ${mem.lastExtractOps} 条` : "，尚未执行"}
+          </p>
+        )}
         {mem === null ? (
           <p className="muted-text">读取中…</p>
         ) : !mem.path ? (

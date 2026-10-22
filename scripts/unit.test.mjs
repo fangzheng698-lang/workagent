@@ -174,3 +174,103 @@ test("设置合并：不改动传入的原对象", () => {
   mergeSettings(BASE, { ui: { navOpen: false } });
   assert.equal(BASE.ui.navOpen, true, "base 被意外修改");
 });
+
+/* ── 4. 多层记忆萃取（electron/memory-ops.ts 的编译产物） ──
+ *
+ * 为什么测编译产物而不是源码：node --test 跑不了 .ts，而这条链路的价值
+ * 恰恰在"解析 + 合并"容易静默写错（不报错、只是悄悄丢记忆）。
+ * 跑测试前先 `tsc -b tsconfig.electron.json`（已写进 npm test）。
+ */
+const {
+  buildExtractPrompt,
+  parseMemoryDiff,
+  applyMemoryOps,
+  splitBullets,
+  shouldExtract,
+  PERSISTED_LAYERS,
+} = await import("../dist-electron/memory-ops.js");
+
+test("萃取提示词：带上现有记忆并禁止散文输出", () => {
+  const p = buildExtractPrompt({ transcript: "user: 用 vite", semantic: "- a", user: "- b" });
+  assert.match(p, /用 vite/);
+  assert.match(p, /只输出 diff/);
+  assert.match(p, /NONE/);
+});
+
+test("解析：行式 ADD / UPDATE / DELETE", () => {
+  const ops = parseMemoryDiff(
+    "ADD semantic: 用 vite\nUPDATE user: 0=偏好中文\nDELETE semantic: 1",
+  );
+  assert.equal(ops.length, 3);
+  assert.equal(ops[0].op, "ADD");
+  assert.equal(ops[0].layer, "semantic");
+  assert.equal(ops[1].op, "UPDATE");
+  assert.equal(ops[1].target, "0");
+  assert.equal(ops[1].text, "偏好中文");
+  assert.equal(ops[2].op, "DELETE");
+});
+
+test("解析：JSON 数组也可以", () => {
+  const ops = parseMemoryDiff('[{"op":"ADD","layer":"user","text":"角色是 PM"}]');
+  assert.equal(ops.length, 1);
+  assert.equal(ops[0].layer, "user");
+});
+
+test("解析：NONE / 空 / 垃圾一律返回空（fail-open）", () => {
+  assert.deepEqual(parseMemoryDiff("NONE"), []);
+  assert.deepEqual(parseMemoryDiff(""), []);
+  assert.deepEqual(parseMemoryDiff(undefined), []);
+  assert.deepEqual(parseMemoryDiff("抱歉，我无法完成这个请求"), []);
+});
+
+test("应用：ADD 追加条目并保留标题", () => {
+  const r = applyMemoryOps("# 记忆\n- 旧", [{ op: "ADD", layer: "semantic", text: "新" }], "semantic");
+  assert.equal(r.applied.length, 1);
+  assert.deepEqual(splitBullets(r.text).bullets, ["旧", "新"]);
+  assert.ok(r.text.startsWith("# 记忆"));
+});
+
+test("应用：只处理本层，别层的操作被忽略", () => {
+  const r = applyMemoryOps("- 旧", [{ op: "ADD", layer: "user", text: "x" }], "semantic");
+  assert.equal(r.applied.length, 0);
+});
+
+test("应用：UPDATE 按序号替换", () => {
+  const r = applyMemoryOps("- a\n- b", [{ op: "UPDATE", layer: "semantic", target: "1", text: "B" }], "semantic");
+  assert.deepEqual(splitBullets(r.text).bullets, ["a", "B"]);
+});
+
+test("应用：DELETE 按序号删除", () => {
+  const r = applyMemoryOps("- a\n- b\n- c", [{ op: "DELETE", layer: "semantic", target: "1" }], "semantic");
+  assert.deepEqual(splitBullets(r.text).bullets, ["a", "c"]);
+});
+
+test("应用：重复 ADD 被跳过", () => {
+  const r = applyMemoryOps("- 同", [{ op: "ADD", layer: "semantic", text: "同" }], "semantic");
+  assert.equal(r.applied.length, 0);
+  assert.equal(r.skipped[0].reason, "duplicate");
+});
+
+test("应用：找不到目标就跳过而不是崩", () => {
+  const r = applyMemoryOps("- a", [{ op: "DELETE", layer: "semantic", target: "9" }], "semantic");
+  assert.equal(r.skipped[0].reason, "no-target");
+});
+
+test("应用：16KB 上限生效", () => {
+  const r = applyMemoryOps("x".repeat(16 * 1024), [{ op: "ADD", layer: "semantic", text: "y".repeat(200) }], "semantic");
+  assert.equal(r.applied.length, 0);
+  assert.equal(r.skipped[0].reason, "size-cap");
+});
+
+test("只有 semantic / user 会被落盘", () => {
+  assert.ok(PERSISTED_LAYERS.has("semantic"));
+  assert.ok(PERSISTED_LAYERS.has("user"));
+  assert.ok(!PERSISTED_LAYERS.has("working"));
+  assert.ok(!PERSISTED_LAYERS.has("episodic"));
+});
+
+test("节流：每 N 轮才萃取一次", () => {
+  assert.equal(shouldExtract({ turn: 1, lastExtractedTurn: -1 }), true);
+  assert.equal(shouldExtract({ turn: 2, lastExtractedTurn: 1 }), false);
+  assert.equal(shouldExtract({ turn: 4, lastExtractedTurn: 1 }), true);
+});

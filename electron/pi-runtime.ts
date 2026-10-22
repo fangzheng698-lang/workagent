@@ -40,6 +40,13 @@ import {
   type ExtensionAPI,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import {
+  applyMemoryOps,
+  buildExtractPrompt,
+  parseMemoryDiff,
+  shouldExtract,
+  splitBullets,
+} from "./memory-ops.js";
 
 import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
@@ -194,6 +201,8 @@ export type RuntimeEvent =
   | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
   /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
+  /** 自动记忆萃取结论（本轮沉淀进 MEMORY.md / USER.md 多少条；仅真写入时发出）。 */
+  | { type: "memory-updated"; applied: number; skipped: number }
   /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
@@ -229,6 +238,14 @@ export interface RuntimeOptions {
   gateway?: GatewayConfig;
   /** 长期记忆注入开关（记忆文件每轮重读，开关切换即时生效）。 */
   memoryEnabled?: boolean;
+  /**
+   * 自动记忆萃取开关（默认关）。
+   *
+   * 开启后每轮 agent_end 异步跑一次萃取，把本轮新沉淀的事实写进
+   * semantic 层（MEMORY.md）与 user 层（USER.md）。
+   * 未配置网关 / 萃取失败时**静默跳过**（fail-open），不阻塞对话。
+   */
+  memoryAutoExtract?: boolean;
 }
 
 /**
@@ -262,6 +279,13 @@ export class PiRuntime {
   private callStartedAt = new Map<string, number>();
   /** 智能体画像：真实注入系统提示，空串表示不注入。 */
   private persona = "";
+  /* ── 自动记忆萃取的状态 ── */
+  /** 已经走过的轮数（agent_end 计数），用于萃取节流。 */
+  private turnCount = 0;
+  /** 上次成功萃取发生在第几轮；-1 表示从未萃取。 */
+  private lastExtractedTurn = -1;
+  private lastExtractAt: number | null = null;
+  private lastExtractOps = 0;
   /** 资源加载器（技能/提示模板/扩展都在它里面，供 listSkills 查询）。 */
   private resourceLoader: DefaultResourceLoader | null = null;
   /** 待审批的 shell 调用（callId → resolve）。用 Map 而非队列，支持并发审批。 */
@@ -723,6 +747,7 @@ export class PiRuntime {
       }
 
       case "agent_end":
+        this.turnCount += 1;
         this.writeDiaryEntry();
         /**
          * 完成自评：拿本轮的用户请求 + 最终答复，用同一个模型复核一次。
@@ -732,6 +757,11 @@ export class PiRuntime {
          * 异步执行、不 await —— 复核再慢也不能拖住"本轮已结束"的判定。
          */
         void this.runSelfReview();
+        /**
+         * 自动记忆萃取：与自评同模式 —— 异步、不 await、fail-open。
+         * 萃取再慢也不能拖住"本轮已结束"的判定。
+         */
+        void this.runMemoryExtract();
         this.emit({ type: "turn-end" });
         this.pushContext();
         this.pushStats();
@@ -1071,8 +1101,17 @@ export class PiRuntime {
          * 文件只有几 KB，读一次的成本可以忽略。
          */
         const memory = this.readMemory();
+        const userProfile = this.readUserProfile();
         const blocks: string[] = [];
         if (persona) blocks.push(`<cerebro-agent-profile>\n${persona}\n</cerebro-agent-profile>`);
+        /**
+         * 注入顺序：**用户画像 → 项目记忆**。
+         *
+         * 模型对"系统提示越靠前的内容"权重越高，而"这个人是谁"比
+         * "这个项目是什么"更稳定、也更该优先被遵守（它约束的是语气、
+         * 硬性要求这类跨项目不变的东西）。
+         */
+        if (userProfile) blocks.push(`<cerebro-user-profile>\n${userProfile}\n</cerebro-user-profile>`);
         if (memory) blocks.push(`<cerebro-long-term-memory>\n${memory}\n</cerebro-long-term-memory>`);
         if (blocks.length === 0) return undefined;
         return {
@@ -1859,6 +1898,18 @@ export class PiRuntime {
     return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", "MEMORY.md");
   }
 
+  /**
+   * 用户画像层文件（`<workspace>/<tenant>/memory/USER.md`）。
+   *
+   * 为什么和 MEMORY.md 分开：两者的**生命周期与写入者**不同 ——
+   * MEMORY.md 记"项目是什么样"，USER.md 记"这个人是什么样"。
+   * 混在一个文件里，萃取时无法按层判定该不该保留，人也很难审阅。
+   */
+  get userProfilePath(): string {
+    if (!this.opts.tenantId) return "";
+    return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", "USER.md");
+  }
+
   /** 读取记忆内容（每轮注入前都会重读；文件不存在/被关掉返回空串）。 */
   private readMemory(): string {
     if (this.opts.memoryEnabled === false) return "";
@@ -1871,9 +1922,41 @@ export class PiRuntime {
     }
   }
 
-  /** 记忆面板数据（设置页"记忆管理"用）。 */
-  memoryInfo(): { path: string; exists: boolean; content: string; enabled: boolean } {
+  /** 读取用户画像层（USER.md）。语义与 readMemory 一致：关掉注入即返回空。 */
+  private readUserProfile(): string {
+    if (this.opts.memoryEnabled === false) return "";
+    const p = this.userProfilePath;
+    if (!p || !fs.existsSync(p)) return "";
+    try {
+      return fs.readFileSync(p, "utf-8").slice(0, 16 * 1024);
+    } catch {
+      return "";
+    }
+  }
+
+  /**
+   * 记忆面板数据（设置页 + 右栏记忆卡共用）。
+   *
+   * 字段是**叠加**出来的：老的 path/exists/content/enabled 保持不变，
+   * 新增 user 层与萃取状态，老调用方不需要改。
+   */
+  memoryInfo(): {
+    path: string;
+    exists: boolean;
+    content: string;
+    enabled: boolean;
+    /** user 层（USER.md）路径与内容。 */
+    userPath: string;
+    userContent: string;
+    /** 两层各自的条目数（按 markdown 条目算，不是行数）。 */
+    semanticCount: number;
+    userCount: number;
+    autoExtract: boolean;
+    lastExtractAt: number | null;
+    lastExtractOps: number;
+  } {
     const p = this.memoryPath;
+    const up = this.userProfilePath;
     let content = "";
     let exists = false;
     if (p && fs.existsSync(p)) {
@@ -1884,7 +1967,27 @@ export class PiRuntime {
         /* 读不到按空处理，UI 会显示路径让用户自查 */
       }
     }
-    return { path: p, exists, content, enabled: this.opts.memoryEnabled !== false };
+    let userContent = "";
+    if (up && fs.existsSync(up)) {
+      try {
+        userContent = fs.readFileSync(up, "utf-8");
+      } catch {
+        /* 同上 */
+      }
+    }
+    return {
+      path: p,
+      exists,
+      content,
+      enabled: this.opts.memoryEnabled !== false,
+      userPath: up,
+      userContent,
+      semanticCount: splitBullets(content).bullets.length,
+      userCount: splitBullets(userContent).bullets.length,
+      autoExtract: this.opts.memoryAutoExtract === true,
+      lastExtractAt: this.lastExtractAt,
+      lastExtractOps: this.lastExtractOps,
+    };
   }
 
   /** 保存记忆内容（写租户级 MEMORY.md）+ 切换注入开关（即时生效，无需重启）。 */
@@ -1899,6 +2002,174 @@ export class PiRuntime {
     }
     this.opts = { ...this.opts, memoryEnabled: enabled };
     return { ok: true, path: p };
+  }
+
+  /** 保存用户画像层（USER.md）。与 saveMemory 同构，只是落点不同。 */
+  saveUserProfile(content: string): { ok: true; path: string } | { ok: false; error: string } {
+    const p = this.userProfilePath;
+    if (!p) return { ok: false, error: "租户未配置，画像文件无处安放（fail-closed）" };
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, content);
+    } catch (e) {
+      return { ok: false, error: `画像写入失败：${(e as Error).message}` };
+    }
+    return { ok: true, path: p };
+  }
+
+  /** 切换自动记忆萃取（即时生效，无需重启）。 */
+  setMemoryAutoExtract(enabled: boolean): void {
+    this.opts = { ...this.opts, memoryAutoExtract: enabled };
+  }
+
+  /**
+   * 萃取用的网关。默认跟随主网关，但允许用环境变量**单独指定**。
+   *
+   * 为什么需要这个口子：萃取是"低成本、高频"的整理任务，没必要用主对话
+   * 那个又贵又慢的模型；而且它跑在 agent_end 之后，用户已经拿到答复了，
+   * 让它走一个更快的小模型体验更好。
+   *
+   * 未配置时回落到主网关；主网关也没有则返回 null（调用方 fail-open）。
+   */
+  private extractGateway(): { baseUrl: string; apiKey: string; model: string } | null {
+    const url = process.env.CEREBRO_EXTRACT_GATEWAY_URL?.trim();
+    const model = process.env.CEREBRO_EXTRACT_GATEWAY_MODEL?.trim();
+    if (url && model) {
+      return {
+        baseUrl: url,
+        model,
+        apiKey: process.env.CEREBRO_EXTRACT_GATEWAY_KEY?.trim() ?? "",
+      };
+    }
+    const gw = this.gateway;
+    if (!gw?.baseUrl || !gw.model) return null;
+    return { baseUrl: gw.baseUrl, apiKey: gw.apiKey, model: gw.model };
+  }
+
+  /**
+   * 自动记忆萃取：把本轮对话里值得沉淀的事实写进 semantic / user 两层。
+   *
+   * ## 为什么放在 agent_end 而不是渲染层
+   *
+   * 和自评同理：萃取要读网关凭据、要发一次独立请求，是主进程职责；
+   * 渲染层只负责把结果画成一条提示。
+   *
+   * ## 三条铁律（与 self-review 保持一致）
+   *
+   * 1. **fail-open**：网关没配 / 超时 / 解析失败 → 一律静默跳过，
+   *    绝不阻塞"本轮已结束"，也不弹错误。
+   * 2. **节流**：默认每 3 轮才跑一次，避免每轮都烧一次调用。
+   * 3. **截断**：只喂最后 16000 字符，记忆是索引不是账本。
+   */
+  async runMemoryExtract(force = false): Promise<{ applied: number; skipped: number }> {
+    const empty = { applied: 0, skipped: 0 };
+    if (this.opts.memoryAutoExtract !== true && !force) return empty;
+    if (
+      !force &&
+      !shouldExtract({ turn: this.turnCount, lastExtractedTurn: this.lastExtractedTurn })
+    ) {
+      return empty;
+    }
+
+    const gw = this.extractGateway();
+    if (!gw) return empty; // 没网关 = 没得萃取，fail-open
+
+    const semantic = this.readMemory();
+    const user = this.readUserProfile();
+    const transcript = [
+      this.turnUserText.trim() ? `user: ${this.turnUserText}` : "",
+      this.turnToolCalls.length
+        ? `tools: ${this.turnToolCalls.map((c) => c.tool).join(", ")}`
+        : "",
+      this.turnAssistantText.trim() ? `assistant: ${this.turnAssistantText}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    /**
+     * 本轮没有内容时回落到最近历史。
+     *
+     * 场景：用户手动点「立即萃取」（此时不在某一轮之内），或自动萃取
+     * 与本轮写入有竞态。既然用户明确要求萃取了，就拿最近几条真实消息
+     * 去提炼，比直接空跑更有用。
+     */
+    const source = transcript.trim()
+      ? transcript
+      : this.history()
+          .slice(-12)
+          .map((h) => (h.kind === "tool" ? `tool: ${h.text}` : `${h.kind}: ${h.text}`))
+          .join("\n");
+    if (!source.trim()) return empty;
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    let raw = "";
+    try {
+      const res = await fetch(`${gw.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+        method: "POST",
+        signal: ctrl.signal,
+        headers: {
+          "content-type": "application/json",
+          ...(gw.apiKey ? { authorization: `Bearer ${gw.apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          model: gw.model,
+          temperature: 0,
+          max_tokens: 1024,
+          messages: [
+            {
+              role: "system",
+              content: "你是记忆管理员。只输出结构化 diff，不要任何多余文字。",
+            },
+            {
+              role: "user",
+              content: buildExtractPrompt({ transcript: source, semantic, user }),
+            },
+          ],
+        }),
+      });
+      if (!res.ok) {
+        console.warn(`[memory-extract] HTTP ${res.status}，跳过（fail-open）`);
+        return empty;
+      }
+      const payload = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      raw = (payload.choices?.[0]?.message?.content ?? "").trim();
+    } catch {
+      return empty; // 超时/网络错误：不阻塞本轮
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!raw) return empty;
+
+    const ops = parseMemoryDiff(raw);
+    if (ops.length === 0) return empty;
+
+    const sem = applyMemoryOps(semantic, ops, "semantic");
+    const usr = applyMemoryOps(user, ops, "user");
+    let applied = sem.applied.length + usr.applied.length;
+    const skipped = sem.skipped.length + usr.skipped.length;
+
+    try {
+      if (sem.applied.length) {
+        fs.mkdirSync(path.dirname(this.memoryPath), { recursive: true });
+        fs.writeFileSync(this.memoryPath, sem.text);
+      }
+      if (usr.applied.length) {
+        fs.mkdirSync(path.dirname(this.userProfilePath), { recursive: true });
+        fs.writeFileSync(this.userProfilePath, usr.text);
+      }
+    } catch (e) {
+      console.warn(`[memory-extract] 写入失败，跳过：${(e as Error).message}`);
+      return empty;
+    }
+
+    this.lastExtractedTurn = this.turnCount;
+    this.lastExtractAt = Date.now();
+    this.lastExtractOps = applied;
+    // 没写进去就不发事件 —— 不给 UI 制造噪音
+    if (applied > 0) this.emit({ type: "memory-updated", applied, skipped });
+    return { applied, skipped };
   }
 
   /* ─────────── 日记（每轮自动记录） ─────────── */

@@ -85,6 +85,14 @@ export interface Settings {
    * 每轮 before_agent_start 时读一次注入系统提示 —— 改完即时生效，不用重启。
    */
   memoryEnabled?: boolean;
+  /**
+   * 自动记忆萃取开关（默认关）。
+   *
+   * 开启后每轮 agent_end 会异步跑一次萃取，把本轮新沉淀的事实写进
+   * semantic 层（MEMORY.md）与 user 层（USER.md）。
+   * 未配置网关 / 萃取失败时静默跳过（fail-open），不阻塞对话。
+   */
+  memoryAutoExtract?: boolean;
   ui: {
     navOpen: boolean;
     inspectorOpen: boolean;
@@ -117,6 +125,8 @@ export const DEFAULT_SETTINGS: Settings = {
   trust: "partial",
   activeAgentId: "coding",
   memoryEnabled: true,
+  // 默认关：每轮多一次模型调用，且会改写用户的记忆文件，必须显式开启
+  memoryAutoExtract: false,
   agents: [
     {
       id: "coding",
@@ -256,6 +266,7 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   }
 
   if (typeof raw.memoryEnabled === "boolean") base.memoryEnabled = raw.memoryEnabled;
+  if (typeof raw.memoryAutoExtract === "boolean") base.memoryAutoExtract = raw.memoryAutoExtract;
 
   // 自定义模型：逐项清洗，缺关键字段的条目直接丢弃（半截配置比没有更难查）
   if (Array.isArray(raw.models)) {

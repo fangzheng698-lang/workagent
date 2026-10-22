@@ -29,6 +29,8 @@ const ELECTRON_BIN = path.resolve("node_modules/electron/dist/Electron.app/Conte
 const RUN_ID = `e2e-${Date.now()}`;
 /** e2e 专用 userData（隔离设置与 Electron 状态，避免污染真实配置）。 */
 const E2E_USER_DATA = path.join(os.tmpdir(), `cerebro-e2e-${RUN_ID}`);
+/** e2e 专用工作区（记忆/会话都落在这里，不碰用户真实的 ~/CerebroWorkspace）。 */
+const E2E_WORKSPACE = path.join(os.tmpdir(), `cerebro-e2e-ws-${RUN_ID}`);
 
 /**
  * ★ 本机环境里 ELECTRON_RUN_AS_NODE=1 会让 Electron 退化成纯 Node：
@@ -41,6 +43,31 @@ const E2E_USER_DATA = path.join(os.tmpdir(), `cerebro-e2e-${RUN_ID}`);
  */
 const cleanEnv = { ...process.env };
 delete cleanEnv.ELECTRON_RUN_AS_NODE;
+
+/**
+ * ★ 本地桩网关，必须在 launch **之前**起来：
+ * 萃取网关是通过环境变量传给主进程的，进程启动后才起桩就来不及了。
+ *
+ * 为什么用桩：这条链路的验收点是"真的写进文件了"，不是"模型答得像不像"。
+ * 真模型输出不确定，断言会变成碰运气；桩能把"解析 → 合并 → 落盘"钉死。
+ */
+const http = await import("node:http");
+const STUB_DIFF = [
+  "ADD semantic: 项目用 Vite 构建渲染层",
+  "ADD semantic: 主进程由 tsc 编译到 dist-electron",
+  "ADD user: 用户偏好中文回复",
+].join("\n");
+let stubHits = 0;
+const stub = http.createServer((req, res) => {
+  stubHits++;
+  req.on("data", () => {});
+  req.on("end", () => {
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ choices: [{ message: { content: STUB_DIFF } }] }));
+  });
+});
+await new Promise((r) => stub.listen(0, "127.0.0.1", r));
+const stubPort = stub.address().port;
 
 const app = await electron.launch({
   executablePath: ELECTRON_BIN,
@@ -74,6 +101,15 @@ const app = await electron.launch({
      * 测试必须有自己的目录，跑完删掉。
      */
     CEREBRO_USER_DATA: E2E_USER_DATA,
+    /**
+     * ★ 独立工作区：e2e 会真实写入 MEMORY.md / USER.md。
+     * 用默认 ~/CerebroWorkspace 会污染用户真实记忆（实测过：跑完 e2e，
+     * 用户的记忆文件里多出 "项目用 Vite 构建渲染层" 这种测试条目）。
+     */
+    CEREBRO_WORKSPACE_HOST: E2E_WORKSPACE,
+    /** 萃取走独立桩网关：可确定性验证"解析→合并→落盘"。 */
+    CEREBRO_EXTRACT_GATEWAY_URL: `http://127.0.0.1:${stubPort}`,
+    CEREBRO_EXTRACT_GATEWAY_MODEL: "stub-extract",
   },
   timeout: 120000,
 });
@@ -141,7 +177,16 @@ const started = await win.evaluate(() =>
   window.cerebro.start({ tenantId: "tenant-east-gov", conversationId: "e2e-run", trust: "partial" }));
 check("Pi Runtime 启动成功", started?.ok === true, started?.ok ? started.workspace : started?.error);
 if (started?.ok) {
-  check("工作区落在 CerebroWorkspace 下", started.workspace.includes("CerebroWorkspace"), started.workspace);
+  /**
+   * 工作区必须落在 CEREBRO_WORKSPACE_HOST 之下。
+   * e2e 把该变量指向临时目录（隔离用户真实记忆），所以断言比的是
+   * "落在配置的工作区根下"，而不是写死的 CerebroWorkspace 字样。
+   */
+  check("工作区落在配置的工作区根下",
+    started.workspace.startsWith(E2E_WORKSPACE),
+    started.workspace);
+  check("工作区路径是 租户/_conversations/会话 三段结构",
+    /tenant-east-gov\/_conversations\/e2e-run$/.test(started.workspace), started.workspace);
   check("工作区目录真实存在", fs.existsSync(started.workspace));
 }
 
@@ -249,6 +294,81 @@ if (traceFileExists) {
   check("trace 文件是合法 JSONL", raw.every((l) => { try { JSON.parse(l); return true; } catch { return false; } }),
     `${raw.length} 行`);
 }
+
+section("多层记忆（自动萃取真实写盘）");
+/**
+ * 记忆落点是**租户根**下的 memory/，不是会话工作区。
+ *
+ * started.workspace 指向 `<...>/<tenant>/_conversations/<conv>`，而记忆语义是
+ * "跨会话沉淀"，所以它在 `<...>/<tenant>/memory/`。这里必须从会话目录往上
+ * 退两层找租户根，否则断言会打在错误路径上（曾经因此误判"没写盘"）。
+ */
+const tenantRoot = path.resolve(started.workspace, "..", "..");
+if (!started.workspace.startsWith(E2E_WORKSPACE)) {
+  console.warn(`[e2e] 警告：工作区未隔离到临时目录，实际为 ${started.workspace}`);
+}
+const memFile = path.join(tenantRoot, "memory", "MEMORY.md");
+const userFile = path.join(tenantRoot, "memory", "USER.md");
+const memBefore = fs.existsSync(memFile) ? fs.readFileSync(memFile, "utf-8") : "";
+const userBefore = fs.existsSync(userFile) ? fs.readFileSync(userFile, "utf-8") : "";
+
+const mi0 = await win.evaluate(() => window.cerebro.memory());
+check("记忆面板返回多层结构（semantic + user + 萃取状态）",
+  typeof mi0?.userPath === "string" && typeof mi0?.semanticCount === "number"
+  && typeof mi0?.autoExtract === "boolean",
+  `语义 ${mi0?.semanticCount} / 画像 ${mi0?.userCount} auto=${mi0?.autoExtract}`);
+check("USER.md 路径与 MEMORY.md 同目录不同文件",
+  Boolean(mi0?.userPath) && mi0?.userPath !== mi0?.path && mi0.userPath.endsWith("USER.md"));
+check("自动萃取默认关闭（不会静默改写用户记忆）", mi0?.autoExtract === false);
+
+/**
+ * 真实萃取：走 IPC → 运行时 → 桩网关 → 解析 → 写 MEMORY.md / USER.md。
+ * 注意这里**不**先跑一条 prompt —— 直接验证"手动萃取"这条独立路径。
+ */
+await win.evaluate(() => window.cerebro.memorySave({
+  content: "# 项目记忆\n- 已有的一条", enabled: true,
+}));
+const ex = await win.evaluate(() => window.cerebro.memoryExtract());
+check("萃取调用到达网关（不是空跑）", stubHits > 0, `命中 ${stubHits} 次`);
+check("萃取报告了真实应用条数", (ex?.applied ?? 0) >= 2, `applied=${ex?.applied} skipped=${ex?.skipped}`);
+
+const memAfter = fs.existsSync(memFile) ? fs.readFileSync(memFile, "utf-8") : "";
+const userAfter = fs.existsSync(userFile) ? fs.readFileSync(userFile, "utf-8") : "";
+check("MEMORY.md 真实新增语义条目", memAfter.includes("项目用 Vite 构建渲染层"), `${memAfter.length}B`);
+check("USER.md 真实新增画像条目（user 层独立落盘）", userAfter.includes("用户偏好中文回复"), `${userAfter.length}B`);
+check("MEMORY.md 原有内容被保留（增量而非覆盖）", memAfter.includes("已有的一条"));
+check("语义条目落在 MEMORY 而非 USER（分层不串）",
+  memAfter.includes("Vite") && !userAfter.includes("Vite"), `user=${userAfter.trim().split("\n").length} 行`);
+
+/* 去重：同样的 diff 再跑一次不应重复追加 */
+const dupRes = await win.evaluate(() => window.cerebro.memoryExtract());
+const memDup = fs.readFileSync(memFile, "utf-8");
+const dupCount = memDup.split("\n").filter((l) => l.includes("项目用 Vite 构建渲染层")).length;
+check("重复萃取不会重复追加（去重生效）", dupCount === 1, `出现 ${dupCount} 次；applied=${dupRes?.applied}`);
+
+/* fail-open：网关不可达时必须静默跳过，不抛错、不影响主链路 */
+stub.close();
+await new Promise((r) => setTimeout(r, 200));
+const exFail = await win.evaluate(() => window.cerebro.memoryExtract());
+check("网关不可达时 fail-open（返回 0 且不抛异常）",
+  exFail && exFail.applied === 0, JSON.stringify(exFail));
+check("fail-open 后页面仍然可用（主链路未被拖垮）",
+  (await win.locator(".app-shell, .app, #root").count()) >= 1);
+
+/* 开关持久化 */
+const autoOn = await win.evaluate(() => window.cerebro.memoryAuto({ enabled: true }));
+check("自动萃取开关可开启", autoOn?.enabled === true);
+const miOn = await win.evaluate(() => window.cerebro.memory());
+check("开关状态能读回", miOn?.autoExtract === true);
+const autoOff = await win.evaluate(() => window.cerebro.memoryAuto({ enabled: false }));
+check("自动萃取开关可关闭", autoOff?.enabled === false);
+
+/* 画像层手动保存 */
+const profSave = await win.evaluate(() => window.cerebro.memorySaveProfile({
+  content: "# 用户画像\n- 手动写入的一条",
+}));
+check("画像层可手动保存", profSave?.ok === true, profSave?.path || profSave?.error);
+check("画像手动保存真实落盘", fs.readFileSync(userFile, "utf-8").includes("手动写入的一条"));
 
 section("智能体配置真实应用");
 const preset = {
