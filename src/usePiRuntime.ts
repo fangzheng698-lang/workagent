@@ -550,6 +550,20 @@ export function usePiRuntime() {
     return r;
   }, [refresh]);
 
+  /** 工作区空间占用（右栏空间管理用）。 */
+  const workspaceStats = useCallback(async () => {
+    const b = bridge();
+    if (!b) return { root: "", totalBytes: 0, totalFiles: 0, buckets: [] };
+    return b.workspaceStats();
+  }, []);
+
+  /** 清理可清理项（会话快照 / 证据链日志）。 */
+  const workspaceClean = useCallback(async (key: string) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    return b.workspaceClean(key);
+  }, []);
+
   /** 上下文用量分布（点开 ctx chip 时按需拉，不常驻轮询）。 */
   const contextBreakdown = useCallback(async () => {
     const b = bridge();
@@ -692,7 +706,8 @@ export function usePiRuntime() {
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
-    memory, memorySave, skillCreate, diary, deleteConversation, contextBreakdown, historyCount,
+    memory, memorySave, skillCreate, diary, deleteConversation, contextBreakdown,
+    workspaceStats, workspaceClean, historyCount,
     bridgeAvailable: Boolean(bridge()),
   };
 }

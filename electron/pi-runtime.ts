@@ -1487,6 +1487,71 @@ export class PiRuntime {
     return this.gateway ? path.join(app.getPath("userData"), "agent") : getAgentDir();
   }
 
+  /* ─────────── 空间管理 ─────────── */
+
+  /**
+   * 工作区空间占用（真实递归统计，按目录分类）。
+   *
+   * 为什么要"分类"而不是一个总数：用户看到 "8.2 MB" 没法决策 ——
+   * 真正可清理的是 .cerebro/sessions（会话快照）、.cerebro/trace.jsonl
+   * （证据链日志）和附件缓存；产出文件往往是要留的。
+   * 所以这里按这几类分开算，并标出哪些是"可安全清理"。
+   */
+  workspaceStats(): {
+    root: string;
+    totalBytes: number;
+    totalFiles: number;
+    buckets: Array<{ key: string; label: string; bytes: number; files: number; cleanable: boolean; hint: string }>;
+  } {
+    const root = this.workspace;
+    const empty = { root, totalBytes: 0, totalFiles: 0, buckets: [] as never[] };
+    if (!root || !fs.existsSync(root)) return empty;
+
+    const defs: Array<{ key: string; label: string; rel: string; cleanable: boolean; hint: string }> = [
+      { key: "sessions", label: "会话快照", rel: ".cerebro/sessions", cleanable: true, hint: "对话历史的恢复点，清理后历史不可回溯" },
+      { key: "trace", label: "证据链日志", rel: ".cerebro/trace.jsonl", cleanable: true, hint: "工具调用审计流水，清理后证据链归零" },
+      { key: "cerebro", label: "其他运行时文件", rel: ".cerebro", cleanable: false, hint: "运行时元数据" },
+      { key: "files", label: "工作产出文件", rel: "", cleanable: false, hint: "你与模型的真实产出，不建议清理" },
+    ];
+
+    const buckets = defs.map((d) => {
+      const p = d.rel ? path.join(root, d.rel) : root;
+      const measured = measurePath(p, d.rel === "" /* 产出文件排除 .cerebro */);
+      return { key: d.key, label: d.label, bytes: measured.bytes, files: measured.files, cleanable: d.cleanable, hint: d.hint };
+    });
+
+    // 产出文件桶排除 .cerebro 的重复计算
+    const cerebroMeasured = measurePath(path.join(root, ".cerebro"), false);
+    const totalFiles = cerebroMeasured.files + buckets.find((b) => b.key === "files")!.files;
+    const totalBytes = cerebroMeasured.bytes + buckets.find((b) => b.key === "files")!.bytes;
+
+    return { root, totalBytes, totalFiles, buckets };
+  }
+
+  /**
+   * 清理一个可清理项。只允许清 .cerebro 下的白名单条目 ——
+   * 绝不让这个接口碰到产出文件（那是用户的真实工作成果）。
+   */
+  cleanWorkspace(key: string): { ok: true; freedBytes: number } | { ok: false; error: string } {
+    const root = this.workspace;
+    if (!root) return { ok: false, error: "工作区未就绪" };
+    const allowed: Record<string, string> = {
+      sessions: ".cerebro/sessions",
+      trace: ".cerebro/trace.jsonl",
+    };
+    const rel = allowed[key];
+    if (!rel) return { ok: false, error: "该项不可清理" };
+    const target = path.join(root, rel);
+    if (!fs.existsSync(target)) return { ok: false, error: "已经没有可清理的内容" };
+    const before = measurePath(target, false);
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+    } catch (e) {
+      return { ok: false, error: `清理失败：${(e as Error).message}` };
+    }
+    return { ok: true, freedBytes: before.bytes };
+  }
+
   /* ─────────── 长期记忆 ─────────── */
 
   /**
@@ -2108,4 +2173,41 @@ function countFiles(root: string, depth: number): number {
     /* 读不到就按 0 计 */
   }
   return n;
+}
+
+/**
+ * 递归统计路径大小与文件数。
+ *
+ * excludeDotCerebro：统计"产出文件"时要跳过 .cerebro（否则会和运行时
+ * 那几项重复计算）。用 startsWith 判断而不是再看深层，简单可靠。
+ */
+function measurePath(p: string, excludeDotCerebro: boolean): { bytes: number; files: number } {
+  let bytes = 0;
+  let files = 0;
+  const walk = (cur: string) => {
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(cur);
+    } catch {
+      return;
+    }
+    if (st.isFile()) {
+      bytes += st.size;
+      files += 1;
+      return;
+    }
+    if (!st.isDirectory()) return;
+    let ents: fs.Dirent[];
+    try {
+      ents = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of ents) {
+      if (excludeDotCerebro && cur === p && e.name === ".cerebro") continue;
+      walk(path.join(cur, e.name));
+    }
+  };
+  walk(p);
+  return { bytes, files };
 }

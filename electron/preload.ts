@@ -58,6 +58,10 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 上下文用量分布（按消息来源分类）。 */
   contextBreakdown: () => ipcRenderer.invoke("cerebro:context-breakdown"),
 
+  /** 工作区空间占用。 */
+  workspaceStats: () => ipcRenderer.invoke("cerebro:workspace-stats"),
+  workspaceClean: (key: string) => ipcRenderer.invoke("cerebro:workspace-clean", key),
+
   /** 新建技能（沉淀为可复用的 /技能）。 */
   skillCreate: (payload: { name: string; description: string }) =>
     ipcRenderer.invoke("cerebro:skill:create", payload),

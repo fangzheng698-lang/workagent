@@ -359,6 +359,16 @@ app.whenReady().then(() => {
     runtime?.deleteConversation(id) ?? { ok: false as const, error: "运行时未启动" },
   );
 
+  /** 工作区空间占用（真实递归统计，按类分）。 */
+  ipcMain.handle("cerebro:workspace-stats", () =>
+    runtime?.workspaceStats() ?? { root: "", totalBytes: 0, totalFiles: 0, buckets: [] },
+  );
+
+  /** 清理可清理项（会话快照 / 证据链日志）。 */
+  ipcMain.handle("cerebro:workspace-clean", (_e, key: string) =>
+    runtime?.cleanWorkspace(key) ?? { ok: false as const, error: "运行时未启动" },
+  );
+
   /** 上下文用量分布（按消息来源分类，含估算标注）。 */
   ipcMain.handle("cerebro:context-breakdown", () =>
     runtime?.contextBreakdown() ?? null,

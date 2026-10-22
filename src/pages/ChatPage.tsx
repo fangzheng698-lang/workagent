@@ -9,6 +9,7 @@ import { CortexAvatar } from "../CortexAvatar";
 import { AttachmentBar, flattenFiles, filePathOf, useAutoGrow, usePrefixComposer } from "../Composer";
 import { ApprovalCard } from "../Approval";
 import { ContextPopover } from "../ContextPopover";
+import { ModelPicker } from "../ModelPicker";
 import type { Runtime } from "../usePiRuntime";
 
 /** 建议卡：每一条都会真的发出去，所以不能写"试试越界"这种会让工具失败的话术之外的内容。 */
@@ -21,8 +22,10 @@ const SUGGESTIONS = [
   { icon: Clock3, tone: "gray", title: "继续上次会话", sub: "Cortex 的会话文件会自动恢复上下文" },
 ];
 
-export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
+export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettings }: {
   rt: Runtime; notify: (m: string) => void; isHome: boolean; onLeaveHome: () => void;
+  /** 打开设置页（模型菜单里的"更多设置"用）。 */
+  onOpenSettings: () => void;
 }) {
   const [prompt, setPrompt] = useState("");
   const [trustOpen, setTrustOpen] = useState(false);
@@ -164,6 +167,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
             {shellOut && <span className="shell-running"><SquareTerminal size={13} /> 执行中…</span>}
           </div>
           <div className="composer-right">
+            <ModelPicker rt={rt} notify={notify} onOpenSettings={onOpenSettings} />
             <button className="ctx-chip as-btn" onClick={() => setCtxOpen(!ctxOpen)}
               title="查看上下文用量与分布">
               <span className="ctx-ring" style={ringStyle(ctxPercent)} />
