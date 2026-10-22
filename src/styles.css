@@ -247,7 +247,7 @@ code { font-family: var(--mono); }
 /* ══════════════ 对话：会话页 ══════════════ */
 .conversation-page { padding: 22px 28px 0; }
 .conversation {
-  max-width: 800px; width: 100%; margin: 0 auto; display: flex;
+  max-width: 920px; width: 100%; margin: 0 auto; display: flex;
   flex-direction: column; gap: 12px; padding-bottom: 8px;
 }
 .message { display: flex; gap: 10px; align-items: flex-start; }
@@ -1323,3 +1323,29 @@ body { min-width: 0; min-height: 560px; }
 .space-clean:hover { background: #fdf1e2; }
 .space-clean.arm { background: #d08a45; color: #fff; border-color: #d08a45; }
 .space-note { margin: 8px 0 0; font-size: 9px; color: #a3aec0; line-height: 1.6; }
+
+/* ══════════════ 滚动条：细、圆、hover 才加深 ══════════════ */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: #d3dcea transparent;
+}
+*::-webkit-scrollbar { width: 7px; height: 7px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: #d9e1ee; border-radius: 999px;
+  border: 2px solid transparent; background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: #b9c6dc; background-clip: content-box; border: 2px solid transparent; }
+*::-webkit-scrollbar-corner { background: transparent; }
+
+/* ══════════════ 工具结果折叠 ══════════════ */
+.tool-result.folded pre {
+  mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, #000 60%, transparent 100%);
+}
+.tool-result-toggle {
+  width: 100%; border: 0; border-top: 1px dashed #eef2f8; background: #fbfcfe;
+  padding: 7px 0; font-size: 10px; color: #4d6fa8; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; gap: 4px;
+}
+.tool-result-toggle:hover { background: #f3f7fe; color: #2f5fd0; }
