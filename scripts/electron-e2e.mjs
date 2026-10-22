@@ -262,9 +262,14 @@ check("snapshot 反映新 persona", snap3?.persona === preset.persona, `${snap3?
 
 section("UI 与能力层一致性");
 const uiToolRows = await win.evaluate(() => {
-  const el = [...document.querySelectorAll("[data-nav]")].find((e) => e.getAttribute("data-nav") === "tools");
+  const el = [...document.querySelectorAll("[data-nav]")].find((e) => e.getAttribute("data-nav") === "experts");
   el?.click();
-  return new Promise((r) => setTimeout(() => r(document.querySelectorAll("[data-page='tools'] .tool-card").length), 500));
+  // 工具清单在专家页的「工具」tab 里：切 tab 后再数
+  return new Promise((r) => setTimeout(() => {
+    const tab = [...document.querySelectorAll(".experts-tab")].find((b) => b.textContent?.includes("工具"));
+    tab?.click();
+    setTimeout(() => r(document.querySelectorAll(".tool-card").length), 400);
+  }, 400));
 });
 check("工具页渲染条目数 = 能力层工具数（真实驱动）",
   uiToolRows === (snap3?.tools?.length ?? -1),
@@ -397,8 +402,13 @@ const askMd = await win.evaluate(async () => {
   return r;
 });
 check("发出要求代码块的 prompt", askMd?.ok === true, String(askMd?.error ?? "ok"));
-// 等回复落地 + React 重渲染
-await win.waitForTimeout(4000);
+// 等回复落地 + React 重渲染：轮询而不是固定等待（模型生成速度不可控，
+// 固定 4s 在慢回复时会把"还没渲完"误判成"渲染失败"）
+await win.waitForFunction(
+  () => document.querySelectorAll(".code-block").length > 0,
+  { timeout: 45_000 },
+).catch(() => undefined);
+await win.waitForTimeout(600);
 const afterMd = await win.evaluate(() => ({
   codeBlocks: document.querySelectorAll(".code-block").length,
   copyBtns: document.querySelectorAll(".code-copy").length,
@@ -525,7 +535,7 @@ check("renderer 无未捕获错误", realErrors.length === 0, realErrors.slice(0
 const shotDir = path.join(os.homedir(), "Desktop", "cerebro-desktop", ".e2e-shots");
 fs.mkdirSync(shotDir, { recursive: true });
 await win.screenshot({ path: path.join(shotDir, `home-${RUN_ID}.png`) });
-for (const [nav, label] of [["agents", "智能体"], ["tree", "会话树"], ["tasks", "任务中心"], ["tools", "工具箱"], ["extensions", "扩展"], ["workspace", "工作区"], ["settings", "设置"]]) {
+for (const [nav, label] of [["experts", "专家"], ["tree", "会话树"], ["tasks", "任务中心"], ["workspace", "工作区"], ["settings", "设置"]]) {
   const clicked = await win.evaluate((n) => {
     const el = [...document.querySelectorAll("[data-nav]")].find((e) => e.getAttribute("data-nav") === n);
     if (!el) return false;

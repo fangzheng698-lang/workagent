@@ -1,0 +1,479 @@
+/**
+ * 专家·工具·技能 —— 对齐 WorkBuddy 的「专家 / 技能 / 连接器」信息架构。
+ *
+ * 为什么合并成一个入口：智能体、工具箱、扩展三个侧栏项描述的是同一件事的
+ * 三个侧面 —— "这个专家是谁（画像+工具集+信任）"、"他手里有什么工具"、
+ * "他沉淀了哪些技能、连了哪些连接器"。分开三个页面会让用户在三个地方
+ * 改同一份配置。合并后侧栏只留一个「专家」入口。
+ *
+ * 三个 tab 里的每一项都真实生效：
+ *   · 专家   —— applyPreset 真实改工具视野 + 信任级别 + 系统提示
+ *   · 工具   —— setActiveToolsByName 真实增删模型视野
+ *   · 技能   —— 真实 SKILL.md 文件 + MCP 真实配置（Pi 会连的那份）
+ */
+import { useEffect, useState } from "react";
+import {
+  Check, ChevronRight, FolderOpen, Plus, RefreshCw, Save, ShieldAlert,
+  Sparkles, Trash2, Wrench, X, Bot, Plug,
+} from "lucide-react";
+import type { AgentPreset, McpServerInfo, SkillInfo } from "../bridge";
+import { TOOLS } from "../data";
+import { EmptyState, ToolIcon } from "../components";
+import type { Runtime } from "../usePiRuntime";
+
+type Tab = "专家" | "工具" | "技能";
+
+export default function ExpertsPage({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
+  const [tab, setTab] = useState<Tab>("专家");
+
+  return (
+    <section className="content-page" data-page="experts">
+      <div className="content-title">
+        <div>
+          <h2>专家 · 工具 · 技能</h2>
+          <p>专家 = 工具集 + 信任级别 + 系统提示画像；三项都在运行时真实生效</p>
+        </div>
+      </div>
+
+      <div className="experts-tabs">
+        {(["专家", "工具", "技能"] as Tab[]).map((t) => (
+          <button key={t} className={`experts-tab ${tab === t ? "active" : ""}`} onClick={() => setTab(t)}>
+            {t === "专家" ? <Bot size={15} /> : t === "工具" ? <Wrench size={15} /> : <Sparkles size={15} />}
+            {t}
+          </button>
+        ))}
+      </div>
+
+      {tab === "专家" && <ExpertsTab rt={rt} notify={notify} />}
+      {tab === "工具" && <ToolsTab rt={rt} notify={notify} />}
+      {tab === "技能" && <SkillsTab rt={rt} notify={notify} />}
+    </section>
+  );
+}
+
+/* ════════════════════ 专家 tab ════════════════════ */
+
+function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
+  const presets = rt.settings?.agents ?? [];
+  const [editing, setEditing] = useState<AgentPreset | null>(null);
+  const [draft, setDraft] = useState<AgentPreset | null>(null);
+
+  const startEdit = (p: AgentPreset) => {
+    setEditing(p);
+    setDraft({ ...p, tools: [...p.tools] });
+  };
+
+  const startCreate = () => {
+    const p: AgentPreset = {
+      id: `custom-${Date.now()}`,
+      name: "新专家",
+      desc: "",
+      tools: ["read", "write", "edit", "ls", "grep", "find"],
+      trust: "partial",
+      persona: "",
+      builtIn: false,
+      tone: "amber",
+    };
+    setEditing(p);
+    setDraft(p);
+  };
+
+  const saveDraft = async () => {
+    if (!draft || !rt.settings) return;
+    const exists = rt.settings.agents.some((a) => a.id === draft.id);
+    const next = exists
+      ? rt.settings.agents.map((a) => (a.id === draft.id ? draft : a))
+      : [...rt.settings.agents, draft];
+    await rt.saveSettings({ agents: next });
+    notify(exists ? `已保存：${draft.name}` : `已新建：${draft.name}`);
+    setEditing(null);
+    setDraft(null);
+  };
+
+  const removePreset = async (p: AgentPreset) => {
+    if (!rt.settings || p.builtIn) return;
+    await rt.saveSettings({ agents: rt.settings.agents.filter((a) => a.id !== p.id) });
+    notify(`已删除：${p.name}`);
+  };
+
+  const apply = async (p: AgentPreset) => {
+    const r = await rt.applyPreset(p);
+    if (r.ok) {
+      notify(`已应用「${p.name}」：工具 ${r.activeTools.length} 个 · ${r.trust === "full" ? "完全信任" : "部分信任"}`);
+    } else {
+      notify(`应用失败：${r.error}`);
+    }
+  };
+
+  return (
+    <>
+      <div className="editor-actions" style={{ justifyContent: "flex-end" }}>
+        <button className="primary-button" onClick={startCreate} disabled={!rt.settings}>
+          <Plus size={15} /> 新建专家
+        </button>
+      </div>
+
+      {!rt.settings ? (
+        <EmptyState title="设置未加载" hint="专家配置需要主进程持久化，当前不在 Electron 窗口中。" />
+      ) : (
+        <div className="agent-grid">
+          {presets.map((p) => {
+            const isActive = rt.activePresetId === p.id;
+            return (
+              <article className={`agent-card ${isActive ? "selected" : ""}`} key={p.id}>
+                <div className={`agent-icon ${p.tone}`}><Bot size={20} /></div>
+                <span className={`tag ${isActive ? "" : "muted"}`}>{isActive ? "使用中" : p.builtIn ? "内置" : "自定义"}</span>
+                <h3>{p.name}</h3>
+                <p>{p.desc || "（无说明）"}</p>
+                <div className="preset-meta">
+                  <span>工具 {p.tools.length}</span>
+                  <span>{p.trust === "full" ? "完全信任" : "部分信任"}</span>
+                  <span>{p.persona ? "有画像" : "无画像"}</span>
+                </div>
+                <div className="preset-tools">
+                  {p.tools.map((t) => <code key={t}>{t}</code>)}
+                </div>
+                <div className="card-bottom">
+                  <button onClick={() => void apply(p)}>
+                    {isActive ? "重新应用" : "应用"} <ChevronRight size={14} />
+                  </button>
+                  <div className="preset-actions">
+                    <button className="icon-button" title="编辑" onClick={() => startEdit(p)}><Save size={14} /></button>
+                    {!p.builtIn && (
+                      <button className="icon-button" title="删除" onClick={() => void removePreset(p)}><Trash2 size={14} /></button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {draft && (
+        <div className="preset-editor">
+          <div className="phead">
+            编辑专家
+            <button className="icon-button" onClick={() => { setEditing(null); setDraft(null); }}><X size={15} /></button>
+          </div>
+          <div className="field-row">
+            <label>名称</label>
+            <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+          </div>
+          <div className="field-row">
+            <label>简介</label>
+            <input value={draft.desc} onChange={(e) => setDraft({ ...draft, desc: e.target.value })} />
+          </div>
+          <div className="field-row">
+            <label>信任级别</label>
+            <div className="seg">
+              <button className={draft.trust === "partial" ? "selected" : ""} onClick={() => setDraft({ ...draft, trust: "partial" })}>部分信任</button>
+              <button className={draft.trust === "full" ? "selected" : ""} onClick={() => setDraft({ ...draft, trust: "full" })}>完全信任</button>
+            </div>
+          </div>
+          <div className="field-row">
+            <label>自定义工具</label>
+            <div className="tool-picker">
+              {TOOLS.map((t) => {
+                const on = draft.tools.includes(t.id);
+                return (
+                  <button key={t.id} className={`tool-pick ${on ? "on" : ""}`}
+                    onClick={() => setDraft({
+                      ...draft,
+                      tools: on ? draft.tools.filter((x) => x !== t.id) : [...draft.tools, t.id],
+                    })}>
+                    {on ? <Check size={12} /> : null}{t.id}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="field-row">
+            <label>系统提示画像（专家的人设与做事方式）</label>
+            <textarea rows={3} placeholder="追加到 Cortex 系统提示之后；留空 = 不注入"
+              value={draft.persona} onChange={(e) => setDraft({ ...draft, persona: e.target.value })} />
+          </div>
+          <div className="editor-actions">
+            <button className="primary-button" onClick={() => void saveDraft()}><Save size={15} /> 保存</button>
+            <button className="secondary-button" onClick={async () => { await saveDraft(); if (draft) void apply(draft); }}>
+              保存并应用
+            </button>
+            <span className="muted-text">
+              {editing && !editing.builtIn ? "自定义专家可删除；内置专家只能改名改内容。" : "内置专家：可改名、改工具集与画像，不可删除。"}
+            </span>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/* ════════════════════ 工具 tab ════════════════════ */
+
+function ToolsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
+  const live = rt.snapshot?.tools ?? [];
+  const connected = rt.conn === "ready" && live.length > 0;
+
+  const toggle = async (name: string, on: boolean) => {
+    const next = live.filter((t) => t.name !== name).map((t) => t.name);
+    const wanted = on ? [...next, name] : next;
+    const r = await rt.setTools(wanted);
+    if (r.ok) notify(`已生效：${r.active.length} 个工具（${r.active.join(", ") || "无"}）`);
+    else notify(`切换失败：${r.error}`);
+  };
+
+  return (
+    <>
+      <div className="notice">
+        <ShieldAlert size={18} />
+        <span>
+          文件类工具的路径由 <code>tool_call</code> 事件就地改写并约束在会话目录内。
+          <b>bash / powershell 不受路径约束</b>，在「部分信任」下会被直接阻断。
+        </span>
+      </div>
+
+      {!connected && (
+        <EmptyState title="运行时未连接" hint="下面列出的是 Cortex 的内置工具；连上后可看到 MCP 注册的工具并实时开关。" />
+      )}
+
+      <div className="tool-grid">
+        {(connected ? live : TOOLS.map((t) => ({
+          name: t.id,
+          description: t.desc,
+          active: false,
+          isolated: t.isolated,
+          calls: 0,
+          source: "builtin",
+        }))).map((t) => {
+          const isolated = connected ? t.isolated : TOOLS.find((x) => x.id === t.name)?.isolated ?? false;
+          const desc = connected ? t.description : TOOLS.find((x) => x.id === t.name)?.desc ?? "";
+          return (
+            <article className={`tool-card ${connected && t.active ? "on" : ""}`} key={t.name}>
+              <div className={`tool-symbol ${!isolated ? "danger" : ""}`}><ToolIcon id={t.name} size={18} /></div>
+              <div>
+                <h3>{t.name}</h3>
+                <p>{desc}</p>
+                <div className="tool-meta">
+                  <code>{t.name}</code>
+                  {connected && <span>调用 {t.calls} 次</span>}
+                  <span className="muted-text">来源 {t.source}</span>
+                </div>
+              </div>
+              <div className="tool-card-side">
+                <span className={`tag ${isolated ? "" : "danger"}`}>{isolated ? "已隔离" : "未隔离"}</span>
+                {connected && (
+                  <button className={`switch ${t.active ? "on" : ""}`} onClick={() => void toggle(t.name, !t.active)}>
+                    {t.active ? <><Check size={12} /> 已启用</> : "已停用"}
+                  </button>
+                )}
+              </div>
+            </article>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+/* ════════════════════ 技能 tab（技能 + 连接器/MCP） ════════════════════ */
+
+function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
+  const [servers, setServers] = useState<McpServerInfo[]>([]);
+  const [skills, setSkills] = useState<SkillInfo[]>([]);
+  const [mcpPath, setMcpPath] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState({ name: "", kind: "stdio" as "stdio" | "http", command: "", args: "", url: "" });
+  const [skillAdding, setSkillAdding] = useState(false);
+  const [skillDraft, setSkillDraft] = useState({ name: "", description: "" });
+
+  const reload = async () => {
+    setBusy(true);
+    const [s, sk, p] = await Promise.all([rt.mcpServers(), rt.skills(), rt.mcpConfigPath()]);
+    setServers(s);
+    setSkills(sk);
+    setMcpPath(p);
+    setBusy(false);
+  };
+
+  // 初次加载；技能/连接器都是低频配置，不需要轮询
+  useEffect(() => { void reload(); /* eslint-disable-line react-hooks/exhaustive-deps */ }, []);
+
+  const save = async (name: string, cfg: unknown | null) => {
+    const r = await rt.saveMcpServer(name, cfg);
+    if (r.ok) {
+      notify(cfg === null ? `已删除 ${name}` : `已保存 ${name}`);
+      await reload();
+    } else {
+      notify(`保存失败：${r.error}`);
+    }
+  };
+
+  const submitDraft = async () => {
+    const name = draft.name.trim();
+    if (!name) { notify("先填个名字"); return; }
+    const cfg = draft.kind === "http"
+      ? { url: draft.url.trim() }
+      : { command: draft.command.trim(), args: draft.args.trim() ? draft.args.trim().split(/\s+/) : [] };
+    await save(name, cfg);
+    setAdding(false);
+    setDraft({ name: "", kind: "stdio", command: "", args: "", url: "" });
+  };
+
+  const submitSkill = async () => {
+    if (!skillDraft.name.trim()) { notify("先填技能名（小写字母/数字/连字符）"); return; }
+    const r = await rt.skillCreate({ name: skillDraft.name, description: skillDraft.description });
+    if (r.ok) {
+      notify(`技能已创建：${r.file}。写好内容后输入框敲 / 就能调用。`);
+      setSkillAdding(false);
+      setSkillDraft({ name: "", description: "" });
+      await reload();
+    } else {
+      notify(`创建失败：${r.error}`);
+    }
+  };
+
+  return (
+    <>
+      {/* ── 技能 ── */}
+      <div className="panel">
+        <div className="panel-head">
+          <div><b><Sparkles size={14} /> 技能</b><span>放在 .pi/skills 或 agentDir/skills 下的 SKILL.md，输入框 / 调用</span></div>
+          <div className="panel-actions">
+            <button className="secondary-button" disabled={busy} onClick={() => void reload()}>
+              <RefreshCw size={13} className={busy ? "spin" : ""} /> 重新扫描
+            </button>
+            <button className="secondary-button" onClick={() => setSkillAdding(!skillAdding)}>
+              <Plus size={13} /> 沉淀新技能
+            </button>
+          </div>
+        </div>
+
+        {skillAdding && (
+          <div className="mcp-form">
+            <div className="mcp-row">
+              <label>名称</label>
+              <input value={skillDraft.name} placeholder="weekly-report（小写字母/数字/连字符）"
+                onChange={(e) => setSkillDraft({ ...skillDraft, name: e.target.value })} />
+            </div>
+            <div className="mcp-row">
+              <label>用途</label>
+              <input value={skillDraft.description} placeholder="一句话描述这个技能做什么"
+                onChange={(e) => setSkillDraft({ ...skillDraft, description: e.target.value })} />
+            </div>
+            <div className="mcp-form-actions">
+              <button className="secondary-button" onClick={() => setSkillAdding(false)}>取消</button>
+              <button className="primary-button" onClick={() => void submitSkill()}>
+                <Plus size={13} /> 创建
+              </button>
+            </div>
+          </div>
+        )}
+
+        {skills.length === 0 ? (
+          <EmptyState
+            title="还没有技能"
+            hint="技能是一份带 frontmatter 的 SKILL.md，写明用途和步骤。放进去后输入框敲 / 就能调用。"
+          />
+        ) : (
+          <div className="skill-list">
+            {skills.map((s) => (
+              <div className="skill-item" key={s.name}>
+                <div>
+                  <b>{s.name}</b>
+                  <span>{s.description || "（无描述）"}</span>
+                </div>
+                <div className="skill-meta">
+                  {!s.modelMayInvoke && <span className="tag">仅手动调用</span>}
+                  <button className="icon-button" title={s.file} onClick={() => void rt.openPath(s.file)}>
+                    <FolderOpen size={13} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* ── 连接器（MCP） ── */}
+      <div className="panel">
+        <div className="panel-head">
+          <div><b><Plug size={14} /> 连接器（MCP）</b><span>{mcpPath || "agentDir/mcp.json"}</span></div>
+          <div className="panel-actions">
+            <button className="secondary-button" onClick={() => setAdding(!adding)}>
+              <Plus size={13} /> 添加服务器
+            </button>
+          </div>
+        </div>
+
+        {adding && (
+          <div className="mcp-form">
+            <div className="mcp-row">
+              <label>名称</label>
+              <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+            </div>
+            <div className="mcp-row">
+              <label>类型</label>
+              <select value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value as "stdio" | "http" })}>
+                <option value="stdio">stdio（本地进程）</option>
+                <option value="http">http（远程）</option>
+              </select>
+            </div>
+            {draft.kind === "stdio" ? (
+              <>
+                <div className="mcp-row">
+                  <label>命令</label>
+                  <input value={draft.command} placeholder="npx" onChange={(e) => setDraft({ ...draft, command: e.target.value })} />
+                </div>
+                <div className="mcp-row">
+                  <label>参数</label>
+                  <input value={draft.args} placeholder="@modelcontextprotocol/server-filesystem ~/docs"
+                    onChange={(e) => setDraft({ ...draft, args: e.target.value })} />
+                </div>
+              </>
+            ) : (
+              <div className="mcp-row">
+                <label>URL</label>
+                <input value={draft.url} placeholder="https://mcp.example.com/sse"
+                  onChange={(e) => setDraft({ ...draft, url: e.target.value })} />
+              </div>
+            )}
+            <div className="mcp-form-actions">
+              <button className="secondary-button" onClick={() => setAdding(false)}>取消</button>
+              <button className="primary-button" onClick={() => void submitDraft()}>保存</button>
+            </div>
+          </div>
+        )}
+
+        {servers.length === 0 ? (
+          <EmptyState title="没有 MCP 服务器" hint="添加后 Cortex 会在下次会话启动时真实连接它。" />
+        ) : (
+          <div className="mcp-list">
+            {servers.map((s) => (
+              <div className={`mcp-item ${s.error ? "bad" : ""}`} key={s.name}>
+                <div className="mcp-main">
+                  <b>{s.name}</b>
+                  <code>{s.target}</code>
+                  {s.error && <code className="bad-text">{s.error}</code>}
+                </div>
+                <div className="mcp-meta">
+                  <span className="tag">{s.kind}</span>
+                  {s.error
+                    ? <span className="tag danger"><AlertDot /> 配置有误</span>
+                    : <span className="tag ok"><Check size={11} /> 已配置</span>}
+                </div>
+                <button className="icon-button danger" title="删除" onClick={() => void save(s.name, null)}>
+                  <Trash2 size={14} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </>
+  );
+}
+
+function AlertDot() {
+  return <span style={{ width: 6, height: 6, borderRadius: 999, background: "currentColor", display: "inline-block" }} />;
+}
