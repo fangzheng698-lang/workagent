@@ -43,6 +43,7 @@ import {
 
 import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
+import { selfReview } from "./cerebro/self-review.js";
 import { resolveGateway, type GatewayConfig } from "./cerebro/gateway.js";
 
 /**
@@ -185,6 +186,8 @@ export type RuntimeEvent =
   | { type: "ready"; workspace: string; cwd: string; model?: string }
   | { type: "text"; delta: string }
   | { type: "thinking"; delta: string }
+  /** 完成自评结论（同一模型复核本轮答复，fail-open 可能永远不出现）。 */
+  | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
   | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string }
   | { type: "path-rewritten"; tool: string; from: string; to: string }
@@ -664,6 +667,14 @@ export class PiRuntime {
 
       case "agent_end":
         this.writeDiaryEntry();
+        /**
+         * 完成自评：拿本轮的用户请求 + 最终答复，用同一个模型复核一次。
+         *
+         * 为什么放在 agent_end 而不是渲染层：自评要读网关凭据、要发一次
+         * 独立请求，属于主进程职责；渲染层只负责把结果画成一个提示条。
+         * 异步执行、不 await —— 复核再慢也不能拖住"本轮已结束"的判定。
+         */
+        void this.runSelfReview();
         this.emit({ type: "turn-end" });
         this.pushContext();
         this.pushStats();
@@ -1695,6 +1706,31 @@ export class PiRuntime {
    * agent_end 时把本轮真实数据写成一条日记。
    * 写失败只打日志 —— 日记绝不能反过来弄挂对话。
    */
+  /**
+   * 完成自评：本轮有实质答复时，用同一个模型按清单复核。
+   *
+   * fail-open 三原则：不抛、不阻塞、不污染主链路。
+   * 结果只作为一条 "review" 事件推给 UI，由前端决定怎么展示。
+   */
+  private async runSelfReview(): Promise<void> {
+    const userTask = this.turnUserText;
+    const answer = this.turnAssistantText;
+    // 没答复（被中止、纯工具轮次）就不评 —— 没东西可评
+    if (!userTask.trim() || !answer.trim()) return;
+    // 太短的答复不值得评（"好的""已完成"这种，评了也是噪音）
+    if (answer.trim().length < 40) return;
+
+    const gw = this.gateway;
+    const target = gw
+      ? { baseUrl: gw.baseUrl, apiKey: gw.apiKey, model: gw.model }
+      : null;
+    if (!target) return;
+
+    const result = await selfReview(target, userTask, answer);
+    if (!result) return;
+    this.emit({ type: "self-review", result });
+  }
+
   private writeDiaryEntry(): void {
     const p = this.diaryPath();
     if (!p || (!this.turnUserText && !this.turnAssistantText && this.turnToolCalls.length === 0)) return;

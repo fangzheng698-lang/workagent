@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Activity, Clock3, FolderOpen, GitBranch, RefreshCw, Send, ShieldAlert,
-  ShieldCheck, Sparkles, SquareTerminal, Wrench, ChevronDown, Ban, Bot, Paperclip,
+  Activity, AlertTriangle, Clock3, FolderOpen, GitBranch, RefreshCw, Send,
+  ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Wrench, ChevronDown,
+  ChevronUp, Ban, Bot, Paperclip,
 } from "lucide-react";
 import { CAPABILITY_LIST } from "../data";
 import { BlockView, EmptyState, ringStyle } from "../components";
@@ -301,6 +302,14 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         {rt.streaming && (
           <div className="streaming-line"><RefreshCw size={12} className="spin" /> Cortex 正在处理…</div>
         )}
+        {/*
+          完成自评：只在有问题时出现。
+          pass 不渲染 —— 每轮都弹一条"质量没问题"是纯噪音，
+          用户需要的是"这次可能有问题"的警报，不是确认。
+        */}
+        {rt.selfReview && rt.selfReview.verdict !== "pass" && (
+          <SelfReviewNote review={rt.selfReview} />
+        )}
       </div>
       {composer}
     </div>
@@ -326,6 +335,36 @@ function TrustPopover({ trust, onPick, onClose }: {
         部分信任下 bash / powershell 命令会被阻断（它们不受会话目录约束）。
         文件写入始终受会话目录约束。
       </p>
+    </div>
+  );
+}
+
+/**
+ * 自评提示条。
+ *
+ * 视觉上刻意比错误提示**弱**：自评是"可能有问题"，不是"出错了"。
+ * 红色会让人以为任务失败，实际答复是可用的。用琥珀色 + 可展开问题列表。
+ */
+function SelfReviewNote({ review }: {
+  review: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] };
+}) {
+  const [open, setOpen] = useState(false);
+  const severe = review.verdict === "fail";
+  return (
+    <div className={`self-review ${severe ? "fail" : "flag"}`}>
+      <button className="sr-head" onClick={() => setOpen(!open)}>
+        <AlertTriangle size={13} />
+        <span>
+          {severe ? "自评：这个答复可能没做到位" : "自评：发现一些可能的问题"}
+        </span>
+        <small>置信度 {Math.round(review.confidence * 100)}%</small>
+        {review.issues.length > 0 && (open ? <ChevronUp size={12} /> : <ChevronDown size={12} />)}
+      </button>
+      {open && review.issues.length > 0 && (
+        <ul className="sr-issues">
+          {review.issues.map((x, i) => <li key={i}>{x}</li>)}
+        </ul>
+      )}
     </div>
   );
 }

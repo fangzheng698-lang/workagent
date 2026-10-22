@@ -79,6 +79,15 @@ export function usePiRuntime() {
   const [streaming, setStreaming] = useState(false);
   /** 用户主动中止过本轮（用于显示"已中止"与续跑提示）。 */
   const [aborted, setAborted] = useState(false);
+  /**
+   * 最近一次完成自评结论。
+   *
+   * 只在 verdict !== "pass" 时值得展示 —— pass 是常态，每次都弹一条
+   * "质量没问题"是纯噪音。null 表示还没评/评失败（fail-open）。
+   */
+  const [selfReview, setSelfReview] = useState<{
+    confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[];
+  } | null>(null);
   const [trust, setTrustState] = useState<TrustLevel>("partial");
   /** 待审批请求。并发可能多条，所以是数组。 */
   const [approvals, setApprovals] = useState<import("./Approval").ApprovalRequest[]>([]);
@@ -190,6 +199,11 @@ export function usePiRuntime() {
           void refresh();
           // 恢复的会话不会重放事件，这里补读一次历史（界面为空才填）
           void hydrateHistory();
+          return;
+
+        case "self-review":
+          // 新的自评覆盖上一次；pass 也存，前端自行决定是否折叠显示
+          setSelfReview(e.result);
           return;
 
         case "text":
@@ -481,6 +495,7 @@ export function usePiRuntime() {
      */
     setStreaming(true);
     setAborted(false);
+    setSelfReview(null);
     const r = await b.prompt(clean);
     if (!r.ok) {
       setStreaming(false);
@@ -757,7 +772,7 @@ export function usePiRuntime() {
   return {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, guard, settings, env, activePresetId, tasks,
-    start, send, abort, aborted, compact, setTrust, setTools, applyPreset, saveSettings,
+    start, send, abort, aborted, selfReview, compact, setTrust, setTools, applyPreset, saveSettings,
     switchConversation, newConversation, readFile, refresh, hydrateHistory,
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
