@@ -46,7 +46,8 @@ import { buildWebTools } from "./cerebro/web-tools.js";
 import { selfReview } from "./cerebro/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
 import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./cerebro/bypass-audit.js";
-import { normalizeTrace, summarize, type TrajectoryEvent, type TraceRow } from "./cerebro/trajectory.js";
+import { normalizeTrace, summarize, appendOutcomeEvents, type TrajectoryEvent, type TraceRow } from "./cerebro/trajectory.js";
+import { OutcomeStore } from "./cerebro/outcome-store.js";
 import { resolveGateway, type GatewayConfig } from "./cerebro/gateway.js";
 
 /**
@@ -282,6 +283,14 @@ export class PiRuntime {
    * 会让提示永远挂着（一次「总是允许」之后每轮都报）。所以除
    * alwaysAllowed 是**会话级**持久外，其余都按轮重置。
    */
+  /**
+   * 结论持久化（自评 / 门禁 / 审计）。
+   *
+   * 之前这三类结论只在内存里，重启即丢 —— 导出的轨迹里完全没有
+   * "这轮检查发现了什么"的痕迹，审计价值归零。
+   * 按会话落到 .cerebro/outcomes.jsonl，写穿 + fail-open。
+   */
+  private outcomes: OutcomeStore | null = null;
   private turnAudit: Omit<BypassAuditInput, "trust" | "alwaysAllowed"> = {
     pathBlocked: 0, pathRewritten: 0, shellBlocked: 0,
     shellApproved: 0, fetchHosts: [],
@@ -554,6 +563,8 @@ export class PiRuntime {
     });
 
     this.session = session;
+    // 结论存储跟着会话工作区走（"这个项目这一轮做得怎么样"才有意义）
+    this.outcomes = new OutcomeStore(ws);
     /**
      * 一次性诊断：确认自定义工具到底有没有进 active 集合。
      * 这段在排查"注册成功但 getActiveToolNames() 里没有"时加的，
@@ -1291,7 +1302,53 @@ export class PiRuntime {
           try { return JSON.parse(l) as TraceRow; } catch { return null; }
         })
         .filter((r): r is TraceRow => r !== null);
-      const events = normalizeTrace(rows);
+      let events = normalizeTrace(rows);
+
+      /**
+       * 合入已落盘的结论（自评 / 门禁 / 审计）。
+       *
+       * 为什么必须合：这三类结论不在 trace.jsonl 里（trace 只记原始
+       * 证据），如果导出只看 trace，用户会看到"跑了一堆工具但不知道
+       * 结果怎么样"。outcomes.jsonl 正是补这一段。
+       *
+       * 重启后也能读到 —— 这才是 P4 的意义：结论不是内存态幻影。
+       */
+      const outcomes = this.outcomes?.readAll() ?? [];
+      if (outcomes.length > 0) {
+        // 按轮次归并：结论的时间戳晚于同轮的工具事件，直接追加在末尾，
+        // 并沿用 seq 续号（时间线保持单调）
+        for (const rec of outcomes) {
+          const seq = events.length + 1;
+          const p = rec.payload as Record<string, unknown>;
+          if (rec.kind === "self_review") {
+            const verdict = String(p.verdict ?? "");
+            events.push({
+              seq, type: "self_review", at: rec.at,
+              status: verdict === "pass" ? "ok" : "fail",
+              summary: `自评 ${verdict}（置信度 ${Math.round(Number(p.confidence ?? 0) * 100)}%）`,
+              detail: Array.isArray(p.issues) ? (p.issues as string[]).join("\n") : undefined,
+            });
+          } else if (rec.kind === "completion_gate") {
+            const decision = String(p.decision ?? "");
+            events.push({
+              seq, type: "completion_gate", at: rec.at,
+              status: decision === "pass" ? "ok" : decision === "skip" ? "pending" : "fail",
+              summary: `完成门禁 ${decision}：${String(p.reason ?? "")}`,
+              detail: Array.isArray(p.failures) ? (p.failures as string[]).join("\n") : undefined,
+            });
+          } else {
+            const list = Array.isArray(p.findings) ? (p.findings as Array<{ evidence?: string; severity?: string }>) : [];
+            for (const f of list) {
+              events.push({
+                seq: ++events.length,
+                type: "bypass_audit", at: rec.at,
+                status: f.severity === "critical" ? "fail" : "pending",
+                summary: `隔离审计：${f.evidence ?? ""}`,
+              });
+            }
+          }
+        }
+      }
       return { events, summary: summarize(events) };
     } catch (e) {
       console.warn(`[trajectory] 读取失败：${(e as Error).message}`);
@@ -1888,7 +1945,11 @@ export class PiRuntime {
      *   2. 无论自评结果如何，门禁都跑
      */
     const result = tooShortForReview ? null : await selfReview(target, userTask, answer);
-    if (result) this.emit({ type: "self-review", result });
+    if (result) {
+      this.emit({ type: "self-review", result });
+      // 写穿：结论落盘，重启后仍能查到"这轮自评发现了什么"
+      this.outcomes?.append("self_review", { ...result, userTask: userTask.slice(0, 200) });
+    }
     this.emitGate(result);
   }
 
@@ -1909,6 +1970,11 @@ export class PiRuntime {
       aborted: this.turnAborted,
     });
     this.emit({ type: "completion-gate", gate });
+    this.outcomes?.append("completion_gate", {
+      ...gate,
+      toolCalls: this.turnToolCalls.length,
+      aborted: this.turnAborted,
+    });
     this.emitBypassAudit();
   }
 
@@ -1928,6 +1994,8 @@ export class PiRuntime {
     // 没有需要提醒的项就干脆不发事件 —— 不给 UI 制造噪音
     if (actionable.length === 0) return;
     this.emit({ type: "bypass-audit", findings: actionable });
+    // 写穿：绕过事件是最需要留痕的，重启后要能追溯
+    this.outcomes?.append("bypass_audit", { findings: actionable, trust: this.opts.trust });
   }
 
   private writeDiaryEntry(): void {
@@ -2322,6 +2390,7 @@ export class PiRuntime {
     this.turnAssistantText = "";
     this.turnAborted = false;
     this.turnAudit = { pathBlocked: 0, pathRewritten: 0, shellBlocked: 0, shellApproved: 0, fetchHosts: [] };
+    this.outcomes?.nextTurn();
     await this.session.prompt(text);
   }
 
