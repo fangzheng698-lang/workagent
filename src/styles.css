@@ -39,12 +39,19 @@ code { font-family: var(--mono); }
   width: 236px; flex-shrink: 0; background: #ffffff;
   border-right: 1px solid var(--line); padding: 20px 14px 14px;
   display: flex; flex-direction: column; transition: width .18s;
+  position: relative; /* 头像弹出菜单的定位上下文 */
 }
 .sidebar.collapsed { width: 76px; padding: 20px 10px; }
+/**
+ * 品牌区（重设计）：
+ * 红绿灯行只放折叠按钮；品牌文字独立成块、与导航左对齐。
+ * 旧版把两行文字塞在红绿灯右侧，行内垂直居中永远和红绿灯对不上，
+ * 视觉上就是"错位"。
+ */
 .brand-row {
-  display: flex; align-items: center; gap: 10px;
-  /* macOS hiddenInset：红绿灯浮在窗口左上，给它们让位（约 70px），同时这一行可拖动窗口 */
-  padding: 0 6px 25px 66px; min-height: 56px;
+  display: flex; align-items: center; justify-content: flex-end;
+  min-height: 40px; padding: 0 2px;
+  /* macOS hiddenInset：红绿灯浮在窗口左上，这一行留作灯的可点区并可拖动窗口 */
   -webkit-app-region: drag;
 }
 .brand-row button { -webkit-app-region: no-drag; }
@@ -54,12 +61,12 @@ code { font-family: var(--mono); }
   background: linear-gradient(140deg, #71a6ff, #3869ee);
   box-shadow: 0 5px 12px #4d83ee33;
 }
-.brand-name { font-size: 17px; font-weight: 750; letter-spacing: -.5px; }
-.brand-sub { font-size: 11px; color: #8291b0; margin-top: 4px; white-space: nowrap; }
+.brand-copy { padding: 2px 10px 16px; min-width: 0; }
+.brand-name { font-size: 16px; font-weight: 750; letter-spacing: -.4px; }
+.brand-sub { font-size: 10px; color: #8291b0; margin-top: 3px; white-space: nowrap; }
 .collapse-button { margin-left: auto; }
-.collapsed .brand-row { padding-left: 0; justify-content: center; }
-/* 收起时只有 76px 宽，红绿灯(~70px)会盖住整行 —— 把 mark 挪到灯下面 */
-.collapsed .brand-row { flex-direction: column; gap: 4px; padding-top: 40px; }
+/* 收起时只有 76px 宽，红绿灯(~70px)会盖住整行 —— 把按钮挪到灯下面 */
+.collapsed .brand-row { justify-content: center; padding-top: 36px; min-height: 0; }
 /**
  * 收起后这个按钮**必须还在**。
  *
@@ -116,17 +123,65 @@ code { font-family: var(--mono); }
 .recent-item small { font-size: 10px; margin-left: auto; color: #9aa6bc; }
 .recent-item.selected { background: #e8efff; color: #315fcb; }
 .sidebar-spacer { flex: 1; }
+/* 底部身份行：可点击，点开头像菜单（对齐 WorkBuddy 左下角头像） */
 .profile {
   border-top: 1px solid #e4eaf4; padding: 16px 4px 3px;
   display: flex; align-items: center; gap: 9px;
+  position: relative;
 }
+.profile.as-btn { cursor: pointer; border-radius: 0 0 10px 10px; margin: 0 -4px; padding: 16px 8px 6px; }
+.profile.as-btn:hover { background: #f0f4fd; }
+.profile .chev { color: #9aa6bc; }
 .avatar {
   width: 31px; height: 31px; border-radius: 50%; display: grid; place-items: center;
   background: #dce8ff; color: #3975ef; font-weight: 700; font-size: 11px;
+  flex-shrink: 0;
 }
 .profile-copy { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
 .profile-copy b { font-size: 11px; }
 .profile-copy small { font-size: 10px; color: #8a98b1; overflow: hidden; text-overflow: ellipsis; }
+
+/* 收起态的头像入口：只露一个圆 */
+.profile-mini {
+  width: 36px; height: 36px; margin: 10px auto 0; padding: 0;
+  border: 0; background: transparent; border-radius: 50%;
+  display: grid; place-items: center;
+}
+.profile-mini:hover { background: #f0f4fd; }
+
+/* ══════════════ 头像弹出菜单（对齐 WorkBuddy） ══════════════ */
+.menu-backdrop { position: fixed; inset: 0; z-index: 30; -webkit-app-region: no-drag; }
+.avatar-menu {
+  position: absolute; left: 8px; bottom: 62px; width: 252px; z-index: 31;
+  background: #fff; border: 1px solid #e2e9f5; border-radius: 13px; padding: 8px;
+  box-shadow: 0 16px 44px #17284d26;
+}
+/* 收起态侧栏只有 76px 宽：锚点略作偏移，弹层允许横向溢出到主区 */
+.avatar-menu.as-mini { left: 10px; bottom: 58px; }
+.avatar-menu-head {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 8px 11px; border-bottom: 1px solid var(--line-2); margin-bottom: 6px;
+}
+.avatar-lg { width: 36px; height: 36px; font-size: 12px; }
+.avatar-menu-id { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.avatar-menu-id b { font-size: 12px; color: #24385d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar-menu-id small { font-size: 9.5px; color: #8a98b1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.avatar-menu-group { font-size: 9.5px; color: #9aa6bc; padding: 8px 9px 4px; }
+.avatar-menu-item {
+  display: flex; align-items: center; gap: 9px; width: 100%;
+  border: 0; background: transparent; text-align: left;
+  padding: 8px 9px; border-radius: 8px; font-size: 11.5px; color: #43536f;
+}
+.avatar-menu-item svg { color: #7b899f; flex-shrink: 0; }
+.avatar-menu-item:hover { background: #f0f4fd; color: #2f66e0; }
+.avatar-menu-item:hover svg { color: #2f66e0; }
+
+/* 快捷键页的键位帽 */
+.kbd {
+  font-family: var(--mono); font-size: 10.5px; color: #354866;
+  background: #f2f5f9; border: 1px solid #e2e9f5; border-bottom-width: 2px;
+  border-radius: 6px; padding: 3px 8px;
+}
 
 /* ══════════════ 主区域 ══════════════ */
 .main-area { flex: 1; min-width: 500px; display: flex; flex-direction: column; overflow: hidden; }
@@ -1153,12 +1208,7 @@ td b { color: #405372; font-weight: 600; }
   padding: 8px 10px;
 }
 
-/* ══════════════ 品牌缩小 / 会话列表滚动与删除 ══════════════ */
-.brand-copy { min-width: 0; }
-.brand-name { font-size: 14px; font-weight: 700; letter-spacing: -.3px; }
-.brand-sub { font-size: 10px; color: #8291b0; margin-top: 2px; white-space: nowrap; }
-
-/* 会话列表独立滚动 */
+/* ══════════════ 会话列表滚动与删除 ══════════════ */
 .recent-scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
 
 /* 悬停出现的删除按钮（两段式确认） */

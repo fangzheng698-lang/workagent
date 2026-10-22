@@ -1,28 +1,65 @@
 import { useEffect, useState } from "react";
-import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2 } from "lucide-react";
+import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
 
-type Tab = "常规" | "模型与凭据" | "记忆管理" | "信任与审批" | "隔离与沙箱" | "外观" | "关于";
-const TABS: Tab[] = ["常规", "模型与凭据", "记忆管理", "信任与审批", "隔离与沙箱", "外观", "关于"];
-
 /**
- * 设置页。
+ * 设置页分区 —— 对齐 WorkBuddy 的分组结构：
  *
- * 之前六个 tab 点下去全是 toast「待实现」。现在每个 tab 都有真实内容：
- *   常规       —— 租户/会话身份可改，改完真实重启 Runtime 换目录
- *   模型与凭据 —— 网关配置、可用模型、每个 provider 的凭据状态（真实探测）
- *   信任与审批 —— 信任级别真实切换，并写明 bash 在各档下的真实行为
- *   隔离与沙箱 —— guardProbe 的真实裁决（不是描述）+ sandbox 现状
- *   外观       —— 侧栏/面板/紧凑模式，写入设置文件并即时生效
- *   关于       —— Electron / Node / Chromium 版本（进程真实值）
+ *   个人主页   —— 租户身份（租户/会话 ID）、会话工作区、数据目录
+ *   通用       —— Runtime 状态、运行统计、证据链入口
+ *   外观       —— 侧栏/面板/紧凑模式
+ *   快捷键     —— 真实存在的键位（不多写一个假的）
+ *   记忆与进化 —— 租户级记忆编辑与注入开关
+ *   模型       —— 网关配置、我的模型、可用模型列表
+ *   数据管理   —— 证据链、会话、工作区占用（真实统计）
+ *   安全中心   —— 信任级别 + 路径守卫真实裁决
+ *   应用管理   —— 进程版本信息
+ *
+ * 分区可以被左下角头像菜单深链（App.tsx 传 initialTab）。
  */
-export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
-  const [tab, setTab] = useState<Tab>("常规");
+type Tab = "个人主页" | "通用" | "外观" | "快捷键" | "记忆与进化" | "模型" | "数据管理" | "安全中心" | "应用管理";
+const TABS: Tab[] = ["个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "应用管理"];
+
+/** 快捷键页的数据：只列真实实现的键位，没有的不写。 */
+const SHORTCUTS: { keys: string; desc: string }[] = [
+  { keys: "Enter", desc: "发送消息" },
+  { keys: "Shift + Enter", desc: "输入框内换行" },
+  { keys: "Esc", desc: "执行中中止本轮 / 关闭输入框弹层" },
+  { keys: "@", desc: "引用工作区文件（输入框前缀）" },
+  { keys: "/", desc: "使用技能（输入框前缀）" },
+  { keys: "!", desc: "执行 shell（输入框前缀）" },
+];
+
+function formatBytes(n: number): string {
+  if (!n) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
+  return `${(n / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+export default function SettingsPage({
+  rt,
+  notify,
+  initialTab,
+}: {
+  rt: Runtime;
+  notify: (m: string) => void;
+  initialTab?: string;
+}) {
+  const [tab, setTab] = useState<Tab>(
+    (TABS as string[]).includes(initialTab ?? "") ? (initialTab as Tab) : "个人主页",
+  );
+  /* 头像菜单每次深链都会带来新的 initialTab —— 必须跟着切，否则只有第一次生效 */
+  useEffect(() => {
+    if ((TABS as string[]).includes(initialTab ?? "")) setTab(initialTab as Tab);
+  }, [initialTab]);
+
+  /* ── 个人主页：身份表单 ── */
   const [tenant, setTenant] = useState(rt.settings?.tenantId ?? "");
   const [conv, setConv] = useState(rt.settings?.conversationId ?? "");
 
-  /* ── 网关表单（模型与凭据）── */
+  /* ── 模型 ── */
   const [gwBase, setGwBase] = useState(rt.settings?.gateway?.baseUrl ?? "");
   const [gwModel, setGwModel] = useState(rt.settings?.gateway?.model ?? "");
   const [gwProvider, setGwProvider] = useState(rt.settings?.gateway?.providerId ?? "");
@@ -30,11 +67,19 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
   const [gwBusy, setGwBusy] = useState(false);
   const models = rt.settings?.models ?? [];
 
-  /* ── 记忆管理 ── */
+  /* ── 记忆与进化 ── */
   const [memContent, setMemContent] = useState<string | null>(null);
   const [memPath, setMemPath] = useState("");
   const [memEnabled, setMemEnabled] = useState(true);
   const [memBusy, setMemBusy] = useState(false);
+
+  /* ── 数据管理：工作区真实统计 ── */
+  const [wsStats, setWsStats] = useState<{ root: string; totalBytes: number; totalFiles: number; buckets: { label: string; bytes: number; files: number; cleanable?: boolean }[] } | null>(null);
+  useEffect(() => {
+    if (tab !== "数据管理") return;
+    void (async () => setWsStats(await rt.workspaceStats()))();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   useEffect(() => {
     void (async () => {
@@ -70,16 +115,12 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
         </div>
 
         <div className="settings-panel">
-          {tab === "常规" && (
+          {tab === "个人主页" && (
             <>
-              <h3>常规设置</h3>
+              <h3>个人主页</h3>
               <div className="setting-row">
                 <div><b>会话工作区</b><small>{rt.workspace || "未就绪"}</small></div>
                 <span className={`tag ${rt.workspace ? "" : "muted"}`}>{rt.workspace ? "已解析" : "未配置"}</span>
-              </div>
-              <div className="setting-row">
-                <div><b>Cortex Runtime</b><small>主进程内 createAgentSession + 真实 AgentSession</small></div>
-                <span className={`task-status ${rt.conn === "ready" ? "已完成" : rt.conn === "error" ? "失败" : "待审批"}`}>{connText}</span>
               </div>
 
               <div className="field-row">
@@ -97,18 +138,127 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
                 <span className="muted-text">改身份会真实重建会话目录，当前对话块会清空。</span>
               </div>
 
+              {rt.env && (
+                <div className="setting-row">
+                  <div><b>数据目录</b><small>设置、记忆等本机数据都在这里</small></div>
+                  <button className="secondary-button small" onClick={() => void rt.openPath(rt.env!.userData)}>
+                    <FolderOpen size={13} /> 打开
+                  </button>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === "通用" && (
+            <>
+              <h3>通用</h3>
               <div className="setting-row">
-                <div><b>证据链</b><small>{rt.snapshot?.trace.file || "未落盘"}</small></div>
-                <span className={`tag ${rt.snapshot && rt.snapshot.trace.count > 0 ? "" : "muted"}`}>
-                  {rt.snapshot ? `${rt.snapshot.trace.count} 条` : "—"}
-                </span>
+                <div><b>Cortex Runtime</b><small>主进程内 createAgentSession + 真实 AgentSession</small></div>
+                <span className={`task-status ${rt.conn === "ready" ? "已完成" : rt.conn === "error" ? "失败" : "待审批"}`}>{connText}</span>
+              </div>
+              <div className="setting-row">
+                <div><b>运行统计</b><small>本会话工具调用与上下文占用</small></div>
+                <span className="tag">{rt.snapshot?.stats?.toolCalls ?? 0} 次工具调用</span>
+              </div>
+              {rt.snapshot?.model && (
+                <div className="setting-row">
+                  <div><b>当前模型</b><small>{rt.snapshot.model.provider}/{rt.snapshot.model.id}</small></div>
+                  <span className={`tag ${rt.snapshot.model.hasAuth ? "" : "danger"}`}>
+                    {rt.snapshot.model.hasAuth ? "凭据可用" : "无凭据"}
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+
+          {tab === "外观" && (
+            <>
+              <h3>外观</h3>
+              {!rt.settings ? (
+                <EmptyState title="设置不可写" hint="外观偏好要落盘到 userData，浏览器预览下不可用。" />
+              ) : (
+                <>
+                  <div className="setting-row">
+                    <div><b>侧边栏默认展开</b><small>写入设置文件，下次启动保持</small></div>
+                    <button className={`switch ${rt.settings.ui.navOpen ? "on" : ""}`}
+                      onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, navOpen: !rt.settings!.ui.navOpen } })}>
+                      {rt.settings.ui.navOpen ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="setting-row">
+                    <div><b>执行面板默认展开</b><small>右侧 runtime 面板</small></div>
+                    <button className={`switch ${rt.settings.ui.inspectorOpen ? "on" : ""}`}
+                      onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, inspectorOpen: !rt.settings!.ui.inspectorOpen } })}>
+                      {rt.settings.ui.inspectorOpen ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="setting-row">
+                    <div><b>紧凑模式</b><small>工具结果默认折叠，聊天区更窄</small></div>
+                    <button className={`switch ${rt.settings.ui.compact ? "on" : ""}`}
+                      onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, compact: !rt.settings!.ui.compact } })}>
+                      {rt.settings.ui.compact ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                </>
+              )}
+              <p className="muted-text"><ShieldCheck size={12} /> 主题色沿用 pi-agent-desktop 设计系统，不提供自定义（避免做出改不动的开关）。</p>
+            </>
+          )}
+
+          {tab === "快捷键" && (
+            <>
+              <h3>快捷键</h3>
+              {SHORTCUTS.map((s) => (
+                <div className="setting-row" key={s.keys}>
+                  <div><code className="kbd">{s.keys}</code></div>
+                  <small style={{ color: "#96a3b8", fontSize: 11 }}>{s.desc}</small>
+                </div>
+              ))}
+              <p className="muted-text">
+                以上是当前真实实现的全部键位。自定义键位尚未开放 —— 与其放一个改不动的开关，不如先不做。
+              </p>
+            </>
+          )}
+
+          {tab === "记忆与进化" && (
+            <>
+              <h3>记忆与进化</h3>
+              <p className="muted-text">
+                记忆是<strong>租户级</strong>的：同一租户的所有会话共享，每轮对话前自动注入系统提示。
+                适合放你的偏好、项目约定、常用路径这类"说一次就该一直记住"的东西。
+                文件在 <code>{memPath || "(租户未配置)"}</code>，也可以直接手改。
+              </p>
+              <div className="setting-row">
+                <div><b>自动注入记忆</b><small>关闭后模型看不到记忆内容（文件保留）</small></div>
+                <button className={`switch ${memEnabled ? "on" : ""}`}
+                  onClick={() => { setMemEnabled(!memEnabled); }}>
+                  {memEnabled ? <><Check size={12} /> 开</> : "关"}
+                </button>
+              </div>
+              <div className="field-row">
+                <label>记忆内容（Markdown，≤ 16KB，超出部分会被截断）</label>
+                <textarea rows={12} value={memContent ?? ""}
+                  placeholder={"## 约定\n- 提交信息用中文\n- 测试跑 vitest，不要 jest"}
+                  onChange={(e) => setMemContent(e.target.value)} />
+              </div>
+              <div className="editor-actions">
+                <button className="primary-button" disabled={memBusy || memContent === null}
+                  onClick={() => void (async () => {
+                    setMemBusy(true);
+                    const r = await rt.memorySave({ content: memContent ?? "", enabled: memEnabled });
+                    setMemBusy(false);
+                    notify(r.ok ? "记忆已保存，下一轮对话即生效" : `保存失败：${r.error}`);
+                  })()}>
+                  <Brain size={14} /> {memBusy ? "保存中…" : "保存记忆"}
+                </button>
+                <span className="muted-text">改完不用重启：下一轮对话就会带上新记忆。</span>
               </div>
             </>
           )}
 
-          {tab === "模型与凭据" && (
+          {tab === "模型" && (
             <>
-              <h3>模型与凭据</h3>
+              <h3>模型</h3>
               <div className="setting-row">
                 <div>
                   <b>当前模型</b>
@@ -276,45 +426,51 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
             </>
           )}
 
-          {tab === "记忆管理" && (
+          {tab === "数据管理" && (
             <>
-              <h3>记忆管理</h3>
-              <p className="muted-text">
-                记忆是<strong>租户级</strong>的：同一租户的所有会话共享，每轮对话前自动注入系统提示。
-                适合放你的偏好、项目约定、常用路径这类"说一次就该一直记住"的东西。
-                文件在 <code>{memPath || "(租户未配置)"}</code>，也可以直接手改。
-              </p>
+              <h3>数据管理</h3>
               <div className="setting-row">
-                <div><b>自动注入记忆</b><small>关闭后模型看不到记忆内容（文件保留）</small></div>
-                <button className={`switch ${memEnabled ? "on" : ""}`}
-                  onClick={() => { setMemEnabled(!memEnabled); }}>
-                  {memEnabled ? <><Check size={12} /> 开</> : "关"}
-                </button>
+                <div><b>证据链</b><small>{rt.snapshot?.trace.file || "未落盘"}</small></div>
+                <span className={`tag ${rt.snapshot && rt.snapshot.trace.count > 0 ? "" : "muted"}`}>
+                  {rt.snapshot ? `${rt.snapshot.trace.count} 条` : "—"}
+                </span>
               </div>
-              <div className="field-row">
-                <label>记忆内容（Markdown，≤ 16KB，超出部分会被截断）</label>
-                <textarea rows={12} value={memContent ?? ""}
-                  placeholder={"## 约定\n- 提交信息用中文\n- 测试跑 vitest，不要 jest"}
-                  onChange={(e) => setMemContent(e.target.value)} />
+              <div className="setting-row">
+                <div><b>会话</b><small>当前租户目录下的会话</small></div>
+                <span className="tag">{rt.conversations.length} 个</span>
               </div>
-              <div className="editor-actions">
-                <button className="primary-button" disabled={memBusy || memContent === null}
-                  onClick={() => void (async () => {
-                    setMemBusy(true);
-                    const r = await rt.memorySave({ content: memContent ?? "", enabled: memEnabled });
-                    setMemBusy(false);
-                    notify(r.ok ? "记忆已保存，下一轮对话即生效" : `保存失败：${r.error}`);
-                  })()}>
-                  <Brain size={14} /> {memBusy ? "保存中…" : "保存记忆"}
-                </button>
-                <span className="muted-text">改完不用重启：下一轮对话就会带上新记忆。</span>
-              </div>
+
+              {!wsStats || !wsStats.root ? (
+                <EmptyState title="工作区统计不可用" hint="需要 Cortex 就绪后才能统计会话目录占用。" />
+              ) : (
+                <>
+                  <div className="setting-row">
+                    <div><b>工作区占用</b><small>{wsStats.root}</small></div>
+                    <span className="tag">{formatBytes(wsStats.totalBytes)} · {wsStats.totalFiles} 文件</span>
+                  </div>
+                  <div className="space-rows" style={{ margin: "4px 0 12px" }}>
+                    {wsStats.buckets.map((b) => (
+                      <div className="space-row" key={b.label}>
+                        <span className={`space-dot ${b.cleanable ? "cleanable" : ""}`} />
+                        <span className="space-label">{b.label}</span>
+                        <small>{b.files}</small>
+                        <b>{formatBytes(b.bytes)}</b>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="editor-actions">
+                    <button className="secondary-button" onClick={() => void rt.openPath(wsStats.root)}>
+                      <FolderOpen size={13} /> 打开工作区目录
+                    </button>
+                  </div>
+                </>
+              )}
             </>
           )}
 
-          {tab === "信任与审批" && (
+          {tab === "安全中心" && (
             <>
-              <h3>信任与审批</h3>
+              <h3>安全中心</h3>
               <div className="setting-row">
                 <div>
                   <b>信任级别</b>
@@ -342,12 +498,8 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
                 <div><b>文件写入</b><small>任何信任级别下都受会话目录约束</small></div>
                 <span className="task-status 已完成">始终隔离</span>
               </div>
-            </>
-          )}
 
-          {tab === "隔离与沙箱" && (
-            <>
-              <h3>隔离与沙箱</h3>
+              <h3 style={{ marginTop: 22 }}>路径守卫自检</h3>
               <p className="muted-text">
                 下面是本次运行对这几条路径真实调用 <code>decidePath()</code> 的结果 —— 换会话或换工作区，结果会跟着变。
               </p>
@@ -377,43 +529,9 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
             </>
           )}
 
-          {tab === "外观" && (
+          {tab === "应用管理" && (
             <>
-              <h3>外观</h3>
-              {!rt.settings ? (
-                <EmptyState title="设置不可写" hint="外观偏好要落盘到 userData，浏览器预览下不可用。" />
-              ) : (
-                <>
-                  <div className="setting-row">
-                    <div><b>侧边栏默认展开</b><small>写入设置文件，下次启动保持</small></div>
-                    <button className={`switch ${rt.settings.ui.navOpen ? "on" : ""}`}
-                      onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, navOpen: !rt.settings!.ui.navOpen } })}>
-                      {rt.settings.ui.navOpen ? <><Check size={12} /> 开</> : "关"}
-                    </button>
-                  </div>
-                  <div className="setting-row">
-                    <div><b>执行面板默认展开</b><small>右侧 runtime 面板</small></div>
-                    <button className={`switch ${rt.settings.ui.inspectorOpen ? "on" : ""}`}
-                      onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, inspectorOpen: !rt.settings!.ui.inspectorOpen } })}>
-                      {rt.settings.ui.inspectorOpen ? <><Check size={12} /> 开</> : "关"}
-                    </button>
-                  </div>
-                  <div className="setting-row">
-                    <div><b>紧凑模式</b><small>工具结果默认折叠，聊天区更窄</small></div>
-                    <button className={`switch ${rt.settings.ui.compact ? "on" : ""}`}
-                      onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, compact: !rt.settings!.ui.compact } })}>
-                      {rt.settings.ui.compact ? <><Check size={12} /> 开</> : "关"}
-                    </button>
-                  </div>
-                </>
-              )}
-              <p className="muted-text"><ShieldCheck size={12} /> 主题色沿用 pi-agent-desktop 设计系统，不提供自定义（避免做出改不动的开关）。</p>
-            </>
-          )}
-
-          {tab === "关于" && (
-            <>
-              <h3>关于</h3>
+              <h3>应用管理</h3>
               {!rt.env ? (
                 <EmptyState title="读不到进程信息" hint="需要 Electron 主进程提供。" />
               ) : (
