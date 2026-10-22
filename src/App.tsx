@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
-import { ConvInfoPanel, ExpertInfoPanel } from "./InspectorPanels";
+import { ConvInfoPanel, ExpertInfoPanel, SpaceSection } from "./InspectorPanels";
 import { Dot, shortenPath } from "./components";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
@@ -221,7 +221,7 @@ export default function App() {
         </header>
 
         {page === "对话" && (
-          <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => setIsHome(false)} />
+          <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => setIsHome(false)} onOpenSettings={() => setPage("设置")} />
         )}
         {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} />}
         {page === "会话树" && <TreePage rt={rt} notify={notify} />}
@@ -254,6 +254,9 @@ export default function App() {
           </div>
 
           {inspectorTab === "conv" ? <ConvInfoPanel rt={rt} /> : <ExpertInfoPanel rt={rt} notify={notify} />}
+
+          {/* 空间管理：两个 tab 都需要的常驻信息，不随 tab 切换消失 */}
+          <SpaceSection rt={rt} />
 
           <div className="inspector-bottom">
             <div className="security-title"><ShieldCheck size={16} /> 隔离边界</div>

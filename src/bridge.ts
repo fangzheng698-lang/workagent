@@ -147,6 +147,13 @@ export interface AgentPreset {
   tone: "blue" | "violet" | "green" | "amber";
 }
 
+export interface WorkspaceStats {
+  root: string;
+  totalBytes: number;
+  totalFiles: number;
+  buckets: Array<{ key: string; label: string; bytes: number; files: number; cleanable: boolean; hint: string }>;
+}
+
 export interface ContextBreakdown {
   total: number | null;
   window: number;
@@ -240,6 +247,10 @@ export interface CerebroBridge {
 
   /** 上下文用量分布（token 分项为估算，总量来自 SDK 真实值）。 */
   contextBreakdown(): Promise<ContextBreakdown | null>;
+
+  /** 工作区空间占用（按类分，含可清理标记）。 */
+  workspaceStats(): Promise<WorkspaceStats>;
+  workspaceClean(key: string): Promise<{ ok: boolean; freedBytes?: number; error?: string }>;
   skillCreate(payload: { name: string; description: string }):
     Promise<{ ok: boolean; file?: string; error?: string }>;
   shell(command: string): Promise<ShellResult>;

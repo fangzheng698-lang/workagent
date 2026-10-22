@@ -1,0 +1,72 @@
+import { _electron as electron } from "playwright";
+import * as path from "node:path"; import * as os from "node:os";
+const env = { ...process.env }; delete env.ELECTRON_RUN_AS_NODE;
+const UD = path.join(os.tmpdir(), "cerebro-v4-" + Date.now());
+const app = await electron.launch({ executablePath: path.resolve("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron"),
+  args: [path.resolve("."), "--enable-logging", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"],
+  env: { ...env, CEREBRO_DISABLE_CHROMIUM_SANDBOX:"1", CEREBRO_ALLOW_MULTI_INSTANCE:"1",
+         CEREBRO_TENANT_ID:"v4", CEREBRO_CONVERSATION_ID:"c1", CEREBRO_USER_DATA: UD }, timeout: 120000 });
+const win = await app.firstWindow({ timeout: 60000 });
+await win.waitForLoadState("domcontentloaded"); await win.waitForTimeout(3800);
+
+// 1) 模型选择器存在？
+const mp = await win.evaluate(() => {
+  const btn = document.querySelector(".model-btn");
+  return { exists: Boolean(btn), label: btn?.textContent?.trim() };
+});
+console.log("模型选择器:", JSON.stringify(mp));
+
+// 2) 打开菜单 → 自定义配置
+await win.evaluate(() => document.querySelector(".model-btn")?.click());
+await win.waitForTimeout(500);
+const menu = await win.evaluate(() => ({
+  open: Boolean(document.querySelector(".model-menu")),
+  hasCustom: document.body.innerText.includes("自定义配置"),
+  hasMore: document.body.innerText.includes("更多设置"),
+  emptyHint: document.querySelector(".model-empty")?.textContent,
+}));
+console.log("菜单:", JSON.stringify(menu));
+
+// 3) 点自定义配置 → 表单
+await win.evaluate(() => {
+  const b = [...document.querySelectorAll(".model-menu-foot button")].find(x => x.textContent?.includes("自定义配置"));
+  b?.click();
+});
+await win.waitForTimeout(400);
+const form = await win.evaluate(() => ({
+  formOpen: Boolean(document.querySelector(".model-form")),
+  labels: [...document.querySelectorAll(".model-form label")].map(l => l.textContent),
+}));
+console.log("自定义表单:", JSON.stringify(form));
+
+// 4) 真存一个模型，验证持久化
+const saved = await win.evaluate(async () => {
+  const r = await window.cerebro.settingsSave({ models: [
+    { id: "m1", name: "测试模型", baseUrl: "https://x.example.com/api", apiKey: "sk-test", model: "test-model", providerId: "testp" }
+  ]});
+  return r?.models?.length ?? 0;
+});
+console.log("保存后模型数:", saved);
+await win.evaluate(() => document.querySelector(".model-menu-head .icon-button")?.click());
+await win.waitForTimeout(300);
+await win.evaluate(() => document.querySelector(".model-btn")?.click());
+await win.waitForTimeout(500);
+const listed = await win.evaluate(() => [...document.querySelectorAll(".model-item-name")].map(e => e.textContent));
+console.log("列表中的模型:", JSON.stringify(listed));
+
+// 5) 空间管理
+await win.evaluate(() => document.querySelector(".model-btn")?.click());  // 关菜单
+await win.waitForTimeout(300);
+const space = await win.evaluate(async () => {
+  const s = await window.cerebro.workspaceStats();
+  return { bytes: s.totalBytes, files: s.totalFiles, buckets: (s.buckets ?? []).map(b => `${b.label}:${b.bytes}B/${b.files}${b.cleanable ? "/可清" : ""}`) };
+});
+console.log("空间统计:", JSON.stringify(space));
+const spaceUI = await win.evaluate(() => ({
+  hasSection: document.body.innerText.includes("空间管理"),
+  rows: [...document.querySelectorAll(".space-row")].length,
+  cleanBtns: [...document.querySelectorAll(".space-clean")].length,
+}));
+console.log("空间 UI:", JSON.stringify(spaceUI));
+await win.screenshot({ path: "/tmp/v4.png" });
+await app.close();
