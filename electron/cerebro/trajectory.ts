@@ -1,0 +1,254 @@
+/**
+ * 轨迹归一化（Trajectory Normalization）—— 借鉴 Cerebro trajectory_events.go。
+ *
+ * ## 原实现的核心设计（值得抄的三点）
+ *
+ * 1. **只读投影**：`NormalizeTrajectoryEvents` 不写任何东西，调用方拿到的是
+ *    一个"视图"。注释写得很明确 —— "callers get a read-only view with no
+ *    write path, so this layer cannot corrupt state"。
+ *    这一条最关键：审计/回放层一旦有写权限，就可能把证据改掉。
+ *
+ * 2. **权威源唯一**：`task_trajectories.turns` 是唯一真源，其他都是投影。
+ *
+ * 3. **一条 tool_call 拆成 call + result 两个事件**：让时间线能分别渲染
+ *    "请求"与"响应"，而不是挤在一个块里。
+ *
+ * ## 桌面版的现状与取舍
+ *
+ * 现在有三套数据各自为政：
+ *   · `.cerebro/trace.jsonl`  —— 权威证据链（prompt / tool / blocked / error）
+ *   · `.cerebro/diary/*.md`   —— 人读的日记
+ *   · `blocks`（内存）        —— UI 渲染用，刷新即丢
+ *
+ * 归一化的目标不是"合并三套存储"（那是大改），而是**给它们一个共同的
+ * 只读事件视图**：回放、导出、审计都从这一个函数取数，不再各写一遍
+ * 解析逻辑。trace.jsonl 仍是权威源。
+ */
+
+/** 暴露给时间线的事件类型（与 Cerebro 对齐，去掉桌面版不存在的）。 */
+export type TrajectoryEventType =
+  | "user_message"      // 用户输入
+  | "agent_decision"    // 模型决策/答复
+  | "tool_call"         // 发起工具调用
+  | "tool_result"       // 工具返回
+  | "path_rewritten"    // 路径被归一改写（不是执行结果）
+  | "approval_requested"
+  | "approval_resolved"
+  | "blocked"           // 被隔离策略拦下
+  | "error"
+  | "compaction"
+  | "self_review"       // 完成自评
+  | "completion_gate"   // 完成门禁
+  | "bypass_audit";     // 绕过审计
+
+export interface TrajectoryEvent {
+  /** 序号（时间线顺序，从 1 开始）。 */
+  seq: number;
+  type: TrajectoryEventType;
+  /** ISO 时间戳。 */
+  at: string;
+  /** 工具名（tool_call / tool_result / blocked 时有）。 */
+  tool?: string;
+  /** 调用 ID（用于把 call 与 result 配对）。 */
+  callId?: string;
+  /** 一行摘要（UI 直接展示）。 */
+  summary?: string;
+  /** 状态：ok / fail / blocked / pending。 */
+  status?: "ok" | "fail" | "blocked" | "pending";
+  /** 详情（命令原文、错误原因、模型答复等）。 */
+  detail?: string;
+  /** 详情是否被截断（避免 UI 误以为这就是全文）。 */
+  truncated?: boolean;
+  durationMs?: number;
+}
+
+/** trace.jsonl 一行的形状（与 pi-runtime 的 TraceRecord 对应）。 */
+export interface TraceRow {
+  ts: string;
+  type: "tool" | "blocked" | "prompt" | "error" | "compaction";
+  tool?: string;
+  requested?: string;
+  resolved?: string;
+  ok?: boolean;
+  blocked?: boolean;
+  reason?: string;
+  message?: string;
+  durationMs?: number;
+}
+
+/** 单条详情上限：超了截断并标记，避免把几 MB 日志灌进导出。 */
+const MAX_DETAIL = 4_000;
+
+function clip(s: string | undefined): { text?: string; truncated?: boolean } {
+  if (!s) return {};
+  return s.length > MAX_DETAIL
+    ? { text: `${s.slice(0, MAX_DETAIL)}…`, truncated: true }
+    : { text: s };
+}
+
+/**
+ * 把 trace.jsonl 的行归一化成事件流。
+ *
+ * ## 与 Cerebro 的一处故意不同
+ *
+ * Cerebro 把带 output 的 tool_call 拆成两事件。桌面版的 trace 里
+ * tool 与 blocked 本身就是分开的行（取消/拦截是独立记录），
+ * 所以这里**不再人为拆分** —— 强行拆会让 seq 与实际发生次数对不上，
+ * 反而降低可信度。保持"一行 trace = 一个事件"。
+ *
+ * ## 容错
+ *
+ * 与 Cerebro 一致：畸形行跳过而不是抛错。回放/导出是只读功能，
+ * 不能因为一条脏数据导致整个视图打不开。
+ */
+export function normalizeTrace(rows: TraceRow[]): TrajectoryEvent[] {
+  const events: TrajectoryEvent[] = [];
+  let seq = 0;
+
+  for (const r of rows) {
+    if (!r || typeof r.ts !== "string") continue;
+    seq++;
+
+    switch (r.type) {
+      case "prompt": {
+        const d = clip(r.message);
+        events.push({
+          seq, type: "user_message", at: r.ts,
+          summary: (r.message ?? "").slice(0, 80),
+          detail: d.text, truncated: d.truncated,
+        });
+        break;
+      }
+      case "tool": {
+        /**
+         * 两类同名记录要区分开：
+         *   a) path-guard 的改写记录：有 `resolved`、**没有 durationMs**
+         *      —— 这是"路径被归一"的事实，不是工具执行结果。
+         *   b) tool_execution_end 的执行记录：有 durationMs（可能缺省）
+         *
+         * 早先两者都当 tool_call 且都标 ok，导致同一次调用在时间线上
+         * 出现两条 ok、用户看着像执行了两遍。改写记录现在单独成
+         * "path_rewritten" 事件（status=pending，不是工具结论）。
+         */
+        const isRewrite = Boolean(r.resolved) && r.durationMs === undefined;
+        const target = r.resolved || r.requested || "";
+        const d = clip(target);
+        if (isRewrite) {
+          events.push({
+            seq, type: "path_rewritten", at: r.ts, tool: r.tool,
+            status: "pending",
+            summary: `${r.requested ?? ""} → ${r.resolved ?? ""}`.slice(0, 80),
+            detail: d.text, truncated: d.truncated,
+          });
+          break;
+        }
+        events.push({
+          seq,
+          type: "tool_call",
+          at: r.ts,
+          tool: r.tool,
+          status: r.ok === false ? "fail" : "ok",
+          summary: target.slice(0, 80),
+          detail: d.text,
+          truncated: d.truncated,
+          durationMs: r.durationMs,
+        });
+        break;
+      }
+      case "blocked": {
+        const d = clip(r.reason);
+        events.push({
+          seq, type: "blocked", at: r.ts,
+          tool: r.tool, status: "blocked",
+          summary: (r.requested ?? r.reason ?? "").slice(0, 80),
+          detail: d.text, truncated: d.truncated,
+        });
+        break;
+      }
+      case "error": {
+        const d = clip(r.message);
+        events.push({
+          seq, type: "error", at: r.ts, status: "fail",
+          summary: (r.message ?? "").slice(0, 80),
+          detail: d.text, truncated: d.truncated,
+        });
+        break;
+      }
+      case "compaction": {
+        events.push({
+          seq, type: "compaction", at: r.ts,
+          summary: (r.message ?? "上下文压缩").slice(0, 80),
+        });
+        break;
+      }
+      default:
+        // 未知类型不丢：按原样记一条，便于发现问题（与 Cerebro 的
+        // SourceType 透传同思路）
+        events.push({
+          seq, type: "agent_decision", at: r.ts,
+          summary: `未知事件类型：${String((r as { type?: string }).type)}`,
+        });
+    }
+  }
+  return events;
+}
+
+/**
+ * 追加"本轮结论"事件（自评 / 门禁 / 审计）。
+ *
+ * 为什么单独一个函数：这三条不在 trace.jsonl 里（它们是每轮结束时
+ * 才产生的结论，且属于派生数据）。让调用方显式追加，保持
+ * "trace 是原始证据、结论文档是派生物"的边界。
+ */
+export function appendOutcomeEvents(
+  events: TrajectoryEvent[],
+  at: string,
+  outcome: {
+    selfReview?: { confidence: number; verdict: string; issues: string[] } | null;
+    gate?: { decision: string; failures: string[]; reason: string } | null;
+    bypass?: Array<{ ruleId: string; evidence: string; severity: string }>;
+  },
+): TrajectoryEvent[] {
+  const out = [...events];
+  let seq = events.length;
+
+  if (outcome.selfReview) {
+    seq++;
+    out.push({
+      seq, type: "self_review", at,
+      status: outcome.selfReview.verdict === "pass" ? "ok" : "fail",
+      summary: `自评 ${outcome.selfReview.verdict}（置信度 ${Math.round(outcome.selfReview.confidence * 100)}%）`,
+      detail: outcome.selfReview.issues.join("\n") || undefined,
+    });
+  }
+  if (outcome.gate) {
+    seq++;
+    out.push({
+      seq, type: "completion_gate", at,
+      status: outcome.gate.decision === "pass" ? "ok" : outcome.gate.decision === "skip" ? "pending" : "fail",
+      summary: `完成门禁 ${outcome.gate.decision}：${outcome.gate.reason}`,
+      detail: outcome.gate.failures.join("\n") || undefined,
+    });
+  }
+  for (const b of outcome.bypass ?? []) {
+    seq++;
+    out.push({
+      seq, type: "bypass_audit", at,
+      status: b.severity === "critical" ? "fail" : "pending",
+      summary: `隔离审计：${b.evidence}`,
+    });
+  }
+  return out;
+}
+
+/** 统计摘要：给导出文件/回放页头用。 */
+export function summarize(events: TrajectoryEvent[]): {
+  total: number; toolCalls: number; failures: number; blocked: number;
+} {
+  return {
+    total: events.length,
+    toolCalls: events.filter((e) => e.type === "tool_call").length,
+    failures: events.filter((e) => e.status === "fail").length,
+    blocked: events.filter((e) => e.type === "blocked").length,
+  };
+}

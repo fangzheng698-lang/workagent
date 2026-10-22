@@ -37,6 +37,10 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   /** 全量运行时快照（二级页面的唯一真实数据源）。 */
   snapshot: () => ipcRenderer.invoke("cerebro:snapshot"),
+  /** 轨迹事件流（只读投影，回放/导出用）。 */
+  trajectory: () => ipcRenderer.invoke("cerebro:trajectory"),
+  /** 导出轨迹为 Markdown（只写派生副本，不动原始证据）。 */
+  exportTrajectory: () => ipcRenderer.invoke("cerebro:trajectory:export"),
 
   /** 历史消息（恢复的会话不回放事件，必须单独读）。 */
   history: () => ipcRenderer.invoke("cerebro:history"),
