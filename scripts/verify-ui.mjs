@@ -118,6 +118,18 @@ for (const tab of tabs) {
 }
 check("设置九个分区都有真实内容", tabOk);
 
+/* ⑦a2 多层记忆：画像层 / 自动萃取 / 立即萃取 必须真实存在（不是空承诺） */
+await page.locator(".settings-menu button", { hasText: "记忆与进化" }).first().click();
+await page.waitForTimeout(250);
+const memBody = await page.locator(".settings-panel").innerText();
+check("记忆分区保留语义层（租户级 MEMORY.md）", memBody.includes("租户级"));
+check("记忆分区新增用户画像层（USER.md）", memBody.includes("用户画像") && memBody.includes("USER.md"));
+check("记忆分区有自动萃取开关", memBody.includes("自动记忆萃取"));
+check("记忆分区有立即萃取按钮", memBody.includes("立即萃取"));
+check("记忆分区保留原注入开关", memBody.includes("自动注入记忆"));
+check("自动萃取默认关（不默认静默改写用户的记忆文件）",
+  (await count(".settings-panel .switch.on")) <= 1);
+
 /* ⑦b 头像弹出菜单：分组入口必须真实可达（点两项验证跳转） */
 const profileBtn = page.locator(".profile.as-btn");
 if ((await profileBtn.count()) === 1) {

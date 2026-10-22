@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen } from "lucide-react";
+import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
 
@@ -68,6 +68,12 @@ export default function SettingsPage({
   const [memPath, setMemPath] = useState("");
   const [memEnabled, setMemEnabled] = useState(true);
   const [memBusy, setMemBusy] = useState(false);
+  /** user 层（USER.md）：关于"人"的稳定偏好，注入优先级高于项目记忆。 */
+  const [memUser, setMemUser] = useState<string | null>(null);
+  const [memUserPath, setMemUserPath] = useState("");
+  /** 自动萃取开关（默认关）。 */
+  const [memAuto, setMemAuto] = useState(false);
+  const [memExtracting, setMemExtracting] = useState(false);
 
   /* ── 数据管理：工作区真实统计 ── */
   const [wsStats, setWsStats] = useState<{ root: string; totalBytes: number; totalFiles: number; buckets: { label: string; bytes: number; files: number; cleanable?: boolean }[] } | null>(null);
@@ -83,6 +89,9 @@ export default function SettingsPage({
       setMemContent(m.content);
       setMemPath(m.path);
       setMemEnabled(m.enabled);
+      setMemUser(m.userContent);
+      setMemUserPath(m.userPath);
+      setMemAuto(m.autoExtract);
     })();
     // 只在进入设置页时拉一次；保存后由本地状态接管
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -231,6 +240,56 @@ export default function SettingsPage({
                   <Brain size={14} /> {memBusy ? "保存中…" : "保存记忆"}
                 </button>
                 <span className="muted-text">改完不用重启：下一轮对话就会带上新记忆。</span>
+              </div>
+
+              {/* ── 自动萃取开关 ── */}
+              <div className="setting-row">
+                <div>
+                  <b>自动记忆萃取</b>
+                  <small>每轮结束后自动把新事实沉淀进记忆；未配网关时静默跳过（fail-open）</small>
+                </div>
+                <button className={`switch ${memAuto ? "on" : ""}`}
+                  onClick={() => void (async () => {
+                    const next = !memAuto;
+                    setMemAuto(next);
+                    await rt.memoryAuto({ enabled: next });
+                    notify(next ? "已开启自动记忆萃取" : "已关闭自动记忆萃取");
+                  })()}>
+                  {memAuto ? <><Check size={12} /> 开</> : "关"}
+                </button>
+              </div>
+
+              {/* ── 用户画像层（USER.md） ── */}
+              <div className="field-row">
+                <label>用户画像（USER.md）—— 关于"你"的稳定偏好，注入优先级高于项目记忆</label>
+                <textarea rows={8} value={memUser ?? ""}
+                  placeholder={"## 用户画像\n- 用中文回复\n- 提交前必须跑测试"}
+                  onChange={(e) => setMemUser(e.target.value)} />
+                <span className="muted-text">文件在 <code>{memUserPath || "(租户未配置)"}</code></span>
+              </div>
+              <div className="editor-actions">
+                <button className="primary-button" disabled={memBusy || memUser === null}
+                  onClick={() => void (async () => {
+                    setMemBusy(true);
+                    const r = await rt.memorySaveProfile({ content: memUser ?? "" });
+                    setMemBusy(false);
+                    notify(r.ok ? "用户画像已保存" : `保存失败：${r.error}`);
+                  })()}>
+                  <Save size={14} /> {memBusy ? "保存中…" : "保存画像"}
+                </button>
+                <button className="ghost-button" disabled={memExtracting}
+                  onClick={() => void (async () => {
+                    setMemExtracting(true);
+                    const r = await rt.memoryExtract();
+                    // 重新拉取：让编辑器反映真实落盘内容，而不是本地草稿
+                    const m = await rt.memory();
+                    setMemContent(m.content);
+                    setMemUser(m.userContent);
+                    setMemExtracting(false);
+                    notify(r.applied > 0 ? `萃取完成，新增 ${r.applied} 条` : "这次没有新的可沉淀内容");
+                  })()}>
+                  <Sparkles size={14} /> {memExtracting ? "萃取中…" : "立即萃取"}
+                </button>
               </div>
             </>
           )}

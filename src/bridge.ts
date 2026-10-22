@@ -17,6 +17,8 @@ export type RuntimeEvent =
   | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
   /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
+  /** 自动记忆萃取结论（本轮沉淀进 MEMORY.md / USER.md 多少条；仅真写入时发出）。 */
+  | { type: "memory-updated"; applied: number; skipped: number }
   /** 绕过审计（仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
@@ -185,9 +187,36 @@ export interface Settings {
   };
   /** 长期记忆注入开关（记忆文件在租户工作区 memory/MEMORY.md）。 */
   memoryEnabled?: boolean;
+  /** 自动记忆萃取开关（默认关；开启后每轮结束异步萃取一次）。 */
+  memoryAutoExtract?: boolean;
   /** 用户自定义模型库（可多端点，一键切换）。 */
   models?: CustomModel[];
   ui: { navOpen: boolean; inspectorOpen: boolean; compact: boolean };
+}
+
+/**
+ * 多层记忆面板数据。
+ *
+ * 四层：working（本轮上下文，不落盘）/ semantic（MEMORY.md）
+ *      / user（USER.md）/ episodic（diary，只读回看不注入）。
+ * 这里暴露的是其中**可审阅的两层** + 萃取状态。
+ */
+export interface MemoryInfo {
+  /** semantic 层：文件路径 / 是否存在 / 内容 / 注入开关。 */
+  path: string;
+  exists: boolean;
+  content: string;
+  enabled: boolean;
+  /** user 层（USER.md）路径与内容。 */
+  userPath: string;
+  userContent: string;
+  /** 两层各自的条目数（按 markdown 条目算，不是行数）。 */
+  semanticCount: number;
+  userCount: number;
+  /** 自动萃取开关与上次萃取结果。 */
+  autoExtract: boolean;
+  lastExtractAt: number | null;
+  lastExtractOps: number;
 }
 
 /** 用户自定义的模型条目（OpenAI 兼容端点）。 */
@@ -266,9 +295,16 @@ export interface CerebroBridge {
   trajectory(): Promise<TrajectoryView>;
   history(): Promise<HistoryMessage[]>;
   skills(): Promise<SkillInfo[]>;
-  memory(): Promise<{ path: string; exists: boolean; content: string; enabled: boolean }>;
+  memory(): Promise<MemoryInfo>;
   memorySave(payload: { content: string; enabled: boolean }):
     Promise<{ ok: boolean; path?: string; error?: string }>;
+  /** 保存用户画像层（USER.md）。 */
+  memorySaveProfile(payload: { content: string }):
+    Promise<{ ok: boolean; path?: string; error?: string }>;
+  /** 手动触发一次自动萃取。 */
+  memoryExtract(): Promise<{ applied: number; skipped: number }>;
+  /** 自动萃取开关。 */
+  memoryAuto(payload: { enabled: boolean }): Promise<{ ok: boolean; enabled: boolean }>;
   diary(): Promise<{ path: string; exists: boolean; content: string }>;
   deleteConversation(id: string): Promise<{ ok: boolean; error?: string }>;
 

@@ -52,6 +52,15 @@ contextBridge.exposeInMainWorld("cerebro", {
   memory: () => ipcRenderer.invoke("cerebro:memory"),
   memorySave: (payload: { content: string; enabled: boolean }) =>
     ipcRenderer.invoke("cerebro:memory:save", payload),
+  /** 用户画像层（USER.md）保存。 */
+  memorySaveProfile: (payload: { content: string }) =>
+    ipcRenderer.invoke("cerebro:memory:save-profile", payload),
+  /** 手动触发一次自动萃取（绕过节流）。 */
+  memoryExtract: (): Promise<{ applied: number; skipped: number }> =>
+    ipcRenderer.invoke("cerebro:memory:extract"),
+  /** 自动萃取开关（落盘 + 即时生效）。 */
+  memoryAuto: (payload: { enabled: boolean }) =>
+    ipcRenderer.invoke("cerebro:memory:auto", payload),
 
   /** 日记（agent_end 自动落盘的轮次记录）。 */
   diary: () => ipcRenderer.invoke("cerebro:diary"),

@@ -614,7 +614,14 @@ export function usePiRuntime() {
   /** 长期记忆（租户级 MEMORY.md）。 */
   const memory = useCallback(async () => {
     const b = bridge();
-    if (!b) return { path: "", exists: false, content: "", enabled: true };
+    if (!b) {
+      return {
+        path: "", exists: false, content: "", enabled: true,
+        userPath: "", userContent: "",
+        semanticCount: 0, userCount: 0,
+        autoExtract: false, lastExtractAt: null, lastExtractOps: 0,
+      };
+    }
     return b.memory();
   }, []);
 
@@ -623,6 +630,27 @@ export function usePiRuntime() {
     const b = bridge();
     if (!b) return { ok: false as const, error: "无桥接" };
     return b.memorySave(payload);
+  }, []);
+
+  /** 保存用户画像层（USER.md）。 */
+  const memorySaveProfile = useCallback(async (payload: { content: string }) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    return b.memorySaveProfile(payload);
+  }, []);
+
+  /** 手动触发一次自动萃取（绕过节流）。 */
+  const memoryExtract = useCallback(async () => {
+    const b = bridge();
+    if (!b) return { applied: 0, skipped: 0 };
+    return b.memoryExtract();
+  }, []);
+
+  /** 自动萃取开关（落盘 + 即时生效）。 */
+  const memoryAuto = useCallback(async (payload: { enabled: boolean }) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, enabled: payload.enabled };
+    return b.memoryAuto(payload);
   }, []);
 
   /** 日记（agent_end 自动落盘的轮次记录，最近 2 天）。 */
@@ -797,7 +825,8 @@ export function usePiRuntime() {
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
-    memory, memorySave, skillCreate, diary, deleteConversation, contextBreakdown,
+    memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
+    skillCreate, diary, deleteConversation, contextBreakdown,
     workspaceStats, workspaceClean, historyCount,
     bridgeAvailable: Boolean(bridge()),
   };
