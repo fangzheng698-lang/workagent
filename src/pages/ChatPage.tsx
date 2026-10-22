@@ -319,6 +319,8 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
             <SelfReviewNote review={rt.selfReview} />
           )
         )}
+        {/* 绕过审计：只在隔离真的可能被绕时出现，不与其他提示重复 */}
+        {rt.bypass.length > 0 && <BypassNote findings={rt.bypass} />}
       </div>
       {composer}
     </div>
@@ -405,6 +407,43 @@ function GateNote({ gate, review }: {
       {open && items.length > 0 && (
         <ul className="sr-issues">
           {items.map((x, i) => <li key={i}>{x}</li>)}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 绕过审计提示条。
+ *
+ * 与自评/门禁的区别：那两条说"这次任务做得怎么样"，这条说
+ * **隔离有没有被绕开** —— 用户要做的动作完全不同（改信任级别 /
+ * 重置授权），所以单独一条，不合并。
+ *
+ * 按严重度取色：critical 用红（真的绕过了内网拦截之类），
+ * warning 用琥珀（授权累积，属于需要知情而非紧急）。
+ */
+function BypassNote({ findings }: {
+  findings: Array<{ ruleId: string; evidence: string; severity: string; remediation: string }>;
+}) {
+  const [open, setOpen] = useState(false);
+  const critical = findings.some((f) => f.severity === "critical");
+  return (
+    <div className={`self-review ${critical ? "fail" : "flag"}`}>
+      <button className="sr-head" onClick={() => setOpen(!open)}>
+        <ShieldAlert size={13} />
+        <span>隔离审计：发现 {findings.length} 项需留意</span>
+        <small>{critical ? "含严重项" : "信息级"}</small>
+        {open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+      </button>
+      {open && (
+        <ul className="sr-issues">
+          {findings.map((f) => (
+            <li key={f.ruleId}>
+              {f.evidence}
+              {f.remediation && <em className="sr-fix">建议：{f.remediation}</em>}
+            </li>
+          ))}
         </ul>
       )}
     </div>

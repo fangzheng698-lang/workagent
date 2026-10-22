@@ -45,6 +45,7 @@ import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import { selfReview } from "./cerebro/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
+import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./cerebro/bypass-audit.js";
 import { resolveGateway, type GatewayConfig } from "./cerebro/gateway.js";
 
 /**
@@ -191,6 +192,8 @@ export type RuntimeEvent =
   | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
   /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
+  /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
+  | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
   | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string }
   | { type: "path-rewritten"; tool: string; from: string; to: string }
@@ -261,6 +264,17 @@ export class PiRuntime {
   private turnAssistantText = "";
   /** 本轮是否被用户中止（门禁据此跳过完成判定）。 */
   private turnAborted = false;
+  /**
+   * 本轮隔离事实计数 —— 绕过检测的输入。
+   *
+   * 为什么按轮清零：审计要回答的是"这一轮有没有绕过"，跨轮累计
+   * 会让提示永远挂着（一次「总是允许」之后每轮都报）。所以除
+   * alwaysAllowed 是**会话级**持久外，其余都按轮重置。
+   */
+  private turnAudit: Omit<BypassAuditInput, "trust" | "alwaysAllowed"> = {
+    pathBlocked: 0, pathRewritten: 0, shellBlocked: 0,
+    shellApproved: 0, fetchHosts: [],
+  };
 
   constructor(opts: RuntimeOptions, emit: (e: RuntimeEvent) => void) {
     this.opts = opts;
@@ -637,6 +651,20 @@ export class PiRuntime {
         this.lastCallByTool.set(tool, callId);
         this.callStartedAt.set(callId, Date.now());
         this.turnToolCalls.push({ callId, tool, arg, ok: false });
+        /**
+         * 收集 fetch 目标域名 —— 供绕过审计检查 DNS 类绕过。
+         * 从 arg 里取（arg 是模型给的 url），失败就忽略，审计是尽力而为。
+         */
+        if (tool === "fetch") {
+          // 用原始 input（不是 arg 摘要）—— 摘要可能被截断或为空
+          const rawUrl = (e as { args?: { url?: unknown } }).args?.url;
+          if (typeof rawUrl === "string") {
+            try {
+              const u = new URL(rawUrl);
+              if (u.hostname) this.turnAudit.fetchHosts.push(u.hostname);
+            } catch { /* 不是合法 URL，跳过 */ }
+          }
+        }
         this.emit({ type: "tool-start", callId, tool, arg });
         return;
       }
@@ -1039,6 +1067,7 @@ export class PiRuntime {
         const decision = decidePath(event.toolName, input, this.wctx);
 
         if (decision.kind === "block") {
+          this.turnAudit.pathBlocked++;
           this.emit({
             type: "path-blocked",
             tool: event.toolName,
@@ -1057,6 +1086,7 @@ export class PiRuntime {
         }
 
         if (decision.kind === "rewrite") {
+          this.turnAudit.pathRewritten++;
           this.emit({
             type: "path-rewritten",
             tool: event.toolName,
@@ -1142,6 +1172,7 @@ export class PiRuntime {
     const decision = await this.requestApproval({ id, tool, command: cmd });
 
     if (decision === "allow") {
+      this.turnAudit.shellApproved++;
       this.emit({ type: "approval-resolved", id, allowed: true, scope: "once" });
       this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "本次审批通过" });
       return undefined;
@@ -1149,6 +1180,7 @@ export class PiRuntime {
 
     if (decision === "always") {
       this.alwaysAllow.add(tool);
+      this.turnAudit.shellApproved++;
       this.emit({ type: "approval-resolved", id, allowed: true, scope: "session" });
       this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "本会话已授权" });
       return undefined;
@@ -1162,6 +1194,7 @@ export class PiRuntime {
           `请改用文件工具（read / write / edit / ls / grep / find）完成同样的工作 —— ` +
           `它们会被限制在当前会话目录内。`;
 
+    this.turnAudit.shellBlocked++;
     this.emit({ type: "shell-blocked", tool, command: cmd, reason });
     this.appendTrace({ type: "blocked", tool, requested: cmd, blocked: true, reason: reason.split("\n")[0] });
     this.pushSnapshot();
@@ -1764,6 +1797,25 @@ export class PiRuntime {
       aborted: this.turnAborted,
     });
     this.emit({ type: "completion-gate", gate });
+    this.emitBypassAudit();
+  }
+
+  /**
+   * 绕过审计：把本轮隔离事实汇总成"有没有口子"的结论。
+   *
+   * 为什么不并入门禁：门禁回答"做没做成"，审计回答"隔离有没有被绕"。
+   * 两件事的用户动作不同 —— 前者去补做，后者去改信任级别。
+   */
+  private emitBypassAudit(): void {
+    const findings: BypassFinding[] = auditBypass({
+      ...this.turnAudit,
+      trust: this.opts.trust,
+      alwaysAllowed: [...this.alwaysAllow],
+    });
+    const actionable = actionableFindings(findings);
+    // 没有需要提醒的项就干脆不发事件 —— 不给 UI 制造噪音
+    if (actionable.length === 0) return;
+    this.emit({ type: "bypass-audit", findings: actionable });
   }
 
   private writeDiaryEntry(): void {
@@ -2157,6 +2209,7 @@ export class PiRuntime {
     this.turnToolCalls = [];
     this.turnAssistantText = "";
     this.turnAborted = false;
+    this.turnAudit = { pathBlocked: 0, pathRewritten: 0, shellBlocked: 0, shellApproved: 0, fetchHosts: [] };
     await this.session.prompt(text);
   }
 
@@ -2212,7 +2265,14 @@ function readOnlyExtras(cwd: string): ToolDefinition[] {
 function summarizeArgs(args: unknown): string {
   if (!args || typeof args !== "object") return "";
   const o = args as Record<string, unknown>;
-  for (const k of ["path", "file_path", "pattern", "command", "glob", "target"]) {
+  /**
+   * 字段顺序即优先级。
+   *
+   * `url` / `query` 是给自研联网工具用的 —— 早先这里只列了文件类字段，
+   * fetch 的 arg 在 UI 上显示成 "—"，连带绕过审计也拿不到域名
+   * （它从 arg 反解 URL），于是"访问内网变体域名"这种事件完全没被发现。
+   */
+  for (const k of ["path", "file_path", "pattern", "command", "url", "query", "glob", "target"]) {
     if (typeof o[k] === "string") return o[k] as string;
   }
   return "";

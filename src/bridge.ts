@@ -17,6 +17,8 @@ export type RuntimeEvent =
   | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
   /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
+  /** 绕过审计（仅在有需要提醒的项时发出）。 */
+  | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
   | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string }
   | { type: "path-rewritten"; tool: string; from: string; to: string }

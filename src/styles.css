@@ -1460,3 +1460,9 @@ body { min-width: 0; min-height: 560px; }
 
 /* 门禁提示条：与自评同款，但标题区更强调"证据" */
 .self-review.gate .sr-head span { font-weight: 600; }
+
+/* 绕过审计里的"建议"行：比问题正文更淡，避免和证据混在一起 */
+.sr-fix {
+  display: block; margin-top: 3px; font-size: 10px;
+  font-style: normal; color: #a99a86;
+}
