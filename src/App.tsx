@@ -35,9 +35,32 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState<"conv" | "expert">("conv");
   const [toast, setToast] = useState("");
   const [isHome, setIsHome] = useState(true);
+  /**
+   * 用户**主动**点了「对话」回首页 —— 此时即使 blocks 里还有内容，
+   * 也不能被"有内容就进对话页"的不变式拽回去。
+   * 用户的下一次发送会把它复位。
+   */
+  const [homeByUser, setHomeByUser] = useState(false);
   const [busy, setBusy] = useState("");
 
   const rt = usePiRuntime();
+
+  /**
+   * ★ 有内容就必须进对话页 —— 这条不变式覆盖所有发送入口。
+   *
+   * 原先 `isHome` 只在三条**人为路径**上被置 false（手动发送 /
+   * switchConversation / 恢复有历史的会话）。后果：任何程序化入口
+   * （window.cerebro.prompt()、未来的快捷键 / 托盘 / 外部集成）
+   * 消息发出去、工具真的执行了，但界面停在欢迎页 —— 用户看不到
+   * 任何反馈，会以为卡死了。实测踩到：prompt 跑完 trace 里 write/read
+   * 都有记录，DOM 里 conversation 块数却是 0。
+   *
+   * 修法不是逐个调用点补 setIsHome(false)（下次新增入口还会漏），
+   * 而是让"有没有消息"这个事实本身决定视图状态。
+   */
+  useEffect(() => {
+    if (rt.blocks.length > 0 && !homeByUser) setIsHome(false);
+  }, [rt.blocks.length, homeByUser]);
 
   const notify = (m: string) => {
     setToast(m);
@@ -76,6 +99,7 @@ export default function App() {
     const ok = await rt.switchConversation(id);
     notify(ok ? `已切换到会话 ${id}` : `切换失败：${rt.error || "未知错误"}`);
     setIsHome(false);
+    setHomeByUser(false);
     setBusy("");
   };
 
@@ -129,7 +153,10 @@ export default function App() {
                  * 开新对话。这样侧栏就不需要单独一个"新建对话"按钮 ——
                  * 之前两个入口并排（新建对话 / 对话），语义重叠，用户会困惑。
                  */
-                if (label === "对话" && page === "对话") setIsHome(true);
+                if (label === "对话" && page === "对话") {
+                  setIsHome(true);
+                  setHomeByUser(true);
+                }
                 setPage(label);
               }}>
               {/* 图标包在圆角底座里 —— 对照设计稿的图标风格（浅蓝方块 + 蓝色线性图标） */}
@@ -221,7 +248,7 @@ export default function App() {
         </header>
 
         {page === "对话" && (
-          <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => setIsHome(false)} onOpenSettings={() => setPage("设置")} />
+          <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => { setIsHome(false); setHomeByUser(false); }} onOpenSettings={() => setPage("设置")} />
         )}
         {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} />}
         {page === "会话树" && <TreePage rt={rt} notify={notify} />}
