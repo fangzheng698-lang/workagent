@@ -94,9 +94,22 @@ export interface Settings {
 }
 
 /** Pi 的 7 个文件/命令工具（默认激活 4 个，这里把 ls/grep/find 补齐）。 */
-const ALL_TOOLS = ["read", "write", "edit", "bash", "ls", "grep", "find"];
-const READ_ONLY_TOOLS = ["read", "ls", "grep", "find"];
-const NO_SHELL_TOOLS = ["read", "write", "edit", "ls", "grep", "find"];
+/**
+ * 工具集常量。
+ *
+ * ⚠️ 联网工具（fetch / web_search）必须出现在每一个包含它的预设里 ——
+ * 预设的 tools 是**覆盖式**的：applyPreset 调 setActiveToolsByName(tools)，
+ * 传什么就是什么。之前 ALL_TOOLS 漏了这两个，导致启动时自动应用
+ * "Cortex 编码" 预设，把刚注册好的联网工具直接覆盖掉，
+ * 表现就是"访问百度/查天气都不行"（模型手里根本没有联网工具）。
+ *
+ * 只读与批处理预设**也带上联网工具**：读网页是只读操作，禁掉它没有
+ * 安全收益，只会让"只读审阅"连资料都查不了。
+ */
+const WEB_TOOLS = ["fetch", "web_search"];
+const ALL_TOOLS = ["read", "write", "edit", "bash", "ls", "grep", "find", ...WEB_TOOLS];
+const READ_ONLY_TOOLS = ["read", "ls", "grep", "find", ...WEB_TOOLS];
+const NO_SHELL_TOOLS = ["read", "write", "edit", "ls", "grep", "find", ...WEB_TOOLS];
 
 export const DEFAULT_SETTINGS: Settings = {
   tenantId: "",
@@ -211,7 +224,19 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
         tone: ["blue", "violet", "green", "amber"].includes(p.tone) ? p.tone : "blue",
       });
     }
-    if (cleaned.length > 0) base.agents = cleaned;
+    /**
+     * 迁移：老配置里没有联网工具，补上。
+     *
+     * 光改 DEFAULT_SETTINGS 不够 —— 已经存过设置的用户，读的是磁盘上
+     * 那份旧 tools 数组，新建的默认值根本不生效。这里在归一化时
+     * 无条件补齐 WEB_TOOLS：联网是"能力补全"，不是用户偏好，
+     * 不该因为配置老就一直缺着。
+     */
+    const withWeb = cleaned.map((a) => {
+      const missing = WEB_TOOLS.filter((t) => !a.tools.includes(t));
+      return missing.length ? { ...a, tools: [...a.tools, ...missing] } : a;
+    });
+    if (withWeb.length > 0) base.agents = withWeb;
   }
 
   if (raw.ui && typeof raw.ui === "object") {

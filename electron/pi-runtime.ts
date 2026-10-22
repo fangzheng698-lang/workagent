@@ -42,6 +42,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 
 import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
+import { buildWebTools } from "./cerebro/web-tools.js";
 import { resolveGateway, type GatewayConfig } from "./cerebro/gateway.js";
 
 /**
@@ -501,9 +502,58 @@ export class PiRuntime {
        * 等于绕过了刚建好的隔离。这不是功能缺失，是隔离漏洞。
        */
       customTools: readOnlyExtras(ws),
+      /**
+       * ★ 必须显式列出允许清单，自定义工具才会被选中。
+       *
+       * 踩到的坑（2026-10-22 实测）：SDK 文档写"扩展/自定义工具默认保持
+       * 启用"，但实际 `getActiveToolNames()` 只返回 read/bash/edit/write
+       * + 我们补的 ls/grep/find，`fetch` / `web_search` 落了单
+       * ——自定义工具注册了却不在 active 集合，模型视野里根本没有它。
+       * 表现：工具清单里能看见（带 off），模型却回"我没有联网能力"。
+       *
+       * 显式给 allowlist 才稳。只列名字，Pi 内置与自定义都能匹配。
+       */
+      tools: [
+        "read", "write", "edit", "ls", "grep", "find",
+        "bash", "powershell",
+        "fetch", "web_search",
+      ],
     });
 
     this.session = session;
+    /**
+     * 一次性诊断：确认自定义工具到底有没有进 active 集合。
+     * 这段在排查"注册成功但 getActiveToolNames() 里没有"时加的，
+     * 定位完可以删（但成本极低，留着当护栏）。
+     */
+    {
+      const names = session.getActiveToolNames();
+      const all = session.getAllTools().map((t) => t.name);
+      const missing = ["fetch", "web_search"].filter((n) => all.includes(n) && !names.includes(n));
+      /**
+       * 强制激活所有已注册工具（含自定义的 fetch / web_search）。
+       *
+       * ## 为什么必须显式做这一步
+       *
+       * SDK 的 `_buildRuntime` 用 `activeToolNames ?? ["read","bash","edit","write"]`
+       * 决定初始激活集合 —— `createAgentSession` 的 `tools` 参数在
+       * MCP/扩展加载完成后的注册表重建里不保证被沿用，实测结果：
+       * 会话刚建好时 active 含 fetch（我们上面刚取证过），但 MCP 加载
+       * 完成后重建注册表，fetch 被踢回未激活 → UI 显示 (off)，模型
+       * 手里没有联网工具，仍然回"我没有联网能力"。
+       *
+       * 与其依赖 SDK 内部对参数的处理顺序，不如在会话就绪后自己声明
+       * 一次"这些工具我都要"，这是公开 API 且语义明确。
+       */
+      try {
+        session.setActiveToolsByName(all);
+      } catch (e) {
+        try {
+          fs.appendFileSync("/tmp/cerebro-tools.log",
+            `setActiveToolsByName 失败：${(e as Error).message}\n`);
+        } catch { /* 取证失败忽略 */ }
+      }
+    }
     this.unsubscribe = session.subscribe((e) => this.onEvent(e));
 
     /**
@@ -817,6 +867,21 @@ export class PiRuntime {
        * 实测（scripts/probe-protocol.mjs）该网关 `api: "openai-completions"`
        * 下三类能力齐全：普通对话、tool_calls（Pi 的地基）、SSE 流式。
        */
+      /**
+       * 联网工具：fetch / web_search。
+       *
+       * ★ 这是 Pi 最大的能力缺口 —— 它自带的 8 个工具全是本地的
+       * （read/write/edit/ls/grep/find/bash/powershell）。没有联网工具时，
+       * "访问百度""查天气"这类请求在能力层面就不可能完成：模型只能
+       * 诚实地说"我没有联网能力"。而 bash 在「部分信任」下又被硬阻断，
+       * 连 curl 这条退路都没有。
+       *
+       * 安全边界（协议白名单 / 内网拦截 / 体积超时）见 web-tools.ts。
+       */
+      // 注意：这里**不**注册到 pi.registerTool —— 声明与激活是两件事，
+      // 激活统一由 createAgentSession 的 customTools 完成（见 readOnlyExtras）。
+      // 两处都放会让工具在清单里重复出现。
+
       const gw = this.gateway;
       if (gw) {
         pi.registerProvider(gw.providerId, {
@@ -2057,7 +2122,17 @@ export class PiRuntime {
  */
 function readOnlyExtras(cwd: string): ToolDefinition[] {
   const all = createReadOnlyTools(cwd) as unknown as ToolDefinition[];
-  return all.filter((t) => t.name !== "read");
+  /**
+   * ★ 联网工具必须一起进 customTools，否则不激活。
+   *
+   * 踩到的坑：`pi.registerTool(t)` 只是把工具**声明**给扩展系统，
+   * `createAgentSession` 的 customTools 才是"这次会话真的挂哪些"。
+   * 只注册不进 customTools 的后果：工具在清单里能看见，但带 (off)
+   * 标记 —— 模型视野里根本没有它，于是"查天气"仍然无解。
+   * 实测确认（2026-10-22）：注册后 snapshot 显示 fetch(off)。
+   */
+  const web = buildWebTools();
+  return [...all.filter((t) => t.name !== "read"), ...web];
 }
 
 /** 参数摘要：只取最有信息量的一个字段，避免把整个 input 灌给 UI。 */
