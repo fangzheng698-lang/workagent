@@ -528,6 +528,38 @@ check("删除后从清单消失", mcpRes.del?.ok === true && !mcpRes.final, `剩
 const skillsRes = await win.evaluate(() => window.cerebro.skills());
 check("技能列表可查询", Array.isArray(skillsRes), `${skillsRes?.length} 个技能`);
 
+section("头像弹出菜单（真实点击）");
+{
+  const prof = win.locator(".profile.as-btn");
+  const profCount = await prof.count();
+  check("左下角头像入口存在", profCount === 1, `count=${profCount}`);
+  if (profCount === 1) {
+    await prof.click();
+    await win.waitForTimeout(300);
+    const menuCount = await win.locator(".avatar-menu").count();
+    check("点头像弹出菜单", menuCount === 1, `count=${menuCount}`);
+    const menuText = await win.locator(".avatar-menu").innerText();
+    check("菜单是 WorkBuddy 式分组且全真实", [
+      "个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心",
+    ].every((k) => menuText.includes(k)), menuText.replace(/\n/g, " ").slice(0, 80));
+    // 深链：点「数据管理」应进设置页对应分区（而非空白）
+    await win.locator(".avatar-menu-item", { hasText: "数据管理" }).click();
+    await win.waitForTimeout(450);
+    const onSettings = await win.evaluate(() => {
+      const t = document.querySelector("[data-page='settings']") ? true : false;
+      const panel = document.querySelector(".settings-panel")?.innerText || "";
+      return { t, hasContent: panel.length > 60 && !panel.includes("待实现") };
+    });
+    check("菜单深链到真实设置分区（无空白）", onSettings.t && onSettings.hasContent, `panel=${onSettings.panel}`);
+    // 关掉菜单，确认回到对话页
+    await win.locator(".profile.as-btn").click();
+    await win.waitForTimeout(250);
+    await win.locator(".menu-backdrop").click({ position: { x: 700, y: 350 }, force: true });
+    await win.waitForTimeout(250);
+    check("点空白处关闭菜单", (await win.locator(".avatar-menu").count()) === 0);
+  }
+}
+
 section("无静默报错");
 const realErrors = pageErrors.filter((e) => !/ResizeObserver|Autofill|DevTools/i.test(e));
 check("renderer 无未捕获错误", realErrors.length === 0, realErrors.slice(0, 3).join(" | "));
