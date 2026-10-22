@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, RefreshCw, ShieldCheck, Brain } from "lucide-react";
+import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2 } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
 
@@ -28,6 +28,7 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
   const [gwProvider, setGwProvider] = useState(rt.settings?.gateway?.providerId ?? "");
   const [gwKey, setGwKey] = useState(rt.settings?.gateway?.apiKey ?? "");
   const [gwBusy, setGwBusy] = useState(false);
+  const models = rt.settings?.models ?? [];
 
   /* ── 记忆管理 ── */
   const [memContent, setMemContent] = useState<string | null>(null);
@@ -165,6 +166,25 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
                     })()}>
                     <RefreshCw size={14} /> {gwBusy ? "重启中…" : "保存并重启 Runtime"}
                   </button>
+                  <button className="secondary-button" disabled={gwBusy}
+                    onClick={() => void (async () => {
+                      if (!gwBase.trim() || !gwKey.trim() || !gwModel.trim() || !gwProvider.trim()) {
+                        notify("四项都要填才能保存为可复用模型");
+                        return;
+                      }
+                      const entry = {
+                        id: `model-${Date.now()}`,
+                        name: gwModel.trim(),
+                        baseUrl: gwBase.trim(),
+                        apiKey: gwKey.trim(),
+                        model: gwModel.trim(),
+                        providerId: gwProvider.trim(),
+                      };
+                      await rt.saveSettings({ models: [...(rt.settings?.models ?? []), entry] });
+                      notify(`已保存到「我的模型」：${entry.name}`);
+                    })()}>
+                    <Plus size={14} /> 保存为我的模型
+                  </button>
                 </div>
                 <p className="muted-text">
                   凭据保存在本机 userData 的设置文件里，不进 git、不随包分发。
@@ -179,6 +199,57 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
                   <small>{rt.snapshot?.gateway ? `${rt.snapshot.gateway.providerId} @ ${rt.snapshot.gateway.baseUrl}` : "未配置（走 Cortex 自带 provider）"}</small>
                 </div>
                 <span className={`tag ${rt.snapshot?.gateway ? "" : "muted"}`}>{rt.snapshot?.gateway ? "已钉模型" : "Cortex 自选"}</span>
+              </div>
+
+              {/*
+                自定义模型库：可存多个端点，一键切换（切换 = 写成 gateway
+                并重启 Runtime）。与上面的表单互补 —— 表单是"现在用哪个"，
+                这里是"我配过哪些"。
+              */}
+              <div className="model-lib">
+                <div className="model-lib-head">
+                  <b>我的模型</b>
+                  <span>{models.length} 个</span>
+                </div>
+                {models.length === 0 ? (
+                  <p className="muted-text">
+                    还没有保存的模型。填好上面四项后点「保存为我的模型」，以后可一键切换。
+                  </p>
+                ) : (
+                  <div className="model-lib-list">
+                    {models.map((m) => {
+                      const isCurrent = rt.snapshot?.gateway?.providerId === m.providerId
+                        && rt.snapshot?.gateway?.baseUrl === m.baseUrl;
+                      return (
+                        <div className={`model-lib-row ${isCurrent ? "current" : ""}`} key={m.id}>
+                          <div className="model-lib-main">
+                            <b>{m.name || m.model}</b>
+                            <small>{m.providerId} · {m.model}</small>
+                          </div>
+                          {isCurrent ? (
+                            <span className="tag ok">当前</span>
+                          ) : (
+                            <button className="secondary-button small"
+                              onClick={() => void (async () => {
+                                await rt.saveSettings({ gateway: { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, providerId: m.providerId } });
+                                const ok = await rt.start();
+                                notify(ok ? `已切换到 ${m.name || m.model}` : `切换失败：${rt.error}`);
+                              })}>
+                              切换
+                            </button>
+                          )}
+                          <button className="icon-button danger" title="删除"
+                            onClick={() => void (async () => {
+                              await rt.saveSettings({ models: models.filter((x) => x.id !== m.id) });
+                              notify(`已删除模型：${m.name || m.model}`);
+                            })}>
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {rt.models.length === 0 ? (

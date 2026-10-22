@@ -550,6 +550,13 @@ export function usePiRuntime() {
     return r;
   }, [refresh]);
 
+  /** 上下文用量分布（点开 ctx chip 时按需拉，不常驻轮询）。 */
+  const contextBreakdown = useCallback(async () => {
+    const b = bridge();
+    if (!b) return null;
+    return b.contextBreakdown();
+  }, []);
+
   /** 新建技能（沉淀为可复用的 /技能）。 */
   const skillCreate = useCallback(async (payload: { name: string; description: string }) => {
     const b = bridge();
@@ -685,7 +692,7 @@ export function usePiRuntime() {
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
-    memory, memorySave, skillCreate, diary, deleteConversation, historyCount,
+    memory, memorySave, skillCreate, diary, deleteConversation, contextBreakdown, historyCount,
     bridgeAvailable: Boolean(bridge()),
   };
 }

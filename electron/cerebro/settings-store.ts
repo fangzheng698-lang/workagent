@@ -38,6 +38,19 @@ export interface AgentPreset {
   tone: "blue" | "violet" | "green" | "amber";
 }
 
+/** 用户自定义的模型条目（OpenAI 兼容端点）。 */
+export interface CustomModel {
+  id: string;
+  /** 展示名。 */
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  /** 模型在网关里的 id（如 deepseek-v4-flash）。 */
+  model: string;
+  /** provider 标识（决定 Pi 里注册的名字）。 */
+  providerId: string;
+}
+
 export interface Settings {
   tenantId: string;
   conversationId: string;
@@ -58,6 +71,14 @@ export interface Settings {
     model: string;
     providerId: string;
   };
+  /**
+   * 用户自定义模型（可多个，界面"模型与凭据"增删）。
+   *
+   * 与 gateway 的区别：gateway 是"钉死一个默认网关模型"，
+   * models 是"我还配了这些可选模型"。两者可共存 —— 用 models 里
+   * 任意一项切换时，把它写成 gateway 并重启 Runtime。
+   */
+  models?: CustomModel[];
   /**
    * 长期记忆注入开关（默认开）。
    * 记忆内容本身存在租户工作区 memory/MEMORY.md（用户可直接改文件），
@@ -210,6 +231,26 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   }
 
   if (typeof raw.memoryEnabled === "boolean") base.memoryEnabled = raw.memoryEnabled;
+
+  // 自定义模型：逐项清洗，缺关键字段的条目直接丢弃（半截配置比没有更难查）
+  if (Array.isArray(raw.models)) {
+    const list: CustomModel[] = [];
+    for (const m of raw.models) {
+      if (!m || typeof m !== "object") continue;
+      const c = m as unknown as Record<string, unknown>;
+      const str = (k: string) => (typeof c[k] === "string" ? (c[k] as string).trim() : "");
+      const item: CustomModel = {
+        id: str("id") || `m-${list.length + 1}`,
+        name: str("name"),
+        baseUrl: str("baseUrl"),
+        apiKey: str("apiKey"),
+        model: str("model"),
+        providerId: str("providerId"),
+      };
+      if (item.baseUrl && item.model && item.providerId) list.push(item);
+    }
+    base.models = list;
+  }
 
   const ids = new Set(base.agents.map((a) => a.id));
   if (typeof raw.activeAgentId === "string" && ids.has(raw.activeAgentId)) {

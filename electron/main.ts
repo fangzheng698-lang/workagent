@@ -97,8 +97,12 @@ function createWindow() {
   win = new BrowserWindow({
     width: 1440,
     height: 920,
-    minWidth: 1100,
-    minHeight: 700,
+    /**
+     * 允许缩到较小尺寸并自适应：CSS 在 1180 / 980 两个断点收窄侧栏与
+     * 面板。之前 minWidth 1100 卡死，用户把窗口拉窄到一半就被挡住。
+     */
+    minWidth: 880,
+    minHeight: 560,
     title: "Cerebro",
     backgroundColor: "#f4f7fc",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
@@ -353,6 +357,11 @@ app.whenReady().then(() => {
   /** 删除会话（连目录一起删；当前活跃会话会被拒绝）。 */
   ipcMain.handle("cerebro:conversations:delete", (_e, id: string) =>
     runtime?.deleteConversation(id) ?? { ok: false as const, error: "运行时未启动" },
+  );
+
+  /** 上下文用量分布（按消息来源分类，含估算标注）。 */
+  ipcMain.handle("cerebro:context-breakdown", () =>
+    runtime?.contextBreakdown() ?? null,
   );
 
   ipcMain.handle("cerebro:memory:save", (_e, payload: { content: string; enabled: boolean }) => {

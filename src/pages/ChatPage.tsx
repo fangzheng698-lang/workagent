@@ -8,6 +8,7 @@ import { BlockView, EmptyState, ringStyle } from "../components";
 import { CortexAvatar } from "../CortexAvatar";
 import { AttachmentBar, flattenFiles, filePathOf, useAutoGrow, usePrefixComposer } from "../Composer";
 import { ApprovalCard } from "../Approval";
+import { ContextPopover } from "../ContextPopover";
 import type { Runtime } from "../usePiRuntime";
 
 /** 建议卡：每一条都会真的发出去，所以不能写"试试越界"这种会让工具失败的话术之外的内容。 */
@@ -25,6 +26,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
 }) {
   const [prompt, setPrompt] = useState("");
   const [trustOpen, setTrustOpen] = useState(false);
+  const [ctxOpen, setCtxOpen] = useState(false);
   const [attachments, setAttachments] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [files, setFiles] = useState<string[]>([]);
@@ -162,7 +164,8 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
             {shellOut && <span className="shell-running"><SquareTerminal size={13} /> 执行中…</span>}
           </div>
           <div className="composer-right">
-            <button className="ctx-chip as-btn" onClick={() => void rt.compact()} title="手动压缩上下文">
+            <button className="ctx-chip as-btn" onClick={() => setCtxOpen(!ctxOpen)}
+              title="查看上下文用量与分布">
               <span className="ctx-ring" style={ringStyle(ctxPercent)} />
               ctx {ctxPercent != null ? `${Math.round(ctxPercent)}%` : "—"}
             </button>
@@ -177,6 +180,8 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome }: {
           onClose={() => setTrustOpen(false)}
         />
       )}
+      {/* 上下文详情：点 chip 打开，看清楚再决定压不压 */}
+      {ctxOpen && <ContextPopover rt={rt} onClose={() => setCtxOpen(false)} />}
     </div>
   );
 

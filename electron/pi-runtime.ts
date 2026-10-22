@@ -667,6 +667,117 @@ export class PiRuntime {
     }
   }
 
+  /**
+   * 上下文用量分布（真实估算，不是编的比例）。
+   *
+   * ## 为什么需要
+   *
+   * `getContextUsage()` 只给一个总数，用户看到"68%"完全不知道
+   * 是对话太长、还是某个工具吐了一大坨日志。没有分布的压缩决策
+   * 就是盲压。这里按**消息来源**分类统计字符数，再折算 token。
+   *
+   * ## token 估算口径（务必诚实标注）
+   *
+   * 用字符数 / 2.2 估算中文为主的混合文本 —— 是**估算不是精确值**。
+   * 精确需要 tokenizer（每个模型不同）。总量那一行用 SDK 的
+   * getContextUsage() 真实值，各项按估算比例分配，所以加起来
+   * 一定等于真实总量，不会出现"分项加不出总数"的尴尬。
+   */
+  contextBreakdown(): {
+    total: number | null;
+    window: number;
+    percent: number | null;
+    buckets: Array<{ key: string; label: string; tokens: number; count: number; approximate: boolean }>;
+    messageCount: number;
+    toolResultCount: number;
+    compactionCount: number;
+  } {
+    const usage = this.session?.getContextUsage();
+    const entries = this.session?.sessionManager?.getEntries() ?? [];
+
+    // 按来源归集字符量
+    const acc: Record<string, { chars: number; count: number }> = {
+      system: { chars: 0, count: 0 },
+      user: { chars: 0, count: 0 },
+      assistant: { chars: 0, count: 0 },
+      thinking: { chars: 0, count: 0 },
+      toolResult: { chars: 0, count: 0 },
+      toolCall: { chars: 0, count: 0 },
+    };
+    let compactionCount = 0;
+
+    for (const entry of entries) {
+      if (entry.type === "compaction") {
+        compactionCount += 1;
+        continue;
+      }
+      if (entry.type !== "message") continue;
+      const msg = entry.message as { role?: string; content?: unknown; toolName?: string };
+      const role = msg.role;
+      if (role === "user") {
+        const t = flattenContent(msg.content);
+        acc.user.chars += t.length; acc.user.count += 1;
+      } else if (role === "assistant") {
+        // assistant 的 content 是块数组：text / thinking / toolCall 分别计量
+        const blocks = Array.isArray(msg.content) ? msg.content as Array<Record<string, unknown>> : [];
+        for (const b of blocks) {
+          const type = String(b.type ?? "");
+          const payload = JSON.stringify(b);
+          if (type === "text") { acc.assistant.chars += payload.length; acc.assistant.count += 1; }
+          else if (type === "thinking") { acc.thinking.chars += payload.length; acc.thinking.count += 1; }
+          else if (type === "toolCall") { acc.toolCall.chars += payload.length; acc.toolCall.count += 1; }
+        }
+      } else if (role === "tool" || role === "toolResult") {
+        acc.toolResult.chars += JSON.stringify(msg.content ?? "").length;
+        acc.toolResult.count += 1;
+      } else if (role === "system") {
+        acc.system.chars += flattenContent(msg.content).length;
+        acc.system.count += 1;
+      }
+    }
+
+    const realTokens = usage?.tokens ?? null;
+    const rawTokens: Record<string, number> = {};
+    let sum = 0;
+    for (const [k, v] of Object.entries(acc)) {
+      const t = Math.round(v.chars / 2.2);
+      rawTokens[k] = t;
+      sum += t;
+    }
+
+    /**
+     * 归一化到真实总量：分项按比例缩放，保证 sum === realTokens。
+     * 若估算总量为 0（还没内容）则全 0，不编。
+     */
+    const scale = realTokens && sum > 0 ? realTokens / sum : 0;
+
+    const labels: Record<string, string> = {
+      system: "系统提示",
+      user: "你的消息",
+      assistant: "模型回复",
+      thinking: "思考过程",
+      toolCall: "工具调用参数",
+      toolResult: "工具结果",
+    };
+    const buckets = Object.keys(acc).map((k) => ({
+      key: k,
+      label: labels[k] ?? k,
+      tokens: Math.round(rawTokens[k] * scale),
+      count: acc[k].count,
+      approximate: true,
+    }));
+
+    return {
+      total: realTokens,
+      window: usage?.contextWindow ?? 0,
+      percent: usage?.percent ?? null,
+      buckets,
+      messageCount: entries.filter((e) => e.type === "message").length,
+      toolResultCount: acc.toolResult.count,
+      compactionCount,
+    };
+  }
+
   private pushContext() {
     const u = this.session?.getContextUsage();
     if (!u) return;
