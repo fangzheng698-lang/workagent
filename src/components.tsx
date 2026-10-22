@@ -2,10 +2,9 @@ import {
   AlertTriangle, ArrowRight, Ban, Check, ChevronDown, ChevronUp, CircleDot, FileText,
   FolderOpen, Inbox, RefreshCw, Search, ShieldAlert, SquareTerminal, Wrench, X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ChatBlock, ToolInvocation } from "./usePiRuntime";
 import { MessageBody } from "./Markdown";
-import { CortexAvatar } from "./CortexAvatar";
 
 export function Dot({ tone }: { tone: string }) {
   return <span className={`status-dot ${tone}`} />;
@@ -104,6 +103,37 @@ function ToolResultBlock({ text, isError }: { text?: string; isError?: boolean }
   );
 }
 
+/**
+ * 过程块：模型"正在想 / 正在做"的可见化。
+ *
+ * 参考 WorkBuddy 的输出体验 —— 用户等的不是黑屏，而是能看到进展。
+ * 形态上刻意与正文区分：更小的字号、左侧细竖线、浅灰底；流式中
+ * 自动展开跟随，本轮结束（done）后自动折叠成一行，点开可回看。
+ */
+function ProcessBlock({ text, done }: { text: string; done: boolean }) {
+  const [open, setOpen] = useState(true);
+  // 结束即自动折叠一次；用户之后手动展开不再被打断
+  useEffect(() => {
+    if (done) setOpen(false);
+  }, [done]);
+
+  if (!text.trim()) return null;
+  const lines = text.split("\n").filter((l) => l.trim()).length;
+  const preview = text.replace(/\s+/g, " ").trim().slice(0, 72);
+
+  return (
+    <div className={`process-block ${done ? "done" : "live"}`}>
+      <button className="process-head" onClick={() => setOpen(!open)}>
+        {done ? <Check size={12} /> : <RefreshCw size={12} className="spin" />}
+        <span>{done ? `过程 · ${lines} 行` : "正在处理…"}</span>
+        {!open && <small>{preview}</small>}
+        {open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+      </button>
+      {open && <pre className="process-body">{text}</pre>}
+    </div>
+  );
+}
+
 export function BlockView({ b }: { b: ChatBlock }) {
   switch (b.kind) {
     case "user":
@@ -120,10 +150,16 @@ export function BlockView({ b }: { b: ChatBlock }) {
        * 块，渲染出来就是一个只有边框和空行的壳（用户截图里那块"横线"）。
        */
       if (!b.text?.trim()) return null;
+      /**
+       * 不再渲染助手头像。
+       *
+       * 每一轮都挂一个机器人图标，视线每行都被打断一次，信息密度被吃掉；
+       * WorkBuddy / ChatGPT 都是"用户消息右对齐带底色、助手消息纯文本铺开"。
+       * 身份已经由"右对齐 vs 左对齐 + 底色有无"表达，头像纯属冗余。
+       */
       return (
         <div className="message assistant">
-          <div className="message-avatar"><CortexAvatar size={17} /></div>
-          <div className="message-content"><MessageBody text={b.text ?? ""} rich /></div>
+          <div className="message-content plain"><MessageBody text={b.text ?? ""} rich /></div>
         </div>
       );
     case "tool":
@@ -141,6 +177,8 @@ export function BlockView({ b }: { b: ChatBlock }) {
           <div><b>运行时错误</b><span>{b.text}</span></div>
         </div>
       );
+    case "thinking":
+      return <ProcessBlock text={b.text ?? ""} done={Boolean(b.done)} />;
     case "notice":
       return <div className="compaction-note"><CircleDot size={13} /> {b.text}</div>;
     default:
