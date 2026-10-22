@@ -55,10 +55,6 @@ export default function SettingsPage({
     if ((TABS as string[]).includes(initialTab ?? "")) setTab(initialTab as Tab);
   }, [initialTab]);
 
-  /* ── 个人主页：身份表单 ── */
-  const [tenant, setTenant] = useState(rt.settings?.tenantId ?? "");
-  const [conv, setConv] = useState(rt.settings?.conversationId ?? "");
-
   /* ── 模型 ── */
   const [gwBase, setGwBase] = useState(rt.settings?.gateway?.baseUrl ?? "");
   const [gwModel, setGwModel] = useState(rt.settings?.gateway?.model ?? "");
@@ -94,15 +90,6 @@ export default function SettingsPage({
 
   const connText = rt.conn === "ready" ? "已连接" : rt.conn === "error" ? "启动失败" : rt.conn === "unavailable" ? "非 Electron 环境" : "启动中";
 
-  const applyIdentity = async () => {
-    if (!tenant.trim()) {
-      notify("租户 ID 不能为空：空租户会让会话工作区无法解析（fail-closed）");
-      return;
-    }
-    const ok = await rt.start({ tenantId: tenant.trim(), conversationId: conv.trim() || undefined });
-    notify(ok ? `已切换到 ${tenant.trim()}/${conv.trim() || "(无会话)"}` : `切换失败：${rt.error}`);
-  };
-
   return (
     <section className="content-page" data-page="settings">
       <div className="content-title"><div><h2>设置</h2><p>运行时状态与真实能力边界</p></div></div>
@@ -118,26 +105,18 @@ export default function SettingsPage({
           {tab === "个人主页" && (
             <>
               <h3>个人主页</h3>
+              <p className="muted-text">
+                这里只读展示当前身份与数据位置。租户身份由启动参数 / 设置文件决定，
+                不在此处提供编辑（避免做出改了却不起作用的假开关）。
+              </p>
+              <div className="setting-row">
+                <div><b>当前租户</b><small>同一租户的所有会话共享记忆与隔离边界</small></div>
+                <span className={`tag ${rt.settings?.tenantId ? "" : "muted"}`}>{rt.settings?.tenantId || "未设置"}</span>
+              </div>
               <div className="setting-row">
                 <div><b>会话工作区</b><small>{rt.workspace || "未就绪"}</small></div>
                 <span className={`tag ${rt.workspace ? "" : "muted"}`}>{rt.workspace ? "已解析" : "未配置"}</span>
               </div>
-
-              <div className="field-row">
-                <label>租户 ID</label>
-                <input value={tenant} placeholder="tenant-east-gov" onChange={(e) => setTenant(e.target.value)} />
-              </div>
-              <div className="field-row">
-                <label>会话 ID</label>
-                <input value={conv} placeholder="留空 = 落到租户根" onChange={(e) => setConv(e.target.value)} />
-              </div>
-              <div className="editor-actions">
-                <button className="primary-button" onClick={() => void applyIdentity()}>
-                  <RefreshCw size={14} /> 应用并重启 Runtime
-                </button>
-                <span className="muted-text">改身份会真实重建会话目录，当前对话块会清空。</span>
-              </div>
-
               {rt.env && (
                 <div className="setting-row">
                   <div><b>数据目录</b><small>设置、记忆等本机数据都在这里</small></div>
