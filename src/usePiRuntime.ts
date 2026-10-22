@@ -31,11 +31,13 @@ export interface ToolInvocation {
 
 export interface ChatBlock {
   id: string;
-  kind: "user" | "assistant" | "tool" | "notice" | "error" | "compaction";
+  kind: "user" | "assistant" | "tool" | "notice" | "error" | "compaction" | "thinking";
   text?: string;
   call?: ToolInvocation;
   /** 落块时间（ms）—— 任务中心算真实耗时用。 */
   at: number;
+  /** 仅 thinking 块：本轮已结束（渲染层据此自动折叠）。 */
+  done?: boolean;
 }
 
 export interface ContextState {
@@ -200,7 +202,22 @@ export function usePiRuntime() {
           return;
 
         case "thinking":
-          // 思考流不进正文，避免污染对话；需要时另有面板。
+          /**
+           * 思考流进「过程」块，不进正文。
+           *
+           * WorkBuddy 式的体验：工作过程中用户看得到模型在想什么/做什么
+           * （否则长时间等待就是黑屏），但这段内容不该跟最终答复混在一起。
+           * 做法：累积到一个 kind:"thinking" 的块，渲染成浅色的可折叠
+           * 过程区；turn-end 时标记完成、自动折叠。
+           */
+          setStreaming(true);
+          setBlocks((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.kind === "thinking") {
+              return [...prev.slice(0, -1), { ...last, text: (last.text ?? "") + e.delta }];
+            }
+            return [...prev, { id: nextId(), kind: "thinking", text: e.delta, at: Date.now() }];
+          });
           return;
 
         case "snapshot":
@@ -360,6 +377,18 @@ export function usePiRuntime() {
         case "turn-end":
           setStreaming(false);
           setTurnEndedAt(Date.now());
+          /**
+           * 过程块收尾：把本轮所有 thinking 块标记为 done。
+           *
+           * ⚠️ 不能只看最后一块 —— thinking 之后紧跟着就是 assistant 的
+           * 正文块，prev 的末项一般都是 assistant，导致 done 永远标不上，
+           * 过程块卡在"正在处理…"不折叠（实测踩到）。
+           * 这里遍历所有 thinking 块统一收尾。
+           */
+          setBlocks((prev) => {
+            if (!prev.some((b) => b.kind === "thinking" && !b.done)) return prev;
+            return prev.map((b) => (b.kind === "thinking" && !b.done ? { ...b, done: true } : b));
+          });
           void refresh();
           return;
 
