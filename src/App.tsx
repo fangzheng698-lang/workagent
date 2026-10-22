@@ -1,19 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   Bot, ChevronRight, GitBranch, ListTodo, MessageSquare, MoreHorizontal, PanelLeftClose,
-  PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, RefreshCw, Settings, ShieldCheck,
-  Wrench, X, FolderTree, CircleHelp, Plug,
+  PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, Settings, ShieldCheck,
+  X, FolderTree, CircleHelp,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
-import { CortexAvatar } from "./CortexAvatar";
-import { Dot, ToolIcon, fmtTime, shortenPath } from "./components";
+import { ConvInfoPanel, ExpertInfoPanel } from "./InspectorPanels";
+import { Dot, shortenPath } from "./components";
 import ChatPage from "./pages/ChatPage";
-import AgentsPage from "./pages/AgentsPage";
+import ExpertsPage from "./pages/ExpertsPage";
 import TreePage from "./pages/TreePage";
 import TasksPage from "./pages/TasksPage";
-import ToolsPage from "./pages/ToolsPage";
-import ExtensionsPage from "./pages/ExtensionsPage";
 import WorkspacePage from "./pages/WorkspacePage";
 import SettingsPage from "./pages/SettingsPage";
 
@@ -23,11 +21,9 @@ import SettingsPage from "./pages/SettingsPage";
  */
 const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
   { id: "chat", label: "对话", icon: MessageSquare },
-  { id: "agents", label: "智能体", icon: Bot },
+  { id: "experts", label: "专家", icon: Bot },
   { id: "tree", label: "会话树", icon: GitBranch },
   { id: "tasks", label: "任务中心", icon: ListTodo },
-  { id: "tools", label: "工具箱", icon: Wrench },
-  { id: "extensions", label: "扩展", icon: Plug },
   { id: "workspace", label: "工作区", icon: FolderTree },
   { id: "settings", label: "设置", icon: Settings },
 ];
@@ -36,6 +32,7 @@ export default function App() {
   const [page, setPage] = useState<Page>("对话");
   const [navOpen, setNavOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<"conv" | "expert">("conv");
   const [toast, setToast] = useState("");
   const [isHome, setIsHome] = useState(true);
   const [busy, setBusy] = useState("");
@@ -101,36 +98,8 @@ export default function App() {
     }
   }, [rt.conn]);
 
-  const ctxPercent = rt.snapshot?.context?.percent ?? rt.ctx?.percent ?? null;
   const bashBlocked = rt.snapshot?.bash === "blocked";
   const compact = rt.settings?.ui.compact ?? false;
-
-  /** 会话沉淀统计：从真实 blocks/trace 里算，不是编的数字。 */
-  const deposit = useMemo(() => {
-    const userMsgs = rt.blocks.filter((b) => b.kind === "user");
-    const toolCalls = rt.blocks.filter((b) => b.kind === "tool" && b.call);
-    const toolOk = toolCalls.filter((b) => b.call!.phase === "ok" && !b.call!.blocked).length;
-    const writtenFiles = new Set<string>();
-    for (const b of toolCalls) {
-      const c = b.call!;
-      if ((c.tool === "write" || c.tool === "edit") && typeof c.arg === "string" && c.arg.trim()) {
-        // arg 形如 "path=<相对路径>" 或裸路径，取末段做展示
-        writtenFiles.add(c.arg.trim().split(/\s+/).pop() as string);
-      }
-    }
-    const firstUser = userMsgs[0]?.text ?? "";
-    return {
-      topic: firstUser ? (firstUser.length > 42 ? `${firstUser.slice(0, 42)}…` : firstUser) : "",
-      userCount: userMsgs.length,
-      assistantCount: rt.blocks.filter((b) => b.kind === "assistant").length,
-      toolTotal: toolCalls.length,
-      toolOk,
-      files: [...writtenFiles].slice(0, 4),
-      traceCount: rt.snapshot?.trace.count ?? 0,
-    };
-  }, [rt.blocks, rt.snapshot]);
-
-  const activePreset = rt.settings?.agents.find((a) => a.id === rt.activePresetId);
 
   return (
     <div className={`app-shell ${compact ? "compact" : ""}`}>
@@ -244,11 +213,9 @@ export default function App() {
         {page === "对话" && (
           <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => setIsHome(false)} />
         )}
-        {page === "智能体" && <AgentsPage rt={rt} notify={notify} />}
+        {page === "专家" && <ExpertsPage rt={rt} notify={notify} />}
         {page === "会话树" && <TreePage rt={rt} notify={notify} />}
         {page === "任务中心" && <TasksPage rt={rt} notify={notify} />}
-        {page === "工具箱" && <ToolsPage rt={rt} notify={notify} />}
-        {page === "扩展" && <ExtensionsPage rt={rt} notify={notify} />}
         {page === "工作区" && <WorkspacePage rt={rt} notify={notify} />}
         {page === "设置" && <SettingsPage rt={rt} notify={notify} />}
 
@@ -261,140 +228,22 @@ export default function App() {
         </footer>
       </main>
 
-      {/* ══════ 右侧执行面板 ══════ */}
+      {/* ══════ 右侧面板：对话信息 / 专家信息（对齐 qclaw 布局） ══════ */}
       {inspectorOpen && (
         <aside className="inspector">
           <div className="inspector-header">
-            <div><span className="eyebrow">RUNTIME</span><h2>执行面板</h2></div>
+            <div className="inspector-tabs">
+              <button className={inspectorTab === "conv" ? "active" : ""} onClick={() => setInspectorTab("conv")}>
+                对话信息
+              </button>
+              <button className={inspectorTab === "expert" ? "active" : ""} onClick={() => setInspectorTab("expert")}>
+                专家信息
+              </button>
+            </div>
             <button className="icon-button" onClick={() => setInspectorOpen(false)}><X size={17} /></button>
           </div>
 
-          <div className="inspector-section">
-            <div className="section-title">运行状态</div>
-            <div className="current-agent">
-              <div className="agent-icon blue"><CortexAvatar size={24} /></div>
-              <div>
-                <b>{rt.conn === "ready" ? "Cortex" : connBadge.text}</b>
-                <small title={rt.workspace}>{rt.workspace ? shortenPath(rt.workspace) : "工作区未解析"}</small>
-              </div>
-              <Dot tone={connBadge.tone} />
-            </div>
-            {rt.settings && (
-              <div className="mini-row">
-                <span>配置</span>
-                <b>{rt.settings.agents.find((a) => a.id === rt.activePresetId)?.name ?? "未应用"}</b>
-              </div>
-            )}
-          </div>
-
-          {/* 专家画像：当前生效的智能体配置（工具/信任/画像），对照 qclaw 的专家信息展示 */}
-          {activePreset && (
-            <div className="inspector-section">
-              <div className="section-title">专家画像</div>
-              <div className="expert-card">
-                <div className="expert-head">
-                  <CortexAvatar size={20} />
-                  <b>{activePreset.name}</b>
-                  <span className={`tag ${activePreset.trust === "full" ? "ok" : ""}`}>
-                    {activePreset.trust === "full" ? "完全信任" : "部分信任"}
-                  </span>
-                </div>
-                <small>{activePreset.desc}</small>
-                <div className="expert-tools">
-                  {activePreset.tools.map((t) => <code key={t}>{t}</code>)}
-                </div>
-                {activePreset.persona && (
-                  <p className="expert-persona">
-                    {activePreset.persona.length > 72 ? `${activePreset.persona.slice(0, 72)}…` : activePreset.persona}
-                  </p>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* 会话沉淀：本轮对话的真实统计（主题/消息/工具/产出文件/证据条数） */}
-          <div className="inspector-section">
-            <div className="section-title">会话沉淀</div>
-            {rt.blocks.length === 0 ? (
-              <p className="muted-text">还没有对话内容。</p>
-            ) : (
-              <>
-                {deposit.topic && (
-                  <div className="mini-row"><span>主题</span><b className="deposit-topic">{deposit.topic}</b></div>
-                )}
-                <div className="mini-row"><span>消息</span><b>{deposit.userCount} 问 / {deposit.assistantCount} 答</b></div>
-                <div className="mini-row">
-                  <span>工具调用</span>
-                  <b>{deposit.toolOk}/{deposit.toolTotal} 成功</b>
-                </div>
-                <div className="mini-row">
-                  <span>产出文件</span>
-                  <b>{deposit.files.length === 0 ? "—" : deposit.files.length}</b>
-                </div>
-                {deposit.files.length > 0 && (
-                  <div className="deposit-files">
-                    {deposit.files.map((f) => <code key={f}>{f}</code>)}
-                  </div>
-                )}
-                <div className="mini-row"><span>证据链</span><b>{deposit.traceCount} 条</b></div>
-              </>
-            )}
-          </div>
-
-          <div className="inspector-section">
-            <div className="section-title">
-              最近工具调用
-              <button onClick={() => void rt.refresh()} title="刷新"><RefreshCw size={12} /></button>
-            </div>
-            {rt.blocks.filter((b) => b.kind === "tool").length === 0 ? (
-              <p className="muted-text">还没有工具调用。</p>
-            ) : (
-              rt.blocks
-                .filter((b) => b.kind === "tool" && b.call)
-                .slice(-6)
-                .reverse()
-                .map((b) => {
-                  const call = b.call!;
-                  return (
-                    <div className="mini-call" key={b.id}>
-                      <span className={`mini-call-ic ${call.blocked ? "bad" : call.phase === "ok" ? "ok" : "warn"}`}>
-                        <ToolIcon id={call.tool} size={12} />
-                      </span>
-                      <span>{call.tool} {call.arg}</span>
-                      <small className={call.blocked ? "bad" : call.phase === "ok" ? "ok" : ""}>
-                        {call.blocked ? "拦截 ✕" : call.phase === "running" ? "…" : call.phase === "ok" ? "✓" : "失败"}
-                      </small>
-                    </div>
-                  );
-                })
-            )}
-          </div>
-
-          <div className="inspector-section">
-            <div className="section-title">上下文 <button onClick={() => void rt.compact()}>压缩</button></div>
-            <div className="ctx-bar">
-              <span style={{ width: `${Math.min(100, ctxPercent ?? 0)}%` }} />
-            </div>
-            <div className="mini-row">
-              <span>{rt.snapshot?.context?.tokens != null ? `${rt.snapshot.context.tokens} tok` : "—"}</span>
-              <b>{ctxPercent != null ? `${Math.round(ctxPercent)}%` : "—"}</b>
-            </div>
-            <div className="mini-row"><span>70% 自动压缩</span><b className="good">Cortex 内置</b></div>
-          </div>
-
-          <div className="inspector-section">
-            <div className="section-title">证据链</div>
-            <div className="mini-row">
-              <span>{rt.snapshot?.trace.file ? ".cerebro/trace.jsonl" : "未落盘"}</span>
-              <b>{rt.snapshot ? `${rt.snapshot.trace.count} 条` : "—"}</b>
-            </div>
-            {rt.trace.length > 0 && (
-              <div className="mini-row">
-                <span>最近</span>
-                <b>{fmtTime(rt.trace[rt.trace.length - 1].ts)}</b>
-              </div>
-            )}
-          </div>
+          {inspectorTab === "conv" ? <ConvInfoPanel rt={rt} /> : <ExpertInfoPanel rt={rt} notify={notify} />}
 
           <div className="inspector-bottom">
             <div className="security-title"><ShieldCheck size={16} /> 隔离边界</div>
@@ -404,9 +253,6 @@ export default function App() {
                 bash {bashBlocked ? "已按部分信任阻断" : "未接入 sandbox，可触达任意路径"}
               </b>
             </p>
-            <button className="secondary-button full" onClick={() => setPage("设置")}>
-              查看设置 <ChevronRight size={15} />
-            </button>
           </div>
         </aside>
       )}
