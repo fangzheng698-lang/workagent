@@ -146,8 +146,9 @@ if (started?.ok) {
 }
 
 await win.waitForTimeout(600);
-const header = await win.locator(".topbar").innerText();
-check("顶栏显示已连接", header.includes("Cortex 已连接"), header.replace(/\n/g, " ").slice(0, 60));
+/* 顶栏状态 pill 已按用户要求移除；连接状态的真实归宿是页脚 */
+const footerText = await win.locator(".app-footer").innerText();
+check("页脚显示运行时已连接", footerText.includes("运行时已连接"), footerText.replace(/\n/g, " ").slice(0, 60));
 
 section("能力层快照（真实 SDK 查询）");
 const snap = await win.evaluate(() => window.cerebro.snapshot());

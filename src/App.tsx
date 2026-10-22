@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Bot, ChevronRight, GitBranch, ListTodo, MessageSquare, MoreHorizontal, PanelLeftClose,
-  PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, Settings, ShieldCheck,
-  Trash2, X, FolderTree, CircleHelp,
+  Bot, Brain, ChevronRight, Cpu, Database, GitBranch, Keyboard, LayoutGrid, ListTodo,
+  MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
+  PanelRightOpen, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderTree, CircleHelp,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
 import { ConvInfoPanel, ExpertInfoPanel, SpaceSection } from "./InspectorPanels";
-import { Dot, shortenPath } from "./components";
+import { shortenPath } from "./components";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
 import TreePage from "./pages/TreePage";
@@ -28,6 +28,49 @@ const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
   { id: "settings", label: "设置", icon: Settings },
 ];
 
+/**
+ * 左下角头像弹出菜单（对齐 WorkBuddy 的账号入口）。
+ *
+ * 每一项都必须落到真实内容：要么是设置页里真实存在的 tab，
+ * 要么是真实页面（智能体 → 专家·工具·技能）。不做"点了弹
+ * toast 待实现"的假入口 —— 那比没有入口更糟。
+ */
+const AVATAR_MENU: {
+  group: string;
+  items: { label: string; page: Page; tab?: string; icon: typeof MessageSquare }[];
+}[] = [
+  {
+    group: "",
+    items: [
+      { label: "个人主页", page: "设置", tab: "个人主页", icon: UserRound },
+      { label: "通用", page: "设置", tab: "通用", icon: Settings },
+    ],
+  },
+  {
+    group: "",
+    items: [
+      { label: "外观", page: "设置", tab: "外观", icon: Palette },
+      { label: "快捷键", page: "设置", tab: "快捷键", icon: Keyboard },
+    ],
+  },
+  {
+    group: "功能",
+    items: [
+      { label: "记忆与进化", page: "设置", tab: "记忆与进化", icon: Brain },
+      { label: "智能体", page: "专家·工具·技能", icon: Bot },
+      { label: "模型", page: "设置", tab: "模型", icon: Cpu },
+    ],
+  },
+  {
+    group: "数据与安全",
+    items: [
+      { label: "数据管理", page: "设置", tab: "数据管理", icon: Database },
+      { label: "应用管理", page: "设置", tab: "应用管理", icon: LayoutGrid },
+      { label: "安全中心", page: "设置", tab: "安全中心", icon: ShieldCheck },
+    ],
+  },
+];
+
 export default function App() {
   const [page, setPage] = useState<Page>("对话");
   const [navOpen, setNavOpen] = useState(true);
@@ -35,6 +78,9 @@ export default function App() {
   const [inspectorTab, setInspectorTab] = useState<"conv" | "expert">("conv");
   const [toast, setToast] = useState("");
   const [isHome, setIsHome] = useState(true);
+  const [avatarOpen, setAvatarOpen] = useState(false);
+  /** 头像菜单 / 导航深链到设置页的目标 tab（设置页内部会同步它）。 */
+  const [settingsTab, setSettingsTab] = useState("个人主页");
   /**
    * 用户**主动**点了「对话」回首页 —— 此时即使 blocks 里还有内容，
    * 也不能被"有内容就进对话页"的不变式拽回去。
@@ -140,19 +186,23 @@ export default function App() {
 
   const bashBlocked = rt.snapshot?.bash === "blocked";
   const compact = rt.settings?.ui.compact ?? false;
+  /** 头像里的字母：取租户 ID 前两位，租户即身份。 */
+  const tenantInitials = useMemo(
+    () => (rt.settings?.tenantId || "TE").replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "TE",
+    [rt.settings?.tenantId],
+  );
 
   return (
     <div className={`app-shell ${compact ? "compact" : ""}`}>
       {/* ══════ 左侧栏 ══════ */}
       <aside className={`sidebar ${navOpen ? "" : "collapsed"}`}>
+        {/*
+          品牌区重设计：红绿灯所在的一行只放折叠按钮（右侧），
+          品牌文字挪到红绿灯下方、与导航项左对齐。
+          旧版把两行文字塞在红绿灯旁边，垂直方向和红绿灯对不齐，
+          用户反馈"看着像错位了"。
+        */}
         <div className="brand-row">
-          {navOpen && (
-            /* 品牌：只留文字（用户反馈 C 图标占位无信息量），缩小给页面让空间 */
-            <div className="brand-copy">
-              <div className="brand-name">Cortex</div>
-              <div className="brand-sub">你的 AI 生产力伙伴</div>
-            </div>
-          )}
           {/*
             收起态下这个按钮是唯一的展开入口 —— 绝不能被隐藏
             （旧 CSS `.collapsed .collapse-button { display: none }` 造成了
@@ -164,6 +214,12 @@ export default function App() {
             {navOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
           </button>
         </div>
+        {navOpen && (
+          <div className="brand-copy">
+            <div className="brand-name">Cortex</div>
+            <div className="brand-sub">你的 AI 生产力伙伴</div>
+          </div>
+        )}
 
         <nav className="nav-list">
           {NAV.map(({ id, label, icon: Icon }) => (
@@ -229,15 +285,64 @@ export default function App() {
             </div>
 
             <div className="sidebar-spacer" />
-            <div className="profile">
-              <div className="avatar">TE</div>
+            <div className="profile as-btn" title="账号与设置"
+              onClick={() => setAvatarOpen(true)}
+              role="button" tabIndex={0}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setAvatarOpen(true); }}>
+              <div className="avatar">{tenantInitials}</div>
               <div className="profile-copy">
-                <b>会话工作区</b>
+                <b>{rt.settings?.tenantId || "会话工作区"}</b>
                 <small title={rt.workspace || "未就绪"}>
                   {rt.workspace ? shortenPath(rt.workspace) : "未就绪"}
                 </small>
               </div>
               <ChevronRight size={15} />
+            </div>
+          </>
+        )}
+        {!navOpen && (
+          /* 收起态也要有头像入口（对齐 WorkBuddy）：点开同一个菜单 */
+          <button className="profile-mini" title="账号与设置" onClick={() => setAvatarOpen(true)}>
+            <span className="avatar">{tenantInitials}</span>
+          </button>
+        )}
+
+        {/*
+          头像弹出菜单：分组结构对齐 WorkBuddy（个人主页/通用 · 外观/快捷键 ·
+          功能 · 数据与安全）。每一项都落到真实设置 tab 或真实页面。
+        */}
+        {avatarOpen && (
+          <>
+            <div className="menu-backdrop" onClick={() => setAvatarOpen(false)} />
+            <div className={`avatar-menu ${navOpen ? "" : "as-mini"}`} role="menu">
+              <div className="avatar-menu-head">
+                <div className="avatar avatar-lg">{tenantInitials}</div>
+                <div className="avatar-menu-id">
+                  <b>{rt.settings?.tenantId || "未设置租户"}</b>
+                  <small title={rt.workspace || ""}>{rt.workspace ? shortenPath(rt.workspace) : "工作区未就绪"}</small>
+                </div>
+              </div>
+              {AVATAR_MENU.map((g, gi) => (
+                <div key={gi}>
+                  {g.group && <div className="avatar-menu-group">{g.group}</div>}
+                  {g.items.map(({ label, page, tab, icon: Icon }) => (
+                    <button key={label} className="avatar-menu-item" role="menuitem"
+                      onClick={() => {
+                        setAvatarOpen(false);
+                        if (tab) setSettingsTab(tab);
+                        setPage(page);
+                        /**
+                         * 不碰 isHome —— 有没有消息这条不变式自己会管：
+                         * 有 blocks 时 effect 会把 isHome 拽成 false；
+                         * 没有消息时从首页进设置再回「对话」仍应看到欢迎页。
+                         */
+                      }}>
+                      <Icon size={15} />
+                      <span>{label}</span>
+                    </button>
+                  ))}
+                </div>
+              ))}
             </div>
           </>
         )}
@@ -251,18 +356,11 @@ export default function App() {
             <h1>{page === "对话" ? (isHome ? "Cortex" : "对话") : page}</h1>
           </div>
           <div className="top-actions">
-            {rt.snapshot?.model && (
-              <span className="connection" title={`${rt.snapshot.model.provider}/${rt.snapshot.model.id}`}>
-                <Bot size={13} /> {rt.snapshot.model.id}
-              </span>
-            )}
-            <span className={`connection ${connBadge.tone === "green" ? "" : "warn"}`}>
-              <Dot tone={connBadge.tone} /> {connBadge.text}
-            </span>
-            <span className="connection"><Dot tone="green" /> 文件工具已隔离</span>
-            <span className="connection warn">
-              <Dot tone={bashBlocked ? "green" : "amber"} /> bash {bashBlocked ? "已阻断" : "未隔离"}
-            </span>
+            {/*
+              顶栏状态 pill（模型 / 已连接 / 文件工具已隔离 / bash 未隔离）已移除
+              —— 用户反馈"显示没啥意义"。这些状态本就有各自的归宿：
+              连接状态 → 页脚；隔离边界 → 右栏底部；模型 → 输入框右下角模型选择器。
+            */}
             <button className="icon-button" title="执行面板" onClick={() => setInspectorOpen(!inspectorOpen)}>
               {inspectorOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
             </button>
@@ -276,7 +374,7 @@ export default function App() {
         {page === "会话树" && <TreePage rt={rt} notify={notify} />}
         {page === "任务中心" && <TasksPage rt={rt} notify={notify} />}
         {page === "工作区" && <WorkspacePage rt={rt} notify={notify} />}
-        {page === "设置" && <SettingsPage rt={rt} notify={notify} />}
+        {page === "设置" && <SettingsPage rt={rt} notify={notify} initialTab={settingsTab} />}
 
         <footer className="app-footer">
           <span><span className="footer-mark">C</span> Cortex <span className="footer-muted">· 让 AI 成为你的生产力伙伴</span></span>

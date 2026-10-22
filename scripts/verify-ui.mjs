@@ -51,7 +51,9 @@ check(
   t.includes("非 Electron 环境") || t.includes("只在 Electron 窗口中可用"),
 );
 check("没有假装已连接", !t.includes("Cortex 已连接"));
-check("顶栏保持真实隔离状态", t.includes("文件工具已隔离") && /bash\s*(已阻断|未隔离)/.test(t));
+/* 顶栏状态 pill 已按用户要求移除；隔离状态改由右栏「隔离边界」承载 */
+check("隔离状态仍有真实归宿（右栏隔离边界）",
+  t.includes("隔离边界") && /未接入 sandbox|已按部分信任阻断/.test(t));
 
 /* ② 首页 */
 check("首页欢迎语", t.includes("你好，Cortex"));
@@ -77,7 +79,7 @@ for (const [label, marker] of [
   ["会话树", "会话树"],
   ["任务中心", "工具调用"],
   ["工作区", "会话目录"],
-  ["设置", "Cortex Runtime"],
+  ["设置", "租户 ID"],
 ]) {
   await nav(label);
   t = await text();
@@ -106,7 +108,7 @@ check("会话树无假分叉", !t.includes("定位到第 12 行整数除法截�
 check("会话树有空态说明", (await count(".empty-state")) >= 1);
 
 await nav("设置");
-const tabs = ["模型与凭据", "信任与审批", "隔离与沙箱", "外观", "关于"];
+const tabs = ["个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "应用管理"];
 let tabOk = true;
 for (const tab of tabs) {
   await page.locator(".settings-menu button", { hasText: tab }).first().click();
@@ -114,7 +116,30 @@ for (const tab of tabs) {
   const body = await page.locator(".settings-panel").innerText();
   if (!body || body.includes("待实现")) tabOk = false;
 }
-check("设置六个 tab 都有真实内容", tabOk);
+check("设置九个分区都有真实内容", tabOk);
+
+/* ⑦b 头像弹出菜单：分组入口必须真实可达（点两项验证跳转） */
+const profileBtn = page.locator(".profile.as-btn");
+if ((await profileBtn.count()) === 1) {
+  await profileBtn.click();
+  await page.waitForTimeout(200);
+  check("头像菜单能弹出", (await count(".avatar-menu")) === 1);
+  const menuText = await page.locator(".avatar-menu").innerText();
+  check("菜单包含 WorkBuddy 式分组入口",
+    menuText.includes("个人主页") && menuText.includes("外观") && menuText.includes("快捷键")
+    && menuText.includes("记忆与进化") && menuText.includes("数据管理") && menuText.includes("安全中心"));
+  await page.locator(".avatar-menu-item", { hasText: "快捷键" }).click();
+  await page.waitForTimeout(260);
+  t = await text();
+  check("菜单深链到对应设置分区", t.includes("发送消息"));
+  await page.locator(".profile.as-btn").click();
+  await page.waitForTimeout(200);
+  await page.locator(".menu-backdrop").click({ position: { x: 600, y: 300 }, force: true });
+  await page.waitForTimeout(200);
+  check("点空白处能关掉菜单", (await count(".avatar-menu")) === 0);
+} else {
+  check("头像菜单能弹出", false, "找不到 .profile.as-btn");
+}
 
 /* ⑧ 右侧面板 */
 await nav("对话");
