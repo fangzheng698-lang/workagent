@@ -220,6 +220,25 @@ export type ReadFileResult =
   | { ok: true; path: string; content: string; size: number; truncated: boolean }
   | { ok: false; error: string };
 
+/** 轨迹事件（只读投影，与 electron/cerebro/trajectory.ts 镜像）。 */
+export interface TrajectoryEvent {
+  seq: number;
+  type: string;
+  at: string;
+  tool?: string;
+  callId?: string;
+  summary?: string;
+  status?: "ok" | "fail" | "blocked" | "pending";
+  detail?: string;
+  truncated?: boolean;
+  durationMs?: number;
+}
+
+export interface TrajectoryView {
+  events: TrajectoryEvent[];
+  summary: { total: number; toolCalls: number; failures: number; blocked: number };
+}
+
 export interface CerebroBridge {
   getAppVersion(): Promise<string>;
   env(): Promise<AppEnv>;
@@ -243,6 +262,8 @@ export interface CerebroBridge {
   navigate(entryId: string): Promise<{ ok: true } | { ok: false; error: string }>;
 
   snapshot(): Promise<RuntimeSnapshot | null>;
+  /** 轨迹事件流（只读投影，回放/导出用）。 */
+  trajectory(): Promise<TrajectoryView>;
   history(): Promise<HistoryMessage[]>;
   skills(): Promise<SkillInfo[]>;
   memory(): Promise<{ path: string; exists: boolean; content: string; enabled: boolean }>;

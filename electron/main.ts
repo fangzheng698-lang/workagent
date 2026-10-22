@@ -327,6 +327,29 @@ app.whenReady().then(() => {
   /* ─────────── 二级页面的真实数据源 ─────────── */
 
   /** 全量快照：智能体 / 会话树 / 任务中心 / 工具箱 / 设置 都从这里取。 */
+  /**
+   * 轨迹事件流（只读）。
+   *
+   * 单独一个 IPC 而不是塞进 snapshot：snapshot 每几秒被轮询一次，
+   * 而轨迹是全量历史（可能上千行），跟着轮询会白读磁盘。
+   * 只在用户主动打开回放/导出时才取。
+   */
+  ipcMain.handle("cerebro:trajectory", () => {
+    return runtime?.trajectory() ?? { events: [], summary: { total: 0, toolCalls: 0, failures: 0, blocked: 0 } };
+  });
+
+  /**
+   * 导出轨迹为 Markdown（写入 .cerebro/exports/，不改动 trace.jsonl）。
+   *
+   * 导出后直接把文件在系统里揭示出来 —— 用户点"导出"的意图是
+   * "我要拿到这个文件"，不是"帮我在某个隐藏目录生成一个"。少一步找路。
+   */
+  ipcMain.handle("cerebro:trajectory:export", async () => {
+    const r = runtime?.exportTrajectory();
+    if (r && r.ok) shell.showItemInFolder(r.file);
+    return r ?? { ok: false as const, error: "运行时未启动" };
+  });
+
   ipcMain.handle("cerebro:snapshot", (): RuntimeSnapshot | null => runtime?.snapshot() ?? null);
 
   /**

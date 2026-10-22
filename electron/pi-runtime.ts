@@ -46,6 +46,7 @@ import { buildWebTools } from "./cerebro/web-tools.js";
 import { selfReview } from "./cerebro/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
 import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./cerebro/bypass-audit.js";
+import { normalizeTrace, summarize, type TrajectoryEvent, type TraceRow } from "./cerebro/trajectory.js";
 import { resolveGateway, type GatewayConfig } from "./cerebro/gateway.js";
 
 /**
@@ -244,6 +245,16 @@ export class PiRuntime {
   private emit: (e: RuntimeEvent) => void;
   private toolSeq = 0;
   private lastCallByTool = new Map<string, string>();
+  /**
+   * callId → 该次调用的参数摘要。
+   *
+   * 为什么需要：`tool_execution_end` 事件**不带 args**（只有 toolCallId 和
+   * result），而 `tool_execution_start` 才带。早先在 end 里调
+   * summarizeArgs(e.args) 永远拿到 undefined → trace 里 write/read 的
+   * requested 全是空串，导出的轨迹表一半摘要是空的，审计也没法追。
+   * 在 start 记下、end 取用，是唯一可靠的做法。
+   */
+  private callArgs = new Map<string, string>();
   /** 本地网关配置；null 表示未配置（此时完全依赖 Pi 自带 provider）。 */
   private readonly gateway: GatewayConfig | null;
   /** 工具调用起始时间戳（callId → ms），用于算真实耗时。 */
@@ -650,6 +661,7 @@ export class PiRuntime {
         const arg = summarizeArgs((e as { args?: unknown }).args);
         this.lastCallByTool.set(tool, callId);
         this.callStartedAt.set(callId, Date.now());
+        this.callArgs.set(callId, arg);
         this.turnToolCalls.push({ callId, tool, arg, ok: false });
         /**
          * 收集 fetch 目标域名 —— 供绕过审计检查 DNS 类绕过。
@@ -689,7 +701,8 @@ export class PiRuntime {
         this.appendTrace({
           type: "tool",
           tool,
-          requested: summarizeArgs((e as { args?: unknown }).args),
+          // end 事件不带 args，取 start 时记下的摘要
+          requested: (callId ? this.callArgs.get(callId) : "") ?? "",
           ok: !isError,
           durationMs: started ? Date.now() - started : undefined,
         });
@@ -1256,6 +1269,105 @@ export class PiRuntime {
    * 这样"页面上有没有数据"就等价于"运行时有没有这个能力"——
    * 不存在拿静态数组兜底、把没接的功能画成已接的可能。
    */
+  /**
+   * 轨迹事件流 —— **只读投影**，不写任何东西。
+   *
+   * 设计上照抄 Cerebro trajectory_events.go 的边界：
+   * 这个函数只能读 trace.jsonl，绝不 append/修改。审计与回放层一旦
+   * 有写权限，就可能把证据改掉 —— 那样的"证据"没有价值。
+   *
+   * 用途：回放时间线、导出会话记录、外部审计。三处共用同一份投影，
+   * 不各写一遍解析逻辑。
+   */
+  trajectory(): { events: TrajectoryEvent[]; summary: ReturnType<typeof summarize> } {
+    const file = this.traceFile();
+    const empty = { events: [] as TrajectoryEvent[], summary: summarize([]) };
+    if (!file || !fs.existsSync(file)) return empty;
+    try {
+      const rows = fs.readFileSync(file, "utf8")
+        .split("\n")
+        .filter((l) => l.trim() !== "")
+        .map((l) => {
+          try { return JSON.parse(l) as TraceRow; } catch { return null; }
+        })
+        .filter((r): r is TraceRow => r !== null);
+      const events = normalizeTrace(rows);
+      return { events, summary: summarize(events) };
+    } catch (e) {
+      console.warn(`[trajectory] 读取失败：${(e as Error).message}`);
+      return empty;
+    }
+  }
+
+  /**
+   * 导出轨迹为 Markdown —— trajectory 的唯一写入动作，但**写的是新文件**。
+   *
+   * 为什么允许它写：只读约束是"不许改证据"，而导出是**另存一份**
+   * 派生副本，原 trace.jsonl 一个字节都不动。这个边界要守住 ——
+   * 一旦允许回写 trace，审计价值就没了。
+   *
+   * 落在 `<workspace>/.cerebro/exports/` 下，文件名带时间戳，
+   * 多次导出不会互相覆盖。
+   */
+  exportTrajectory(): { ok: true; file: string; count: number } | { ok: false; error: string } {
+    const ws = this.workspace;
+    if (!ws) return { ok: false, error: "工作区未就绪" };
+    const { events, summary } = this.trajectory();
+    if (events.length === 0) return { ok: false, error: "当前会话还没有可导出的轨迹" };
+
+    try {
+      const dir = path.join(ws, ".cerebro", "exports");
+      fs.mkdirSync(dir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      const file = path.join(dir, `trajectory-${stamp}.md`);
+
+      const lines: string[] = [
+        `# 会话轨迹`,
+        ``,
+        `- 租户：${this.opts.tenantId || "—"}`,
+        `- 会话：${this.opts.conversationId || "—"}`,
+        `- 工作区：${ws}`,
+        `- 导出时间：${new Date().toISOString()}`,
+        `- 事件总数：${summary.total}（工具调用 ${summary.toolCalls} / ` +
+          `失败 ${summary.failures} / 拦截 ${summary.blocked}）`,
+        ``,
+        `> 本文件由 trace.jsonl 投影生成，只读视图。原始证据见 .cerebro/trace.jsonl。`,
+        ``,
+        `| # | 时间 | 类型 | 状态 | 摘要 |`,
+        `|---|---|---|---|---|`,
+      ];
+      for (const e of events) {
+        // 表格里不能出现裸 |，换成全角竖线
+        const cell = (v: string) => v.replace(/\|/g, "｜").replace(/\n/g, " ").slice(0, 160);
+        lines.push(
+          `| ${e.seq} | ${e.at} | ${e.type} | ${e.status ?? "—"} | ${cell(e.summary ?? "")} |`,
+        );
+      }
+
+      // 详情单列在表格后，避免把表格撑爆
+      const withDetail = events.filter((e) => e.detail);
+      if (withDetail.length > 0) {
+        lines.push(``, `## 详情`, ``);
+        for (const e of withDetail) {
+          lines.push(
+            `### #${e.seq} ${e.type}${e.tool ? ` · ${e.tool}` : ""}`,
+            "",
+            "```",
+            e.detail ?? "",
+            "```",
+            e.truncated ? `_（内容过长已截断）_` : "",
+            "",
+          );
+        }
+      }
+
+      fs.writeFileSync(file, lines.join("\n"), "utf8");
+      return { ok: true, file, count: events.length };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
   snapshot(): RuntimeSnapshot {
     const s = this.session;
     const active = new Set(s?.getActiveToolNames() ?? []);
@@ -2273,6 +2385,8 @@ function summarizeArgs(args: unknown): string {
    * （它从 arg 反解 URL），于是"访问内网变体域名"这种事件完全没被发现。
    */
   for (const k of ["path", "file_path", "pattern", "command", "url", "query", "glob", "target"]) {
+    // 说明：write 工具的正文在 content 里，但它不该作为"参数摘要"展示
+    // （太长且无信息量），所以刻意不列 —— 路径才是标识。
     if (typeof o[k] === "string") return o[k] as string;
   }
   return "";
