@@ -117,6 +117,69 @@ function createWindow() {
   win.on("closed", () => {
     win = null;
   });
+
+  /**
+   * 显式把窗口提到前台。
+   *
+   * 直接用二进制路径启动（`.../Electron .`）时 macOS 不会把进程当作
+   * "用户点开的 app" 来激活，窗口虽然创建了却留在后台 —— 症状是
+   * "进程在跑、但屏幕上什么都没有"。走 app.dock / focus 补上这一步。
+   */
+  win.once("ready-to-show", () => {
+    if (process.platform === "darwin") app.dock?.show();
+    win?.show();
+    win?.focus();
+    if (process.platform === "darwin") app.focus({ steal: true });
+    logWindow("ready-to-show");
+  });
+
+  /**
+   * 窗口状态落盘诊断。
+   *
+   * "进程在跑但看不到窗口"这类问题没法靠猜：隐藏、最小化、在别的
+   * Space、渲染进程崩了、窗口被 destroy —— 表征完全不同但用户感知一样。
+   * 把 isVisible/getBounds/平台窗口计数写出来，才有得查。
+   */
+  win.on("show", () => logWindow("show"));
+  win.on("hide", () => logWindow("hide"));
+  win.on("minimize", () => logWindow("minimize"));
+  win.on("closed", () => logWindow("closed"));
+  win.webContents.on("did-fail-load", (_e, code, desc, url) => {
+    appendFile(
+      `did-fail-load code=${code} desc=${desc} url=${url}\n`,
+    );
+  });
+  win.webContents.on("render-process-gone", (_e, d) => {
+    appendFile(`render-process-gone reason=${d.reason} exitCode=${d.exitCode}\n`);
+  });
+}
+
+/** 追加写诊断日志（失败也不能影响启动）。 */
+function appendFile(line: string): void {
+  try {
+    fs.appendFileSync("/tmp/cortex-window.log", `${new Date().toISOString()} ${line}`);
+  } catch {
+    /* 诊断不能反过来搞坏启动 */
+  }
+}
+
+function logWindow(tag: string): void {
+  const w = win;
+  if (!w) {
+    appendFile(`${tag} win=null\n`);
+    return;
+  }
+  let bounds = { x: 0, y: 0, width: 0, height: 0 };
+  try {
+    bounds = w.getBounds();
+  } catch {
+    /* 窗口已销毁时 getBounds 会抛 */
+  }
+  appendFile(
+    `${tag} visible=${w.isVisible()} minimized=${w.isMinimized()} ` +
+      `destroyed=${w.isDestroyed()} bounds=${bounds.x},${bounds.y} ${bounds.width}x${bounds.height} ` +
+      `allWindows=${BrowserWindow.getAllWindows().length}\n`,
+  );
 }
 
 app.whenReady().then(() => {
