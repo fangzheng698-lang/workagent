@@ -52,6 +52,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 日记（agent_end 自动落盘的轮次记录）。 */
   diary: () => ipcRenderer.invoke("cerebro:diary"),
 
+  /** 删除会话（连目录一起删；当前活跃会话会被拒绝）。 */
+  deleteConversation: (id: string) => ipcRenderer.invoke("cerebro:conversations:delete", id),
+
   /** 新建技能（沉淀为可复用的 /技能）。 */
   skillCreate: (payload: { name: string; description: string }) =>
     ipcRenderer.invoke("cerebro:skill:create", payload),

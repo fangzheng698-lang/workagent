@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Bot, ChevronRight, GitBranch, ListTodo, MessageSquare, MoreHorizontal, PanelLeftClose,
   PanelLeftOpen, PanelRightClose, PanelRightOpen, Plus, Settings, ShieldCheck,
-  X, FolderTree, CircleHelp,
+  Trash2, X, FolderTree, CircleHelp,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
@@ -21,7 +21,7 @@ import SettingsPage from "./pages/SettingsPage";
  */
 const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
   { id: "chat", label: "对话", icon: MessageSquare },
-  { id: "experts", label: "专家", icon: Bot },
+  { id: "experts", label: "专家·工具·技能", icon: Bot },
   { id: "tree", label: "会话树", icon: GitBranch },
   { id: "tasks", label: "任务中心", icon: ListTodo },
   { id: "workspace", label: "工作区", icon: FolderTree },
@@ -106,9 +106,9 @@ export default function App() {
       {/* ══════ 左侧栏 ══════ */}
       <aside className={`sidebar ${navOpen ? "" : "collapsed"}`}>
         <div className="brand-row">
-          <div className="brand-mark">C</div>
           {navOpen && (
-            <div>
+            /* 品牌：只留文字（用户反馈 C 图标占位无信息量），缩小给页面让空间 */
+            <div className="brand-copy">
               <div className="brand-name">Cortex</div>
               <div className="brand-sub">你的 AI 生产力伙伴</div>
             </div>
@@ -152,22 +152,32 @@ export default function App() {
               <MoreHorizontal size={15} />
             </div>
 
-            {rt.conversations.length === 0 ? (
-              <div className="recent-empty">
-                {rt.conn === "ready" ? "这个租户还没有会话目录" : "运行时未就绪，读不到会话"}
-              </div>
-            ) : (
-              rt.conversations.slice(0, 12).map((c) => (
-                <button key={c.id}
-                  className={`recent-item ${c.active ? "selected" : ""} ${busy === c.id ? "busy" : ""}`}
-                  title={c.path}
-                  onClick={() => void switchConversation(c.id)}>
-                  <MessageSquare size={15} />
-                  <span>{c.id}</span>
-                  <small>{c.files} 个文件</small>
-                </button>
-              ))
-            )}
+            {/* 会话列表独立滚动：会话多时不再把工作区/设置挤出屏幕 */}
+            <div className="recent-scroll">
+              {rt.conversations.length === 0 ? (
+                <div className="recent-empty">
+                  {rt.conn === "ready" ? "这个租户还没有会话目录" : "运行时未就绪，读不到会话"}
+                </div>
+              ) : (
+                rt.conversations.slice(0, 30).map((c) => (
+                  <div key={c.id}
+                    className={`recent-item ${c.active ? "selected" : ""} ${busy === c.id ? "busy" : ""}`}
+                    title={c.path}
+                    onClick={() => void switchConversation(c.id)}>
+                    <MessageSquare size={15} />
+                    <span>{c.id}</span>
+                    <small>{c.files} 个文件</small>
+                    <RecentDeleteButton
+                      active={c.active}
+                      onDelete={() => void (async () => {
+                        const r = await rt.deleteConversation(c.id);
+                        notify(r.ok ? `已删除会话 ${c.id}` : `删除失败：${r.error}`);
+                      })()}
+                    />
+                  </div>
+                ))
+              )}
+            </div>
 
             <div className="sidebar-spacer" />
             <div className="profile">
@@ -213,7 +223,7 @@ export default function App() {
         {page === "对话" && (
           <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => setIsHome(false)} />
         )}
-        {page === "专家" && <ExpertsPage rt={rt} notify={notify} />}
+        {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} />}
         {page === "会话树" && <TreePage rt={rt} notify={notify} />}
         {page === "任务中心" && <TasksPage rt={rt} notify={notify} />}
         {page === "工作区" && <WorkspacePage rt={rt} notify={notify} />}
@@ -259,5 +269,34 @@ export default function App() {
 
       {toast && <div className="toast"><CircleHelp size={16} />{toast}</div>}
     </div>
+  );
+}
+
+/**
+ * 会话列表的删除按钮：两段式确认（第一次点变 ✕，2.5 秒内再点才真删）。
+ *
+ * 为什么不用 window.confirm：Electron 里同步 confirm 会阻塞渲染进程，
+ * 体验差；两段式既防误删又不阻塞。当前活跃会话不可删（主进程也会再拦一层）。
+ */
+function RecentDeleteButton({ active, onDelete }: { active: boolean; onDelete: () => void }) {
+  const [arm, setArm] = useState(false);
+  useEffect(() => {
+    if (!arm) return;
+    const t = window.setTimeout(() => setArm(false), 2500);
+    return () => window.clearTimeout(t);
+  }, [arm]);
+  if (active) return null;
+  return (
+    <button
+      className={`recent-del ${arm ? "arm" : ""}`}
+      title={arm ? "再点一次确认删除" : "删除会话"}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (arm) onDelete();
+        else setArm(true);
+      }}
+    >
+      {arm ? <X size={12} /> : <Trash2 size={13} />}
+    </button>
   );
 }

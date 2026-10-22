@@ -1251,6 +1251,35 @@ export class PiRuntime {
   }
 
   /**
+   * 删除会话（连带整个会话目录）。
+   *
+   * 三道防线：
+   *   1. id 只允许 [A-Za-z0-9_-]（与 workspace.ts 的清洗规则一致），杜绝路径穿越
+   *   2. 路径必须恰好落在 <ws>/<tenant>/_conversations/<id>，父目录校验
+   *   3. 当前活跃会话拒绝删 —— 正在用的目录删了运行时会错乱，
+   *      先切走再删（UI 上提示）
+   */
+  deleteConversation(id: string): { ok: true } | { ok: false; error: string } {
+    const tenant = String(this.opts.tenantId || "").trim();
+    if (!tenant) return { ok: false, error: "租户未配置" };
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) return { ok: false, error: "非法的会话 ID" };
+    if (id === this.opts.conversationId) {
+      return { ok: false, error: "当前会话正在使用，先切换到其他会话再删除" };
+    }
+    const root = path.join(CEREBRO_WORKSPACE, tenant, "_conversations");
+    const target = path.join(root, id);
+    if (path.dirname(target) !== root || !fs.existsSync(target)) {
+      return { ok: false, error: "会话目录不存在" };
+    }
+    try {
+      fs.rmSync(target, { recursive: true, force: false });
+    } catch (e) {
+      return { ok: false, error: `删除失败：${(e as Error).message}` };
+    }
+    return { ok: true };
+  }
+
+  /**
    * 当前实际可用的技能（skills）。
    *
    * 数据来自 Pi 的资源加载器扫描结果（项目 .pi/skills + 用户 agentDir/skills），

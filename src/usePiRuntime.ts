@@ -541,6 +541,15 @@ export function usePiRuntime() {
     return b.diary();
   }, []);
 
+  /** 删除会话（连目录一起删；成功后刷新列表）。 */
+  const deleteConversation = useCallback(async (id: string) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    const r = await b.deleteConversation(id);
+    if (r.ok) void refresh();
+    return r;
+  }, [refresh]);
+
   /** 新建技能（沉淀为可复用的 /技能）。 */
   const skillCreate = useCallback(async (payload: { name: string; description: string }) => {
     const b = bridge();
@@ -676,7 +685,7 @@ export function usePiRuntime() {
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
-    memory, memorySave, skillCreate, diary, historyCount,
+    memory, memorySave, skillCreate, diary, deleteConversation, historyCount,
     bridgeAvailable: Boolean(bridge()),
   };
 }

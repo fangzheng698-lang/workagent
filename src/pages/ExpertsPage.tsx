@@ -13,7 +13,7 @@
  */
 import { useEffect, useState } from "react";
 import {
-  Check, ChevronRight, FolderOpen, Plus, RefreshCw, Save, ShieldAlert,
+  Check, ChevronRight, FolderOpen, Pencil, Plus, RefreshCw, Save, ShieldAlert,
   Sparkles, Trash2, Wrench, X, Bot, Plug,
 } from "lucide-react";
 import type { AgentPreset, McpServerInfo, SkillInfo } from "../bridge";
@@ -91,8 +91,9 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
   };
 
   const removePreset = async (p: AgentPreset) => {
-    if (!rt.settings || p.builtIn) return;
-    await rt.saveSettings({ agents: rt.settings.agents.filter((a) => a.id !== p.id) });
+    if (!rt.settings) return;
+    const next = rt.settings.agents.filter((a) => a.id !== p.id);
+    await rt.saveSettings({ agents: next });
     notify(`已删除：${p.name}`);
   };
 
@@ -138,10 +139,8 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
                     {isActive ? "重新应用" : "应用"} <ChevronRight size={14} />
                   </button>
                   <div className="preset-actions">
-                    <button className="icon-button" title="编辑" onClick={() => startEdit(p)}><Save size={14} /></button>
-                    {!p.builtIn && (
-                      <button className="icon-button" title="删除" onClick={() => void removePreset(p)}><Trash2 size={14} /></button>
-                    )}
+                    <button className="icon-button" title="编辑" onClick={() => startEdit(p)}><Pencil size={14} /></button>
+                    <button className="icon-button danger" title="删除" onClick={() => void removePreset(p)}><Trash2 size={14} /></button>
                   </div>
                 </div>
               </article>

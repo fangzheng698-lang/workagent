@@ -1129,3 +1129,27 @@ td b { color: #405372; font-weight: 600; }
   background: #fafbfd; border: 1px solid var(--line); border-radius: 8px;
   padding: 8px 10px;
 }
+
+/* ══════════════ 品牌缩小 / 会话列表滚动与删除 ══════════════ */
+.brand-copy { min-width: 0; }
+.brand-name { font-size: 14px; font-weight: 700; letter-spacing: -.3px; }
+.brand-sub { font-size: 10px; color: #8291b0; margin-top: 2px; white-space: nowrap; }
+
+/* 会话列表独立滚动 */
+.recent-scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+
+/* 悬停出现的删除按钮（两段式确认） */
+.recent-item { position: relative; cursor: pointer; }
+.recent-item small { margin-right: 2px; }
+.recent-del {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 22px; height: 22px; border: 0; border-radius: 6px;
+  display: grid; place-items: center;
+  background: transparent; color: #9aa6bc;
+  opacity: 0; transition: opacity .12s, background .12s, color .12s;
+}
+.recent-item:hover .recent-del { opacity: 1; }
+.recent-del:hover { background: #fdeaea; color: #d05a5a; }
+.recent-del.arm { background: #d05a5a; color: #fff; opacity: 1; }
+.recent-item.selected .recent-del { color: #9db6e8; }
+.recent-item.selected .recent-del:hover { background: #fdeaea; color: #d05a5a; }

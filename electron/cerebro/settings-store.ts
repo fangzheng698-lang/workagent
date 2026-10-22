@@ -168,17 +168,29 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   if (typeof raw.conversationId === "string") base.conversationId = raw.conversationId;
   if (raw.trust === "partial" || raw.trust === "full") base.trust = raw.trust;
 
-  if (Array.isArray(raw.agents)) {
-    const custom = raw.agents.filter((a): a is AgentPreset => Boolean(a) && typeof a.id === "string");
-    // 内置预设始终以代码为准（升级时新增字段不会丢），自定义预设保留用户的
-    const builtInIds = new Set(base.agents.map((a) => a.id));
-    base.agents = [
-      ...base.agents.map((b) => {
-        const saved = custom.find((c) => c.id === b.id);
-        return saved ? { ...b, ...saved, builtIn: true } : b;
-      }),
-      ...custom.filter((c) => !builtInIds.has(c.id)).map((c) => ({ ...c, builtIn: false })),
-    ];
+  if (Array.isArray(raw.agents) && raw.agents.length > 0) {
+    /**
+     * 以用户落盘的列表为准（逐条清洗），**不再强行回填内置预设**。
+     * 之前内置预设每次启动都会被塞回来，导致"删除内置专家"永远删不掉
+     * —— 用户反馈专家卡片不能删除，根因就在这。代价是以后版本新增
+     * 内置专家时老用户看不到，可接受（用户自己建的还在）。
+     */
+    const cleaned: AgentPreset[] = [];
+    for (const a of raw.agents) {
+      if (!a || typeof a !== "object" || typeof (a as AgentPreset).id !== "string") continue;
+      const p = a as AgentPreset;
+      cleaned.push({
+        id: p.id,
+        name: typeof p.name === "string" && p.name.trim() ? p.name : p.id,
+        desc: typeof p.desc === "string" ? p.desc : "",
+        tools: Array.isArray(p.tools) ? p.tools.filter((t) => typeof t === "string") : [],
+        trust: p.trust === "full" ? "full" : "partial",
+        persona: typeof p.persona === "string" ? p.persona : "",
+        builtIn: Boolean(p.builtIn),
+        tone: ["blue", "violet", "green", "amber"].includes(p.tone) ? p.tone : "blue",
+      });
+    }
+    if (cleaned.length > 0) base.agents = cleaned;
   }
 
   if (raw.ui && typeof raw.ui === "object") {
@@ -202,6 +214,9 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   const ids = new Set(base.agents.map((a) => a.id));
   if (typeof raw.activeAgentId === "string" && ids.has(raw.activeAgentId)) {
     base.activeAgentId = raw.activeAgentId;
+  } else if (!ids.has(base.activeAgentId) && base.agents.length > 0) {
+    // 活跃预设被删了：回落到第一个，而不是留一个悬空 id
+    base.activeAgentId = base.agents[0].id;
   }
   return base;
 }
