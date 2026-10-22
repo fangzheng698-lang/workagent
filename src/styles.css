@@ -153,7 +153,10 @@ code { font-family: var(--mono); }
 }
 
 /* 输入区 */
-.composer-wrap { max-width: 800px; width: 100%; margin: 0 auto 22px; position: relative; }
+.composer-wrap {
+  /* 与对话流一致：撑满聊天区，不再居中限宽 */
+  max-width: none; width: 100%; margin: 0 0 18px; position: relative;
+}
 .composer {
   padding: 13px 14px 10px; background: #fff; border: 1px solid #dfe7f4;
   border-radius: 15px; box-shadow: 0 8px 26px #315a9a0b;
@@ -245,9 +248,11 @@ code { font-family: var(--mono); }
 .suggest-icon.gray { background: #f0f3f8; color: #8492a8; }
 
 /* ══════════════ 对话：会话页 ══════════════ */
-.conversation-page { padding: 22px 28px 0; }
+.chat-page.conversation-page { padding: 18px 14px 0; }
 .conversation {
-  max-width: 920px; width: 100%; margin: 0 auto; display: flex;
+  /* 撑满聊天区：不再居中限宽 —— 用户明确要求内容占满，旁边不留白。
+     左右留 8px 只是防止卡片贴边，不是"留白"。 */
+  width: 100%; max-width: none; margin: 0; display: flex;
   flex-direction: column; gap: 12px; padding-bottom: 8px;
 }
 .message { display: flex; gap: 10px; align-items: flex-start; }
@@ -694,7 +699,9 @@ td b { color: #405372; font-weight: 600; }
 .conversation-page { overflow: hidden; }
 .conversation-page .conversation {
   flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 14px;
-  scrollbar-gutter: stable;
+  /* 不用 scrollbar-gutter: stable —— 它会永久预留滚动条宽度，
+     在内容不足一屏时右侧就是一条突兀的空白。滚动条改为 overlay，
+     出现时才占位（见全局 ::-webkit-scrollbar）。 */
 }
 .conversation-page .composer-wrap { flex-shrink: 0; margin-bottom: 14px; }
 
@@ -1349,3 +1356,13 @@ body { min-width: 0; min-height: 560px; }
   display: flex; align-items: center; justify-content: center; gap: 4px;
 }
 .tool-result-toggle:hover { background: #f3f7fe; color: #2f5fd0; }
+
+/* ══════════════ 对话区撑满 ══════════════ */
+/* 消息卡片随容器宽度伸缩（原先 88% 的上限让宽屏下右侧空一截） */
+.conversation .message-content { max-width: min(100%, 1100px); }
+/* 用户消息本来就靠右，给个稍窄的上限避免超长单行 */
+.conversation .message.user .message-content { max-width: min(88%, 900px); }
+/* 工具卡 / 错误卡 / 说明卡一律撑满容器 */
+.conversation .tool-call,
+.conversation .error-note,
+.conversation .compaction-note { width: 100%; }
