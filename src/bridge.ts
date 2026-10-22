@@ -153,6 +153,15 @@ export interface Settings {
   trust: TrustLevel;
   activeAgentId: string;
   agents: AgentPreset[];
+  /** 模型网关覆盖（设置页写入；优先级高于 .env.local / 环境变量）。 */
+  gateway?: {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    providerId: string;
+  };
+  /** 长期记忆注入开关（记忆文件在租户工作区 memory/MEMORY.md）。 */
+  memoryEnabled?: boolean;
   ui: { navOpen: boolean; inspectorOpen: boolean; compact: boolean };
 }
 
@@ -201,6 +210,11 @@ export interface CerebroBridge {
   snapshot(): Promise<RuntimeSnapshot | null>;
   history(): Promise<HistoryMessage[]>;
   skills(): Promise<SkillInfo[]>;
+  memory(): Promise<{ path: string; exists: boolean; content: string; enabled: boolean }>;
+  memorySave(payload: { content: string; enabled: boolean }):
+    Promise<{ ok: boolean; path?: string; error?: string }>;
+  skillCreate(payload: { name: string; description: string }):
+    Promise<{ ok: boolean; file?: string; error?: string }>;
   shell(command: string): Promise<ShellResult>;
   chooseFiles(): Promise<string[]>;
   approve(id: string, decision: "allow" | "always" | "deny"): Promise<{ ok: boolean }>;

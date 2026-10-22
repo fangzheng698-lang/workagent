@@ -1,10 +1,10 @@
-import { useState } from "react";
-import { Check, RefreshCw, ShieldCheck } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, RefreshCw, ShieldCheck, Brain } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
 
-type Tab = "常规" | "模型与凭据" | "信任与审批" | "隔离与沙箱" | "外观" | "关于";
-const TABS: Tab[] = ["常规", "模型与凭据", "信任与审批", "隔离与沙箱", "外观", "关于"];
+type Tab = "常规" | "模型与凭据" | "记忆管理" | "信任与审批" | "隔离与沙箱" | "外观" | "关于";
+const TABS: Tab[] = ["常规", "模型与凭据", "记忆管理", "信任与审批", "隔离与沙箱", "外观", "关于"];
 
 /**
  * 设置页。
@@ -21,6 +21,30 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
   const [tab, setTab] = useState<Tab>("常规");
   const [tenant, setTenant] = useState(rt.settings?.tenantId ?? "");
   const [conv, setConv] = useState(rt.settings?.conversationId ?? "");
+
+  /* ── 网关表单（模型与凭据）── */
+  const [gwBase, setGwBase] = useState(rt.settings?.gateway?.baseUrl ?? "");
+  const [gwModel, setGwModel] = useState(rt.settings?.gateway?.model ?? "");
+  const [gwProvider, setGwProvider] = useState(rt.settings?.gateway?.providerId ?? "");
+  const [gwKey, setGwKey] = useState(rt.settings?.gateway?.apiKey ?? "");
+  const [gwBusy, setGwBusy] = useState(false);
+
+  /* ── 记忆管理 ── */
+  const [memContent, setMemContent] = useState<string | null>(null);
+  const [memPath, setMemPath] = useState("");
+  const [memEnabled, setMemEnabled] = useState(true);
+  const [memBusy, setMemBusy] = useState(false);
+
+  useEffect(() => {
+    void (async () => {
+      const m = await rt.memory();
+      setMemContent(m.content);
+      setMemPath(m.path);
+      setMemEnabled(m.enabled);
+    })();
+    // 只在进入设置页时拉一次；保存后由本地状态接管
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const connText = rt.conn === "ready" ? "已连接" : rt.conn === "error" ? "启动失败" : rt.conn === "unavailable" ? "非 Electron 环境" : "启动中";
 
@@ -93,6 +117,62 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
                   {rt.snapshot?.model?.hasAuth ? "凭据可用" : "无凭据"}
                 </span>
               </div>
+
+              {/*
+                网关自定义表单：之前这一页只有只读状态，模型/网关改不了 ——
+                配置的唯一入口是手改 .env.local 再重启整个应用，那不是配置，
+                是黑客操作。现在表单写进设置文件（userData，不进 git），
+                保存后重启 Runtime 即生效。
+              */}
+              <div className="gateway-form">
+                <b>自定义模型网关（OpenAI 兼容）</b>
+                <div className="field-row">
+                  <label>Base URL</label>
+                  <input value={gwBase} placeholder="https://your-gateway.example.com/api/openai"
+                    onChange={(e) => setGwBase(e.target.value)} />
+                </div>
+                <div className="field-row">
+                  <label>API Key</label>
+                  <input type="password" value={gwKey} placeholder="sk-…"
+                    onChange={(e) => setGwKey(e.target.value)} />
+                </div>
+                <div className="gateway-grid">
+                  <div className="field-row">
+                    <label>模型 ID</label>
+                    <input value={gwModel} placeholder="deepseek-v4-flash"
+                      onChange={(e) => setGwModel(e.target.value)} />
+                  </div>
+                  <div className="field-row">
+                    <label>Provider 标识</label>
+                    <input value={gwProvider} placeholder="baizhi"
+                      onChange={(e) => setGwProvider(e.target.value)} />
+                  </div>
+                </div>
+                <div className="editor-actions">
+                  <button className="primary-button" disabled={gwBusy}
+                    onClick={() => void (async () => {
+                      if (!gwBase.trim() || !gwKey.trim() || !gwModel.trim() || !gwProvider.trim()) {
+                        notify("四项都要填：半截网关配置会让启动走「未配置」分支，更难排查");
+                        return;
+                      }
+                      setGwBusy(true);
+                      await rt.saveSettings({
+                        gateway: { baseUrl: gwBase.trim(), apiKey: gwKey.trim(), model: gwModel.trim(), providerId: gwProvider.trim() },
+                      });
+                      const ok = await rt.start();
+                      setGwBusy(false);
+                      notify(ok ? "网关已生效，Runtime 已用新配置重启" : `重启失败：${rt.error}`);
+                    })()}>
+                    <RefreshCw size={14} /> {gwBusy ? "重启中…" : "保存并重启 Runtime"}
+                  </button>
+                </div>
+                <p className="muted-text">
+                  凭据保存在本机 userData 的设置文件里，不进 git、不随包分发。
+                  清空表单保存则回退到 .env.local / 环境变量。模型 ID 必须存在于该
+                  Provider 的模型列表（下表），否则启动会显式报错而不是静默回落。
+                </p>
+              </div>
+
               <div className="setting-row">
                 <div>
                   <b>模型网关</b>
@@ -122,6 +202,42 @@ export default function SettingsPage({ rt, notify }: { rt: Runtime; notify: (m: 
                   </table>
                 </div>
               )}
+            </>
+          )}
+
+          {tab === "记忆管理" && (
+            <>
+              <h3>记忆管理</h3>
+              <p className="muted-text">
+                记忆是<strong>租户级</strong>的：同一租户的所有会话共享，每轮对话前自动注入系统提示。
+                适合放你的偏好、项目约定、常用路径这类"说一次就该一直记住"的东西。
+                文件在 <code>{memPath || "(租户未配置)"}</code>，也可以直接手改。
+              </p>
+              <div className="setting-row">
+                <div><b>自动注入记忆</b><small>关闭后模型看不到记忆内容（文件保留）</small></div>
+                <button className={`switch ${memEnabled ? "on" : ""}`}
+                  onClick={() => { setMemEnabled(!memEnabled); }}>
+                  {memEnabled ? <><Check size={12} /> 开</> : "关"}
+                </button>
+              </div>
+              <div className="field-row">
+                <label>记忆内容（Markdown，≤ 16KB，超出部分会被截断）</label>
+                <textarea rows={12} value={memContent ?? ""}
+                  placeholder={"## 约定\n- 提交信息用中文\n- 测试跑 vitest，不要 jest"}
+                  onChange={(e) => setMemContent(e.target.value)} />
+              </div>
+              <div className="editor-actions">
+                <button className="primary-button" disabled={memBusy || memContent === null}
+                  onClick={() => void (async () => {
+                    setMemBusy(true);
+                    const r = await rt.memorySave({ content: memContent ?? "", enabled: memEnabled });
+                    setMemBusy(false);
+                    notify(r.ok ? "记忆已保存，下一轮对话即生效" : `保存失败：${r.error}`);
+                  })()}>
+                  <Brain size={14} /> {memBusy ? "保存中…" : "保存记忆"}
+                </button>
+                <span className="muted-text">改完不用重启：下一轮对话就会带上新记忆。</span>
+              </div>
             </>
           )}
 

@@ -184,6 +184,9 @@ app.whenReady().then(() => {
             conversationId,
             trust: opts.trust ?? settings.trust,
             cwd: opts.cwd,
+            // 网关覆盖（设置页写入的优先于 .env.local / 环境变量）
+            gateway: settings.gateway,
+            memoryEnabled: settings.memoryEnabled !== false,
           },
           push,
         );
@@ -272,6 +275,26 @@ app.whenReady().then(() => {
    * 来自 Pi 的资源加载器扫描结果，没装技能就是空数组。
    */
   ipcMain.handle("cerebro:skills", () => runtime?.listSkills() ?? []);
+
+  /* ─────────── 长期记忆（租户级 MEMORY.md，每轮注入系统提示） ─────────── */
+
+  ipcMain.handle("cerebro:memory", () =>
+    runtime?.memoryInfo() ?? { path: "", exists: false, content: "", enabled: true },
+  );
+
+  ipcMain.handle("cerebro:memory:save", (_e, payload: { content: string; enabled: boolean }) => {
+    // 开关也要落盘：下次启动保持用户的选择
+    settings = saveSettings(app.getPath("userData"), { ...settings, memoryEnabled: payload.enabled });
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.saveMemory(payload.content, payload.enabled);
+  });
+
+  /* ─────────── 技能沉淀（对话里的做法 → 可复用的 /技能） ─────────── */
+
+  ipcMain.handle("cerebro:skill:create", (_e, payload: { name: string; description: string }) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.createSkill(payload.name, payload.description ?? "");
+  });
 
   /**
    * 执行用户自己敲的 shell 命令（输入框 `!` 前缀）。

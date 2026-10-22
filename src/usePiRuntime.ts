@@ -520,6 +520,27 @@ export function usePiRuntime() {
     return b.skills();
   }, []);
 
+  /** 长期记忆（租户级 MEMORY.md）。 */
+  const memory = useCallback(async () => {
+    const b = bridge();
+    if (!b) return { path: "", exists: false, content: "", enabled: true };
+    return b.memory();
+  }, []);
+
+  /** 保存记忆内容 / 切换注入开关。 */
+  const memorySave = useCallback(async (payload: { content: string; enabled: boolean }) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    return b.memorySave(payload);
+  }, []);
+
+  /** 新建技能（沉淀为可复用的 /技能）。 */
+  const skillCreate = useCallback(async (payload: { name: string; description: string }) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    return b.skillCreate(payload);
+  }, []);
+
   /** 系统文件选择对话框（附件用）。 */
   const chooseFiles = useCallback(async () => {
     const b = bridge();
@@ -647,7 +668,8 @@ export function usePiRuntime() {
     switchConversation, newConversation, readFile, refresh, hydrateHistory,
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
-    openPath, mcpServers, saveMcpServer, mcpConfigPath, historyCount,
+    openPath, mcpServers, saveMcpServer, mcpConfigPath,
+    memory, memorySave, skillCreate, historyCount,
     bridgeAvailable: Boolean(bridge()),
   };
 }

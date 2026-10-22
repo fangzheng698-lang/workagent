@@ -41,7 +41,13 @@ code { font-family: var(--mono); }
   display: flex; flex-direction: column; transition: width .18s;
 }
 .sidebar.collapsed { width: 76px; padding: 20px 10px; }
-.brand-row { display: flex; align-items: center; gap: 10px; padding: 0 6px 25px; min-height: 56px; }
+.brand-row {
+  display: flex; align-items: center; gap: 10px;
+  /* macOS hiddenInset：红绿灯浮在窗口左上，给它们让位（约 70px），同时这一行可拖动窗口 */
+  padding: 0 6px 25px 66px; min-height: 56px;
+  -webkit-app-region: drag;
+}
+.brand-row button { -webkit-app-region: no-drag; }
 .brand-mark, .footer-mark {
   width: 36px; height: 36px; display: grid; place-items: center; border-radius: 12px;
   color: #fff; font-size: 20px; font-weight: 800;
@@ -51,7 +57,9 @@ code { font-family: var(--mono); }
 .brand-name { font-size: 17px; font-weight: 750; letter-spacing: -.5px; }
 .brand-sub { font-size: 11px; color: #8291b0; margin-top: 4px; white-space: nowrap; }
 .collapse-button { margin-left: auto; }
-.collapsed .brand-row { padding-left: 8px; }
+.collapsed .brand-row { padding-left: 0; justify-content: center; }
+/* 收起时只有 76px 宽，红绿灯(~70px)会盖住整行 —— 把 mark 挪到灯下面 */
+.collapsed .brand-row { flex-direction: column; gap: 4px; padding-top: 40px; }
 .collapsed .collapse-button { display: none; }
 .new-chat, .primary-button {
   border: 0; color: #fff; background: linear-gradient(110deg, #477fff, #655ff5);
@@ -1021,3 +1029,33 @@ td b { color: #405372; font-weight: 600; }
   font-size: 11px; padding: 5px 11px; border-radius: 7px;
 }
 .icon-button.danger { color: #b03a3a; }
+
+/* ══════════════ 网关表单 / 专家画像 / 会话沉淀 ══════════════ */
+.gateway-form {
+  border: 1px dashed var(--line); border-radius: 11px; padding: 12px 13px;
+  margin: 10px 0; background: #fafbfd;
+}
+.gateway-form > b { display: block; font-size: 12px; color: #1b2837; margin-bottom: 4px; }
+.gateway-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+
+.expert-card {
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 11px;
+  display: flex; flex-direction: column; gap: 6px; background: #fff;
+}
+.expert-head { display: flex; align-items: center; gap: 7px; }
+.expert-head b { font-size: 12px; color: #1b2837; }
+.expert-card > small { font-size: 10.5px; color: #7b899f; line-height: 1.55; }
+.expert-tools { display: flex; flex-wrap: wrap; gap: 4px; }
+.expert-tools code {
+  font-family: var(--mono); font-size: 9.5px; background: #eef3fb; color: #3f6096;
+  padding: 2px 6px; border-radius: 5px;
+}
+.expert-persona { margin: 0; font-size: 10px; color: #8d99ab; line-height: 1.6; border-top: 1px dashed var(--line); padding-top: 6px; }
+
+.deposit-topic { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.deposit-files { display: flex; flex-direction: column; gap: 3px; margin: 2px 0 4px; }
+.deposit-files code {
+  font-family: var(--mono); font-size: 9.5px; color: #55688c;
+  background: #f3f6fb; border-radius: 5px; padding: 3px 6px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
