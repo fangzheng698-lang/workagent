@@ -15,6 +15,8 @@ export type RuntimeEvent =
   | { type: "thinking"; delta: string }
   /** 完成自评结论（同一模型复核本轮答复；fail-open 可能永远不出现）。 */
   | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
+  /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
+  | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
   | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string }
   | { type: "path-rewritten"; tool: string; from: string; to: string }

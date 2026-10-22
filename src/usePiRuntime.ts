@@ -88,6 +88,10 @@ export function usePiRuntime() {
   const [selfReview, setSelfReview] = useState<{
     confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[];
   } | null>(null);
+  /** 完成门禁结论：证据是否充分（与自评是两个维度）。 */
+  const [gate, setGate] = useState<{
+    decision: "pass" | "fail" | "skip"; failures: string[]; reason: string;
+  } | null>(null);
   const [trust, setTrustState] = useState<TrustLevel>("partial");
   /** 待审批请求。并发可能多条，所以是数组。 */
   const [approvals, setApprovals] = useState<import("./Approval").ApprovalRequest[]>([]);
@@ -204,6 +208,11 @@ export function usePiRuntime() {
         case "self-review":
           // 新的自评覆盖上一次；pass 也存，前端自行决定是否折叠显示
           setSelfReview(e.result);
+          return;
+
+        case "completion-gate":
+          // skip 不渲染（纯问答/低风险没必要提示），前端自行判断
+          setGate(e.gate);
           return;
 
         case "text":
@@ -496,6 +505,7 @@ export function usePiRuntime() {
     setStreaming(true);
     setAborted(false);
     setSelfReview(null);
+    setGate(null);
     const r = await b.prompt(clean);
     if (!r.ok) {
       setStreaming(false);
@@ -772,7 +782,7 @@ export function usePiRuntime() {
   return {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, guard, settings, env, activePresetId, tasks,
-    start, send, abort, aborted, selfReview, compact, setTrust, setTools, applyPreset, saveSettings,
+    start, send, abort, aborted, selfReview, gate, compact, setTrust, setTools, applyPreset, saveSettings,
     switchConversation, newConversation, readFile, refresh, hydrateHistory,
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,

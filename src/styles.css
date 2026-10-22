@@ -1457,3 +1457,6 @@ body { min-width: 0; min-height: 560px; }
 }
 .self-review.fail .sr-issues { color: #8d6a66; }
 .sr-issues li { margin-bottom: 2px; }
+
+/* 门禁提示条：与自评同款，但标题区更强调"证据" */
+.self-review.gate .sr-head span { font-weight: 600; }
