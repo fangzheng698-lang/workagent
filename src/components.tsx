@@ -1,7 +1,8 @@
 import {
-  AlertTriangle, ArrowRight, Ban, Check, FileText, FolderOpen, RefreshCw, Search,
-  ShieldAlert, SquareTerminal, Wrench, X, CircleDot, Inbox,
+  AlertTriangle, ArrowRight, Ban, Check, ChevronDown, ChevronUp, CircleDot, FileText,
+  FolderOpen, Inbox, RefreshCw, Search, ShieldAlert, SquareTerminal, Wrench, X,
 } from "lucide-react";
+import { useState } from "react";
 import type { ChatBlock, ToolInvocation } from "./usePiRuntime";
 import { MessageBody } from "./Markdown";
 import { CortexAvatar } from "./CortexAvatar";
@@ -66,13 +67,38 @@ export function ToolCallCard({ call }: { call: ToolInvocation }) {
         </div>
       )}
 
-      {call.result && !call.blocked && (
-        <div className="tool-result">
-          <pre>{call.result}</pre>
-        </div>
-      )}
-      {call.error && !call.blocked && (
-        <div className="tool-result error"><pre>{call.error}</pre></div>
+      <ToolResultBlock text={call.result} />
+      <ToolResultBlock text={call.error} isError />
+    </div>
+  );
+}
+
+/**
+ * 工具结果块：超过 12 行自动折叠，点击展开/收起。
+ *
+ * 为什么默认折叠：工具一吐几 KB 日志，直接铺开会把对话流顶出十几屏，
+ * 用户真正要的结论在模型回复里。折叠态给前 12 行 + "还有 N 行，点击展开"
+ * —— 用户要的"可以展开缩放"就是这个，而不是永远糊在脸上。
+ */
+function ToolResultBlock({ text, isError }: { text?: string; isError?: boolean }) {
+  const LIMIT = 12;
+  const [expanded, setExpanded] = useState(false);
+  if (!text || !text.trim()) return null;
+  const lines = text.split("\n");
+  const tooLong = lines.length > LIMIT;
+  const shown = tooLong && !expanded ? lines.slice(0, LIMIT).join("\n") : text;
+
+  return (
+    <div className={`tool-result ${isError ? "error" : ""} ${tooLong && !expanded ? "folded" : ""}`}>
+      <pre>{shown}</pre>
+      {tooLong && (
+        <button className="tool-result-toggle" onClick={() => setExpanded(!expanded)}>
+          {expanded ? (
+            <>收起 <ChevronUp size={12} /></>
+          ) : (
+            <>展开全部 {lines.length} 行 <ChevronDown size={12} /></>
+          )}
+        </button>
       )}
     </div>
   );
@@ -89,7 +115,11 @@ export function BlockView({ b }: { b: ChatBlock }) {
        *
        * 这里不能再用 `{b.text}` —— 模型 90% 的输出是 markdown，
        * 纯文本渲染会把代码块、列表、表格全糊成一坨，代码块也没有复制按钮。
+       *
+       * 空文本直接不渲染：历史回填时纯 toolCall 轮次会产出空 assistant
+       * 块，渲染出来就是一个只有边框和空行的壳（用户截图里那块"横线"）。
        */
+      if (!b.text?.trim()) return null;
       return (
         <div className="message assistant">
           <div className="message-avatar"><CortexAvatar size={17} /></div>
