@@ -1339,8 +1339,18 @@ export class PiRuntime {
           } else {
             const list = Array.isArray(p.findings) ? (p.findings as Array<{ evidence?: string; severity?: string }>) : [];
             for (const f of list) {
+              /**
+               * ⚠️ 这里不能写 `seq: ++events.length` —— 自增会**先把
+               * 数组的 length 改大**，push 再把元素放到更大的下标上，
+               * 结果是数组中间出现空洞（hole）。`events.map` 会跳过
+               * 空洞但 `for...of` / `JSON` 会碰到 undefined，
+               * 外部拿到一条 `{seq, type:undefined}` 的坏事件。
+               * 实测踩到：traj.events 里出现 type 为 undefined 的项，
+               * 脚本读 e.type 直接抛错。
+               */
+              const innerSeq = events.length + 1;
               events.push({
-                seq: ++events.length,
+                seq: innerSeq,
                 type: "bypass_audit", at: rec.at,
                 status: f.severity === "critical" ? "fail" : "pending",
                 summary: `隔离审计：${f.evidence ?? ""}`,
