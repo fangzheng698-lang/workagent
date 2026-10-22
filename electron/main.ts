@@ -350,6 +350,11 @@ app.whenReady().then(() => {
     runtime?.diaryInfo() ?? { path: "", exists: false, content: "" },
   );
 
+  /** 删除会话（连目录一起删；当前活跃会话会被拒绝）。 */
+  ipcMain.handle("cerebro:conversations:delete", (_e, id: string) =>
+    runtime?.deleteConversation(id) ?? { ok: false as const, error: "运行时未启动" },
+  );
+
   ipcMain.handle("cerebro:memory:save", (_e, payload: { content: string; enabled: boolean }) => {
     // 开关也要落盘：下次启动保持用户的选择
     settings = saveSettings(app.getPath("userData"), { ...settings, memoryEnabled: payload.enabled });

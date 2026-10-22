@@ -73,7 +73,7 @@ check("无硬编码演示会话", !t.includes("修复 stats.py 平均分") && !t
 
 /* ⑤ 各页可达 */
 for (const [label, marker] of [
-  ["专家", "专家 · 工具 · 技能"],
+  ["专家·工具·技能", "专家 · 工具 · 技能"],
   ["会话树", "会话树"],
   ["任务中心", "工具调用"],
   ["工作区", "会话目录"],
@@ -85,7 +85,7 @@ for (const [label, marker] of [
 }
 
 /* ⑥ 专家页·工具 tab 的隔离标注 */
-await nav("专家");
+await nav("专家·工具·技能");
 await page.locator(".experts-tab", { hasText: "工具" }).first().click();
 await page.waitForTimeout(260);
 check("8 个工具全列出", (await count(".tool-card")) === 8);
@@ -124,7 +124,7 @@ check("面板写明 bash 未接 sandbox", t.includes("未接入 sandbox") || t.i
 check("面板有证据链区块", t.includes("证据链") || t.includes("证据"));
 
 /* ⑨ 专家页·技能 tab：MCP 与技能都必须有真实空态，不能画假服务器 */
-await nav("专家");
+await nav("专家·工具·技能");
 await page.locator(".experts-tab", { hasText: "技能" }).first().click();
 await page.waitForTimeout(260);
 t = await text();
