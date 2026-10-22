@@ -44,10 +44,30 @@ export interface Settings {
   trust: TrustLevel;
   activeAgentId: string;
   agents: AgentPreset[];
+  /**
+   * 模型网关覆盖（界面"模型与凭据"写入）。
+   *
+   * 优先级：这份设置 > 环境变量 > .env.local。为什么要能覆盖：
+   * .env.local 要改文件、重启整个应用，普通用户做不到；
+   * 界面上改完重启 Runtime 就生效，才是"可配置"而不是"可黑客"。
+   * apiKey 存在这里（userData 目录，不进 git、不进构建产物）。
+   */
+  gateway?: {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    providerId: string;
+  };
+  /**
+   * 长期记忆注入开关（默认开）。
+   * 记忆内容本身存在租户工作区 memory/MEMORY.md（用户可直接改文件），
+   * 每轮 before_agent_start 时读一次注入系统提示 —— 改完即时生效，不用重启。
+   */
+  memoryEnabled?: boolean;
   ui: {
     navOpen: boolean;
     inspectorOpen: boolean;
-    /** 紧凑模式：聊天区收窄、工具块默认折叠。 */
+    /** 紧凑模式：工具块默认折叠，聊天区更窄。 */
     compact: boolean;
   };
 }
@@ -62,6 +82,7 @@ export const DEFAULT_SETTINGS: Settings = {
   conversationId: "",
   trust: "partial",
   activeAgentId: "coding",
+  memoryEnabled: true,
   agents: [
     {
       id: "coding",
@@ -165,6 +186,18 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
     if (typeof raw.ui.inspectorOpen === "boolean") base.ui.inspectorOpen = raw.ui.inspectorOpen;
     if (typeof raw.ui.compact === "boolean") base.ui.compact = raw.ui.compact;
   }
+
+  // 网关覆盖：四项全非空才算有效配置，缺一项宁可不要（半截配置比没有更难排查）
+  if (raw.gateway && typeof raw.gateway === "object") {
+    const g = raw.gateway as Record<string, unknown>;
+    const s = (k: string) => (typeof g[k] === "string" ? (g[k] as string).trim() : "");
+    const candidate = { baseUrl: s("baseUrl"), apiKey: s("apiKey"), model: s("model"), providerId: s("providerId") };
+    if (candidate.baseUrl && candidate.apiKey && candidate.model && candidate.providerId) {
+      base.gateway = candidate;
+    }
+  }
+
+  if (typeof raw.memoryEnabled === "boolean") base.memoryEnabled = raw.memoryEnabled;
 
   const ids = new Set(base.agents.map((a) => a.id));
   if (typeof raw.activeAgentId === "string" && ids.has(raw.activeAgentId)) {

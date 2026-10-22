@@ -24,6 +24,8 @@ export default function ExtensionsPage({ rt, notify }: { rt: Runtime; notify: (m
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState({ name: "", kind: "stdio" as "stdio" | "http", command: "", args: "", url: "" });
+  const [skillAdding, setSkillAdding] = useState(false);
+  const [skillDraft, setSkillDraft] = useState({ name: "", description: "" });
 
   const reload = useCallback(async () => {
     setBusy(true);
@@ -55,6 +57,19 @@ export default function ExtensionsPage({ rt, notify }: { rt: Runtime; notify: (m
     await save(name, cfg);
     setAdding(false);
     setDraft({ name: "", kind: "stdio", command: "", args: "", url: "" });
+  };
+
+  const submitSkill = async () => {
+    if (!skillDraft.name.trim()) { notify("先填技能名（小写字母/数字/连字符）"); return; }
+    const r = await rt.skillCreate({ name: skillDraft.name, description: skillDraft.description });
+    if (r.ok) {
+      notify(`技能已创建：${r.file}。写好内容后输入框敲 / 就能调用。`);
+      setSkillAdding(false);
+      setSkillDraft({ name: "", description: "" });
+      await reload();
+    } else {
+      notify(`创建失败：${r.error}`);
+    }
   };
 
   return (
@@ -156,7 +171,39 @@ export default function ExtensionsPage({ rt, notify }: { rt: Runtime; notify: (m
       <div className="panel">
         <div className="panel-head">
           <div><b><Sparkles size={14} /> 技能</b><span>放在 .pi/skills 或 agentDir/skills 下的 SKILL.md</span></div>
+          <div className="panel-actions">
+            <button className="secondary-button" onClick={() => setSkillAdding(!skillAdding)}>
+              <Plus size={13} /> 沉淀新技能
+            </button>
+          </div>
         </div>
+
+        {/*
+          技能沉淀入口：对话里磨出来的做法应该能固化成 /技能，
+          而不是散在聊天记录里。这里只做"建骨架"，内容用户自己填
+          （或让模型写：把需求发给它，让它写进这个文件）。
+        */}
+        {skillAdding && (
+          <div className="mcp-form">
+            <div className="mcp-row">
+              <label>名称</label>
+              <input value={skillDraft.name} placeholder="weekly-report（小写字母/数字/连字符）"
+                onChange={(e) => setSkillDraft({ ...skillDraft, name: e.target.value })} />
+            </div>
+            <div className="mcp-row">
+              <label>用途</label>
+              <input value={skillDraft.description} placeholder="一句话描述这个技能做什么"
+                onChange={(e) => setSkillDraft({ ...skillDraft, description: e.target.value })} />
+            </div>
+            <div className="mcp-form-actions">
+              <button className="secondary-button" onClick={() => setSkillAdding(false)}>取消</button>
+              <button className="primary-button" onClick={() => void submitSkill()}>
+                <Plus size={13} /> 创建
+              </button>
+            </div>
+          </div>
+        )}
+
         {skills.length === 0 ? (
           <EmptyState
             title="还没有技能"

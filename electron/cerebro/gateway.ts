@@ -45,8 +45,17 @@ function readEnvLocal(root: string): Record<string, string> {
 
 /**
  * 读取网关配置。返回 null 表示未配置 —— 这是合法状态（用户可能用 Pi 自带 provider）。
+ *
+ * @param override 界面"模型与凭据"写入的设置覆盖（settings-store 持久化）。
+ *        优先级：override > 进程环境变量 > .env.local。
+ *        这样用户在界面上改完重启 Runtime 即生效，不必手改 .env.local。
+ *        注意 override 是**整体替换**某一项：baseUrl 覆盖不影响从 env 来的 apiKey，
+ *        各字段独立取值。
  */
-export function resolveGateway(root: string): GatewayConfig | null {
+export function resolveGateway(
+  root: string,
+  override?: Partial<GatewayConfig> | null,
+): GatewayConfig | null {
   const fileEnv = readEnvLocal(root);
 
   /**
@@ -69,15 +78,18 @@ export function resolveGateway(root: string): GatewayConfig | null {
     if (!process.env[k]) process.env[k] = v;
   }
 
-  const baseUrl = (process.env.CEREBRO_LLM_BASE_URL || fileEnv.CEREBRO_LLM_BASE_URL || "").trim();
-  const apiKey = (process.env.CEREBRO_LLM_API_KEY || fileEnv.CEREBRO_LLM_API_KEY || "").trim();
+  const pick = (envKey: string, fileKey: string, overrideValue?: string): string =>
+    (overrideValue || process.env[envKey] || fileEnv[fileKey] || "").trim();
+
+  const baseUrl = pick("CEREBRO_LLM_BASE_URL", "CEREBRO_LLM_BASE_URL", override?.baseUrl);
+  const apiKey = pick("CEREBRO_LLM_API_KEY", "CEREBRO_LLM_API_KEY", override?.apiKey);
 
   if (!baseUrl || !apiKey) return null;
 
   return {
     baseUrl: baseUrl.replace(/\/+$/, ""),
     apiKey,
-    model: (process.env.CEREBRO_LLM_MODEL || fileEnv.CEREBRO_LLM_MODEL || "deepseek-v4-flash").trim(),
-    providerId: (process.env.CEREBRO_LLM_PROVIDER_ID || fileEnv.CEREBRO_LLM_PROVIDER_ID || "baizhi").trim(),
+    model: pick("CEREBRO_LLM_MODEL", "CEREBRO_LLM_MODEL", override?.model) || "deepseek-v4-flash",
+    providerId: pick("CEREBRO_LLM_PROVIDER_ID", "CEREBRO_LLM_PROVIDER_ID", override?.providerId) || "baizhi",
   };
 }

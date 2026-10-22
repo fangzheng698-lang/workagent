@@ -105,6 +105,33 @@ export default function App() {
   const bashBlocked = rt.snapshot?.bash === "blocked";
   const compact = rt.settings?.ui.compact ?? false;
 
+  /** 会话沉淀统计：从真实 blocks/trace 里算，不是编的数字。 */
+  const deposit = useMemo(() => {
+    const userMsgs = rt.blocks.filter((b) => b.kind === "user");
+    const toolCalls = rt.blocks.filter((b) => b.kind === "tool" && b.call);
+    const toolOk = toolCalls.filter((b) => b.call!.phase === "ok" && !b.call!.blocked).length;
+    const writtenFiles = new Set<string>();
+    for (const b of toolCalls) {
+      const c = b.call!;
+      if ((c.tool === "write" || c.tool === "edit") && typeof c.arg === "string" && c.arg.trim()) {
+        // arg 形如 "path=<相对路径>" 或裸路径，取末段做展示
+        writtenFiles.add(c.arg.trim().split(/\s+/).pop() as string);
+      }
+    }
+    const firstUser = userMsgs[0]?.text ?? "";
+    return {
+      topic: firstUser ? (firstUser.length > 42 ? `${firstUser.slice(0, 42)}…` : firstUser) : "",
+      userCount: userMsgs.length,
+      assistantCount: rt.blocks.filter((b) => b.kind === "assistant").length,
+      toolTotal: toolCalls.length,
+      toolOk,
+      files: [...writtenFiles].slice(0, 4),
+      traceCount: rt.snapshot?.trace.count ?? 0,
+    };
+  }, [rt.blocks, rt.snapshot]);
+
+  const activePreset = rt.settings?.agents.find((a) => a.id === rt.activePresetId);
+
   return (
     <div className={`app-shell ${compact ? "compact" : ""}`}>
       {/* ══════ 左侧栏 ══════ */}
@@ -257,6 +284,60 @@ export default function App() {
                 <span>配置</span>
                 <b>{rt.settings.agents.find((a) => a.id === rt.activePresetId)?.name ?? "未应用"}</b>
               </div>
+            )}
+          </div>
+
+          {/* 专家画像：当前生效的智能体配置（工具/信任/画像），对照 qclaw 的专家信息展示 */}
+          {activePreset && (
+            <div className="inspector-section">
+              <div className="section-title">专家画像</div>
+              <div className="expert-card">
+                <div className="expert-head">
+                  <CortexAvatar size={20} />
+                  <b>{activePreset.name}</b>
+                  <span className={`tag ${activePreset.trust === "full" ? "ok" : ""}`}>
+                    {activePreset.trust === "full" ? "完全信任" : "部分信任"}
+                  </span>
+                </div>
+                <small>{activePreset.desc}</small>
+                <div className="expert-tools">
+                  {activePreset.tools.map((t) => <code key={t}>{t}</code>)}
+                </div>
+                {activePreset.persona && (
+                  <p className="expert-persona">
+                    {activePreset.persona.length > 72 ? `${activePreset.persona.slice(0, 72)}…` : activePreset.persona}
+                  </p>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 会话沉淀：本轮对话的真实统计（主题/消息/工具/产出文件/证据条数） */}
+          <div className="inspector-section">
+            <div className="section-title">会话沉淀</div>
+            {rt.blocks.length === 0 ? (
+              <p className="muted-text">还没有对话内容。</p>
+            ) : (
+              <>
+                {deposit.topic && (
+                  <div className="mini-row"><span>主题</span><b className="deposit-topic">{deposit.topic}</b></div>
+                )}
+                <div className="mini-row"><span>消息</span><b>{deposit.userCount} 问 / {deposit.assistantCount} 答</b></div>
+                <div className="mini-row">
+                  <span>工具调用</span>
+                  <b>{deposit.toolOk}/{deposit.toolTotal} 成功</b>
+                </div>
+                <div className="mini-row">
+                  <span>产出文件</span>
+                  <b>{deposit.files.length === 0 ? "—" : deposit.files.length}</b>
+                </div>
+                {deposit.files.length > 0 && (
+                  <div className="deposit-files">
+                    {deposit.files.map((f) => <code key={f}>{f}</code>)}
+                  </div>
+                )}
+                <div className="mini-row"><span>证据链</span><b>{deposit.traceCount} 条</b></div>
+              </>
             )}
           </div>
 

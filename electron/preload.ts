@@ -44,6 +44,15 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 可用技能（`/` 补全的数据源）。 */
   skills: () => ipcRenderer.invoke("cerebro:skills"),
 
+  /** 长期记忆（租户级 MEMORY.md）。 */
+  memory: () => ipcRenderer.invoke("cerebro:memory"),
+  memorySave: (payload: { content: string; enabled: boolean }) =>
+    ipcRenderer.invoke("cerebro:memory:save", payload),
+
+  /** 新建技能（沉淀为可复用的 /技能）。 */
+  skillCreate: (payload: { name: string; description: string }) =>
+    ipcRenderer.invoke("cerebro:skill:create", payload),
+
   /** 执行用户敲的 shell 命令（`!` 前缀）。 */
   shell: (command: string) => ipcRenderer.invoke("cerebro:shell", command),
 

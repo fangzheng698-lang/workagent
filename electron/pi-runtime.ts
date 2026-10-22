@@ -210,6 +210,13 @@ export interface RuntimeOptions {
   /** 信任级别：full 时跳过审批（但路径约束永远生效）。 */
   trust: TrustLevel;
   cwd?: string;
+  /**
+   * 模型网关覆盖（设置页"模型与凭据"写入，settings-store 持久化）。
+   * 优先级高于环境变量 / .env.local。undefined = 不覆盖。
+   */
+  gateway?: GatewayConfig;
+  /** 长期记忆注入开关（记忆文件每轮重读，开关切换即时生效）。 */
+  memoryEnabled?: boolean;
 }
 
 /**
@@ -249,7 +256,7 @@ export class PiRuntime {
      * 项目根 = 会话目录上溯到含 package.json 的目录。
      * .env.local 放在那儿；打包后 process.cwd() 可能是任意位置，不能依赖它。
      */
-    this.gateway = resolveGateway(this.projectRootForEnv());
+    this.gateway = resolveGateway(this.projectRootForEnv(), opts.gateway ?? null);
     // 诊断：启动期必须能看到这条（gateway 为 null 会导致模型不被钉死）
     console.log("[cerebro] gateway:", this.gateway
       ? `${this.gateway.providerId}/${this.gateway.model} @ ${this.gateway.baseUrl}`
@@ -801,11 +808,21 @@ export class PiRuntime {
        */
       pi.on("before_agent_start", (event) => {
         const persona = this.persona.trim();
-        if (!persona) return undefined;
+        /**
+         * 长期记忆注入：每轮**重读**记忆文件再拼进系统提示。
+         *
+         * 为什么每轮读而不是启动时缓存：记忆文件是用户可随时手改的
+         * （设置页编辑器 / 直接改文件），改完下一轮就该生效；
+         * 缓存的症状是"我明明改了它还是不知道"—— 比没有记忆更糟。
+         * 文件只有几 KB，读一次的成本可以忽略。
+         */
+        const memory = this.readMemory();
+        const blocks: string[] = [];
+        if (persona) blocks.push(`<cerebro-agent-profile>\n${persona}\n</cerebro-agent-profile>`);
+        if (memory) blocks.push(`<cerebro-long-term-memory>\n${memory}\n</cerebro-long-term-memory>`);
+        if (blocks.length === 0) return undefined;
         return {
-          systemPrompt:
-            `${event.systemPrompt}\n\n<cerebro-agent-profile>\n` +
-            `${persona}\n</cerebro-agent-profile>`,
+          systemPrompt: `${event.systemPrompt}\n\n${blocks.join("\n\n")}`,
         };
       });
 
@@ -1312,8 +1329,107 @@ export class PiRuntime {
 
   /** mcp.json 的绝对路径（agentDir 下，跟 gateway 配置同处）。 */
   mcpConfigPath(): string {
-    const agentDir = this.gateway ? path.join(app.getPath("userData"), "agent") : getAgentDir();
-    return path.join(agentDir, "mcp.json");
+    return path.join(this.agentDirPath(), "mcp.json");
+  }
+
+  /** 本运行的 agentDir：有网关时用应用私有的，否则用用户全局的。 */
+  private agentDirPath(): string {
+    return this.gateway ? path.join(app.getPath("userData"), "agent") : getAgentDir();
+  }
+
+  /* ─────────── 长期记忆 ─────────── */
+
+  /**
+   * 记忆文件路径：**租户级**（`<workspace>/<tenant>/memory/MEMORY.md`）。
+   *
+   * 为什么不放会话目录：记忆的语义是"跨会话沉淀"—— 放进某个会话目录
+   * 就跟着会话走，换个会话记忆全丢，那不叫记忆，叫笔记。
+   * 放租户根下，同一租户的所有会话共享，用户也可以直接手改这个文件。
+   */
+  get memoryPath(): string {
+    if (!this.opts.tenantId) return "";
+    return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", "MEMORY.md");
+  }
+
+  /** 读取记忆内容（每轮注入前都会重读；文件不存在/被关掉返回空串）。 */
+  private readMemory(): string {
+    if (this.opts.memoryEnabled === false) return "";
+    const p = this.memoryPath;
+    if (!p || !fs.existsSync(p)) return "";
+    try {
+      return fs.readFileSync(p, "utf-8").slice(0, 16 * 1024); // 16KB 上限：记忆是索引不是账本
+    } catch {
+      return "";
+    }
+  }
+
+  /** 记忆面板数据（设置页"记忆管理"用）。 */
+  memoryInfo(): { path: string; exists: boolean; content: string; enabled: boolean } {
+    const p = this.memoryPath;
+    let content = "";
+    let exists = false;
+    if (p && fs.existsSync(p)) {
+      exists = true;
+      try {
+        content = fs.readFileSync(p, "utf-8");
+      } catch {
+        /* 读不到按空处理，UI 会显示路径让用户自查 */
+      }
+    }
+    return { path: p, exists, content, enabled: this.opts.memoryEnabled !== false };
+  }
+
+  /** 保存记忆内容（写租户级 MEMORY.md）+ 切换注入开关（即时生效，无需重启）。 */
+  saveMemory(content: string, enabled: boolean): { ok: true; path: string } | { ok: false; error: string } {
+    const p = this.memoryPath;
+    if (!p) return { ok: false, error: "租户未配置，记忆文件无处安放（fail-closed）" };
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, content);
+    } catch (e) {
+      return { ok: false, error: `记忆写入失败：${(e as Error).message}` };
+    }
+    this.opts = { ...this.opts, memoryEnabled: enabled };
+    return { ok: true, path: p };
+  }
+
+  /* ─────────── 技能沉淀 ─────────── */
+
+  /**
+   * 新建一个技能（`<agentDir>/skills/<name>/SKILL.md`）。
+   *
+   * 这是"技能沉淀"的第一步：对话里磨出来的做法，应该能变成下次直接
+   * `/name` 调用的技能，而不是散在聊天记录里。写完立即 reload 资源
+   * 加载器，不用重启 Runtime。
+   */
+  createSkill(name: string, description: string): { ok: true; file: string } | { ok: false; error: string } {
+    const safe = name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!safe) return { ok: false, error: "技能名只能包含小写字母、数字与连字符" };
+    const dir = path.join(this.agentDirPath(), "skills", safe);
+    const file = path.join(dir, "SKILL.md");
+    if (fs.existsSync(file)) return { ok: false, error: `技能 "${safe}" 已存在：${file}` };
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        file,
+        [
+          "---",
+          `name: ${safe}`,
+          `description: ${description.trim() || safe}`,
+          "---",
+          "",
+          `# ${safe}`,
+          "",
+          "<!-- 在这里写清这个技能的步骤、输入输出与注意事项。 -->",
+          "<!-- 保存后即可在输入框用 /" + safe + " 引用。 -->",
+          "",
+        ].join("\n"),
+      );
+    } catch (e) {
+      return { ok: false, error: `技能文件写入失败：${(e as Error).message}` };
+    }
+    void this.resourceLoader?.reload().catch(() => undefined);
+    return { ok: true, file };
   }
 
   /**
