@@ -1396,8 +1396,24 @@ body { min-width: 0; min-height: 560px; }
   border-radius: 6px; padding: 2px 7px; font-size: 9px; cursor: pointer;
 }
 .space-clean:hover { background: #fdf1e2; }
-.space-clean.arm { background: #d08a45; color: #fff; border-color: #d08a45; }
+.space-clean.arm { background: #e2545e; color: #fff; border-color: #e2545e; font-weight: 600; }
 .space-note { margin: 8px 0 0; font-size: 9px; color: #a3aec0; line-height: 1.6; }
+
+/* ══════════════ 证据链（对话信息 tab） ══════════════ */
+.sec-count { font-size: 10px; color: #6f7d96; font-weight: 600; font-variant-numeric: tabular-nums; }
+.conv-evidence { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow-y: auto; }
+.ev-row {
+  display: grid; grid-template-columns: 8px 52px 1fr; align-items: center; gap: 7px;
+  padding: 4px 6px; border-radius: 6px; background: #f7f9fc;
+}
+.ev-row:hover { background: #eef3fb; }
+.ev-dot { width: 7px; height: 7px; border-radius: 50%; background: #b9c6dc; justify-self: center; }
+.ev-dot.ok { background: #35a87c; }
+.ev-dot.bad { background: #d15f66; }
+.ev-dot.warn { background: #e5a341; }
+.ev-dot.info { background: #6f8fd6; }
+.ev-time { font-size: 9.5px; color: #9aa6bc; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ev-text { font-size: 10.5px; color: #43536f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ══════════════ 滚动条：细、圆、hover 才加深 ══════════════ */
 * {
