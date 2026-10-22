@@ -1434,3 +1434,26 @@ body { min-width: 0; min-height: 560px; }
   0%, 100% { box-shadow: 0 0 0 0 #c0504d00; }
   50% { box-shadow: 0 0 0 3px #c0504d14; }
 }
+
+/* ══════════════ 完成自评提示条 ══════════════ */
+/* 刻意比错误提示弱：自评是"可能有问题"，不是"出错了"。
+   红色会让人以为任务失败，实际答复可用。 */
+.self-review {
+  border: 1px solid #f2e0c4; border-radius: 10px; background: #fffdf7;
+  overflow: hidden; align-self: stretch;
+}
+.self-review.fail { border-color: #f3d3d3; background: #fffafa; }
+.sr-head {
+  display: flex; align-items: center; gap: 7px; width: 100%;
+  border: 0; background: transparent; cursor: pointer;
+  padding: 8px 11px; font-size: 11px; color: #a8763a; text-align: left;
+}
+.self-review.fail .sr-head { color: #b4574f; }
+.sr-head span { flex-shrink: 0; font-weight: 500; }
+.sr-head small { flex: 1; color: #b9a284; font-size: 9.5px; text-align: right; }
+.sr-issues {
+  margin: 0; padding: 0 12px 10px 30px; list-style: disc;
+  font-size: 10.5px; line-height: 1.75; color: #7a6a55;
+}
+.self-review.fail .sr-issues { color: #8d6a66; }
+.sr-issues li { margin-bottom: 2px; }
