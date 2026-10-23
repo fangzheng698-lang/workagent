@@ -6,7 +6,7 @@
  *   专家信息 —— 简介（activePreset）/ 记忆（租户 MEMORY.md，可编辑）/ 目录
  *              （filetree）/ 日记（trace 活动记录）/ 技能 / 工具
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw } from "lucide-react";
 import { CortexAvatar } from "./CortexAvatar";
 import { fmtDuration } from "./components";
@@ -21,6 +21,119 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
   const toolOk = toolCalls.filter((b) => b.call!.phase === "ok" && !b.call!.blocked).length;
   const firstUser = userMsgs[0]?.text ?? "";
   const topic = firstUser ? (firstUser.length > 42 ? `${firstUser.slice(0, 42)}…` : firstUser) : "";
+
+  /**
+   * 把「已落盘轨迹」与「本轮实时 blocks」合并成一条连续的链。
+   *
+   * ## 合并策略
+   *
+   * 落盘部分（rt.trajectory）是权威历史，先占 1..N 的 seq。
+   * 内存部分（blocks）追加在后面，但**只取落盘里还没有的**：
+   * 判据是时间 —— blocks 的 `at` 晚于落盘最后一个事件的时间戳。
+   *
+   * 为什么用时间而不是内容去重：同一轮结束时，trace 刚写完而 blocks
+   * 尚未被下一轮替换，两个数据源会短暂同时包含这一轮。按内容比对既
+   * 容易误伤（两条 tool 参数相同）、又昂贵；按时间切干净且语义正确 ——
+   * "落盘覆盖到哪一刻，之后就由内存接手"。
+   *
+   * ## 为什么这一步值得做
+   *
+   * 只画落盘链：正在跑的这轮完全不可见（trace 在 agent_end 才写），
+   * 用户盯着一动不动的列表，不知道现在到哪一步了。
+   * 只画内存：刷新/切页就只剩几条，历史丢了。
+   * 两者接起来才是"整个事件链条"。
+   */
+  const liveChain = useMemo(() => {
+    const stored = rt.trajectory.events;
+    const lastStoredAt = stored.length > 0
+      ? new Date(stored[stored.length - 1].at).getTime()
+      : 0;
+
+    const out: Array<{
+      key: string; seq: number; type: string; status?: string;
+      tool?: string; summary?: string; detail?: string;
+      durationMs?: number; live?: boolean;
+    }> = stored.map((e) => ({
+      key: `s${e.seq}-${e.at}`,
+      seq: e.seq,
+      type: e.type,
+      status: e.status,
+      tool: e.tool,
+      summary: e.summary,
+      detail: e.detail,
+      durationMs: e.durationMs,
+    }));
+
+    let seq = out.length;
+    for (const b of rt.blocks) {
+      // 已经被落盘覆盖的部分跳过（留 1s 容差：写盘时间与块时间不会完全相等）
+      if (b.at <= lastStoredAt + 1000) continue;
+
+      if (b.kind === "user") {
+        out.push({
+          key: `b${b.id}`, seq: ++seq, type: "user_message",
+          summary: (b.text ?? "").slice(0, 80), detail: b.text,
+        });
+      } else if (b.kind === "assistant" && b.text) {
+        /**
+         * 答复只在**本轮仍在流式输出**时才算进行中。
+         * 无脑标 live 会让已经说完的答复一直挂"进行中"徽标 ——
+         * 实测初始状态就有 2 条这样的假进行中。
+         */
+        out.push({
+          key: `b${b.id}`, seq: ++seq, type: "agent_decision",
+          summary: (b.text ?? "").slice(0, 80), detail: b.text,
+          live: rt.streaming && b === rt.blocks[rt.blocks.length - 1],
+        });
+      } else if (b.kind === "thinking") {
+        /**
+         * 实时思考只显示**元数据**，与落盘的口径完全一致 ——
+         * 面板里出现原文就破了"不展示推理全文"的边界。
+         *
+         * 是否"进行中"看块的 done 标记：turn-end 时会被置 true。
+         * 不能用 rt.streaming —— 那样整轮里所有历史思考都会被标成进行中。
+         */
+        const chars = (b.text ?? "").length;
+        out.push({
+          key: `b${b.id}`, seq: ++seq, type: "thinking",
+          summary: `思考 ${Math.max(1, Math.ceil(chars / 70))} 段 / ${chars} 字`,
+          live: !b.done,
+        });
+      } else if (b.kind === "tool" && b.call) {
+        const c = b.call;
+        if (c.blocked) {
+          out.push({
+            key: `b${b.id}`, seq: ++seq, type: "blocked",
+            tool: c.tool, status: "blocked",
+            summary: c.blocked.requested || c.arg,
+            detail: c.blocked.reason, live: c.phase === "running",
+          });
+        } else {
+          out.push({
+            key: `b${b.id}`, seq: ++seq, type: "tool_call",
+            tool: c.tool,
+            status: c.phase === "running" ? "pending" : c.phase === "error" ? "fail" : "ok",
+            summary: c.arg,
+            detail: c.result ?? c.error,
+            durationMs: c.durationMs,
+            live: c.phase === "running",
+          });
+        }
+      } else if (b.kind === "error") {
+        /** 错误已经发生 = 已结束，不是进行中 */
+        out.push({
+          key: `b${b.id}`, seq: ++seq, type: "error", status: "fail",
+          summary: (b.text ?? "").slice(0, 80), detail: b.text,
+        });
+      } else if (b.kind === "compaction") {
+        out.push({
+          key: `b${b.id}`, seq: ++seq, type: "compaction",
+          summary: (b.text ?? "").slice(0, 80),
+        });
+      }
+    }
+    return out;
+  }, [rt.trajectory, rt.blocks, rt.streaming]);
 
   return (
     <>
@@ -41,30 +154,31 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
       <div className="inspector-section">
         <div className="section-title">
           <span>事件链</span>
-          <b className="sec-count">{rt.trajectory.events.length} 步</b>
+          <b className="sec-count">{liveChain.length} 步</b>
         </div>
-        {rt.trajectory.events.length === 0 ? (
-          <p className="muted-text">
-            {rt.blocks.length === 0
-              ? "还没有对话内容。"
-              : "本轮的链式记录会在下一轮结束后出现（证据链按轮落盘）。"}
-          </p>
+        {liveChain.length === 0 ? (
+          <p className="muted-text">还没有对话内容。</p>
         ) : (
           /**
-           * 事件链：把 normalizeTrace 归一出的事件按 seq 顺序串成一条链。
+           * 事件链：**已落盘轨迹 + 本轮实时进度** 合并成一条链。
            *
-           * 与旧的"时间线（最近 12 条消息摘要）"的区别：
-           *   · 数据源从内存 blocks 换成落盘的 trace 投影 —— 刷新/切页仍完整
-           *   · 保留因果顺序（seq）与真实耗时（durationMs），工具之间的大段
-           *     空档能由"思考 2.1s"这类事件解释，不再莫名断片
-           *   · 用户消息、工具调用、被拦、错误、思考、自评、门禁都在同一条链上，
-           *     而不是分散在两个互相独立的面板里
+           * ## 为什么必须合并两段
+           *
+           * 落盘轨迹（rt.trajectory）只覆盖**已结束的轮次** —— trace 是在
+           * agent_end 时才写完的。如果只画它，正在跑的这一轮在面板里完全
+           * 看不见，用户盯着一个不动的列表不知道现在进行到哪一步。
+           *
+           * 反过来只用内存 blocks 也不行：刷新/切页就回到只剩几条。
+           *
+           * 所以：落盘那段负责"历史可回溯"，内存这段负责"当下看得见"，
+           * 拼成一条时间上连续的链。二者用时间戳去重，避免同一轮
+           * 在结束瞬间出现两份（落盘刚写完、blocks 还没被替换的交叠期）。
            */
           <div className="conv-timeline">
-            {rt.trajectory.events.slice(-40).map((e) => {
+            {liveChain.slice(-40).map((e) => {
               const tone = eventTone(e.type, e.status);
               return (
-                <div className={`tl-row tl-${tone}`} key={`${e.seq}-${e.at}`}>
+                <div className={`tl-row tl-${tone}`} key={e.key}>
                   <span className={`tl-dot ${tone}`} />
                   <span className="tl-seq">{e.seq}</span>
                   <span className="tl-text" title={e.detail ?? e.summary}>
@@ -74,6 +188,7 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
                     {typeof e.durationMs === "number" && e.durationMs > 0 && (
                       <em className="tl-dur">{fmtDuration(e.durationMs)}</em>
                     )}
+                    {e.live && <em className="tl-live">进行中</em>}
                   </span>
                 </div>
               );
@@ -119,11 +234,13 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
  *   think（紫）  —— 推理段，非成败，只是解释耗时
  *   info（灰）   —— 中性记录（用户消息、压缩、改写）
  */
-function eventTone(type: string, status?: string): "ok" | "bad" | "warn" | "info" | "think" | "user" {
+function eventTone(type: string, status?: string): "ok" | "bad" | "warn" | "info" | "think" | "user" | "run" {
   if (type === "blocked") return "warn";
   if (type === "error") return "bad";
   if (type === "thinking") return "think";
   if (type === "user_message") return "user";
+  /** 正在执行：单独一档，让用户一眼看出"还没结束"而不是"已经成功" */
+  if (status === "pending") return "run";
   if (type === "tool_call" || type === "tool_result") return status === "fail" ? "bad" : "ok";
   if (type === "self_review" || type === "completion_gate" || type === "bypass_audit") {
     return status === "fail" ? "bad" : status === "pending" ? "warn" : "ok";

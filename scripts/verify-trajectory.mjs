@@ -99,7 +99,35 @@ check("thinking 不含推理原文（隐私/容量边界）", () => {
 
 check("thinking 状态恒为 ok（推理不存在失败）", () => {
   const t = ev.find((e) => e.type === "thinking");
-  assert.equal(t.status, "ok");
+  assert.ok(t.status === "ok");
+});
+
+/* ── pending 语义守卫 ── */
+
+/**
+ * `pending` 只允许表示「正在进行中」。
+ *
+ * 曾经 path_rewritten 与 completion_gate:skip 都用它表达"这不是结论"，
+ * 结果 UI 把历史记录渲染成一批永远不结束的琥珀条（实测初始状态 9 条）。
+ * 这条断言：normalizeTrace 的输出里**不允许出现 pending** ——
+ * 落盘的都是已发生事实，进行中状态只应存在于实时段（由前端注入）。
+ */
+check("落盘轨迹里不出现 pending（pending 只用于实时进行中）", () => {
+  const withPending = ev.filter((e) => e.status === "pending");
+  assert.equal(
+    withPending.length, 0,
+    `发现 ${withPending.length} 条 pending：${withPending.map((e) => e.type).join(",")}`,
+  );
+});
+
+check("路径改写在链条里是 ok（已发生的既成事实）", () => {
+  const rows = [
+    { ts: "2026-10-23T14:00:00.000Z", type: "tool", tool: "read", requested: "/etc/passwd", resolved: "会话目录/passwd" },
+  ];
+  const out = normalizeTrace(rows);
+  const rw = out.find((e) => e.type === "path_rewritten");
+  assert.ok(rw, "未产出 path_rewritten 事件");
+  assert.equal(rw.status, "ok");
 });
 
 /* ── 3. 边界情况 ── */

@@ -272,6 +272,11 @@ export interface TrajectoryEvent {
   tool?: string;
   callId?: string;
   summary?: string;
+  /**
+   * ⚠️ `pending` 的唯一语义是「**正在进行中**」（渲染成琥珀色脉冲）。
+   * 不要用它表达"中性信息 / 非结论" —— 那会让面板出现一批永远不结束的
+   * 条目。中性、已定论的信息用 `ok`，靠 `type` 区分性质。
+   */
   status?: "ok" | "fail" | "blocked" | "pending";
   detail?: string;
   truncated?: boolean;

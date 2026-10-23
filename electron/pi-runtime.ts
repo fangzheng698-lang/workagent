@@ -1502,7 +1502,12 @@ export class PiRuntime {
             const decision = String(p.decision ?? "");
             events.push({
               seq, type: "completion_gate", at: rec.at,
-              status: decision === "pass" ? "ok" : decision === "skip" ? "pending" : "fail",
+              /**
+               * skip 用 ok 而不是 pending：pending 在 UI 里表示"进行中"，
+               * 而 skip 是**已结束**（门禁主动跳过判定）。用 pending 会让
+               * 面板显示一批永远不结束的琥珀条。
+               */
+              status: decision === "pass" || decision === "skip" ? "ok" : "fail",
               summary: `完成门禁 ${decision}：${String(p.reason ?? "")}`,
               detail: Array.isArray(p.failures) ? (p.failures as string[]).join("\n") : undefined,
             });
@@ -1522,7 +1527,12 @@ export class PiRuntime {
               events.push({
                 seq: innerSeq,
                 type: "bypass_audit", at: rec.at,
-                status: f.severity === "critical" ? "fail" : "pending",
+                /**
+                 * 非 critical 用 ok 而非 pending：审计结论是**已定论**的
+                 * 信息级发现，不是"还在进行"。pending 会被界面渲染成
+                 * 进行中，造成"有东西一直没结束"的错觉。
+                 */
+                status: f.severity === "critical" ? "fail" : "ok",
                 summary: `隔离审计：${f.evidence ?? ""}`,
               });
             }
