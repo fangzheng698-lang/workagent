@@ -17,6 +17,8 @@ export default function WorkspacePage({ rt, notify }: { rt: Runtime; notify: (m:
   const [selected, setSelected] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ path: string; content: string; truncated: boolean; size: number } | null>(null);
   const [previewError, setPreviewError] = useState("");
+  /** 压缩中：给按钮一个可见状态，避免"点了没反应"的错觉。 */
+  const [contextCompacting, setContextCompacting] = useState(false);
 
   const loadTree = useCallback(async () => {
     const r = await window.cerebro?.filetree();
@@ -136,8 +138,17 @@ export default function WorkspacePage({ rt, notify }: { rt: Runtime; notify: (m:
               <span>证据链</span>
               <b>{rt.snapshot ? `${rt.snapshot.trace.count} 条` : "—"}</b>
             </div>
-            <button className="secondary-button full" onClick={() => void rt.compact()}>
-              <RefreshCw size={14} /> 立即压缩
+            <button
+              className="secondary-button full"
+              disabled={contextCompacting}
+              onClick={() => void (async () => {
+                setContextCompacting(true);
+                notify((await rt.compact()).message);
+                setContextCompacting(false);
+              })()}
+            >
+              <RefreshCw size={14} className={contextCompacting ? "spin" : ""} />
+              {contextCompacting ? "压缩中…" : "立即压缩"}
             </button>
           </div>
         </div>

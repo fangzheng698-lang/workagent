@@ -78,6 +78,16 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     skills,
     files,
     onRunShell: (c) => void runShell(c),
+    onCommand: (name) => {
+      if (name === "compact") {
+        void (async () => {
+          const r = await rt.compact();
+          notify(r.message);
+        })();
+        return;
+      }
+      notify(`未知命令：/${name}`);
+    },
   });
 
   /**
@@ -436,7 +446,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         />
       )}
       {/* 上下文详情：点 chip 打开，看清楚再决定压不压 */}
-      {ctxOpen && <ContextPopover rt={rt} onClose={() => setCtxOpen(false)} />}
+      {ctxOpen && <ContextPopover rt={rt} notify={notify} onClose={() => setCtxOpen(false)} />}
     </div>
   );
 
