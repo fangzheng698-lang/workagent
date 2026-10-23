@@ -31,6 +31,72 @@ const __dirname = path.dirname(__filename);
 if (process.env.CEREBRO_USER_DATA) {
   app.setPath("userData", process.env.CEREBRO_USER_DATA);
 }
+
+/**
+ * 项目改名 Cerebro → Cortex 的**设置迁移**（只做一次，幂等）。
+ *
+ * 背景：开发态下 Electron 的 userData 目录由 package.json 的 `name` 决定
+ * （旧值 `cerebro-desktop`，新值 `cortex`）。改名后新目录是空的，
+ * 用户此前的会话列表、信任级别、记忆开关全部"消失" —— 看起来就像数据丢了，
+ * 但磁盘上的旧目录还在。这里在启动早期把旧目录**复制**到新目录。
+ *
+ * 为什么是复制不是重命名：重命名会让用户回滚旧版本时同样丢数据。
+ * 复制留一份旧目录，代价只是几十 MB 磁盘，换来双向可回滚。
+ *
+ * 只复制用户数据文件，不复制 Chromium 缓存（Cache/GPUCache/Dawn* 等）——
+ * 那些是几百 MB 的构建产物，跨版本复制没有意义，反而拖慢启动。
+ */
+function migrateLegacyUserData(): void {
+  // 显式指定过 userData 的一律不动（e2e / 多开隔离场景）
+  if (process.env.CEREBRO_USER_DATA) return;
+
+  const target = app.getPath("userData");
+  const legacy = path.join(path.dirname(target), "cerebro-desktop");
+  if (path.resolve(legacy) === path.resolve(target)) return;
+  if (!fs.existsSync(legacy)) return;
+
+  /**
+   * ⚠️ 判据必须是 `cerebro-settings.json`，不是 `settings.json`。
+   *
+   * 踩过两次坑：
+   *   1. 先写成「新目录非空就跳过」→ 迁移永远不执行。因为 Electron 在
+   *      whenReady 之前就把 Cache/GPUCache/Local Storage 写进去了。
+   *   2. 再写成「看 settings.json 存不存在」→ 判据根本不成立。
+   *      本项目真正的配置载体是 `cerebro-settings.json`
+   *      （见 settings-store.ts 的 `const FILE`），`settings.json` 只是
+   *      早期遗留/无关文件，可能是个空 `{}`。
+   *
+   * 判据用错文件的后果是静默的：迁移"看起来跑了"，但用户的会话列表、
+   * 信任级别、智能体配置全是默认值，界面表现就是"升级后记录全没了"。
+   */
+  const CONFIG_FILE = "cerebro-settings.json";
+  if (fs.existsSync(path.join(target, CONFIG_FILE))) return;
+
+  /** 旧目录里连配置文件都没有 → 没有可迁移的用户数据 */
+  if (!fs.existsSync(path.join(legacy, CONFIG_FILE))) return;
+
+  /** 明确跳过 Chromium 的缓存目录：体积大、跨版本无意义。 */
+  const SKIP = new Set([
+    "Cache", "Code Cache", "GPUCache", "DawnGraphiteCache", "DawnWebGPUCache",
+    "ShaderCache", "GrShaderCache", "CachedData", "CachedExtensionVSIXs",
+    "Dictionaries", "Crashpad", "logs",
+  ]);
+  try {
+    fs.mkdirSync(target, { recursive: true });
+    for (const entry of fs.readdirSync(legacy)) {
+      if (SKIP.has(entry)) continue;
+      try {
+        fs.cpSync(path.join(legacy, entry), path.join(target, entry), { recursive: true });
+      } catch {
+        /* 单个条目失败不该阻断启动：设置文件能迁过去就够了 */
+      }
+    }
+    console.log(`[migrate] 已从 ${legacy} 迁移用户数据到 ${target}`);
+  } catch (err) {
+    /* 迁移是尽力而为：失败就走全新配置，不能因此起不来 */
+    console.warn("[migrate] 迁移旧用户数据失败，将使用全新配置：", err);
+  }
+}
 import {
   PiRuntime,
   type RuntimeEvent,
@@ -103,7 +169,7 @@ function createWindow() {
      */
     minWidth: 880,
     minHeight: 560,
-    title: "Cerebro",
+    title: "Cortex",
     backgroundColor: "#f4f7fc",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: {
@@ -187,6 +253,12 @@ function logWindow(tag: string): void {
 }
 
 app.whenReady().then(() => {
+  /**
+   * ⚠️ 必须在 loadSettings 之前跑：否则读的还是新目录（空），
+   * 迁移完也不会被重新读取，用户看到的仍是默认配置。
+   */
+  migrateLegacyUserData();
+
   /* ─────────── 设置持久化 ─────────── */
   settings = loadSettings(app.getPath("userData"));
   // 环境身份仍可覆盖，但界面上的选择优先（用户改过就以用户为准）

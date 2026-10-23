@@ -574,7 +574,7 @@ export default function SettingsPage({
                 <EmptyState title="读不到进程信息" hint="需要 Electron 主进程提供。" />
               ) : (
                 <>
-                  <div className="setting-row"><div><b>应用版本</b><small>Cerebro Desktop</small></div><span>{rt.env.appVersion}</span></div>
+                  <div className="setting-row"><div><b>应用版本</b><small>Cortex</small></div><span>{rt.env.appVersion}</span></div>
                   <div className="setting-row"><div><b>Electron</b><small>需 ≥ 37（内置 Node ≥ 22.19，Pi SDK 硬要求）</small></div><span>{rt.env.electron}</span></div>
                   <div className="setting-row"><div><b>Node</b><small>进程真实版本</small></div><span>{rt.env.node}</span></div>
                   <div className="setting-row"><div><b>Chromium</b><small>渲染进程</small></div><span>{rt.env.chrome}</span></div>

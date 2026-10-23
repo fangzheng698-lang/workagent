@@ -32,11 +32,39 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-/** Cerebro 的 workspace 在宿主上的挂载点。 */
-export const CEREBRO_WORKSPACE = process.env.CEREBRO_WORKSPACE_HOST || path.join(
-	process.env.HOME || "",
-	"CerebroWorkspace",
-);
+/**
+ * Cortex 的 workspace 在宿主上的挂载点。
+ *
+ * ## 为什么优先沿用 `CerebroWorkspace`
+ *
+ * 项目从 Cerebro 改名为 Cortex，但**磁盘上的工作区已经装满了真实数据**
+ * （会话目录、交付物、记忆文件）。如果这里直接换成 `CortexWorkspace`，
+ * 用户升级后会发现「所有会话和历史产物都不见了」——实际东西还在旧目录里，
+ * 只是路径变了。
+ *
+ * 所以策略是「向后兼容优先」：
+ *   1. 显式 env（`CEREBRO_WORKSPACE_HOST`）最高优先 —— e2e / 部署不变
+ *   2. 若 `~/CortexWorkspace` 已存在 → 用它（用户已在新版本上新建过数据）
+ *   3. 否则若 `~/CerebroWorkspace` 存在 → 继续用旧目录（老用户零迁移）
+ *   4. 全新安装 → 用新的 `~/CortexWorkspace`
+ *
+ * 注意：这里刻意**不做目录复制** —— 工作区可能有几十 GB，
+ * 复制既慢又会分裂成两份互相看不见的数据。
+ */
+function resolveWorkspaceRoot(): string {
+	const home = process.env.HOME || "";
+	const next = path.join(home, "CortexWorkspace");
+	const legacy = path.join(home, "CerebroWorkspace");
+	try {
+		if (fs.existsSync(next)) return next;
+		if (fs.existsSync(legacy)) return legacy;
+	} catch {
+		/* 读不到就当不存在，走全新安装分支 */
+	}
+	return next;
+}
+
+export const CEREBRO_WORKSPACE = process.env.CEREBRO_WORKSPACE_HOST || resolveWorkspaceRoot();
 
 /** 隐式会话目录的子目录名，与 Python `_IMPLICIT_PROJECT_SUBDIR` 一致。 */
 const IMPLICIT_SUBDIR = "_conversations";

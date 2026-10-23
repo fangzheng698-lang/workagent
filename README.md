@@ -1,9 +1,15 @@
-# Cerebro Desktop
+# Cortex
 
-**Pi agent 做底座，Cerebro 的能力补上。**
+**Pi agent 做底座，Cortex 的能力补上。**
 
-不是重写一个 agent，而是在 Pi 的执行边界上注入 Cerebro 的会话隔离、准入控制与治理。
+不是重写一个 agent，而是在 Pi 的执行边界上注入 Cortex 的会话隔离、准入控制与治理。
 视觉沿用 `pi-agent-desktop` 的设计系统（Inter / Noto Sans SC、`#f4f7fc`、蓝色渐变、lucide 图标）。
+
+> **命名说明**：本项目此前叫 `cerebro-desktop`，现更名为 **Cortex**。
+> Cortex 是**独立的桌面 agent 应用**；它与 Cerebro 智能体平台是两个不同的东西，
+> 只是早期复用了平台的会话隔离/治理思路。代码里的 `window.cerebro` 桥接名、
+> `CEREBRO_*` 环境变量前缀、`electron/cerebro/` 目录名属于**内部契约**，
+> 为保持向后兼容（旧配置、旧工作区、已有 e2e）本次刻意不改。
 
 > **当前状态：已跑通真实对话。** 真实窗口 + preload + Pi Runtime + 工具集 +
 > **deepseek-v4-flash 真实回复** 全部验证通过。Electron 40.10.6（内置 Node 24.15）。
@@ -38,7 +44,7 @@ env -u ELECTRON_RUN_AS_NODE \
 **当前该文件是 `{}`（空）**，所以 session 能建、工具能挂，但发消息会因缺 provider 失败——
 界面会明确显示这个原因，不假装能用。
 
-## Cerebro 能力叠加了什么
+## Cortex 能力叠加了什么
 
 全部通过 Pi 的 `tool_call` 事件注入（**修改 `event.input`，不替换任何工具**）：
 
@@ -51,7 +57,7 @@ env -u ELECTRON_RUN_AS_NODE \
 | 会话树 fork | Pi 原生（`getUserMessagesForForking` / `navigateTree`） | ✅ 接口已接 |
 | 补齐 ls/grep/find | 默认没挂，显式注册 | ✅ |
 | bash sandbox gRPC | 需统一宿主/容器挂载 | ❌ 未接 |
-| trace 落 tool_executions | 需接 Cerebro 上报 | ❌ 未接 |
+| trace 落 tool_executions | 需接平台上报 | ❌ 未接 |
 
 ### 为什么 ls/grep/find 要显式补
 
@@ -80,7 +86,7 @@ node scripts/electron-smoke.mjs   # preload 格式 / main 引用 / ESM 依赖链
 已验证通过的证据（`bash verify.sh runtime`）：
 
 ```
-Cerebro 扩展已被 Pi 加载              4 个扩展
+Cortex 扩展已被 Pi 加载              4 个扩展
 扩展注册了 tool_call handler
 工具集: ["read","bash","edit","write","grep","find","ls"]
 路径决策 卷外绝对路径 → block
@@ -104,8 +110,8 @@ Cerebro 扩展已被 Pi 加载              4 个扩展
 ```
 electron/bootstrap.cjs     主进程入口（CJS，动态 import ESM 业务）
 electron/main.ts           窗口 + IPC + 文件树
-electron/pi-runtime.ts     PiRuntime：createAgentSession + Cerebro 扩展 + 事件归一
-electron/cerebro/          workspace.ts / path-guard.ts（与 cerebro-pi 同一套规则）
+electron/pi-runtime.ts     PiRuntime：createAgentSession + Cortex 扩展 + 事件归一
+electron/cerebro/          内部目录（历史命名，未随产品改名；见上方命名说明）
 electron/preload.ts        contextBridge 窄接口
 src/usePiRuntime.ts        Renderer 侧状态（不做乐观更新）
 src/App.tsx                七页面

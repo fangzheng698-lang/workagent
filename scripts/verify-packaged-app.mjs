@@ -19,8 +19,11 @@ import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
 
-const APP = path.resolve("release/mac-arm64/Cerebro.app");
-const BIN = path.join(APP, "Contents", "MacOS", "Cerebro");
+/** 产物名从 package.json 派生：写死旧名字会在改名后误报"找不到可执行文件"。 */
+const _pkg = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf-8"));
+const PRODUCT = _pkg.build?.productName ?? "Cortex";
+const APP = path.resolve(`release/mac-arm64/${PRODUCT}.app`);
+const BIN = path.join(APP, "Contents", "MacOS", PRODUCT);
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -32,7 +35,7 @@ if (!fs.existsSync(BIN)) {
   console.error(`找不到可执行文件：${BIN}`);
   process.exit(1);
 }
-check("Cerebro 可执行文件存在", true, fs.statSync(BIN).size + " B");
+check(`${PRODUCT} 可执行文件存在`, true, fs.statSync(BIN).size + " B");
 
 /**
  * 独立 userData：不要污染用户真实配置（开发版和打包版的 userData 目录名
