@@ -280,6 +280,23 @@ code { font-family: var(--mono); }
   flex-shrink: 0;
 }
 .send-button:hover { filter: brightness(1.05); }
+/**
+ * 停止态：与发送键**同一个位置**，只换形态与颜色。
+ *
+ * 位置恒定是关键 —— 用户输出中想停，手习惯性地移到右下角那个圆钮就行，
+ * 不需要重新找。红色 + 实心方块（而非纸飞机）保证一眼区分，避免误点。
+ *
+ * 刻意不做位移动画：按钮突然弹跳会让人以为界面出错。只做轻微的呼吸光晕。
+ */
+.send-button.stop {
+  background: linear-gradient(135deg, #f0685f, #d94a41);
+  animation: stop-breathe 1.8s ease-in-out infinite;
+}
+.send-button.stop:hover { filter: brightness(1.06); }
+@keyframes stop-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 #d94a4100; }
+  50% { box-shadow: 0 0 0 3px #d94a4126; }
+}
 
 /* 信任级别弹层 */
 .trust-pop {
