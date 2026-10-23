@@ -105,7 +105,11 @@ export interface TraceRecord {
 
 /** 历史消息（从 session 文件回读）。与事件流互补：事件流只覆盖本次进程。 */
 export interface HistoryMessage {
-  kind: "user" | "assistant" | "tool" | "notice";
+  /**
+   * `thinking` 是推理段原文（来自 Pi 自己的 session 文件，不是 trace.jsonl）。
+   * 回填后渲染成可折叠 ProcessBlock，与实时流一致。
+   */
+  kind: "user" | "assistant" | "tool" | "notice" | "thinking";
   text?: string;
   tool?: { name: string; arg?: string; ok?: boolean; result?: string };
   at?: string;

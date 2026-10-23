@@ -1555,6 +1555,18 @@ body { min-width: 0; min-height: 560px; }
   border-left: 2px solid #dbe4f5; padding: 2px 0 2px 10px; margin: 2px 0 2px 2px;
 }
 .process-block.live { border-left-color: #a9c4f5; }
+/**
+ * 折叠态要看起来"可点开"，不是一条灰字。
+ *
+ * 之前折叠后只剩一行浅灰小字，用户根本不知道里面有推理全文
+ * （"后续可以展开看到全文"这个需求就没被满足 —— 功能在，但看不出来）。
+ * 现在：折叠态给一层极淡底色 + hover 变深，形成"这是一个可展开的条目"的暗示。
+ */
+.process-block.done .process-head {
+  border-radius: 6px; padding: 4px 6px; margin-left: -6px;
+  transition: background 0.12s ease;
+}
+.process-block.done .process-head:hover { background: #f2f6fd; color: #3e6fe6; }
 .process-head {
   display: flex; align-items: center; gap: 6px; width: 100%;
   border: 0; background: transparent; padding: 3px 0; cursor: pointer;

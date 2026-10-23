@@ -209,13 +209,17 @@ export function normalizeTrace(rows: TraceRow[]): TrajectoryEvent[] {
          * 大段时间往往花在推理上。没有这条，时间线上就是莫名的空白。
          *
          * 状态固定 ok —— 思考不存在"失败"这回事（推理了就是推理了）。
+         *
+         * ⚠️ summary 里**不要**拼"思考"前缀：UI 的类型标签已经写了「思考」，
+         * 两处都拼会显示成"思考 思考 17 段 / 69 字"（实测就是这个效果）。
+         * 这一层只负责给数据，文案由展示层决定。
          */
         events.push({
           seq,
           type: "thinking",
           at: r.ts,
           status: "ok",
-          summary: r.message ? `思考 ${r.message}` : "思考",
+          summary: r.message ?? "",
           durationMs: r.durationMs,
         });
         break;

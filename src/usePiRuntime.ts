@@ -191,6 +191,19 @@ export function usePiRuntime() {
         if (h.kind === "assistant") {
           return { id, kind: "assistant" as const, text: h.text ?? "", at: h.at ? Date.parse(h.at) : Date.now() };
         }
+        if (h.kind === "thinking") {
+          /**
+           * 历史里的思考段：`done: true` 让它渲染成**已结束、默认折叠**的
+           * 过程块 —— 与实时流结束后的状态一致。用户想回顾可点开看全文。
+           */
+          return {
+            id,
+            kind: "thinking" as const,
+            text: h.text ?? "",
+            at: h.at ? Date.parse(h.at) : Date.now(),
+            done: true,
+          };
+        }
         return { id, kind: "notice" as const, text: h.text ?? "", at: h.at ? Date.parse(h.at) : Date.now() };
       });
     });

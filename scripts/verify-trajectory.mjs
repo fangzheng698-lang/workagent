@@ -93,8 +93,14 @@ check("thinking 不含推理原文（隐私/容量边界）", () => {
   assert.equal(t.detail, undefined, "thinking 不应带 detail（那是原文位）");
   const s = t.summary ?? "";
   assert.ok(s.length < 40, `summary 过长（${s.length} 字），疑似夹带原文`);
-  // 元数据形状必须是"N 段 / M 字"，不能是自然语言推理
-  assert.match(s, /^\S*思考\d+ 段 \/ \d+ 字$|^\S*思考/, "summary 形状异常");
+  /**
+   * summary 必须是**纯元数据形状** "N 段 / M 字"，不带任何前缀。
+   *
+   * 曾经这里允许 `^\S*思考` —— 于是归一化层拼了"思考 "、UI 的类型标签
+   * 又写了「思考」，两层叠加显示成"思考 思考 17 段 / 69 字"。
+   * 文案是展示层的职责，数据层只给数字。
+   */
+  assert.match(s, /^\d+ 段 \/ \d+ 字$/, `summary 形状异常：${s}`);
 });
 
 check("thinking 状态恒为 ok（推理不存在失败）", () => {
