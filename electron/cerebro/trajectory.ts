@@ -54,7 +54,14 @@ export interface TrajectoryEvent {
   callId?: string;
   /** 一行摘要（UI 直接展示）。 */
   summary?: string;
-  /** 状态：ok / fail / blocked / pending。 */
+  /**
+   * 状态：ok / fail / blocked / pending。
+   *
+   * ⚠️ `pending` 的唯一语义是「**正在进行中**」—— UI 会渲染成琥珀色脉冲。
+   * 不要把"中性信息 / 非结论"标成 pending（曾经 path_rewritten 与
+   * completion_gate:skip 都这么标，结果面板上出现一批永远不结束的条目）。
+   * 已定论的中性信息用 `ok`，性质靠 `type` 区分。
+   */
   status?: "ok" | "fail" | "blocked" | "pending";
   /** 详情（命令原文、错误原因、模型答复等）。 */
   detail?: string;
@@ -137,7 +144,19 @@ export function normalizeTrace(rows: TraceRow[]): TrajectoryEvent[] {
         if (isRewrite) {
           events.push({
             seq, type: "path_rewritten", at: r.ts, tool: r.tool,
-            status: "pending",
+            /**
+             * 用 ok 而不是 pending。
+             *
+             * 原实现写 pending 是想表达"这不是工具结论"（改写确实不是执行结果），
+             * 但 pending 在 UI 层的语义是"还在进行中" —— 两者含义相反。
+             * 后果：路径被改写的**历史**记录会一直显示成琥珀色的"进行中"，
+             * 面板上出现一批永远不会结束的条目（实测初始状态就有 9 条）。
+             *
+             * 语义上它是一段**已完成的既成事实**：路径确实被归一过了。
+             * 用 ok 表达"已发生且无异常"才准确；它和 tool_call 靠 type 区分，
+             * 不靠 status 区分。
+             */
+            status: "ok",
             summary: `${r.requested ?? ""} → ${r.resolved ?? ""}`.slice(0, 80),
             detail: d.text, truncated: d.truncated,
           });

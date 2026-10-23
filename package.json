@@ -35,7 +35,8 @@
     "verify:chat": "node scripts/verify-chat-ux.mjs && node scripts/verify-chat-scroll.mjs",
     "verify:trajectory": "node scripts/verify-trajectory.mjs",
     "verify:chain": "node scripts/verify-event-chain.mjs",
-    "gate": "npm run typecheck && npm run test && npm run build:ui && npm run verify:ui && npm run verify:layout && npm run verify:rename && npm run verify:trajectory && npm run verify:chain && npm run verify:chat"
+    "verify:chain:live": "node scripts/verify-live-chain.mjs",
+    "gate": "npm run typecheck && npm run test && npm run build:ui && npm run verify:ui && npm run verify:layout && npm run verify:rename && npm run verify:trajectory && npm run verify:chain && npm run verify:chain:live && npm run verify:chat"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.3.0",

@@ -1227,6 +1227,26 @@ td b { color: #405372; font-weight: 600; }
 .tl-dot.user { background: #4779f5; }
 .tl-dot.think { background: #9b8cf0; }
 /**
+ * 运行中：琥珀色 + 呼吸脉冲。
+ *
+ * 为什么不用绿色（成功色）：绿会让人以为这步已经完成。
+ * 为什么不只靠"进行中"三个字：面板条目密集，文字容易被扫过去，
+ * 圆点的脉冲更容易被余光捕捉。尊重 prefers-reduced-motion。
+ */
+.tl-dot.run { background: #e5a341; animation: tl-run-pulse 1.6s ease-in-out infinite; }
+@keyframes tl-run-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 #e5a34155; }
+  50% { box-shadow: 0 0 0 3px #e5a34100; }
+}
+.tl-row.tl-run .tl-kind { color: #b4791f; }
+.tl-live {
+  margin-left: 5px; font-style: normal; font-size: 9px;
+  color: #b4791f; background: #fdf5e6; border-radius: 4px; padding: 0 4px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tl-dot.run { animation: none; }
+}
+/**
  * 思考行整体弱化：它是"解释空档"的辅助信息，不该和工具成败抢注意力。
  * 淡色 + 斜体标签即可，不做折叠（面板空间有限，折叠反而多一次点击）。
  */
