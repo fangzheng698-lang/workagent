@@ -1,6 +1,14 @@
 #!/bin/bash
 # 启动 Cortex（开发态，直接跑当前构建产物，跳过高耗时的 electron-builder 打包）
 #
+# 为什么要 nohup 脱离终端：
+#   直接用 `./start.sh &` 后台跑，或把启动命令包在 `bash -c "... &"` 里时，
+#   父 shell 一退出 SIGHUP 就会把 Electron 一起收掉 —— 症状是"窗口开了，
+#   过几十秒自己没了"，而且日志里没有任何错误，极难判断是崩溃还是被回收
+#   （实测踩到多次）。这里显式 nohup + 重定向 stdin，让它彻底脱离终端会话。
+#
+#   想让日志落盘：LOG=/tmp/cortex.log ./start.sh
+#
 # 为什么不用 release/*.app：
 #   electron-builder 在本机会卡在解包/拷贝 279MB 的 Electron.app 阶段
 #   （实测 17 分钟无进展）。而 dist2/ + dist-electron/ 已经是完整的
@@ -20,8 +28,37 @@ cd "$(dirname "$0")" || exit 1
 echo "启动 Cortex…"
 echo "  产物：dist2/（$(ls dist2/assets/*.css 2>/dev/null | head -1 | xargs basename 2>/dev/null)）"
 echo "  主进程：dist-electron/main.js"
+
+# ── 陈旧单实例锁清理 ──────────────────────────────────────────────
+# 症状：启动后窗口一闪即逝（或干脆不出现），日志**一片空白**，无任何报错。
+# 原因：SingletonLock 是符号链接，指向 "host-pid"。上次进程被 kill -9 /
+#       SIGTERM 强杀时锁不会释放，新实例 requestSingleInstanceLock() 拿到
+#       false → bootstrap.cjs 直接 app.quit() 退出，且不打印任何东西。
+#       实测踩到：锁里记着已经不存在的 PID 21333。
+# 处理：锁里的 PID 已不存在 → 判定为陈旧，删掉三个 Singleton* 链接。
+UD="$HOME/Library/Application Support/cortex"
+if [ -e "$UD/SingletonLock" ]; then
+  LOCK_PID=$(readlink "$UD/SingletonLock" 2>/dev/null | sed 's/.*-//')
+  if [ -n "$LOCK_PID" ] && ! kill -0 "$LOCK_PID" 2>/dev/null; then
+    echo "  清理陈旧单实例锁（PID $LOCK_PID 已不存在）"
+    rm -f "$UD/SingletonLock" "$UD/SingletonCookie" "$UD/SingletonSocket"
+  fi
+fi
 echo ""
 
-exec env -u ELECTRON_RUN_AS_NODE \
-  CEREBRO_DISABLE_CHROMIUM_SANDBOX=1 \
-  ./node_modules/.bin/electron . --no-sandbox "$@"
+if [ -n "$LOG" ]; then
+  echo "  日志：$LOG"
+  nohup env -u ELECTRON_RUN_AS_NODE \
+    CEREBRO_DISABLE_CHROMIUM_SANDBOX=1 \
+    ./node_modules/.bin/electron . --no-sandbox "$@" \
+    > "$LOG" 2>&1 < /dev/null &
+else
+  nohup env -u ELECTRON_RUN_AS_NODE \
+    CEREBRO_DISABLE_CHROMIUM_SANDBOX=1 \
+    ./node_modules/.bin/electron . --no-sandbox "$@" \
+    > /dev/null 2>&1 < /dev/null &
+fi
+
+# 把子进程从当前 shell 的作业表摘掉，避免脚本退出时连带 SIGHUP
+disown 2>/dev/null || true
+echo "已在后台启动（PID $!）。关闭此终端不会退出。"
