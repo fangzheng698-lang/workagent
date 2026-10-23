@@ -1,29 +1,23 @@
 /**
- * 对话页滚动门禁：切换页面回来必须停在**最新消息**位置。
+ * 对话滚动门禁：切换功能后必须停在**最新消息**位置。
  *
- * ## 守的缺陷
+ * ## 判据为什么是"最后一条是否可见"而不是 scrollTop 数值
  *
- * App.tsx 用 `page === "对话" && <ChatPage/>` 条件渲染 → 切到别的页
- * 就卸载，切回来是全新实例（scrollTop=0）。而 rt.blocks 是外部状态、
- * 一直装着完整历史。不显式回底的话，用户看到的是最早几条消息，
- * 主观感受就是"对话回到开头了"（用户实测反馈）。
+ * 本项目的 `.conversation` 同时是 flex 列容器和滚动容器。
+ * 这种组合下 `scrollHeight - scrollTop - clientHeight`（dist）会骗人：
+ *
+ *   实测 dist=126 看着"接近底部"，但最后一条消息 bottom=860、
+ *   容器 bottom=748 —— **最后一条被挤出视口 112px**，用户看到的就是
+ *   "没到最新消息"。
+ *
+ * 所以判据必须是几何的：lastEl.bottom 与 container.bottom 的差值。
+ * 差值 ≈ 0 才算真的贴底。
  *
  * ## 为什么用真实历史会话，不用注入 DOM
  *
- * 试过的错误做法：在组件挂载**之后**往 .conversation 里 append 节点。
- * 两个问题：
- *   1. 挂载 effect 早已跑完，它看不到后加的内容 → 测出来必然"停在顶部"，
- *      但这是测量方法错，不是产品错。
- *   2. `innerHTML = ""` 会更糟：直接删掉 React 管理的节点，后续渲染错位。
- *
- * 正确做法：用磁盘上**真实存在**的历史会话启动。这样 blocks 在首帧渲染时
- * 就在，和用户实际遇到的情形一致。
- *
- * ## 判据
- *
- * `distToBottom` = scrollHeight - scrollTop - clientHeight。
- * 不用"必须等于 0"：最后一条消息有下边距/占位，126px 左右是正常的。
- * 用"远小于总高"来判 —— 关键是它能区分"贴底"和"停在顶部"（后者 dist ≈ 总高）。
+ * 试过的错误做法：组件挂载**之后**再往 .conversation append 节点。
+ * 挂载 effect 早已跑完，看不到后加的内容 —— 必然误报"停在顶部"，
+ * 而且 `innerHTML=""` 会删掉 React 管理的节点、后续渲染错位。
  */
 import { _electron as electron } from "playwright";
 import * as path from "node:path";
@@ -36,7 +30,7 @@ const check = (label, ok, extra = "") => {
   if (!ok) fails++;
 };
 
-/** 找一个消息最多的真实会话（不依赖硬编码名字）。 */
+/** 自动挑消息最多的真实会话，不硬编码名字。 */
 function pickBusiestConversation() {
   const root = path.join(os.homedir(), "CerebroWorkspace");
   const found = [];
@@ -63,7 +57,6 @@ function pickBusiestConversation() {
 const target = pickBusiestConversation();
 if (!target) {
   console.log("⚠️ 没找到有历史的真实会话，跳过滚动门禁（不伪造数据）");
-  console.log("   需要 ~/CerebroWorkspace/<tenant>/_conversations/<conv>/.cerebro/sessions/*.jsonl");
   process.exit(0);
 }
 console.log(`使用真实会话：${target.tenant}/${target.conv}（${target.lines} 行记录）\n`);
@@ -86,7 +79,7 @@ const app = await electron.launch({
     CEREBRO_TENANT_ID: target.tenant,
     CEREBRO_CONVERSATION_ID: target.conv,
     CEREBRO_USER_DATA: path.join(os.tmpdir(), `cortex-${run}-ud`),
-    /** ⚠️ 用真实工作区（只读这个会话），不写到临时目录 —— 否则读不到历史 */
+    /** ⚠️ 必须用真实工作区，否则读不到历史 */
     CEREBRO_WORKSPACE_HOST: path.join(os.homedir(), "CerebroWorkspace"),
   },
   timeout: 120000,
@@ -94,77 +87,75 @@ const app = await electron.launch({
 
 const page = await app.firstWindow();
 await page.waitForLoadState("domcontentloaded");
-await page.waitForTimeout(9000);
+/** 等首屏异步渲染（Markdown / 高亮 / 字体）稳定下来再量 */
+await page.waitForTimeout(12000);
 
 const measure = async (tag) => {
   const r = await page.evaluate(() => {
     const c = document.querySelector(".conversation");
-    if (!c) return { exists: false };
+    if (!c) return { none: true };
+    const kids = [...c.children];
+    const last = kids[kids.length - 1];
+    const cr = c.getBoundingClientRect();
+    const lr = last.getBoundingClientRect();
     return {
-      exists: true,
-      top: Math.round(c.scrollTop),
-      h: Math.round(c.scrollHeight),
-      ch: Math.round(c.clientHeight),
+      blocks: kids.length,
+      /** 最后一条底边 - 容器底边：0 表示精确贴底，正值=被挤出视口下方 */
+      delta: Math.round(lr.bottom - cr.bottom),
+      inView: lr.top >= cr.top - 1 && lr.bottom <= cr.bottom + 1,
       dist: Math.round(c.scrollHeight - c.scrollTop - c.clientHeight),
-      blocks: c.querySelectorAll(":scope > *").length,
     };
   });
   console.log(`  ${tag}`, JSON.stringify(r));
   return r;
 };
 
-const initial = await measure("初始加载 ");
+const initial = await measure("初始      ");
+check("真实会话渲染出内容", initial.blocks > 5, `blocks=${initial.blocks}`);
 check(
-  "真实会话渲染出可滚动内容",
-  initial.exists && initial.blocks > 5 && initial.h > initial.ch * 2,
-  `blocks=${initial.blocks} h=${initial.h} ch=${initial.ch}`,
-);
-check(
-  "初始加载即在最新消息位置（不是顶部）",
-  initial.exists && initial.dist < initial.h * 0.3,
-  `dist=${initial.dist} / h=${initial.h}`,
+  "初始加载后最后一条可见（异步渲染完成后）",
+  !initial.none && initial.inView,
+  `delta=${initial.delta} inView=${initial.inView}`,
 );
 
-/** 切到设置再回来 */
-await page.locator('[data-nav="settings"]').click();
-await page.waitForTimeout(900);
-await page.locator('[data-nav="chat"]').click();
-await page.waitForTimeout(3000);
-const afterSettings = await measure("设置→对话");
+/** 依次切到每一个功能页再切回对话 —— 这是用户实际操作路径 */
+const NAVS = [
+  ["experts", "专家·工具·技能"],
+  ["tree", "会话树"],
+  ["tasks", "任务中心"],
+  ["workspace", "工作区"],
+  ["settings", "设置"],
+];
 
-check(
-  "从设置页切回仍在最新消息位置",
-  afterSettings.exists && afterSettings.dist < afterSettings.h * 0.3,
-  `dist=${afterSettings.dist} / h=${afterSettings.h}`,
-);
+for (const [id, label] of NAVS) {
+  await page.locator(`[data-nav="${id}"]`).click();
+  await page.waitForTimeout(700);
+  await page.locator('[data-nav="chat"]').click();
+  await page.waitForTimeout(2500);
 
-/** 切到会话树再回来（另一个页面，覆盖通用的重新挂载路径） */
-await page.locator('[data-nav="tree"]').click();
-await page.waitForTimeout(900);
-await page.locator('[data-nav="chat"]').click();
-await page.waitForTimeout(3000);
-const afterTree = await measure("会话树→对话");
+  const r = await measure(`${label}→对话`);
+  check(
+    `从「${label}」切回：最后一条消息可见`,
+    !r.none && r.inView,
+    `delta=${r.delta}`,
+  );
+}
 
-check(
-  "从会话树切回仍在最新消息位置",
-  afterTree.exists && afterTree.dist < afterTree.h * 0.3,
-  `dist=${afterTree.dist} / h=${afterTree.h}`,
-);
-
-/** 用户手动上翻后，切页回来仍应回到最新（切页 = 重新进入，用户预期看最新） */
+/** 用户手动上翻后再切页：重新进入应当回到最新（符合"重新打开会话"预期） */
 await page.evaluate(() => { document.querySelector(".conversation").scrollTop = 0; });
-await page.waitForTimeout(400);
+await page.waitForTimeout(500);
 await page.locator('[data-nav="settings"]').click();
 await page.waitForTimeout(800);
 await page.locator('[data-nav="chat"]').click();
-await page.waitForTimeout(3000);
-const afterManualTop = await measure("上翻后切页");
+await page.waitForTimeout(2500);
+const afterManual = await measure("上翻后切页");
 check(
-  "手动上翻后切页仍回到底部（重新进入语义）",
-  afterManualTop.exists && afterManualTop.dist < afterManualTop.h * 0.3,
-  `dist=${afterManualTop.dist} / h=${afterManualTop.h}`,
+  "手动上翻后切页仍回到最新消息",
+  !afterManual.none && afterManual.inView,
+  `delta=${afterManual.delta}`,
 );
 
 await app.close();
-console.log(fails === 0 ? "\n对话滚动门禁通过" : `\n${fails} 项失败`);
+console.log("");
+console.log(fails === 0 ? "对话滚动门禁通过" : `${fails} 项失败`);
 process.exit(fails === 0 ? 0 : 1);
