@@ -10,7 +10,7 @@
  * 所以分项相加恰好等于总量，且每个分项标注「估算」。
  */
 import { useEffect, useState } from "react";
-import { RefreshCw, Minimize2, X } from "lucide-react";
+import { RefreshCw, Minimize2, X, Check, AlertTriangle } from "lucide-react";
 import type { ContextBreakdown } from "./bridge";
 import type { Runtime } from "./usePiRuntime";
 
@@ -23,14 +23,37 @@ const TONE: Record<string, string> = {
   toolResult: "#f0716f",
 };
 
-export function ContextPopover({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
+export function ContextPopover({ rt, notify, onClose }: {
+  rt: Runtime; notify: (m: string) => void; onClose: () => void;
+}) {
   const [data, setData] = useState<ContextBreakdown | null>(null);
   const [busy, setBusy] = useState(true);
+  /** 压缩中 —— 期间按钮置灰，避免连点。 */
+  const [compacting, setCompacting] = useState(false);
+  /** 压缩结果就地显示：它是操作反馈，不该跑到聊天区当错误块。 */
+  const [compactMsg, setCompactMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const load = async () => {
     setBusy(true);
     setData(await rt.contextBreakdown());
     setBusy(false);
+  };
+
+  /**
+   * 手动压缩。
+   *
+   * 之前这里只调 `rt.compact()`，失败时 SDK 的英文原文被塞进对话区，
+   * 成功时又一点反馈都没有 —— 两种情形用户都"感觉按钮坏了"。
+   * 现在：结果就地显示在按钮上方，成功报压缩前后 token，失败给中文原因。
+   */
+  const doCompact = async () => {
+    setCompacting(true);
+    setCompactMsg(null);
+    const r = await rt.compact();
+    setCompactMsg({ ok: r.ok, text: r.message });
+    notify(r.message);
+    await load();
+    setCompacting(false);
   };
 
   useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
@@ -116,11 +139,20 @@ export function ContextPopover({ rt, onClose }: { rt: Runtime; onClose: () => vo
           </p>
 
           <div className="ctx-pop-foot">
-            <button className="secondary-button" onClick={() => void (async () => {
-              await rt.compact();
-              await load();
-            })}>
-              <Minimize2 size={13} /> 立即压缩
+            {compactMsg && (
+              <p className={`ctx-compact-msg ${compactMsg.ok ? "ok" : "warn"}`}>
+                {compactMsg.ok ? <Check size={12} /> : <AlertTriangle size={12} />}
+                {compactMsg.text}
+              </p>
+            )}
+            <button
+              className="secondary-button"
+              disabled={compacting || total === 0}
+              title={total === 0 ? "还没有内容进入上下文" : "把历史对话压缩成摘要，腾出窗口空间"}
+              onClick={() => void doCompact()}
+            >
+              <Minimize2 size={13} className={compacting ? "spin" : ""} />
+              {compacting ? "压缩中…" : "立即压缩"}
             </button>
           </div>
         </>

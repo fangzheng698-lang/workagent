@@ -1350,7 +1350,16 @@ td b { color: #405372; font-weight: 600; }
 .ctx-pop-hint { margin: 8px 0 0; font-size: 10px; color: #6b7a92; line-height: 1.6; }
 .ctx-pop-hint b { color: #2f5fd0; }
 .ctx-pop-note { margin: 6px 0 0; font-size: 9px; color: #a3aec0; line-height: 1.6; }
-.ctx-pop-foot { margin-top: 10px; display: flex; justify-content: flex-end; }
+.ctx-pop-foot { margin-top: 10px; display: flex; flex-direction: column; gap: 7px; align-items: stretch; }
+.ctx-pop-foot .secondary-button { width: 100%; justify-content: center; }
+.ctx-pop-foot .secondary-button:disabled { opacity: 0.5; cursor: not-allowed; }
+/* 压缩结果就地显示：它是操作反馈，不是对话里的错误 */
+.ctx-compact-msg {
+  display: flex; align-items: center; gap: 5px; margin: 0;
+  font-size: 11px; line-height: 1.5; padding: 6px 8px; border-radius: 7px;
+}
+.ctx-compact-msg.ok { background: #eaf6ef; color: #2f7f57; }
+.ctx-compact-msg.warn { background: #fdf3e3; color: #96631a; }
 
 /* ══════════════ 窗口拖动 + 响应式 ══════════════ */
 /* 整条顶栏可拖动窗口（按钮等交互元素除外） */

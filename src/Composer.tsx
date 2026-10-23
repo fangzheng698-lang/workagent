@@ -20,12 +20,26 @@ import type { SkillInfo } from "./bridge";
 /** 触发候选列表的三种前缀。 */
 export type Prefix = "@" | "/" | "!";
 
+/**
+ * 内置命令 —— 与技能的区别是**立刻执行，不插入文本**。
+ *
+ * `/` 前缀原本只映射技能列表（技能名会被插进输入框，靠模型去理解），
+ * 于是 `/compact` 敲下去什么都不发生：列表里根本没有它，
+ * 而输入框里留着一段模型看不懂的文本。有交互就必须真能用，
+ * 所以内置命令单独一档，选中即执行。
+ */
+export const BUILTIN_COMMANDS: Array<{ name: string; hint: string }> = [
+  { name: "compact", hint: "压缩上下文，腾出窗口空间" },
+];
+
 export interface Suggestion {
   /** 选中后要插入文本（或直接执行）的值。 */
   value: string;
   label: string;
   hint?: string;
   kind: Prefix;
+  /** 内置命令：选中即执行，不插入文本。 */
+  builtin?: boolean;
 }
 
 /**
@@ -100,8 +114,10 @@ export function usePrefixComposer(opts: {
   skills: SkillInfo[];
   files: string[];
   onRunShell: (cmd: string) => void;
+  /** 内置命令：选中即执行（不插入文本）。 */
+  onCommand: (name: string) => void;
 }) {
-  const { value, setValue, textareaRef, skills, files, onRunShell } = opts;
+  const { value, setValue, textareaRef, skills, files, onRunShell, onCommand } = opts;
   const [state, setState] = useState<{ prefix: Prefix; query: string; caret: number } | null>(null);
   const [active, setActive] = useState(0);
 
@@ -109,10 +125,20 @@ export function usePrefixComposer(opts: {
     if (!state) return [];
     const q = state.query.toLowerCase();
     if (state.prefix === "/") {
-      return skills
+      /**
+       * 内置命令排在技能之前：它们是"确定能执行"的，
+       * 用户敲 `/com` 期望的是压缩，不该被同名技能挤下去。
+       */
+      const builtins = BUILTIN_COMMANDS
+        .filter((c) => !q || c.name.toLowerCase().includes(q))
+        .map((c: { name: string; hint: string }) => ({
+          value: c.name, label: c.name, hint: c.hint, kind: "/" as Prefix, builtin: true,
+        }));
+      const skillItems = skills
         .filter((s) => !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
         .slice(0, 40)
         .map((s) => ({ value: s.name, label: s.name, hint: s.description.slice(0, 60), kind: "/" as Prefix }));
+      return [...builtins, ...skillItems];
     }
     if (state.prefix === "@") {
       return files
@@ -139,6 +165,14 @@ export function usePrefixComposer(opts: {
     if (s.kind === "!") {
       // `!` 不插入，直接执行整行命令
       onRunShell(value.slice(lineStart).replace(/^!\s*/, "").trim());
+      setValue("");
+      setState(null);
+      return;
+    }
+
+    /** 内置命令同样是"执行而非插入" —— 留一串 `/compact` 在输入框里没有意义。 */
+    if (s.builtin) {
+      onCommand(s.value);
       setValue("");
       setState(null);
       return;

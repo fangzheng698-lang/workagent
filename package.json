@@ -33,11 +33,12 @@
     "verify:rename": "node scripts/verify-rename.mjs",
     "verify:rename:mut": "node scripts/verify-rename-mutation.mjs",
     "verify:chat": "node scripts/verify-chat-ux.mjs && node scripts/verify-chat-scroll.mjs",
+    "verify:compact": "node scripts/verify-compact.mjs",
     "verify:trajectory": "node scripts/verify-trajectory.mjs",
     "verify:chain": "node scripts/verify-event-chain.mjs",
     "verify:chain:live": "node scripts/verify-live-chain.mjs",
     "verify:thinking": "node scripts/verify-thinking.mjs",
-    "gate": "npm run typecheck && npm run test && npm run build:ui && npm run verify:ui && npm run verify:layout && npm run verify:rename && npm run verify:trajectory && npm run verify:chain && npm run verify:chain:live && npm run verify:thinking && npm run verify:chat"
+    "gate": "npm run typecheck && npm run test && npm run build:ui && npm run verify:ui && npm run verify:layout && npm run verify:rename && npm run verify:trajectory && npm run verify:chain && npm run verify:chain:live && npm run verify:thinking && npm run verify:chat && npm run verify:compact"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.3.0",

@@ -569,11 +569,41 @@ export function usePiRuntime() {
     void refresh();
   }, [refresh]);
 
-  const compact = useCallback(async () => {
-    const r = await bridge()?.compact();
+  /**
+   * 手动压缩上下文。
+   *
+   * 返回值是**给人看的结果**，不只是成功/失败：
+   *
+   *   · 失败原因要翻译成中文。实测 SDK 会抛
+   *     "Nothing to compact (session too small)" —— 这句原文直接进聊天区，
+   *     用户看到的是一行英文红字，既不知道发生了什么，也不知道该怎么办。
+   *     它其实是个**正常的、可预期的状态**（内容还不够多，压了没意义），
+   *     不该表现为"运行时错误"。
+   *
+   *   · 成功也要有反馈。原来点了按钮什么都没有（压缩在后台发生，
+   *     只有盯着 token 数字变化才知道成功了），用户会以为没生效。
+   *     所以这里把压缩前后的 token 数带回去。
+   */
+  const compact = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    const b = bridge();
+    if (!b) return { ok: false, message: "运行时未就绪，稍后再试" };
+
+    const before = await b.snapshot().catch(() => null);
+    const r = await b.compact();
+    const after = await b.snapshot().catch(() => null);
+
     if (r && !r.ok) {
-      setBlocks((prev) => [...prev, { id: nextId(), kind: "error", at: Date.now(), text: r.error }]);
+      const msg = compactErrorMessage(r.error);
+      /** 不再往聊天区塞错误块 —— 压缩失败不是"对话出错"，是操作反馈。 */
+      return { ok: false, message: msg };
     }
+
+    const t0 = before?.context?.tokens ?? null;
+    const t1 = after?.context?.tokens ?? null;
+    if (t0 != null && t1 != null && t1 < t0) {
+      return { ok: true, message: `已压缩：${fmtTok(t0)} → ${fmtTok(t1)} tok` };
+    }
+    return { ok: true, message: "压缩完成" };
   }, []);
 
   const setTrust = useCallback(async (t: TrustLevel) => {
@@ -1009,4 +1039,35 @@ function findLastTool(blocks: ChatBlock[], tool: string): number {
 
 function reasonLabel(reason: string): string {
   return reason === "manual" ? "手动" : reason === "threshold" ? "超阈值" : "溢出恢复";
+}
+
+/**
+ * 压缩失败原因翻译成中文。
+ *
+ * SDK 的错误是英文的、且面向开发者。它们大多是**可预期的正常状态**
+ * （内容太少、正在跑任务），不该以"运行时错误"的形态出现在对话里。
+ */
+function compactErrorMessage(raw: string): string {
+  const s = raw.toLowerCase();
+  if (s.includes("nothing to compact") || s.includes("too small")) {
+    return "当前内容太少，还不需要压缩";
+  }
+  if (s.includes("already compacted")) {
+    return "刚刚压缩过，暂无新内容可压";
+  }
+  if (s.includes("already") && s.includes("progress")) {
+    return "正在压缩中，请稍候";
+  }
+  if (s.includes("in progress") || s.includes("busy") || s.includes("running")) {
+    return "本轮任务还在执行，结束后再压缩";
+  }
+  if (s.includes("abort")) {
+    return "压缩已取消";
+  }
+  return `压缩失败：${raw}`;
+}
+
+/** token 数显示：大数用 k，避免一长串数字。 */
+function fmtTok(n: number): string {
+  return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
 }
