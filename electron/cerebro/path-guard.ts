@@ -16,6 +16,29 @@ import { resolvePathStrict, sessionWorkspace, type WorkspaceContext } from "./wo
 /** 带 `path` 参数的内置工具（Pi 8 个工具里，文件类全部用这个字段名）。 */
 export const PATH_TOOLS = new Set(["read", "write", "edit", "ls", "grep", "find"]);
 
+/**
+ * 判定某个工具名是否应当接受路径归一。
+ *
+ * ## 为什么不能只查 PATH_TOOLS（fail-closed）
+ *
+ * 原实现 `if (!PATH_TOOLS.has(toolName)) return { kind: "pass" }` 意味着：
+ * **任何不在白名单里的工具，它的 path 参数完全不受约束**。
+ * 内置六个文件工具够用，但一旦接入 MCP / 自定义工具，
+ * 一个 `mcp__files__write { path: "/etc/passwd" }` 会直接落到真实路径上。
+ *
+ * 现在的规则：**只要 input 里带 path，就按路径管**。
+ * 不认识的工具不再天然豁免 —— 名字不在白名单不是"免检"的理由。
+ */
+export function shouldGuardPath(toolName: string, input: Record<string, unknown> | null | undefined): boolean {
+  if (PATH_TOOLS.has(toolName)) return true;
+  /**
+   * 非内置工具：只有当它真的传了 `path` 时才介入。
+   * 这样 `fetch { url }` 之类不会误伤，而带 path 的第三方工具会被一并约束。
+   */
+  const raw = input?.path;
+  return typeof raw === "string" && raw !== "";
+}
+
 export type PathDecision =
 	/** 不改写，放行（无 path 参数 / 已在会话内且原样可用） */
 	| { kind: "pass" }
@@ -45,7 +68,7 @@ export function decidePath(
 	input: Record<string, unknown> | null | undefined,
 	wctx: WorkspaceContext,
 ): PathDecision {
-	if (!PATH_TOOLS.has(toolName)) return { kind: "pass" };
+	if (!shouldGuardPath(toolName, input)) return { kind: "pass" };
 
 	const raw = input?.path;
 	if (typeof raw !== "string" || raw === "") return { kind: "pass" };

@@ -87,6 +87,11 @@ export function buildWebTools(): ToolDefinition[] {
        */
       exposure: "direct" as const,
       defaultActive: true,
+      /**
+       * 能力注解：只读（不改本地环境）+ 访问外部世界。
+       * 语义对齐 MCP ToolAnnotations，供审批闸判断"要不要确认目标域名"。
+       */
+      annotations: { readOnlyHint: true, openWorldHint: true, idempotentHint: true },
       promptGuidelines: [
         "需要最新的、训练数据里没有的信息时（天气、股价、新闻、某个网页的内容），优先用 fetch 而不是猜。",
         "查天气可以用 https://api.open-meteo.com/v1/forecast?latitude=..&longitude=..&current=temperature_2m 这类免密钥接口。",
@@ -163,6 +168,8 @@ export function buildWebTools(): ToolDefinition[] {
       description:
         "联网搜索关键词，返回标题 + 链接 + 摘要。用于需要现成信息（新闻、天气、文档）但不知道具体网址时。拿到结果后用 fetch 打开具体页面读正文。",
       promptSnippet: "web_search: 联网搜索",
+      /** 只读 + 出网；搜索结果本身有波动，不算 idempotent。 */
+      annotations: { readOnlyHint: true, openWorldHint: true },
       promptGuidelines: [
         "不知道该访问哪个网址时先用 web_search 找入口，再用 fetch 读正文 —— 这比直接猜 URL 可靠。",
       ],

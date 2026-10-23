@@ -44,7 +44,18 @@ export interface ToolSnapshot {
   /** 路径是否被约束在会话目录内。 */
   isolated: boolean;
   calls: number;
+  /** 来源：builtin / connector / mcp / custom（来自 sourceInfo.kind 归一）。 */
   source: string;
+  /** 分类后的来源（tool-policy 判定，含 MCP server 拆分）。 */
+  toolSource: "builtin" | "connector" | "mcp" | "custom";
+  /** MCP 服务器名（toolSource === "mcp" 时才有）。 */
+  server?: string;
+  /** 能力等级：决定要不要审批。 */
+  capability: "readonly" | "additive" | "destructive";
+  /** 暴露方式：direct 常驻 / deferred 按需 / hidden 隐藏。 */
+  exposure: "direct" | "deferred" | "codemode" | "hidden";
+  /** 是否访问外部世界。 */
+  openWorld: boolean;
 }
 
 export interface ModelSnapshot {

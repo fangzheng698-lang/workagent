@@ -1550,3 +1550,31 @@ body { min-width: 0; min-height: 560px; }
   display: block; margin-top: 3px; font-size: 10px;
   font-style: normal; color: #a99a86;
 }
+
+/* ─────────── 工具分组（工具 tab 按来源分组，MCP 再按服务器分子组） ─────────── */
+
+/* 组与组之间留出明显间距：来源不同 = 信任级别不同，视觉上必须分开 */
+.tool-group { margin-top: 18px; }
+.tool-group + .tool-group { border-top: 1px solid #eef1f6; padding-top: 16px; }
+
+.tool-group-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
+.tool-group-head b { font-size: 13px; color: var(--ink-2); }
+.tool-group-head small { display: block; margin-top: 3px; font-size: 10.5px; }
+
+/* MCP 子分组：服务器是可折叠容器，不是另一个功能入口 */
+.tool-subgroup { margin: 0 0 10px; border: 1px solid #eef1f6; border-radius: 10px; overflow: hidden; }
+.tool-subgroup-head {
+  display: flex; align-items: center; gap: 7px; width: 100%;
+  padding: 9px 12px; background: #fafbfd; border: 0; cursor: pointer;
+  font-size: 12px; color: var(--ink-2); text-align: left;
+}
+.tool-subgroup-head:hover { background: #f3f6fb; }
+.tool-subgroup-head b { font-weight: 600; }
+.tool-subgroup .tool-grid { padding: 12px; border-top: 1px solid #eef1f6; }
+
+/* 折叠箭头 */
+.rot90 { transform: rotate(90deg); }
+.tool-subgroup-head svg { transition: transform .15s ease; flex-shrink: 0; }
+
+/* 能力标签：破坏性必须一眼可见（这是审批依据，不是装饰） */
+.tag.danger { color: #b4413c; background: #fdf0ef; border-color: #f6d7d4; }
