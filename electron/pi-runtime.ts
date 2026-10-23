@@ -49,6 +49,12 @@ import {
 } from "./memory-ops.js";
 
 import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
+import {
+  classifyTool,
+  decideGate,
+  builtinAnnotations,
+  type ToolAnnotations,
+} from "./cerebro/tool-policy.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import { selfReview } from "./cerebro/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
@@ -1119,12 +1125,14 @@ export class PiRuntime {
         };
       });
 
-      pi.on("tool_call", (event) => {
-        // bash / powershell：路径管不了，按信任级别准入
-        if (!PATH_TOOLS.has(event.toolName)) {
-          return this.gateShell(event.toolName, event.input, event.toolCallId);
-        }
-
+      pi.on("tool_call", async (event) => {
+        /**
+         * ★ 顺序很重要：**先路径归一，再过审批闸**。
+         *
+         * 旧实现是「不在 PATH_TOOLS 就直接 return gateShell」，等于
+         * 第三方工具既跳过路径检查、又因为 gateShell 只认 SHELL_TOOLS 而直接放行
+         * —— 双重 fail-open。现在两件事都按"实际声明"判定，不再按名字白名单。
+         */
         const input = event.input as Record<string, unknown>;
         const requested = typeof input.path === "string" ? input.path : "";
         const decision = decidePath(event.toolName, input, this.wctx);
@@ -1164,6 +1172,15 @@ export class PiRuntime {
             ok: true,
           });
         }
+
+        /**
+         * 路径合规 ≠ 允许执行。破坏性 / 出网 / 未声明只读的工具
+         * 仍要过审批闸。旧实现只在「非 PATH_TOOLS」分支里调 gateShell，
+         * 导致 write/edit 这类破坏性**内置**工具在部分信任下从不审批。
+         */
+        const gate = await this.gateShell(event.toolName, event.input, event.toolCallId);
+        if (gate?.block) return gate;
+
         return applyDecision(decision, input);
       });
     };
@@ -1218,30 +1235,67 @@ export class PiRuntime {
     callId: string,
   ): Promise<{ block: true; reason: string } | undefined> {
     if (this.opts.trust === "full") return undefined;
-    if (!SHELL_TOOLS.has(tool)) return undefined;
 
-    const cmd = summarizeArgs(input) || "(空命令)";
+    /**
+     * ★ fail-closed：以前这里是 `if (!SHELL_TOOLS.has(tool)) return undefined;`
+     *
+     * 那意味着**任何不认识的名字都直接放行**。MCP 与自定义工具一旦接入，
+     * 它们既不受路径约束（path-guard 也只认 6 个内置文件工具），
+     * 也不需要审批 —— 等于给所有第三方工具开了后门，而且发生时无记录。
+     *
+     * 现在改为：按**能力证明**决定，而不是按"名字认不认识"。
+     * 内置工具用本地固定的 annotations（不信任模型侧声明），
+     * MCP / 自定义工具用它自己声明的 annotations（声明不了就按 additive → 审批）。
+     */
+    const cls = classifyTool({
+      name: tool,
+      annotations: builtinAnnotations(tool) ?? null,
+      exposure: "direct",
+      isolated: PATH_TOOLS.has(tool),
+    });
+    const decision = decideGate({
+      tool: cls,
+      // 上面已经对 full 提前返回，这里必然是 partial
+      trust: "partial",
+      sessionAllowed: this.alwaysAllow.has(tool),
+    });
 
-    // 本会话内用户已授权该工具
-    if (this.alwaysAllow.has(tool)) {
-      this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "会话内已授权" });
+    if (decision.action === "allow") {
+      // 只读工具：静默放行，但破坏性工具被"会话内已授权"跳过时仍要留痕
+      if (this.alwaysAllow.has(tool) && cls.capability === "destructive") {
+        this.appendTrace({
+          type: "tool",
+          tool,
+          requested: summarizeArgs(input) || "(无参数)",
+          ok: true,
+          reason: decision.reason,
+        });
+      }
       return undefined;
     }
 
+    if (decision.action === "block") {
+      this.turnAudit.shellBlocked++;
+      this.emit({ type: "shell-blocked", tool, command: summarizeArgs(input), reason: decision.reason });
+      return { block: true, reason: decision.reason };
+    }
+
+    // action === "approve"
+    const cmd = summarizeArgs(input) || "(无参数)";
     this.callStartedAt.set(`shell:${tool}`, Date.now());
     const id = callId || `gate-${Date.now()}-${++this.toolSeq}`;
 
     // 挂起，等 Renderer 回审批结果
-    const decision = await this.requestApproval({ id, tool, command: cmd });
+    const reply = await this.requestApproval({ id, tool, command: cmd });
 
-    if (decision === "allow") {
+    if (reply === "allow") {
       this.turnAudit.shellApproved++;
       this.emit({ type: "approval-resolved", id, allowed: true, scope: "once" });
       this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "本次审批通过" });
       return undefined;
     }
 
-    if (decision === "always") {
+    if (reply === "always") {
       this.alwaysAllow.add(tool);
       this.turnAudit.shellApproved++;
       this.emit({ type: "approval-resolved", id, allowed: true, scope: "session" });
@@ -1250,11 +1304,11 @@ export class PiRuntime {
     }
 
     const reason =
-      decision === "timeout"
+      reply === "timeout"
         ? `审批超时（${APPROVAL_TIMEOUT_MS / 1000}s 无人确认），为保证安全已拒绝执行 ${tool}。\n` +
           `如果这确实是你要做的操作，请重新发起，并在弹出的审批卡上点「允许本次」。`
-        : `用户拒绝执行该 ${tool} 命令。\n` +
-          `请改用文件工具（read / write / edit / ls / grep / find）完成同样的工作 —— ` +
+        : `用户拒绝执行该 ${tool} 调用（${decision.reason}）。\n` +
+          `请改用只读工具（read / ls / grep / find）或文件编辑工具完成同样的工作 —— ` +
           `它们会被限制在当前会话目录内。`;
 
     this.turnAudit.shellBlocked++;
@@ -1500,14 +1554,35 @@ export class PiRuntime {
       gateway: this.gateway
         ? { providerId: this.gateway.providerId, model: this.gateway.model, baseUrl: this.gateway.baseUrl }
         : null,
-      tools: (s?.getAllTools() ?? []).map((t) => ({
-        name: t.name,
-        description: t.description ?? "",
-        active: active.has(t.name),
-        isolated: PATH_TOOLS.has(t.name),
-        calls: callCounts.get(t.name) ?? 0,
-        source: (t.sourceInfo as { kind?: string } | undefined)?.kind ?? "builtin",
-      })),
+      tools: (s?.getAllTools() ?? []).map((t) => {
+        /**
+         * 分类交给 tool-policy 的纯函数：来源看 namespace / 前缀 / 白名单，
+         * 能力看 annotations，暴露看 exposure。
+         *
+         * 以前这里只留了 `source` 一个字符串，导致 UI 无法分组、
+         * 审批闸也无法按能力判定（只能按"名字认不认识"），
+         * 未知工具因此既不受路径约束也不需审批。
+         */
+        const cls = classifyTool({
+          name: t.name,
+          annotations: (t.annotations as ToolAnnotations | undefined) ?? null,
+          exposure: t.exposure,
+          isolated: PATH_TOOLS.has(t.name),
+        });
+        return {
+          name: t.name,
+          description: t.description ?? "",
+          active: active.has(t.name),
+          isolated: cls.isolated,
+          calls: callCounts.get(t.name) ?? 0,
+          source: (t.sourceInfo as { kind?: string } | undefined)?.kind ?? "builtin",
+          toolSource: cls.source,
+          server: cls.server,
+          capability: cls.capability,
+          exposure: cls.exposure,
+          openWorld: cls.openWorld,
+        };
+      }),
       stats: stats
         ? {
             userMessages: stats.userMessages,

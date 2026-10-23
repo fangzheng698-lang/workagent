@@ -231,6 +231,46 @@ check("被关闭的工具不再 active", grepNow ? grepNow.active === false : fa
 const restore = await win.evaluate((names) => window.cerebro.setTools(names), before);
 check("工具集可还原", restore?.ok === true, `${restore?.active?.length}`);
 
+/* ── 工具分类：快照必须携带来源/能力/暴露三要素（MCP 才能被当工具管理） ── */
+section("工具分类（来源 / 能力 / 暴露）");
+const snapTools = (await win.evaluate(() => window.cerebro.snapshot()))?.tools ?? [];
+check("每个工具都带 toolSource", snapTools.every((t) => typeof t.toolSource === "string"),
+  [...new Set(snapTools.map((t) => t.toolSource))].join(","));
+check("每个工具都带 capability",
+  snapTools.every((t) => ["readonly", "additive", "destructive"].includes(t.capability)),
+  [...new Set(snapTools.map((t) => t.capability))].join(","));
+check("每个工具都带 exposure", snapTools.every((t) => typeof t.exposure === "string"));
+
+const byName = Object.fromEntries(snapTools.map((t) => [t.name, t]));
+check("read 被判为只读", byName.read?.capability === "readonly", byName.read?.capability);
+check("bash 被判为破坏性且非隔离",
+  byName.bash?.capability === "destructive" && byName.bash?.isolated === false,
+  `${byName.bash?.capability} isolated=${byName.bash?.isolated}`);
+check("write 破坏性但隔离（路径已约束）",
+  byName.write?.capability === "destructive" && byName.write?.isolated === true);
+check("fetch 标为出网", byName.fetch?.openWorld === true);
+check("联网工具来源为 connector",
+  byName.fetch?.toolSource === "connector" && byName.web_search?.toolSource === "connector",
+  `${byName.fetch?.toolSource}/${byName.web_search?.toolSource}`);
+check("内置文件工具来源为 builtin", byName.read?.toolSource === "builtin");
+
+/* UI 分组真实渲染：工具 tab 必须能按来源分组显示 */
+await win.locator(".nav-item", { hasText: "专家" }).first().click();
+await win.waitForTimeout(400);
+const toolTabBtn = win.locator(".experts-tab", { hasText: "工具" }).first();
+if (await toolTabBtn.count()) {
+  await toolTabBtn.click();
+  await win.waitForTimeout(400);
+  check("工具页按来源分组渲染", (await win.locator(".tool-group").count()) >= 2,
+    `${await win.locator(".tool-group").count()} 组`);
+  const builtinGroup = await win.locator('[data-tool-source="builtin"]').count();
+  const connGroup = await win.locator('[data-tool-source="connector"]').count();
+  check("内置与连接器分到不同组", builtinGroup === 1 && connGroup === 1,
+    `builtin=${builtinGroup} connector=${connGroup}`);
+  check("工具卡展示能力标签",
+    (await win.locator(".tool-group .tag").count()) >= 1);
+}
+
 section("会话树 fork 点");
 const forks = await win.evaluate(() => window.cerebro.forkPoints());
 check("forkPoints 返回数组（空会话应为空）", Array.isArray(forks), `${forks?.length} 个`);

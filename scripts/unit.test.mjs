@@ -274,3 +274,137 @@ test("节流：每 N 轮才萃取一次", () => {
   assert.equal(shouldExtract({ turn: 2, lastExtractedTurn: 1 }), false);
   assert.equal(shouldExtract({ turn: 4, lastExtractedTurn: 1 }), true);
 });
+
+/* ── 5. 工具分类与审批策略（electron/cerebro/tool-policy.ts） ──
+ *
+ * 这组测试守的是**安全契约**：未知工具不得默认放行。
+ * 一旦有人把 fail-closed 改回 fail-open，这里必须变红。
+ */
+const {
+  parseMcpName, classifySource, capabilityOf, classifyTool,
+  decideGate, groupTools, canAutoMatch, parseExposure,
+} = await import("../dist-electron/cerebro/tool-policy.js");
+
+test("MCP 名字解析：mcp__server__tool", () => {
+  assert.deepEqual(parseMcpName("mcp__postgres__query"), { server: "postgres", tool: "query" });
+  assert.equal(parseMcpName("read"), null);
+  assert.equal(parseMcpName("mcp__nope"), null);
+  assert.equal(parseMcpName("mcp____x"), null);
+});
+
+test("来源分类：内置 / 连接器 / MCP / 自定义", () => {
+  assert.equal(classifySource("read").source, "builtin");
+  assert.equal(classifySource("bash").source, "builtin");
+  assert.equal(classifySource("fetch").source, "connector");
+  const mcp = classifySource("mcp__docs__search");
+  assert.equal(mcp.source, "mcp");
+  assert.equal(mcp.server, "docs");
+  // 认不出来的一律算自定义（危险方向才对）
+  assert.equal(classifySource("some_unknown_tool").source, "custom");
+});
+
+test("MCP 资源工具归到 mcp", () => {
+  assert.equal(classifySource("list_mcp_resources").source, "mcp");
+});
+
+test("能力判定：destructive 优先于 readOnly（矛盾声明按更危险）", () => {
+  assert.equal(capabilityOf({ destructiveHint: true, readOnlyHint: true }), "destructive");
+  assert.equal(capabilityOf({ readOnlyHint: true }), "readonly");
+  assert.equal(capabilityOf({}), "additive");
+  assert.equal(capabilityOf(undefined), "additive");
+});
+
+test("暴露解析：未知按 hidden（最保守）", () => {
+  assert.equal(parseExposure("direct"), "direct");
+  assert.equal(parseExposure("model-only"), "direct");
+  assert.equal(parseExposure("deferred"), "deferred");
+  assert.equal(parseExposure("bogus"), "hidden");
+  assert.equal(parseExposure(undefined), "hidden");
+});
+
+/* ★ 这组是核心安全断言：未知工具绝不能默认放行 */
+test("fail-closed：未知工具必须走审批，不能放行", () => {
+  const unknown = classifyTool({ name: "totally_made_up_tool" });
+  assert.equal(unknown.source, "custom");
+  assert.equal(unknown.capability, "additive");
+  const d = decideGate({ tool: unknown, trust: "partial" });
+  assert.equal(d.action, "approve", "未知工具被放行了 —— fail-closed 被破坏");
+});
+
+test("fail-closed：未声明只读的 MCP 工具走审批", () => {
+  const t = classifyTool({ name: "mcp__db__exec" });
+  const d = decideGate({ tool: t, trust: "partial" });
+  assert.equal(d.action, "approve");
+});
+
+test("只读且不出网的工具免审批", () => {
+  const t = classifyTool({ name: "read", isolated: true });
+  assert.equal(t.capability, "readonly");
+  assert.equal(decideGate({ tool: t, trust: "partial" }).action, "allow");
+});
+
+test("破坏性但路径已隔离（内置 write/edit）免审批", () => {
+  const t = classifyTool({ name: "write", isolated: true });
+  assert.equal(t.capability, "destructive");
+  assert.equal(t.isolated, true);
+  assert.equal(decideGate({ tool: t, trust: "partial" }).action, "allow");
+});
+
+test("破坏性且未隔离（bash）必须审批", () => {
+  const t = classifyTool({ name: "bash" });
+  assert.equal(t.capability, "destructive");
+  assert.equal(t.isolated, false);
+  assert.equal(decideGate({ tool: t, trust: "partial" }).action, "approve");
+});
+
+test("MCP 破坏性工具永不被判为 isolated（即使参数里有 path）", () => {
+  const t = classifyTool({
+    name: "mcp__fs__remove",
+    annotations: { destructiveHint: true },
+    isolated: true, // 故意传 true，验证分类器不采信
+  });
+  assert.equal(t.source, "mcp");
+  assert.equal(t.isolated, false, "MCP 工具被误判为已隔离 —— 会绕过审批");
+  assert.equal(decideGate({ tool: t, trust: "partial" }).action, "approve");
+});
+
+test("出网只读工具仍需审批", () => {
+  const t = classifyTool({ name: "fetch" });
+  assert.equal(t.capability, "readonly");
+  assert.equal(t.openWorld, true);
+  assert.equal(decideGate({ tool: t, trust: "partial" }).action, "approve");
+});
+
+test("full 信任放行但理由可追溯", () => {
+  const t = classifyTool({ name: "mcp__db__exec" });
+  const d = decideGate({ tool: t, trust: "full" });
+  assert.equal(d.action, "allow");
+  assert.match(d.reason, /完全信任/);
+});
+
+test("会话内已授权则放行", () => {
+  const t = classifyTool({ name: "bash" });
+  assert.equal(decideGate({ tool: t, trust: "partial", sessionAllowed: true }).action, "allow");
+});
+
+test("分组：按 内置→连接器→MCP→自定义 排序，MCP 再按 server 分", () => {
+  const tools = [
+    classifyTool({ name: "mcp__b__x" }),
+    classifyTool({ name: "read", isolated: true }),
+    classifyTool({ name: "fetch" }),
+    classifyTool({ name: "mcp__a__y" }),
+    classifyTool({ name: "custom_thing" }),
+  ];
+  const groups = groupTools(tools);
+  assert.deepEqual(groups.map((g) => g.source), ["builtin", "connector", "mcp", "custom"]);
+  const mcp = groups.find((g) => g.source === "mcp");
+  assert.equal(mcp.servers.length, 2);
+  assert.deepEqual(mcp.servers.map((s) => s.server), ["a", "b"]);
+});
+
+test("自动匹配准入：破坏性与出网工具不可自动挑中", () => {
+  assert.equal(canAutoMatch(classifyTool({ name: "read", isolated: true })), true);
+  assert.equal(canAutoMatch(classifyTool({ name: "bash" })), false);
+  assert.equal(canAutoMatch(classifyTool({ name: "fetch" })), false);
+  assert.equal(canAutoMatch(classifyTool({ name: "mcp__x__del", annotations: { destructiveHint: true } })), false);
+});

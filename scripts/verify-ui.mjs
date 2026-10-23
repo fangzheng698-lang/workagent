@@ -92,8 +92,14 @@ await page.locator(".experts-tab", { hasText: "工具" }).first().click();
 await page.waitForTimeout(260);
 check("8 个工具全列出", (await count(".tool-card")) === 8);
 t = await text();
-check("bash 标为未隔离", t.includes("未隔离"));
-check("隔离机制说明到位", t.includes("tool_call"));
+/**
+ * 旧断言查「未隔离」标签，新 UI 改成了**能力标签**（只读/可写/破坏性）——
+ * 因为「是否隔离」只是能力的一个侧面，真正决定审批的是能力等级。
+ * 断言跟着语义升级：必须能看出 bash 不受路径约束。
+ */
+check("bash 标为破坏性且非隔离", t.includes("破坏性"));
+check("隔离机制说明到位（路径约束 + 未声明只读要确认）",
+  t.includes("path") && t.includes("未声明只读"));
 check("未连接时不给假开关", (await count(".switch")) === 0);
 
 /* ⑦ 假数据清零：这几个页面在无运行时时必须说清为什么是空的 */
@@ -169,6 +175,19 @@ check("技能 tab 有 MCP 区块", t.includes("MCP"));
 check("技能 tab 有技能区块", t.includes("技能"));
 check("无桥接时 MCP 显示空态而非假条目", (await count(".mcp-item")) === 0 && (await count(".empty-state")) >= 1);
 check("技能 tab 说明配置文件位置", t.includes("mcp.json") || t.includes("未就绪"));
+
+/* ⑨b 工具 tab：必须按来源分组，且能力标签可读（MCP 是工具的一种，不是另一个功能） */
+await page.locator(".experts-tab", { hasText: "工具" }).first().click();
+await page.waitForTimeout(300);
+const toolText = await page.locator(".content-page").innerText();
+check("工具 tab 有来源分组容器", (await count(".tool-group")) >= 1);
+check("工具 tab 分组标注来源", toolText.includes("内置"));
+check("工具 tab 展示能力标签（只读/可写/破坏性）",
+  toolText.includes("只读") || toolText.includes("破坏性"));
+check("工具 tab 说明已不在白名单放行", toolText.includes("未声明只读"));
+check("工具 tab 标注出网属性", toolText.includes("出网") || toolText.includes("需确认"));
+check("内置组用 data-tool-source 标记（供断言与自动化定位）",
+  (await count('[data-tool-source="builtin"]')) >= 1);
 
 /* ⑩ 输入框：三前缀必须真的能触发（不再是空承诺） */
 await nav("对话");

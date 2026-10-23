@@ -209,16 +209,127 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
 
 /* ════════════════════ 工具 tab ════════════════════ */
 
+/** 能力标签的展示文案与语气。破坏性用警示色，只读用中性色。 */
+const CAP_LABEL: Record<string, { text: string; tone: string }> = {
+  readonly: { text: "只读", tone: "" },
+  additive: { text: "可写", tone: "" },
+  destructive: { text: "破坏性", tone: "danger" },
+};
+
+/** 来源封面文案。 */
+const SOURCE_HINT: Record<string, string> = {
+  builtin: "Pi 自带与 Cortex 补全的文件/命令工具",
+  connector: "Cortex 实现的联网连接器",
+  mcp: "来自 MCP 服务器的工具，按服务器分组",
+  custom: "用户自行添加的工具，需重点审查",
+};
+
 function ToolsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
   const live = rt.snapshot?.tools ?? [];
   const connected = rt.conn === "ready" && live.length > 0;
+  /** 折叠状态：MCP 服务器默认收起，其余展开。 */
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   const toggle = async (name: string, on: boolean) => {
     const next = live.filter((t) => t.name !== name).map((t) => t.name);
     const wanted = on ? [...next, name] : next;
     const r = await rt.setTools(wanted);
-    if (r.ok) notify(`已生效：${r.active.length} 个工具（${r.active.join(", ") || "无"}）`);
+    if (r.ok) notify(`已生效：${r.active.length} 个工具`);
     else notify(`切换失败：${r.error}`);
+  };
+
+  /**
+   * 分组：未连接时用内置清单兜底（不能因为没连上就什么都不显示）。
+   * 连接后按 toolSource 分组，MCP 再按 server 分子组。
+   */
+  const groups = (() => {
+    if (!connected) {
+      return [{
+        key: "builtin",
+        label: "内置",
+        hint: SOURCE_HINT.builtin,
+        tools: TOOLS.map((t) => ({
+          name: t.id,
+          desc: t.desc,
+          active: false,
+          capability: t.danger ? "destructive" : t.isolated ? "readonly" : "additive",
+          isolated: t.isolated,
+          openWorld: false,
+          calls: 0,
+          exposure: "direct",
+          server: undefined as string | undefined,
+        })),
+        servers: undefined as Array<{ server: string; tools: any[] }> | undefined,
+      }];
+    }
+
+    const bySource = new Map<string, typeof live>();
+    for (const t of live) {
+      const key = t.toolSource ?? "builtin";
+      const arr = bySource.get(key) ?? [];
+      arr.push(t);
+      bySource.set(key, arr);
+    }
+
+    const order = ["builtin", "connector", "mcp", "custom"];
+    const LABEL: Record<string, string> = {
+      builtin: "内置", connector: "连接器", mcp: "MCP 服务器", custom: "自定义",
+    };
+
+    return order.filter((k) => bySource.has(k)).map((k) => {
+      const list = (bySource.get(k) ?? []).slice().sort((a, b) => a.name.localeCompare(b.name));
+      const g: {
+        key: string; label: string; hint: string;
+        tools: typeof live; servers?: Array<{ server: string; tools: typeof live }>;
+      } = { key: k, label: LABEL[k], hint: SOURCE_HINT[k], tools: list };
+      if (k === "mcp") {
+        const byServer = new Map<string, typeof live>();
+        for (const t of list) {
+          const s = t.server ?? "(资源工具)";
+          const arr = byServer.get(s) ?? [];
+          arr.push(t);
+          byServer.set(s, arr);
+        }
+        g.servers = [...byServer.entries()].sort(([a], [b]) => a.localeCompare(b))
+          .map(([server, items]) => ({ server, tools: items }));
+      }
+      return g;
+    });
+  })();
+
+  const renderTool = (t: {
+    name: string; description?: string; desc?: string; active: boolean;
+    capability: string; isolated: boolean; openWorld: boolean; calls: number;
+    exposure: string;
+  }) => {
+    const cap = CAP_LABEL[t.capability] ?? CAP_LABEL.additive;
+    const desc = t.description ?? t.desc ?? "";
+    return (
+      <article className={`tool-card ${t.active ? "on" : ""}`} key={t.name}>
+        <div className={`tool-symbol ${t.capability === "destructive" ? "danger" : ""}`}>
+          <ToolIcon id={t.name} size={18} />
+        </div>
+        <div>
+          <h3>{t.name}</h3>
+          <p>{desc}</p>
+          <div className="tool-meta">
+            <code>{t.name}</code>
+            <span className={`tag ${cap.tone}`}>{cap.text}</span>
+            {t.openWorld && <span className="tag">出网</span>}
+            {t.isolated && <span className="tag">已隔离</span>}
+            {t.exposure === "deferred" && <span className="tag">按需加载</span>}
+            {connected && <span>调用 {t.calls} 次</span>}
+          </div>
+        </div>
+        <div className="tool-card-side">
+          {connected && (
+            <button className={`switch ${t.active ? "on" : ""}`} onClick={() => void toggle(t.name, !t.active)}>
+              {t.active ? <><Check size={12} /> 已启用</> : "已停用"}
+            </button>
+          )}
+        </div>
+      </article>
+    );
   };
 
   return (
@@ -226,50 +337,49 @@ function ToolsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) 
       <div className="notice">
         <ShieldAlert size={18} />
         <span>
-          文件类工具的路径由 <code>tool_call</code> 事件就地改写并约束在会话目录内。
-          <b>bash / powershell 不受路径约束</b>，在「部分信任」下会被直接阻断。
+          文件类工具与带 <code>path</code> 参数的第三方工具，路径都会被约束在会话目录内。
+          <b>「破坏性」与「出网」工具在部分信任下需要逐次确认</b>；
+          未声明只读的工具同样要确认（不再按名字白名单放行）。
         </span>
       </div>
 
       {!connected && (
-        <EmptyState title="运行时未连接" hint="下面列出的是 Cortex 的内置工具；连上后可看到 MCP 注册的工具并实时开关。" />
+        <EmptyState title="运行时未连接" hint="下面列出的是 Cortex 的内置工具；连上后可看到 MCP 服务器分组的真实工具并实时开关。" />
       )}
 
-      <div className="tool-grid">
-        {(connected ? live : TOOLS.map((t) => ({
-          name: t.id,
-          description: t.desc,
-          active: false,
-          isolated: t.isolated,
-          calls: 0,
-          source: "builtin",
-        }))).map((t) => {
-          const isolated = connected ? t.isolated : TOOLS.find((x) => x.id === t.name)?.isolated ?? false;
-          const desc = connected ? t.description : TOOLS.find((x) => x.id === t.name)?.desc ?? "";
-          return (
-            <article className={`tool-card ${connected && t.active ? "on" : ""}`} key={t.name}>
-              <div className={`tool-symbol ${!isolated ? "danger" : ""}`}><ToolIcon id={t.name} size={18} /></div>
-              <div>
-                <h3>{t.name}</h3>
-                <p>{desc}</p>
-                <div className="tool-meta">
-                  <code>{t.name}</code>
-                  {connected && <span>调用 {t.calls} 次</span>}
-                  <span className="muted-text">来源 {t.source}</span>
-                </div>
-              </div>
-              <div className="tool-card-side">
-                <span className={`tag ${isolated ? "" : "danger"}`}>{isolated ? "已隔离" : "未隔离"}</span>
-                {connected && (
-                  <button className={`switch ${t.active ? "on" : ""}`} onClick={() => void toggle(t.name, !t.active)}>
-                    {t.active ? <><Check size={12} /> 已启用</> : "已停用"}
-                  </button>
-                )}
-              </div>
-            </article>
-          );
-        })}
-      </div>
+      {groups.map((g) => (
+        <section className="tool-group" key={g.key} data-tool-source={g.key}>
+          <header className="tool-group-head">
+            <div>
+              <b>{g.label}</b>
+              <span className="muted-text"> · {g.tools.length} 个</span>
+              <small className="muted-text">{g.hint}</small>
+            </div>
+          </header>
+
+          {g.servers
+            ? g.servers.map((s) => {
+                const isOpen = !collapsed[`${g.key}:${s.server}`];
+                return (
+                  <div className="tool-subgroup" key={s.server} data-mcp-server={s.server}>
+                    <button
+                      className="tool-subgroup-head"
+                      onClick={() => setCollapsed((c) => ({
+                        ...c, [`${g.key}:${s.server}`]: !c[`${g.key}:${s.server}`],
+                      }))}
+                    >
+                      <ChevronRight size={14} className={isOpen ? "rot90" : ""} />
+                      <Plug size={13} />
+                      <b>{s.server}</b>
+                      <span className="muted-text">{s.tools.length} 个工具</span>
+                    </button>
+                    {isOpen && <div className="tool-grid">{s.tools.map(renderTool)}</div>}
+                  </div>
+                );
+              })
+            : <div className="tool-grid">{g.tools.map(renderTool)}</div>}
+        </section>
+      ))}
     </>
   );
 }
