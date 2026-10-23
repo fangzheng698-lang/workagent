@@ -170,7 +170,11 @@ export interface GuardProbeResult {
 /** 落盘的证据链记录（JSONL 一行）。字段语义对齐 Cerebro 的 tool_executions。 */
 export interface TraceRecord {
   ts: string;
-  type: "tool" | "blocked" | "prompt" | "error" | "compaction";
+  /**
+   * `thinking` 只记元数据（段数/字数/耗时），**不含推理原文** ——
+   * 见 flushThinkingTrace() 与 history() 的注释。
+   */
+  type: "tool" | "blocked" | "prompt" | "error" | "compaction" | "thinking";
   tool?: string;
   requested?: string;
   resolved?: string;
@@ -342,6 +346,16 @@ export class PiRuntime {
   private turnUserText = "";
   private turnToolCalls: Array<{ callId: string; tool: string; arg: string; ok: boolean }> = [];
   private turnAssistantText = "";
+  /**
+   * 本轮思考段的元数据（**不含原文**）。
+   *
+   * 用途：写一条 `type:"thinking"` 的 trace 行，让回溯时能看出
+   * "这一步模型想了多久、想了多少"，从而解释耗时分布。
+   * 原文刻意不存 —— 见 thinking_delta 分支与 history() 的注释。
+   */
+  private thinkStartAt = 0;
+  private thinkChars = 0;
+  private thinkChunks = 0;
   /** 本轮是否被用户中止（门禁据此跳过完成判定）。 */
   private turnAborted = false;
   /**
@@ -731,6 +745,21 @@ export class PiRuntime {
           this.turnAssistantText += ame.delta;
           this.emit({ type: "text", delta: ame.delta });
         } else if (ame?.type === "thinking_delta" && ame.delta) {
+          /**
+           * 思考流：**只累积元数据，不存原文**。
+           *
+           * 为什么原文不落盘（这是既有决定，见 history() 的注释）：
+           * 推理内容属于模型内部过程，长期存档既占磁盘又可能夹带读过的
+           * 文件片段/推测的用户意图，导出时会外泄。
+           *
+           * 但完全不记也不行 —— 回溯一条长任务时，用户会想知道
+           * "它当时是不是想了很久/想了很多"，这解释了为什么某步耗时高。
+           * 所以记三个数：段数、总字数、起始时间（用于算耗时）。
+           * 每条 trace 约 80 字节，比存原文省 25 倍以上。
+           */
+          if (this.thinkStartAt === 0) this.thinkStartAt = Date.now();
+          this.thinkChars += ame.delta.length;
+          this.thinkChunks += 1;
           this.emit({ type: "thinking", delta: ame.delta });
         }
         return;
@@ -794,6 +823,14 @@ export class PiRuntime {
 
       case "agent_end":
         this.turnCount += 1;
+        /**
+         * 思考元数据落盘（只记数字，不记原文）。
+         *
+         * 放在 writeDiaryEntry 之前：日记会读 trace，顺序反了这条就不会
+         * 出现在当天的日记里。放 agent_end 而不是每次 delta 就写，
+         * 是因为一轮可能产生几百个 delta —— 逐个写会打爆文件。
+         */
+        this.flushThinkingTrace();
         this.writeDiaryEntry();
         /**
          * 完成自评：拿本轮的用户请求 + 最终答复，用同一个模型复核一次。
@@ -3222,6 +3259,30 @@ export class PiRuntime {
   /** 证据链文件：落在会话目录内，跟着会话走（不会串到别的租户）。 */
   private traceFile(): string {
     return path.join(this.workspace || "", ".cerebro", "trace.jsonl");
+  }
+
+  /**
+   * 把本轮思考元数据写成一条 trace 行（**不含思考原文**）。
+   *
+   * 为什么要这一条：回溯长任务时，"这一步为什么慢"最常见的原因是
+   * 模型在推理而不是工具在跑。没有这条记录，时间线上就只剩工具调用，
+   * 中间大段空白无从解释。有了它能看到"想了 2.1s / 840 字 / 12 段"。
+   *
+   * 为什么只记数字：原文长期存档会占磁盘、且可能夹带读过的文件片段
+   * 与推测的用户意图，导出时外泄。字数+耗时足以回答"它有没有在想"，
+   * 又不泄露具体内容。单条约 80 字节，比存原文（数 KB）省 25 倍以上。
+   */
+  private flushThinkingTrace(): void {
+    if (this.thinkChunks === 0) return;
+    const durationMs = this.thinkStartAt > 0 ? Date.now() - this.thinkStartAt : undefined;
+    this.appendTrace({
+      type: "thinking",
+      message: `${this.thinkChunks} 段 / ${this.thinkChars} 字`,
+      durationMs,
+    });
+    this.thinkStartAt = 0;
+    this.thinkChars = 0;
+    this.thinkChunks = 0;
   }
 
   private appendTrace(rec: Partial<TraceRecord>): void {

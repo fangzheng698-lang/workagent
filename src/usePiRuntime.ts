@@ -12,7 +12,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentPreset, AppEnv, CerebroBridge, ConversationSnapshot, GuardProbeResult,
-  ModelSnapshot, RuntimeEvent, RuntimeSnapshot, Settings, TraceRecord, TrustLevel,
+  ModelSnapshot, RuntimeEvent, RuntimeSnapshot, Settings, TraceRecord, TrajectoryView, TrustLevel,
 } from "./bridge";
 
 export type ConnState = "idle" | "starting" | "ready" | "error" | "unavailable";
@@ -109,6 +109,10 @@ export function usePiRuntime() {
   const [models, setModels] = useState<ModelSnapshot[]>([]);
   const [conversations, setConversations] = useState<ConversationSnapshot[]>([]);
   const [trace, setTrace] = useState<TraceRecord[]>([]);
+  /** 轨迹归一视图（链式事件，只读投影）。与 trace 同源：trace 是原始行，这是链条。 */
+  const [trajectory, setTrajectory] = useState<TrajectoryView>({
+    events: [], summary: { total: 0, toolCalls: 0, failures: 0, blocked: 0 },
+  });
   const [guard, setGuard] = useState<GuardProbeResult[]>([]);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [env, setEnv] = useState<AppEnv | null>(null);
@@ -125,16 +129,27 @@ export function usePiRuntime() {
   const refresh = useCallback(async () => {
     const b = bridge();
     if (!b) return;
-    const [snap, conv, tr, gp] = await Promise.all([
+    const [snap, conv, tr, gp, tj] = await Promise.all([
       b.snapshot(),
       b.conversations(),
       b.trace(120),
       b.guardProbe(),
+      /**
+       * 轨迹视图：与 trace 是**同源不同用**。
+       *   trace(120)      —— 原始 JSONL 行，给"证据链"逐条列事实
+       *   trajectory()    —— normalizeTrace 归一后的链式事件，给"时间线"
+       *                      带 seq / 因果顺序 / durationMs / status
+       *
+       * 之前 trajectory() 虽在 bridge 里定义，但前端从未调用 —— 这个能力
+       * 一直闲置，面板只好自己拿 blocks 拼摘要（丢失链条关系）。
+       */
+      b.trajectory(),
     ]);
     setSnapshot(snap);
     setConversations(conv);
     setTrace(tr);
     setGuard(gp);
+    setTrajectory(tj);
   }, []);
 
   /**
@@ -911,7 +926,7 @@ export function usePiRuntime() {
 
   return {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
-    snapshot, models, conversations, trace, guard, settings, env, activePresetId, tasks,
+    snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
     start, send, abort, aborted, selfReview, gate, bypass, compact, setTrust, setTools, applyPreset, saveSettings,
     switchConversation, newConversation, readFile, refresh, hydrateHistory,
     filetree, skills, chooseFiles, runShell, pushShellResult,
