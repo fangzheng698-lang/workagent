@@ -37,7 +37,7 @@ const html = `<!doctype html><html><head><meta charset="utf-8"><style>
     border-top:1px solid #eef2f8;background:#fbfcfe}
 </style></head><body>
 <header><div class="mark">C</div>
-  <div><h1>Cerebro Desktop</h1>
+  <div><h1>Cortex</h1>
   <div class="sub">Pi agent 驱动的桌面工作台 · 基于 pi-agent-desktop 设计系统</div></div>
 </header>
 <div class="grid">${cells}</div>

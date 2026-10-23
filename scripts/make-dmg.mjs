@@ -24,17 +24,20 @@
  *
  * ## 暂存目录为什么必要
  *
- * 第一次我直接 `makehybrid -o x.dmg path/to/Cerebro.app`，
+ * 第一次我直接 `makehybrid -o x.dmg path/to/Xxx.app`，
  * 结果 dmg 根目录是 `Contents/` —— makehybrid 把**目录内容**当根，
  * 而不是把 app 包当一个整体。装上就成了一个散开的破烂包。
- * 所以必须造一个暂存目录，里面放 `Cerebro.app` 本身，再对整个暂存目录建镜像。
+ * 所以必须造一个暂存目录，里面放 `.app` 本身，再对整个暂存目录建镜像。
  */
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-const APP_NAME = "Cerebro.app";
+/** 从 package.json 派生，避免改名后这里写死旧名字找不到产物。 */
+const _pkgForName = JSON.parse(fs.readFileSync(path.join(process.cwd(), "package.json"), "utf-8"));
+const PRODUCT = _pkgForName.build?.productName ?? "Cortex";
+const APP_NAME = `${PRODUCT}.app`;
 const root = process.cwd();
 const srcApp = path.join(root, "release", "mac-arm64", APP_NAME);
 
@@ -46,7 +49,7 @@ if (!fs.existsSync(srcApp)) {
 const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf-8"));
 const version = pkg.version ?? "0.0.0";
 const arch = process.arch === "arm64" ? "arm64" : "x64";
-const outName = `${pkg.build?.productName ?? "Cerebro"}-${version}-${arch}.dmg`;
+const outName = `${pkg.build?.productName ?? "Cortex"}-${version}-${arch}.dmg`;
 const outPath = path.join(root, "release", outName);
 
 const run = (cmd, args, label) => {
@@ -74,7 +77,7 @@ execFileSync("ln", ["-sfn", "/Applications", path.join(stage, "Applications")]);
 const tmpImg = path.join(os.tmpdir(), `cerebro-hybrid-${Date.now()}.dmg`);
 run(
   "hdiutil",
-  ["makehybrid", "-hfs", "-hfs-volume-name", pkg.build?.productName ?? "Cerebro", "-o", tmpImg, stage],
+  ["makehybrid", "-hfs", "-hfs-volume-name", pkg.build?.productName ?? "Cortex", "-o", tmpImg, stage],
   "生成 HFS 镜像（makehybrid，不挂载）",
 );
 

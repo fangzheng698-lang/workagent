@@ -724,8 +724,8 @@ section("无静默报错");
 const realErrors = pageErrors.filter((e) => !/ResizeObserver|Autofill|DevTools/i.test(e));
 check("renderer 无未捕获错误", realErrors.length === 0, realErrors.slice(0, 3).join(" | "));
 
-// 截图存档：视觉回归的人工入口
-const shotDir = path.join(os.homedir(), "Desktop", "cerebro-desktop", ".e2e-shots");
+// 截图存档：视觉回归的人工入口。跟着当前项目目录走（项目已由 cerebro-desktop 更名为 cortex）
+const shotDir = path.join(process.cwd(), ".e2e-shots");
 fs.mkdirSync(shotDir, { recursive: true });
 await win.screenshot({ path: path.join(shotDir, `home-${RUN_ID}.png`) });
 for (const [nav, label] of [["experts", "专家·工具·技能"], ["tree", "会话树"], ["tasks", "任务中心"], ["workspace", "工作区"], ["settings", "设置"]]) {

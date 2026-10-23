@@ -1,7 +1,7 @@
 /**
  * 从**挂载的 dmg** 里启动 app，验证"用户拖出去就能用"。
  *
- * ## 为什么不能只验 release/mac-arm64/Cerebro.app
+ * ## 为什么不能只验 release/mac-arm64/<Product>.app
  *
  * 那个目录是构建中间产物。真正到用户手里的是 dmg 里的那份：
  *   · 经过 HFS 打包/压缩，**可执行权限可能丢**（chmod 位在镜像里不一定保留）
@@ -23,8 +23,10 @@ if (!mount) {
   process.exit(2);
 }
 
-const APP = path.join(mount, "Cerebro.app");
-const BIN = path.join(APP, "Contents", "MacOS", "Cerebro");
+/** 产物名从 package.json 派生：写死旧名字会在改名后误报"找不到 app"。 */
+const PRODUCT = JSON.parse(fs.readFileSync(path.resolve("package.json"), "utf-8")).build?.productName ?? "Cortex";
+const APP = path.join(mount, `${PRODUCT}.app`);
+const BIN = path.join(APP, "Contents", "MacOS", PRODUCT);
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -33,7 +35,7 @@ const check = (label, ok, extra = "") => {
 };
 
 if (!fs.existsSync(APP)) {
-  console.error(`挂载点里没有 Cerebro.app：${APP}`);
+  console.error(`挂载点里没有 ${PRODUCT}.app：${APP}`);
   process.exit(1);
 }
 
@@ -118,7 +120,7 @@ const snap = await win.evaluate(async () => {
     return { error: String(e?.message ?? e) };
   }
 });
-check("Runtime 能从只读卷启动（会写会话到 ~/CerebroWorkspace）", !snap?.error, snap?.error ?? "");
+check("Runtime 能从只读卷启动（会写会话到工作区）", !snap?.error, snap?.error ?? "");
 check("网关解析（.env.local 从镜像内读到）", Boolean(snap?.gateway),
   snap?.gateway ? `${snap.gateway.providerId}/${snap.gateway.model}` : "未解析");
 

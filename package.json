@@ -1,8 +1,8 @@
 {
-  "name": "cerebro-desktop",
+  "name": "cortex",
   "version": "0.1.0",
   "private": true,
-  "description": "Cerebro desktop UI - Pi agent driven, session-isolated workspace",
+  "description": "Cortex desktop UI - Pi agent driven, session-isolated workspace",
   "main": "electron/bootstrap.cjs",
   "scripts": {
     "dev": "vite",
@@ -28,7 +28,11 @@
     "pack:app": "tsc -b && node scripts/fix-preload.mjs && node scripts/build-ui.mjs && electron-builder --mac --dir --publish never",
     "verify:app": "node scripts/verify-packaged-app.mjs",
     "e2e:install": "node scripts/install-e2e.mjs",
-    "gate": "npm run typecheck && npm run test && npm run build:ui && npm run verify:ui"
+    "verify:layout": "node scripts/verify-layout.mjs",
+    "verify:layout:mut": "node scripts/verify-layout-mutation.mjs",
+    "verify:rename": "node scripts/verify-rename.mjs",
+    "verify:rename:mut": "node scripts/verify-rename-mutation.mjs",
+    "gate": "npm run typecheck && npm run test && npm run build:ui && npm run verify:ui && npm run verify:layout && npm run verify:rename"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.3.0",
@@ -52,8 +56,8 @@
     "wait-on": "^8.0.1"
   },
   "build": {
-    "appId": "dev.cerebro.desktop",
-    "productName": "Cerebro",
+    "appId": "dev.cortex.desktop",
+    "productName": "Cortex",
     "directories": {
       "output": "release"
     },
