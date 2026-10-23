@@ -2,7 +2,7 @@ import {
   AlertTriangle, ArrowRight, Ban, Check, ChevronDown, ChevronUp, CircleDot, FileText,
   FolderOpen, Inbox, RefreshCw, Search, ShieldAlert, SquareTerminal, Wrench, X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChatBlock, ToolInvocation } from "./usePiRuntime";
 import { MessageBody } from "./Markdown";
 
@@ -110,22 +110,41 @@ function ToolResultBlock({ text, isError }: { text?: string; isError?: boolean }
  * 形态上刻意与正文区分：更小的字号、左侧细竖线、浅灰底；流式中
  * 自动展开跟随，本轮结束（done）后自动折叠成一行，点开可回看。
  */
+/**
+ * 推理过程块：折叠态只显示一行摘要，展开看全文。
+ *
+ * ## 交互约定（对齐 WorkBuddy / Claude 的 reasoning 展示）
+ *
+ *   · 流式中：**默认展开**，让用户看得到模型在想什么（否则长时间等待是黑屏）
+ *   · 结束后：**自动折叠**成一行，不占版面
+ *   · 折叠态：标题写明"思考过程" + 行数 + 首句预览 —— 要让人知道
+ *     "这里有一段可展开的推理"，而不是一个无意义的灰条
+ *   · 用户手动展开后，不再被自动折叠打断（用户意图优先）
+ *
+ * 文案用「思考过程」而非「过程」：后者太泛，用户不知道展开的是什么。
+ */
 function ProcessBlock({ text, done }: { text: string; done: boolean }) {
   const [open, setOpen] = useState(true);
-  // 结束即自动折叠一次；用户之后手动展开不再被打断
+  /** 用户是否亲手操作过 —— 动过之后就不再自动折叠/展开。 */
+  const touched = useRef(false);
   useEffect(() => {
-    if (done) setOpen(false);
+    if (done && !touched.current) setOpen(false);
   }, [done]);
 
   if (!text.trim()) return null;
   const lines = text.split("\n").filter((l) => l.trim()).length;
-  const preview = text.replace(/\s+/g, " ").trim().slice(0, 72);
+  const chars = text.trim().length;
+  const preview = text.replace(/\s+/g, " ").trim().slice(0, 64);
 
   return (
     <div className={`process-block ${done ? "done" : "live"}`}>
-      <button className="process-head" onClick={() => setOpen(!open)}>
+      <button
+        className="process-head"
+        onClick={() => { touched.current = true; setOpen(!open); }}
+        title={open ? "收起思考过程" : "展开查看完整思考过程"}
+      >
         {done ? <Check size={12} /> : <RefreshCw size={12} className="spin" />}
-        <span>{done ? `过程 · ${lines} 行` : "正在处理…"}</span>
+        <span>{done ? `思考过程 · ${lines} 行 / ${chars} 字` : "正在思考…"}</span>
         {!open && <small>{preview}</small>}
         {open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
       </button>

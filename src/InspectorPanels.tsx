@@ -96,7 +96,12 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
         const chars = (b.text ?? "").length;
         out.push({
           key: `b${b.id}`, seq: ++seq, type: "thinking",
-          summary: `思考 ${Math.max(1, Math.ceil(chars / 70))} 段 / ${chars} 字`,
+          /**
+           * 摘要里不写"思考" —— 类型标签已经是「思考」，
+           * 再拼一次会显示成"思考 思考 17 段 / 69 字"。
+           * 与 evidenceLine() 的口径保持一致。
+           */
+          summary: `${Math.max(1, Math.ceil(chars / 70))} 段 / ${chars} 字`,
           live: !b.done,
         });
       } else if (b.kind === "tool" && b.call) {
@@ -288,11 +293,14 @@ function evidenceLine(r: TraceRecord): { summary: string; tone: "ok" | "bad" | "
       return { summary: `上下文压缩 · ${short(r.message ?? "")}`, tone: "info" };
     case "thinking":
       /**
-       * 思考行只有元数据（"12 段 / 840 字" + 耗时），没有原文 ——
-       * 原文不落盘是刻意决定，见 pi-runtime 的 flushThinkingTrace。
+       * 思考行只有元数据（"17 段 / 69 字" + 耗时），没有原文 ——
+       * 原文只在对话正文里可展开查看，见 ProcessBlock。
+       *
+       * 摘要不再带"思考"二字：类型标签已经是「思考」，
+       * 再拼一次会显示成"思考 思考 17 段 / 69 字"（实测就是这个效果）。
        */
       return {
-        summary: `思考 ${r.message ?? ""}${r.durationMs ? ` · ${fmtDuration(r.durationMs)}` : ""}`.trim(),
+        summary: `${r.message ?? ""}${r.durationMs ? ` · ${fmtDuration(r.durationMs)}` : ""}`.trim(),
         tone: "info",
       };
     case "prompt":

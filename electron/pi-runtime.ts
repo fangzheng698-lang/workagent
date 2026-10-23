@@ -209,7 +209,11 @@ const APPROVAL_TIMEOUT_MS = 60_000;
  * 版本升级就会变；UI 需要的是一个稳定、够渲染的最小集合。
  */
 export interface HistoryMessage {
-  kind: "user" | "assistant" | "tool" | "notice";
+  /**
+   * `thinking` 是推理段原文，来源是 **Pi 自己的 session 文件**，
+   * 不是我们的 trace.jsonl（后者仍只记元数据，边界不变）。
+   */
+  kind: "user" | "assistant" | "tool" | "notice" | "thinking";
   text?: string;
   /** 工具块：名称 + 结果摘要。 */
   tool?: { name: string; arg?: string; ok?: boolean; result?: string };
@@ -1701,9 +1705,14 @@ export class PiRuntime {
    *
    * ## 过滤规则
    *
-   * 只出四种：user / assistant（纯文本）/ tool（工具调用摘要）/ notice（压缩点）。
-   * 跳过：thinking（推理过程不该长期存档显示）、usage / model_change /
-   * label 等纯元数据 entry、以及 compaction 的原文（只留一条 notice 提示）。
+   * 出五种：user / assistant（纯文本）/ tool（工具调用摘要）/ notice（压缩点）
+   * / **thinking（推理段原文，渲染成可折叠过程块）**。
+   * 跳过：usage / model_change / label 等纯元数据 entry、以及 compaction 的
+   * 原文（只留一条 notice 提示）。
+   *
+   * ⚠️ thinking 曾经是"丢弃"，改回保留的理由见下方 assistant 分支的注释：
+   * 对话正文早就有合适的折叠展示位，丢弃它会让"切页/重开后思路全没了"，
+   * 与用户预期不符。注意这与 trace.jsonl 的边界无关 —— 那边仍只记元数据。
    */
   history(): HistoryMessage[] {
     const sm = this.session?.sessionManager;
@@ -1752,11 +1761,30 @@ export class PiRuntime {
          */
         const blocks = Array.isArray(msg.content) ? msg.content : [];
         const texts: string[] = [];
+        /** 本轮 assistant 消息里的推理段（按出现顺序拼接）。 */
+        const thoughts: string[] = [];
         for (const c of blocks) {
           if (!c || typeof c !== "object") continue;
-          const o = c as { type?: string; text?: string; name?: string; arguments?: unknown };
+          const o = c as { type?: string; thinking?: string; text?: string; name?: string; arguments?: unknown };
           if (o.type === "text" && typeof o.text === "string" && o.text.trim()) {
             texts.push(o.text);
+          } else if (o.type === "thinking" && typeof o.thinking === "string" && o.thinking.trim()) {
+            /**
+             * 推理段：**保留原文**，作为可折叠的 history 块回填。
+             *
+             * 这里改掉了原先"thinking 默认丢弃"的决定。原因是那条规则只
+             * 在"没有对应展示位"时才成立 —— 而对话正文早就有 ProcessBlock
+             * （可折叠、结束后自动收起），丢弃它反而造成：
+             * 切页/重开之后，用户明明记得模型想过一段，界面上却什么都没有，
+             * 与"后续可以展开看全文"的预期不符。
+             *
+             * 注意分工：
+             *   · 本地 session 文件（Pi 自己写的）本来就含 thinking —— 我们
+             *     只是不再把它过滤掉，**没有新增任何落盘**。
+             *   · trace.jsonl（我们的证据链）仍然只记元数据，不进原文。
+             * 两者是不同文件，别把这条当成"允许往 trace 里写原文"。
+             */
+            thoughts.push(o.thinking);
           } else if (o.type === "toolCall" && o.name) {
             // 工具调用：名字 + 参数摘要（参数是对象，取最有信息量的字段）
             out.push({
@@ -1765,6 +1793,13 @@ export class PiRuntime {
               tool: { name: o.name, arg: summarizeArgs(o.arguments), ok: true },
             });
           }
+        }
+        /**
+         * 思考块放在本轮文本**之前** —— 与实时渲染顺序一致
+         * （过程在上、答复在下），否则回填后会看起来"先有答案后有思路"。
+         */
+        if (thoughts.length) {
+          out.push({ kind: "thinking", text: thoughts.join("\n\n"), at });
         }
         if (texts.length) out.push({ kind: "assistant", text: texts.join("\n\n"), at });
         continue;
