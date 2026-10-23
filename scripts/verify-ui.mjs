@@ -189,6 +189,22 @@ check("工具 tab 标注出网属性", toolText.includes("出网") || toolText.i
 check("内置组用 data-tool-source 标记（供断言与自动化定位）",
   (await count('[data-tool-source="builtin"]')) >= 1);
 
+/* ⑨c 安装入口：三种来源 + 强制走"审查→探活→写入"三步 */
+const installBtn = page.locator(".install-bar .btn").first();
+check("工具页有安装入口", (await installBtn.count()) === 1);
+if (await installBtn.count()) {
+  await installBtn.click();
+  await page.waitForTimeout(300);
+  check("安装面板能展开", (await count(".install-panel")) === 1);
+  const ip = await page.locator(".install-panel").innerText();
+  check("三种安装来源都在", ip.includes("npm 包") && ip.includes("本地脚本") && ip.includes("技能仓库"));
+  check("强制三步流程（审查/探活/写入）",
+    ip.includes("静态审查") && ip.includes("探活测试") && ip.includes("写入并启用"));
+  check("说明装前必审、装后必探活", ip.includes("装前必审") || ip.includes("审查通过"));
+  check("写入按钮默认禁用（未探活不能装）",
+    await page.locator(".install-actions .btn.primary").isDisabled());
+}
+
 /* ⑩ 输入框：三前缀必须真的能触发（不再是空承诺） */
 await nav("对话");
 const ta = page.locator(".composer-input");

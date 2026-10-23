@@ -739,6 +739,78 @@ export function usePiRuntime() {
     return b.mcpConfigPath();
   }, []);
 
+  /* ── 安装：审查 → 探活 → 写配置 ── */
+
+  /** 安装前静态审查（不执行任何东西；无桥接时返回 blocked 而不是假 pass）。 */
+  const auditInstall = useCallback(async (req: {
+    kind: "npm-package" | "local-script" | "skill";
+    name: string; scriptPath?: string; packageSpec?: string;
+  }) => {
+    const b = bridge();
+    if (!b) {
+      return {
+        verdict: "blocked" as const,
+        findings: [{ rule: "no-bridge", severity: "block" as const, message: "无桥接，无法审查" }],
+        capabilities: { network: [], filesystem: false, shell: false, credentials: false },
+        secureCredStore: false,
+      };
+    }
+    return b.auditInstall(req);
+  }, []);
+
+  const installMcp = useCallback(async (req: Parameters<NonNullable<ReturnType<typeof bridge>>["installMcp"]>[0]) => {
+    const b = bridge();
+    if (!b) return { ok: false, error: "无桥接" };
+    const r = await b.installMcp(req);
+    await refresh();
+    return r;
+  }, [refresh]);
+
+  const uninstallMcp = useCallback(async (name: string) => {
+    const r = await bridge()?.uninstallMcp(name);
+    await refresh();
+    return r ?? { ok: false, removedConfig: false, removedSecrets: 0 };
+  }, [refresh]);
+
+  const probeMcp = useCallback(async (req: Parameters<NonNullable<ReturnType<typeof bridge>>["probeMcp"]>[0]) => {
+    const b = bridge();
+    if (!b) return { ok: false, tools: [], stage: "spawn" as const, error: "无桥接" };
+    return b.probeMcp(req);
+  }, []);
+
+  const toolSecrets = useCallback(async (owner?: string) => {
+    const b = bridge();
+    if (!b) return [] as import("./bridge").SecretInfo[];
+    return b.toolSecrets(owner);
+  }, []);
+
+  const setToolSecret = useCallback(async (p: { owner: string; key: string; value: string }) => {
+    const b = bridge();
+    if (!b) return { ok: false, error: "无桥接" };
+    return b.setToolSecret(p);
+  }, []);
+
+  const credentialStoreSecure = useCallback(async () => {
+    const b = bridge();
+    if (!b) return false;
+    return b.credentialStoreSecure();
+  }, []);
+
+  const installSkill = useCallback(async (req: Parameters<NonNullable<ReturnType<typeof bridge>>["installSkill"]>[0]) => {
+    const b = bridge();
+    if (!b) return { ok: false, error: "无桥接" };
+    const r = await b.installSkill(req);
+    await refresh();
+    return r;
+  }, [refresh]);
+
+  const uninstallSkill = useCallback(async (name: string) => {
+    const r = await bridge()?.uninstallSkill(name);
+    await refresh();
+    return r ?? { ok: false, error: "无桥接" };
+  }, [refresh]);
+
+
   /**
    * 回传审批决定。
    *
@@ -825,6 +897,9 @@ export function usePiRuntime() {
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
+    auditInstall, installMcp, uninstallMcp, probeMcp,
+    toolSecrets, setToolSecret, credentialStoreSecure,
+    installSkill, uninstallSkill,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
     skillCreate, diary, deleteConversation, contextBreakdown,
     workspaceStats, workspaceClean, historyCount,
