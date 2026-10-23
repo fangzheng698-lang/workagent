@@ -279,6 +279,51 @@ export interface TrajectoryView {
   summary: { total: number; toolCalls: number; failures: number; blocked: number };
 }
 
+/** 安装前审查的一条结论。 */
+export interface AuditFinding {
+  rule: string;
+  severity: "block" | "warn" | "info";
+  message: string;
+  line?: number;
+  snippet?: string;
+}
+
+/** 审查结果：verdict 决定能不能装。 */
+export interface AuditResult {
+  verdict: "pass" | "needs-confirm" | "blocked";
+  findings: AuditFinding[];
+  capabilities: {
+    network: string[];
+    filesystem: boolean;
+    shell: boolean;
+    credentials: boolean;
+  };
+}
+
+/** MCP 探活结果（真实握手后拿到的工具清单）。 */
+export interface McpProbeResult {
+  ok: boolean;
+  serverInfo?: { name?: string; version?: string };
+  tools: Array<{
+    name: string;
+    description: string;
+    annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean; openWorldHint?: boolean };
+  }>;
+  stage?: "spawn" | "initialize" | "tools-list" | "timeout";
+  error?: string;
+  stderrTail?: string;
+  elapsedMs?: number;
+}
+
+/** 凭据摘要（**不含明文**）。 */
+export interface SecretInfo {
+  owner: string;
+  key: string;
+  length: number;
+  tail: string;
+  updatedAt: string;
+}
+
 export interface CerebroBridge {
   getAppVersion(): Promise<string>;
   env(): Promise<AppEnv>;
@@ -334,6 +379,40 @@ export interface CerebroBridge {
   mcpServers(): Promise<McpServerInfo[]>;
   saveMcpServer(name: string, cfg: unknown | null): Promise<{ ok: boolean; servers?: number; error?: string }>;
   mcpConfigPath(): Promise<string>;
+
+  /* ── 安装：审查 → 探活 → 写配置 ── */
+  auditInstall(req: {
+    kind: "npm-package" | "local-script" | "skill";
+    name: string; scriptPath?: string; packageSpec?: string;
+  }): Promise<AuditResult & { secureCredStore: boolean }>;
+  installMcp(req: {
+    name: string; source: "npx" | "script"; packageSpec?: string; scriptPath?: string;
+    args?: string[]; description?: string; requiredEnv?: string[];
+    confirmed?: boolean; trust?: "trust-partial" | "full" | "partial";
+  }): Promise<{
+    ok: boolean; stage?: string; error?: string;
+    audit?: AuditResult; probe?: McpProbeResult;
+    tools?: string[]; configPath?: string;
+  }>;
+  uninstallMcp(name: string): Promise<{ ok: boolean; removedConfig: boolean; removedSecrets: number }>;
+  probeMcp(req: {
+    source: "npx" | "script"; packageSpec?: string; scriptPath?: string; args?: string[];
+    owner?: string; requiredEnv?: string[];
+  }): Promise<McpProbeResult>;
+  toolSecrets(owner?: string): Promise<SecretInfo[]>;
+  setToolSecret(p: { owner: string; key: string; value: string }): Promise<{ ok: boolean; error?: string }>;
+  credentialStoreSecure(): Promise<boolean>;
+  installSkill(req: {
+    source: "generated" | "directory" | "git"; name: string;
+    markdown?: string; directory?: string; repoUrl?: string;
+    confirmed?: boolean; trust?: "partial" | "full";
+  }): Promise<{
+    ok: boolean; stage?: string; error?: string;
+    audit?: AuditResult; file?: string; needsRestart?: boolean;
+    meta?: { name: string; description: string };
+    candidates?: string[];
+  }>;
+  uninstallSkill(name: string): Promise<{ ok: boolean; error?: string }>;
   models(): Promise<ModelSnapshot[]>;
   conversations(): Promise<ConversationSnapshot[]>;
   setTools(names: string[]): Promise<{ ok: true; active: string[] } | { ok: false; error: string }>;

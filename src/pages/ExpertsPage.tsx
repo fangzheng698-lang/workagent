@@ -19,6 +19,7 @@ import {
 import type { AgentPreset, McpServerInfo, SkillInfo } from "../bridge";
 import { TOOLS } from "../data";
 import { EmptyState, ToolIcon } from "../components";
+import InstallPanel from "./InstallPanel";
 import type { Runtime } from "../usePiRuntime";
 
 type Tab = "专家" | "工具" | "技能";
@@ -229,6 +230,8 @@ function ToolsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) 
   const connected = rt.conn === "ready" && live.length > 0;
   /** 折叠状态：MCP 服务器默认收起，其余展开。 */
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  /** 安装面板开关。 */
+  const [installing, setInstalling] = useState(false);
 
   const toggle = async (name: string, on: boolean) => {
     const next = live.filter((t) => t.name !== name).map((t) => t.name);
@@ -345,6 +348,20 @@ function ToolsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) 
 
       {!connected && (
         <EmptyState title="运行时未连接" hint="下面列出的是 Cortex 的内置工具；连上后可看到 MCP 服务器分组的真实工具并实时开关。" />
+      )}
+
+      {/* 安装入口：npx 包 / 本地脚本 / 技能，都要过审查与探活 */}
+      <div className="install-bar">
+        <button className="btn primary" onClick={() => setInstalling((v) => !v)}>
+          <Plus size={14} /> {installing ? "收起安装面板" : "安装工具 / 技能"}
+        </button>
+        <span className="muted-text">
+          支持 npm 包（npx）、本地脚本、技能仓库；装前必审，装后必探活
+        </span>
+      </div>
+
+      {installing && (
+        <InstallPanel rt={rt} notify={notify} onClose={() => setInstalling(false)} />
       )}
 
       {groups.map((g) => (

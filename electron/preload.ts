@@ -101,6 +101,39 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** mcp.json 绝对路径。 */
   mcpConfigPath: () => ipcRenderer.invoke("cerebro:mcp:path"),
 
+  /* ── 安装：审查 → 探活 → 写配置（真实执行） ── */
+  /** 安装前静态审查（不执行任何东西）。 */
+  auditInstall: (req: { kind: "npm-package" | "local-script" | "skill"; name: string; scriptPath?: string; packageSpec?: string }) =>
+    ipcRenderer.invoke("cerebro:install:audit", req),
+  /** 安装 MCP 服务器（npx 预热 + 真实握手 + 写 mcp.json）。 */
+  installMcp: (req: {
+    name: string; source: "npx" | "script"; packageSpec?: string; scriptPath?: string;
+    args?: string[]; description?: string; requiredEnv?: string[];
+    confirmed?: boolean; trust?: "partial" | "full";
+  }) => ipcRenderer.invoke("cerebro:mcp:install", req),
+  /** 卸载 MCP 服务器（配置 + 凭据）。 */
+  uninstallMcp: (name: string) => ipcRenderer.invoke("cerebro:mcp:uninstall", name),
+  /** 只探活不安装。 */
+  probeMcp: (req: {
+    source: "npx" | "script"; packageSpec?: string; scriptPath?: string; args?: string[];
+    owner?: string; requiredEnv?: string[];
+  }) => ipcRenderer.invoke("cerebro:mcp:probe", req),
+  /** 凭据摘要（不含明文）。 */
+  toolSecrets: (owner?: string) => ipcRenderer.invoke("cerebro:secrets", owner),
+  /** 写/删一个工具凭据。 */
+  setToolSecret: (p: { owner: string; key: string; value: string }) =>
+    ipcRenderer.invoke("cerebro:secrets:set", p),
+  /** 凭据库是否接了系统钥匙串。 */
+  credentialStoreSecure: () => ipcRenderer.invoke("cerebro:secrets:secure"),
+  /** 安装技能（generated / directory / git）。 */
+  installSkill: (req: {
+    source: "generated" | "directory" | "git"; name: string;
+    markdown?: string; directory?: string; repoUrl?: string;
+    confirmed?: boolean; trust?: "partial" | "full";
+  }) => ipcRenderer.invoke("cerebro:skill:install", req),
+  /** 卸载技能。 */
+  uninstallSkill: (name: string) => ipcRenderer.invoke("cerebro:skill:uninstall", name),
+
   /** 可用模型 + 凭据状态。 */
   models: () => ipcRenderer.invoke("pi:models"),
 

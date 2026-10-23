@@ -493,6 +493,87 @@ app.whenReady().then(() => {
   /** mcp.json 的绝对路径（UI 上给"在 Finder 中显示"用）。 */
   ipcMain.handle("cerebro:mcp:path", () => runtime?.mcpConfigPath() ?? "");
 
+  /* ───────── 安装：审查 → 探活 → 写配置（真实执行，不是占位） ───────── */
+
+  /** 安装前静态审查（不落盘、不执行，纯分析）。 */
+  ipcMain.handle("cerebro:install:audit", async (_e, req: {
+    kind: "npm-package" | "local-script" | "skill";
+    name: string; scriptPath?: string; packageSpec?: string;
+  }) => {
+    try {
+      return await runtime?.auditInstall(req) ?? { verdict: "blocked" as const, findings: [], capabilities: { network: [], filesystem: false, shell: false, credentials: false }, secureCredStore: false };
+    } catch (e) {
+      return { verdict: "blocked" as const, findings: [{ rule: "internal", severity: "block" as const, message: (e as Error).message }], capabilities: { network: [], filesystem: false, shell: false, credentials: false }, secureCredStore: false };
+    }
+  });
+
+  /** 安装 MCP 服务器（含 npx 预热、真实握手探活、写 mcp.json）。 */
+  ipcMain.handle("cerebro:mcp:install", async (_e, req: Parameters<NonNullable<typeof runtime>["installMcpServer"]>[0]) => {
+    try {
+      return await runtime?.installMcpServer(req) ?? { ok: false, error: "运行时未启动" };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  });
+
+  /** 卸载 MCP 服务器（配置 + 凭据一起清）。 */
+  ipcMain.handle("cerebro:mcp:uninstall", (_e, name: string) => {
+    try {
+      return runtime?.uninstallMcpServer(name) ?? { ok: false, removedConfig: false, removedSecrets: 0 };
+    } catch (e) {
+      return { ok: false, removedConfig: false, removedSecrets: 0, error: (e as Error).message };
+    }
+  });
+
+  /** 只探活不安装（用户想先看看这个服务器能给什么工具）。 */
+  ipcMain.handle("cerebro:mcp:probe", async (_e, req: {
+    source: "npx" | "script"; packageSpec?: string; scriptPath?: string; args?: string[];
+    owner?: string; requiredEnv?: string[];
+  }) => {
+    try {
+      return await runtime?.probeMcp(req) ?? { ok: false, tools: [], error: "运行时未启动" };
+    } catch (e) {
+      return { ok: false, tools: [], error: (e as Error).message, stage: "spawn" as const };
+    }
+  });
+
+  /** 凭据摘要（不含明文）。 */
+  ipcMain.handle("cerebro:secrets", (_e, owner?: string) => runtime?.listToolSecrets(owner) ?? []);
+
+  /** 写/删一个工具凭据。 */
+  ipcMain.handle("cerebro:secrets:set", (_e, p: { owner: string; key: string; value: string }) => {
+    try {
+      return runtime?.setToolSecret(p) ?? { ok: false, error: "运行时未启动" };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  });
+
+  /** 凭据库是否接了系统钥匙串（false 时 UI 要提示降级）。 */
+  ipcMain.handle("cerebro:secrets:secure", () => runtime?.credentialStoreSecure() ?? false);
+
+  /** 安装技能（三种来源同一套审查）。 */
+  ipcMain.handle("cerebro:skill:install", async (_e, req: {
+    source: "generated" | "directory" | "git"; name: string;
+    markdown?: string; directory?: string; repoUrl?: string;
+    confirmed?: boolean; trust?: "partial" | "full";
+  }) => {
+    try {
+      return await runtime?.installSkillFrom(req) ?? { ok: false, error: "运行时未启动" };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  });
+
+  /** 卸载技能。 */
+  ipcMain.handle("cerebro:skill:uninstall", (_e, name: string) => {
+    try {
+      return runtime?.uninstallSkill(name) ?? { ok: false, error: "运行时未启动" };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  });
+
   /** 可用模型 + 凭据状态。 */
   ipcMain.handle("pi:models", (): ModelSnapshot[] => runtime?.listModels() ?? []);
 

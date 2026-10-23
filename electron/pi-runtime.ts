@@ -55,6 +55,37 @@ import {
   builtinAnnotations,
   type ToolAnnotations,
 } from "./cerebro/tool-policy.js";
+import {
+  auditContent,
+  auditPackageSpec,
+  mergeAudits,
+  requiresUserConfirmation,
+  type AuditResult,
+} from "./cerebro/tool-audit.js";
+import {
+  probeMcpServer,
+  prefetchNpxPackage,
+  npxLaunchSpec,
+  scriptLaunchSpec,
+  writeMcpEntry,
+  removeMcpEntry,
+  validateServerName,
+  type ProbeResult,
+} from "./cerebro/mcp-installer.js";
+import {
+  ToolCredentialVault,
+  LocalKeyCipher,
+  type Cipher,
+  type SecretInfo,
+} from "./cerebro/tool-credentials.js";
+import {
+  installSkill,
+  auditSkillDirectory,
+  auditSkillContent,
+  cloneSkillRepo,
+  findSkillDirs,
+  type SkillMeta,
+} from "./cerebro/skill-installer.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import { selfReview } from "./cerebro/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
@@ -321,6 +352,8 @@ export class PiRuntime {
    * 按会话落到 .cerebro/outcomes.jsonl，写穿 + fail-open。
    */
   private outcomes: OutcomeStore | null = null;
+  /** 用户工具凭据库（懒建；null 表示还没用到安装功能）。 */
+  private credVault: ToolCredentialVault | null = null;
   private turnAudit: Omit<BypassAuditInput, "trust" | "alwaysAllowed"> = {
     pathBlocked: 0, pathRewritten: 0, shellBlocked: 0,
     shellApproved: 0, fetchHosts: [],
@@ -1889,6 +1922,349 @@ export class PiRuntime {
     return path.join(this.agentDirPath(), "mcp.json");
   }
 
+  /* ═════════════ MCP 安装（生成 → 审查 → 探活 → 凭据 → 写入） ═════════════ */
+
+  /** 凭据库（懒建，走 Electron safeStorage；不可用时降级为本地 AES）。 */
+  private vault(): ToolCredentialVault {
+    if (!this.credVault) {
+      this.credVault = new ToolCredentialVault({
+        file: path.join(app.getPath("userData"), "tool-secrets.json"),
+        cipher: makeCipher(path.join(app.getPath("userData"), ".tool-secrets.key")),
+      });
+    }
+    return this.credVault;
+  }
+
+  /** 安装前的静态审查：包名 + 包内容 + 本地脚本。 */
+  async auditInstall(req: {
+    kind: "npm-package" | "local-script" | "skill";
+    name: string;
+    /** 本地脚本路径（kind=local-script 时必填，读其源码审查）。 */
+    scriptPath?: string;
+    /** 包名（kind=npm-package 时必填）。 */
+    packageSpec?: string;
+  }): Promise<AuditResult & { secureCredStore: boolean }> {
+    const audits: AuditResult[] = [];
+
+    if (req.kind === "npm-package" && req.packageSpec) {
+      audits.push(auditPackageSpec(req.packageSpec));
+    }
+
+    if (req.kind === "local-script" && req.scriptPath) {
+      if (!fs.existsSync(req.scriptPath)) {
+        return {
+          verdict: "blocked",
+          findings: [{ rule: "missing-file", severity: "block", message: `脚本不存在：${req.scriptPath}` }],
+          capabilities: { network: [], filesystem: false, shell: false, credentials: false },
+          secureCredStore: this.vault().secure,
+        };
+      }
+      const src = fs.readFileSync(req.scriptPath, "utf-8");
+      audits.push(auditContent(src, { kind: "local-script", name: req.name }));
+    }
+
+    const merged = audits.length ? mergeAudits(audits) : {
+      verdict: "pass" as const,
+      findings: [],
+      capabilities: { network: [], filesystem: false, shell: false, credentials: false },
+    };
+    return { ...merged, secureCredStore: this.vault().secure };
+  }
+
+  /**
+   * 真正装一个 MCP 服务器。
+   *
+   * 顺序不可调换：审查 → 凭据就位 → 探活 → 写配置。
+   * 探活放在写配置之前，这样"装完发现起不来"不会留下垃圾条目。
+   */
+  async installMcpServer(req: {
+    name: string;
+    source: "npx" | "script";
+    packageSpec?: string;
+    scriptPath?: string;
+    args?: string[];
+    description?: string;
+    requiredEnv?: string[];
+    /** 用户在确认界面上点了"我确认风险"。 */
+    confirmed?: boolean;
+    /** 是否跳过审查（仅 full trust 下允许）。 */
+    trust?: "partial" | "full";
+  }): Promise<{
+    ok: boolean;
+    stage?: "validate" | "audit" | "credentials" | "probe" | "write";
+    error?: string;
+    audit?: AuditResult;
+    probe?: ProbeResult;
+    tools?: string[];
+    configPath?: string;
+  }> {
+    const nameErr = validateServerName(req.name);
+    if (nameErr) return { ok: false, stage: "validate", error: nameErr };
+
+    /* 1. 审查 */
+    const audit = await this.auditInstall({
+      kind: req.source === "npx" ? "npm-package" : "local-script",
+      name: req.name,
+      packageSpec: req.packageSpec,
+      scriptPath: req.scriptPath,
+    });
+    const trust = req.trust ?? "partial";
+    if (audit.verdict === "blocked" && trust !== "full") {
+      return { ok: false, stage: "audit", error: "静态审查未通过，拒绝安装", audit };
+    }
+    if (requiresUserConfirmation(audit) && !req.confirmed && trust !== "full") {
+      return { ok: false, stage: "audit", error: "需要用户确认风险后才能继续", audit };
+    }
+
+    /* 2. 凭据就位（声明的 env 必须都已填） */
+    const required = req.requiredEnv ?? [];
+    if (required.length) {
+      const missing = this.vault().missing(req.name, required);
+      if (missing.length) {
+        return {
+          ok: false, stage: "credentials", audit,
+          error: `还缺凭据：${missing.join(", ")}。请先在凭据区填写。`,
+        };
+      }
+    }
+    const env = this.vault().envFor(req.name, required);
+
+    /* 3. 探活：真的 spawn 一遍，走完 initialize + tools/list */
+    const launch = req.source === "npx"
+      ? npxLaunchSpec(req.packageSpec!, { args: req.args, env })
+      : scriptLaunchSpec(req.scriptPath!, { args: req.args, env });
+
+    // npx 首次会同步装包，先预热避免握手超时
+    if (req.source === "npx") {
+      const pre = await prefetchNpxPackage(req.packageSpec!);
+      if (!pre.ok && pre.error) {
+        // 预热失败不直接判死：可能只是 npm 的清理警告，握手还能成
+        this.appendTrace({ type: "tool", tool: "install:prefetch", requested: req.packageSpec!, ok: false, reason: pre.error });
+      }
+    }
+
+    const probe = await probeMcpServer(launch);
+    if (!probe.ok) {
+      return { ok: false, stage: "probe", audit, probe, error: probe.error };
+    }
+
+    /* 4. 写配置 */
+    const w = writeMcpEntry(this.mcpConfigPath(), {
+      name: req.name,
+      launch,
+      description: req.description,
+      requiredEnv: required,
+    });
+    if (!w.ok) return { ok: false, stage: "write", audit, probe, error: w.error };
+
+    this.appendTrace({
+      type: "tool",
+      tool: `install:mcp:${req.name}`,
+      requested: `${req.source}:${req.packageSpec ?? req.scriptPath}`,
+      ok: true,
+      reason: `已装 ${probe.tools.length} 个工具`,
+    });
+    this.pushSnapshot();
+
+    return {
+      ok: true,
+      audit,
+      probe,
+      tools: probe.tools.map((t) => t.name),
+      configPath: w.path,
+    };
+  }
+
+  /** 卸载 MCP 服务器（配置 + 凭据一起清，避免残留 token）。 */
+  uninstallMcpServer(name: string): { ok: boolean; removedConfig: boolean; removedSecrets: number } {
+    const removedConfig = removeMcpEntry(this.mcpConfigPath(), name);
+    const removedSecrets = this.vault().purge(name);
+    this.appendTrace({
+      type: "tool", tool: `uninstall:mcp:${name}`,
+      requested: name, ok: removedConfig, reason: `凭据清理 ${removedSecrets} 条`,
+    });
+    this.pushSnapshot();
+    return { ok: removedConfig, removedConfig, removedSecrets };
+  }
+
+  /**
+   * 只探活、不落盘。
+   *
+   * 用途：用户想先看"这个服务器会给什么工具"再决定装不装。
+   * 探活会真实执行该命令 —— 所以调用方**必须先过审查**，
+   * 这里不再重复审查（职责分离，但 UI 顺序不能反）。
+   */
+  async probeMcp(req: {
+    source: "npx" | "script";
+    packageSpec?: string;
+    scriptPath?: string;
+    args?: string[];
+    owner?: string;
+    requiredEnv?: string[];
+  }): Promise<ProbeResult> {
+    const env = req.requiredEnv?.length
+      ? this.vault().envFor(req.owner ?? req.packageSpec ?? "", req.requiredEnv)
+      : {};
+    if (req.source === "npx") {
+      if (!req.packageSpec) return { ok: false, tools: [], stage: "spawn", error: "缺少包名" };
+      await prefetchNpxPackage(req.packageSpec);
+      return await probeMcpServer(npxLaunchSpec(req.packageSpec, { args: req.args, env }));
+    }
+    if (!req.scriptPath) return { ok: false, tools: [], stage: "spawn", error: "缺少脚本路径" };
+    return await probeMcpServer(scriptLaunchSpec(req.scriptPath, { args: req.args, env }));
+  }
+
+  /** 凭据摘要（**不含明文**）。 */
+  listToolSecrets(owner?: string): SecretInfo[] {
+    return this.vault().list(owner);
+  }
+
+  /** 写入/覆盖一个工具凭据。 */
+  setToolSecret(payload: { owner: string; key: string; value: string }): { ok: boolean; error?: string } {
+    const r = this.vault().set(payload.owner, payload.key, payload.value);
+    return r.ok ? { ok: true } : { ok: false, error: r.error };
+  }
+
+  /** 目标机是否接了系统钥匙串（false 时 UI 必须提示降级）。 */
+  credentialStoreSecure(): boolean {
+    return this.vault().secure;
+  }
+
+  /* ═════════════ 技能安装（三种来源，同一套审查） ═════════════ */
+
+  /** 技能根目录（installSkill 会在这里建子目录）。 */
+  private skillsRoot(): string {
+    return path.join(this.agentDirPath(), "skills");
+  }
+
+  /**
+   * 安装技能（对话生成 / 本地目录导入 / git 仓库）。
+   *
+   * 三种来源都走 installSkill 的同一套 parse → audit → write，
+   * 不允许某种来源"信任跳过"。
+   */
+  async installSkillFrom(req: {
+    source: "generated" | "directory" | "git";
+    name: string;
+    /** source=generated：SKILL.md 全文 */
+    markdown?: string;
+    /** source=directory：本地目录（必须含 SKILL.md） */
+    directory?: string;
+    /** source=git：仓库地址（克隆后自动找技能目录） */
+    repoUrl?: string;
+    confirmed?: boolean;
+    trust?: "partial" | "full";
+  }): Promise<{
+    ok: boolean;
+    stage?: "source" | "parse" | "audit" | "write";
+    error?: string;
+    audit?: AuditResult;
+    file?: string;
+    meta?: { name: string; description: string };
+    /** git 仓库里找到多个技能时返回候选，供用户选 */
+    candidates?: string[];
+  }> {
+    let markdown = req.markdown ?? "";
+    let audit: AuditResult | undefined;
+
+    if (req.source === "directory") {
+      if (!req.directory || !fs.existsSync(req.directory)) {
+        return { ok: false, stage: "source", error: "目录不存在" };
+      }
+      const f = path.join(req.directory, "SKILL.md");
+      if (!fs.existsSync(f)) return { ok: false, stage: "source", error: "该目录下没有 SKILL.md" };
+      markdown = fs.readFileSync(f, "utf-8");
+      // 目录导入要额外审附属脚本
+      audit = auditSkillDirectory(req.directory);
+    }
+
+    if (req.source === "git") {
+      if (!req.repoUrl) return { ok: false, stage: "source", error: "缺少仓库地址" };
+      const tmp = path.join(app.getPath("temp"), `cerebro-skill-${Date.now()}`);
+      const c = cloneSkillRepo(req.repoUrl, tmp);
+      if (!c.ok) return { ok: false, stage: "source", error: `克隆失败：${c.error}` };
+
+      const dirs = findSkillDirs(tmp);
+      if (dirs.length === 0) return { ok: false, stage: "source", error: "仓库里没找到 SKILL.md" };
+      if (dirs.length > 1) {
+        // 多个技能让用户选，不替用户决定
+        return {
+          ok: false, stage: "source",
+          error: `仓库里有 ${dirs.length} 个技能，请指定其中一个`,
+          candidates: dirs.map((d) => path.relative(tmp, d) || "."),
+        };
+      }
+      markdown = fs.readFileSync(path.join(dirs[0], "SKILL.md"), "utf-8");
+      audit = auditSkillDirectory(dirs[0]);
+    }
+
+    if (!markdown.trim()) return { ok: false, stage: "source", error: "SKILL.md 内容为空" };
+
+    // 如果前面已经审过目录（含附属脚本），把 markdown 的审查合并进来
+    const fromMd = auditContentForSkill(markdown, req.name);
+    const mergedAudit = audit ? mergeAudits([audit, fromMd]) : fromMd;
+    const trust = req.trust ?? "partial";
+    if (mergedAudit.verdict === "blocked" && trust !== "full") {
+      return { ok: false, stage: "audit", error: "审查未通过", audit: mergedAudit };
+    }
+    if (mergedAudit.verdict === "needs-confirm" && !req.confirmed && trust !== "full") {
+      return { ok: false, stage: "audit", error: "需要确认风险", audit: mergedAudit };
+    }
+
+    const r = installSkill({
+      skillsRoot: this.skillsRoot(),
+      name: req.name,
+      markdown,
+      confirmed: true,        // 上面的闸已经做过确认判定
+      trust,
+    });
+    if (!r.ok) {
+      return { ok: false, stage: r.stage === "parse" ? "parse" : r.stage === "audit" ? "audit" : "write", error: r.error, audit: mergedAudit };
+    }
+
+    this.appendTrace({
+      type: "tool", tool: `install:skill:${req.name}`,
+      requested: req.source, ok: true, reason: r.file ?? "",
+    });
+    /**
+     * 技能与提示模板是**启动时**由 ResourceLoader 扫盘的。
+     * 装完不 reload 的话，用户会看到"装好了但 / 里调不出来"。
+     * reload 失败不算安装失败（文件已经在了，重启也能生效），
+     * 但要让用户知道需要重启。
+     */
+    let needsRestart = false;
+    try {
+      await this.resourceLoader?.reload?.();
+    } catch {
+      needsRestart = true;
+    }
+    this.pushSnapshot();
+
+    return {
+      ok: true, audit: mergedAudit, file: r.file,
+      meta: r.meta ? { name: r.meta.name, description: r.meta.description } : undefined,
+      ...(needsRestart ? { needsRestart: true } : {}),
+    };
+  }
+
+  /** 卸载技能（整目录删除）。 */
+  uninstallSkill(name: string): { ok: boolean; error?: string } {
+    const dir = path.join(this.skillsRoot(), name);
+    if (!path.resolve(dir).startsWith(path.resolve(this.skillsRoot()))) {
+      return { ok: false, error: "路径越界" };
+    }
+    if (!fs.existsSync(dir)) return { ok: false, error: "技能不存在" };
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      void this.resourceLoader?.reload?.().catch(() => undefined);
+      this.pushSnapshot();
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
+
   /** 本运行的 agentDir：有网关时用应用私有的，否则用用户全局的。 */
   private agentDirPath(): string {
     return this.gateway ? path.join(app.getPath("userData"), "agent") : getAgentDir();
@@ -2783,8 +3159,41 @@ export class PiRuntime {
  * `createReadOnlyTools` 返回 read + grep + find + ls，read 已经默认激活，
  * 所以把它滤掉，只补真正缺的。滤掉也能避免重复注册导致的 name 冲突。
  */
-function readOnlyExtras(cwd: string): ToolDefinition[] {
-  const all = createReadOnlyTools(cwd) as unknown as ToolDefinition[];
+/**
+ * 审查一段 SKILL.md 内容（委托给 skill-installer 的技能专属规则）。
+ *
+ * 保留这层薄封装是为了让运行时读到的是"技能审查"语义，
+ * 具体规则集中在 skill-installer 里，避免两处各写一套慢慢漂移。
+ */
+function auditContentForSkill(markdown: string, name: string): AuditResult {
+  return auditSkillContent(markdown, name);
+}
+
+/**
+ * 选一个凭据加密后端。
+ *
+ * 优先 Electron safeStorage（走 macOS Keychain / Windows DPAPI），
+ * 拿不到就退回本地 AES 并**如实报告 secure=false** —— UI 会据此提示
+ * "未接入系统钥匙串"。绝不假装安全。
+ */
+function makeCipher(legacyKeyPath: string): Cipher {
+  try {
+    // 动态取，避免在没有 Electron 的环境（单测）里直接崩
+    const { safeStorage } = require("electron") as typeof import("electron");
+    if (safeStorage?.isEncryptionAvailable?.()) {
+      return {
+        secure: true,
+        encrypt: (plain) => safeStorage.encryptString(plain).toString("base64"),
+        decrypt: (blob) => safeStorage.decryptString(Buffer.from(blob, "base64")),
+      };
+    }
+  } catch {
+    /* 非 Electron 环境，走降级 */
+  }
+  return new LocalKeyCipher(legacyKeyPath);
+}
+
+function readOnlyExtras(cwd: string): ToolDefinition[] {  const all = createReadOnlyTools(cwd) as unknown as ToolDefinition[];
   /**
    * ★ 联网工具必须一起进 customTools，否则不激活。
    *
