@@ -1,0 +1,144 @@
+/**
+ * 侧栏布局门禁：会话列表必须独占侧栏剩余高度，下方不留死白。
+ *
+ * ## 这条门禁守的是什么
+ *
+ * 用户反馈"左侧有部分会话记录被白色面板遮盖"。排查结论不是浮层遮挡
+ * （elementFromPoint 全链命中 .recent-item 自身，overlays 为空），
+ * 而是 `.recent-scroll` 与 `.sidebar-spacer` **都是 `flex: 1`**，
+ * 把侧栏剩余空间对半分：920px 高窗口下剩余 350px → 列表 175px、
+ * 下方死白 175px。会话一多，列表只露 4 条就被切断，下面一大片纯白，
+ * 视觉上就是"被白色面板盖住了"。
+ *
+ * ## 为什么必须是真窗口
+ *
+ * flex 分配是**运行时布局结果**，静态读 CSS 只能看到 `flex:1` 字面量，
+ * 看不出"两个 flex:1 平分"这个后果。只有真实渲染后才能量到
+ * 列表高度 / 空白高度 / 可见条数。verify-ui.mjs 跑在无桥接的浏览器里
+ * 且断言的是文案，量不了这个 —— 所以单独一个门禁。
+ *
+ * ## 阈值怎么定的
+ *
+ * 用"关系式断言"而不是魔法数字：列表底部到身份行顶部的空隙，
+ * 必须小于单条会话行高（38px）。只要还残留半块空白就能被抓住；
+ * 同时不锁死具体像素，窗口高度/字体调整不会误报。
+ */
+import { _electron as electron } from "playwright";
+import * as path from "node:path";
+import * as os from "node:os";
+
+let fails = 0;
+const check = (label, ok, extra = "") => {
+  console.log(`${ok ? "✅" : "❌"} ${label}${extra ? `  ${extra}` : ""}`);
+  if (!ok) fails++;
+};
+
+const ELECTRON_BIN = path.resolve("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
+const RUN_ID = `layout-${Date.now()}`;
+
+/** ELECTRON_RUN_AS_NODE=1 会让 Electron 退化成纯 Node，窗口不创建。必须删。 */
+const cleanEnv = { ...process.env };
+delete cleanEnv.ELECTRON_RUN_AS_NODE;
+
+const app = await electron.launch({
+  executablePath: ELECTRON_BIN,
+  args: [
+    path.resolve("."),
+    "--enable-logging",
+    "--disable-gpu",
+    "--disable-software-rasterizer",
+    "--disable-dev-shm-usage",
+    "--no-sandbox",
+  ],
+  env: {
+    ...cleanEnv,
+    CEREBRO_DISABLE_CHROMIUM_SANDBOX: "1",
+    CEREBRO_ALLOW_MULTI_INSTANCE: "1",
+    CEREBRO_TENANT_ID: "tenant-east-gov",
+    CEREBRO_CONVERSATION_ID: RUN_ID,
+    /** 独立 userData / 工作区：不污染真实设置与记忆 */
+    CEREBRO_USER_DATA: path.join(os.tmpdir(), `cortex-${RUN_ID}-ud`),
+    CEREBRO_WORKSPACE_HOST: path.join(os.tmpdir(), `cortex-${RUN_ID}-ws`),
+  },
+  timeout: 120000,
+});
+
+const page = await app.firstWindow();
+await page.waitForLoadState("domcontentloaded");
+await page.waitForTimeout(6000);
+
+const m = await page.evaluate(() => {
+  const scroll = document.querySelector(".recent-scroll");
+  const spacer = document.querySelector(".sidebar-spacer");
+  const profile = document.querySelector(".profile");
+  if (!scroll || !spacer || !profile) {
+    return { error: `missing nodes: scroll=${!!scroll} spacer=${!!spacer} profile=${!!profile}` };
+  }
+
+  const rowH = scroll.querySelector(".recent-item")?.getBoundingClientRect().height || 38;
+
+  /** 注入 20 条：即便真实会话很少，也要把"多会话"这个场景量出来。 */
+  const proto = scroll.querySelector(".recent-item");
+  if (proto) {
+    for (let i = 0; i < 20; i++) {
+      const c = proto.cloneNode(true);
+      const span = c.querySelector("span");
+      if (span) span.textContent = `layout-probe-${i}`;
+      c.classList.remove("selected");
+      scroll.appendChild(c);
+    }
+  }
+
+  const listRect = scroll.getBoundingClientRect();
+  const profileRect = profile.getBoundingClientRect();
+
+  return {
+    rowH: Math.round(rowH),
+    listH: Math.round(listRect.height),
+    clientH: scroll.clientHeight,
+    scrollH: scroll.scrollHeight,
+    itemCount: scroll.querySelectorAll(".recent-item").length,
+    visibleItems: Math.floor(scroll.clientHeight / rowH),
+    /** 列表底 → 身份行顶 的空隙：死白高度 */
+    gap: Math.round(profileRect.top - listRect.bottom),
+    spacerH: Math.round(spacer.getBoundingClientRect().height),
+  };
+});
+
+console.log(JSON.stringify(m, null, 2));
+console.log("");
+
+check("侧栏关键节点齐全", !m.error, m.error || "");
+
+if (!m.error) {
+  /**
+   * ★ 核心断言：列表与身份行之间不能有可观的空隙。
+   * 旧实现（两个 flex:1 平分）这里会是 175px —— 远超一行 38px。
+   */
+  check(
+    "会话列表下方无死白（空隙 < 一行高度）",
+    m.gap < m.rowH,
+    `gap=${m.gap}px rowH=${m.rowH}px spacerH=${m.spacerH}px`,
+  );
+
+  /** 列表高度应随内容/窗口伸展，而不是被固定压到很矮 */
+  check(
+    "列表高度占满剩余空间（≥ 8 行）",
+    m.visibleItems >= 8,
+    `可见 ${m.visibleItems} 条 / 共 ${m.itemCount} 条，listH=${m.listH}px`,
+  );
+
+  /** 内容超出必须可滚动（而不是溢出到身份行下面被裁掉） */
+  check(
+    "内容超出时可滚动（scrollH > clientH 且 overflow 生效）",
+    m.scrollH > m.clientH,
+    `scrollH=${m.scrollH} clientH=${m.clientH}`,
+  );
+
+  /** spacer 不该再抢空间 */
+  check("撑开块不再平分空间", m.spacerH === 0, `spacerH=${m.spacerH}px`);
+}
+
+await app.close();
+console.log(fails === 0 ? "\n布局门禁通过" : `\n${fails} 项失败`);
+process.exit(fails === 0 ? 0 : 1);

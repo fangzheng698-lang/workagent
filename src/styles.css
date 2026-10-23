@@ -122,7 +122,16 @@ code { font-family: var(--mono); }
 .recent-item span { overflow: hidden; text-overflow: ellipsis; }
 .recent-item small { font-size: 10px; margin-left: auto; color: #9aa6bc; }
 .recent-item.selected { background: #e8efff; color: #315fcb; }
-.sidebar-spacer { flex: 1; }
+/**
+ * 撑开块：把底部身份行推到侧栏底边。
+ *
+ * ⚠️ 这里**不能**是 flex:1 —— 它和上面的 `.recent-scroll { flex:1 }`
+ * 会平分剩余空间。实测（920px 高窗口）：剩余 350px 被对半切成
+ * 列表 175px + 空白 175px，会话列表只露出 4 条，下面一大片纯白，
+ * 看起来就像"会话记录被白色面板盖住了"（用户反馈）。
+ * 列表要独占剩余高度，所以这里退化成 0 高的弹性占位。
+ */
+.sidebar-spacer { flex: 0 0 auto; min-height: 0; }
 /* 底部身份行：可点击，点开头像菜单（对齐 WorkBuddy 左下角头像） */
 .profile {
   border-top: 1px solid #e4eaf4; padding: 16px 4px 3px;
@@ -1211,6 +1220,18 @@ td b { color: #405372; font-weight: 600; }
 }
 
 /* ══════════════ 会话列表滚动与删除 ══════════════ */
+/**
+ * 会话列表：独占侧栏剩余高度（唯一滚动容器）。
+ *
+ * 两条约束缺一不可：
+ *   - flex:1 抢占剩余空间 —— 前提是 `.sidebar-spacer` 不再是 flex:1，
+ *     否则两者平分（实测剩 350px 会被切成列表 175 + 空白 175）。
+ *   - min-height:0 覆盖 flex 项默认的 min-height:auto —— 否则内容撑高后
+ *     容器不肯收缩，overflow-y 形同虚设，列表溢出到身份行下面。
+ *
+ * ⚠️ 不要加 scrollbar-gutter: stable。全局滚动条在 `.conversation` 处
+ * 已讨论过：它会永久预留 7px 宽度，内容不足一屏时右侧就是一条突兀空白。
+ */
 .recent-scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
 
 /* 悬停出现的删除按钮（两段式确认） */
