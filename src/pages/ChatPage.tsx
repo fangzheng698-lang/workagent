@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import {
   Activity, AlertTriangle, Clock3, FolderOpen, GitBranch, RefreshCw, Send,
   ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Wrench, ChevronDown,
-  ChevronUp, Ban, Bot, Paperclip,
+  ChevronUp, Bot, Paperclip, Square,
 } from "lucide-react";
 import { CAPABILITY_LIST } from "../data";
 import { BlockView, EmptyState, ringStyle } from "../components";
@@ -80,13 +80,77 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     onRunShell: (c) => void runShell(c),
   });
 
-  // 有新内容自动滚到底（用户没往上翻时）
-  useEffect(() => {
+  /**
+   * ★ 跟随底部（对齐 WorkBuddy）。
+   *
+   * 两个必须分开处理的情形，之前的实现只做了第一种、且判据有漏洞：
+   *
+   *   1. **流式输出中**：内容不断增高，要持续贴底。
+   *      旧代码判据是 `scrollHeight - scrollTop - clientHeight < 160`，
+   *      但流式时每次 append 都让 scrollHeight 跳一下，等 React 提交完
+   *      再量往往已经 > 160，于是"跟随"时断时续 —— 观感就是输出着就停住了。
+   *      这里改用一个 ref 记录"用户是否手动往上翻过"，只要没翻过就贴底。
+   *
+   *   2. **切换会话 / 切换页面回来**：blocks 整体被替换（hydrateHistory），
+   *      滚动位置必须**强制**回到底部。旧代码对这种情况完全没处理 ——
+   *      切过去停在历史最顶上，用户看到的是最早的几条，以为"不对了"。
+   *
+   * 为什么用 requestAnimationFrame 而不是直接赋值：
+   *   blocks 变化后 DOM 还没提交完，立刻设 scrollTop 会被随后的布局覆盖。
+   *   要等这一帧渲染完再设。
+   */
+  const stickBottomRef = useRef(true);
+  /** 上一次渲染的会话标识：变了就强制回底，不受"用户翻过"影响。 */
+  const lastConvRef = useRef<string>("");
+
+  const activeConvId = rt.conversations.find((c) => c.active)?.id ?? "";
+
+  const pinToBottom = () => {
     const el = scrollRef.current;
     if (!el) return;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
-    if (nearBottom) el.scrollTop = el.scrollHeight;
-  }, [rt.blocks]);
+    el.scrollTop = el.scrollHeight;
+  };
+
+  /* 用户手动上滚 → 解除跟随；滚回底部附近 → 恢复跟随。 */
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickBottomRef.current = dist < 80;
+  };
+
+  /* ① 会话切换：无条件回底（用户切过去就该看最新消息） */
+  useEffect(() => {
+    if (activeConvId === lastConvRef.current) return;
+    lastConvRef.current = activeConvId;
+    stickBottomRef.current = true;
+    requestAnimationFrame(() => requestAnimationFrame(pinToBottom));
+  }, [activeConvId]);
+
+  /**
+   * ② 组件**重新挂载**时回底。
+   *
+   * App.tsx 用 `page === "对话" && <ChatPage/>` 渲染，切到别的页再切回来，
+   * ChatPage 是全新实例（scrollRef 新对象、scrollTop=0）。而 rt.blocks
+   * 是外部状态、一直装着完整历史 —— 于是画面停在最顶上，
+   * 用户看到的是最早的几条消息，以为"对话回到开头了"。
+   *
+   * 这条 effect 只在挂载时跑一次（依赖空数组）。用双 rAF 是因为首次
+   * 渲染时内容高度可能还没最终确定（字体/图片/代码块异步撑高），
+   * 单帧容易滚不到位。
+   */
+  useEffect(() => {
+    stickBottomRef.current = true;
+    const id = requestAnimationFrame(() => requestAnimationFrame(pinToBottom));
+    return () => cancelAnimationFrame(id);
+  }, []);
+
+  /* ③ 内容变化 / 流式输出：只有用户在跟随才贴底 */
+  useEffect(() => {
+    if (!stickBottomRef.current) return;
+    const id = requestAnimationFrame(pinToBottom);
+    return () => cancelAnimationFrame(id);
+  }, [rt.blocks, rt.streaming]);
 
   const send = async (text = prompt) => {
     const clean = text.trim();
@@ -185,16 +249,6 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
               <Paperclip size={15} />
               {attachments.length > 0 && <span className="attach-count">{attachments.length}</span>}
             </button>
-            {rt.streaming && (
-              /**
-               * 执行中必须有一个一眼能找到的停止入口。
-               * 之前只是普通工具条按钮，实测用户找不到/以为不能停。
-               * 红色 + 右侧常驻 + Esc 快捷键，三重可达。
-               */
-              <button className="abort-btn" onClick={() => void rt.abort()} title="中止本轮执行（Esc）">
-                <Ban size={15} /> 中止
-              </button>
-            )}
             {shellOut && <span className="shell-running"><SquareTerminal size={13} /> 执行中…</span>}
           </div>
           <div className="composer-right">
@@ -204,7 +258,28 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
               <span className="ctx-ring" style={ringStyle(ctxPercent)} />
               ctx {ctxPercent != null ? `${Math.round(ctxPercent)}%` : "—"}
             </button>
-            <button className="send-button" title="发送" onClick={() => void send()}><Send size={17} /></button>
+            {/*
+              ★ 发送键 / 停止键**同位置切换**（对齐 WorkBuddy / Claude）。
+              
+              之前"中止"是左侧工具条里的一个文字按钮，离发送键很远：
+              用户在输出中想停，眼睛盯着底部发送区去找，找不到 —— 实测反馈
+              "打断按钮不在发送的位置上"。
+              
+              现在改成同一个圆形位：
+                · 空闲 → 蓝色发送键
+                · 输出中 → 同一个位置变成停止键（红色方块图标）
+              位置恒定，肌肉记忆不用重建；红色 + 图标形态差异保证不会误点。
+            */}
+            {rt.streaming ? (
+              <button className="send-button stop" title="中止本轮执行（Esc）"
+                onClick={() => void rt.abort()} aria-label="中止">
+                <Square size={16} fill="currentColor" />
+              </button>
+            ) : (
+              <button className="send-button" title="发送" onClick={() => void send()} aria-label="发送">
+                <Send size={17} />
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -278,7 +353,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
 
   return (
     <div className="chat-page conversation-page">
-      <div className="conversation" ref={scrollRef}>
+      <div className="conversation" ref={scrollRef} onScroll={onScroll}>
         {rt.blocks.length === 0 && (
           <EmptyState title="还没有消息" hint="说点什么，Cortex 会真的去执行。" />
         )}
