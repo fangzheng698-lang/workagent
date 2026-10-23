@@ -118,6 +118,11 @@ contextBridge.exposeInMainWorld("cerebro", {
     source: "npx" | "script"; packageSpec?: string; scriptPath?: string; args?: string[];
     owner?: string; requiredEnv?: string[];
   }) => ipcRenderer.invoke("cerebro:mcp:probe", req),
+  /** 权限预演：真的跑一遍并记录它碰了什么（不落盘、不装）。 */
+  dryRunMcp: (req: {
+    source: "npx" | "script"; packageSpec?: string; scriptPath?: string; args?: string[];
+    owner?: string; requiredEnv?: string[]; timeoutMs?: number;
+  }) => ipcRenderer.invoke("cerebro:mcp:dryrun", req),
   /** 凭据摘要（不含明文）。 */
   toolSecrets: (owner?: string) => ipcRenderer.invoke("cerebro:secrets", owner),
   /** 写/删一个工具凭据。 */
@@ -128,9 +133,11 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 安装技能（generated / directory / git）。 */
   installSkill: (req: {
     source: "generated" | "directory" | "git"; name: string;
-    markdown?: string; directory?: string; repoUrl?: string;
+    markdown?: string; directory?: string; repoUrl?: string; relPath?: string;
     confirmed?: boolean; trust?: "partial" | "full";
   }) => ipcRenderer.invoke("cerebro:skill:install", req),
+  /** 扫描技能仓库（不安装，只列出与审查）。 */
+  scanSkillRepo: (repoUrl: string) => ipcRenderer.invoke("cerebro:skill:scan", repoUrl),
   /** 卸载技能。 */
   uninstallSkill: (name: string) => ipcRenderer.invoke("cerebro:skill:uninstall", name),
 

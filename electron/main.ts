@@ -537,6 +537,18 @@ app.whenReady().then(() => {
     }
   });
 
+  /** 权限预演：真的跑一遍并记录它碰了什么（不落盘、不装）。 */
+  ipcMain.handle("cerebro:mcp:dryrun", async (_e, req: {
+    source: "npx" | "script"; packageSpec?: string; scriptPath?: string; args?: string[];
+    owner?: string; requiredEnv?: string[]; timeoutMs?: number;
+  }) => {
+    try {
+      return await runtime?.dryRunInstall(req) ?? { ok: false, started: false, accesses: [], divergence: { sensitivePaths: [], internalHosts: [], spawned: [] }, exitCode: null, stderrTail: "", elapsedMs: 0, error: "运行时未启动" };
+    } catch (e) {
+      return { ok: false, started: false, accesses: [], divergence: { sensitivePaths: [], internalHosts: [], spawned: [] }, exitCode: null, stderrTail: "", elapsedMs: 0, error: (e as Error).message };
+    }
+  });
+
   /** 凭据摘要（不含明文）。 */
   ipcMain.handle("cerebro:secrets", (_e, owner?: string) => runtime?.listToolSecrets(owner) ?? []);
 
@@ -555,13 +567,22 @@ app.whenReady().then(() => {
   /** 安装技能（三种来源同一套审查）。 */
   ipcMain.handle("cerebro:skill:install", async (_e, req: {
     source: "generated" | "directory" | "git"; name: string;
-    markdown?: string; directory?: string; repoUrl?: string;
+    markdown?: string; directory?: string; repoUrl?: string; relPath?: string;
     confirmed?: boolean; trust?: "partial" | "full";
   }) => {
     try {
       return await runtime?.installSkillFrom(req) ?? { ok: false, error: "运行时未启动" };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
+    }
+  });
+
+  /** 扫描技能仓库（克隆 → 找技能 → 逐个审查，不安装）。 */
+  ipcMain.handle("cerebro:skill:scan", async (_e, repoUrl: string) => {
+    try {
+      return await runtime?.scanSkillRepo(repoUrl) ?? { ok: false, error: "运行时未启动", skills: [] };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message, skills: [] };
     }
   });
 

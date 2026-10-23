@@ -778,6 +778,19 @@ export function usePiRuntime() {
     return b.probeMcp(req);
   }, []);
 
+  /** 权限预演（真的跑一遍，记录实际访问）。 */
+  const dryRunMcp = useCallback(async (req: Parameters<NonNullable<ReturnType<typeof bridge>>["dryRunMcp"]>[0]) => {
+    const b = bridge();
+    if (!b) {
+      return {
+        ok: false, started: false, accesses: [],
+        divergence: { sensitivePaths: [], internalHosts: [], spawned: [] },
+        exitCode: null, stderrTail: "", elapsedMs: 0, error: "无桥接",
+      };
+    }
+    return b.dryRunMcp(req);
+  }, []);
+
   const toolSecrets = useCallback(async (owner?: string) => {
     const b = bridge();
     if (!b) return [] as import("./bridge").SecretInfo[];
@@ -803,6 +816,13 @@ export function usePiRuntime() {
     await refresh();
     return r;
   }, [refresh]);
+
+  /** 扫描技能仓库（不安装）。 */
+  const scanSkillRepo = useCallback(async (repoUrl: string) => {
+    const b = bridge();
+    if (!b) return { ok: false, error: "无桥接", skills: [] };
+    return b.scanSkillRepo(repoUrl);
+  }, []);
 
   const uninstallSkill = useCallback(async (name: string) => {
     const r = await bridge()?.uninstallSkill(name);
@@ -897,9 +917,9 @@ export function usePiRuntime() {
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
-    auditInstall, installMcp, uninstallMcp, probeMcp,
+    auditInstall, installMcp, uninstallMcp, probeMcp, dryRunMcp,
     toolSecrets, setToolSecret, credentialStoreSecure,
-    installSkill, uninstallSkill,
+    installSkill, uninstallSkill, scanSkillRepo,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
     skillCreate, diary, deleteConversation, contextBreakdown,
     workspaceStats, workspaceClean, historyCount,
