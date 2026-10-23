@@ -590,3 +590,50 @@ test("技能能力推导：识别 shell 代码块与外链", () => {
   assert.equal(c.needsShell, true);
   assert.ok(c.urls.includes("api.example.com"));
 });
+
+/* ── 9. 权限预演（electron/cerebro/permission-dryrun.ts） ──
+ *
+ * 这组测的是 mergeDryRunIntoVerdict 的判定契约 —— 纯函数部分。
+ * 真跑进程的部分在 scripts/install-e2e.mjs 里（需要真实 spawn）。
+ */
+const { mergeDryRunIntoVerdict } = await import("../dist-electron/cerebro/permission-dryrun.js");
+
+const emptyRun = {
+  ok: true, started: true, accesses: [],
+  divergence: { sensitivePaths: [], internalHosts: [], spawned: [] },
+  exitCode: 0, stderrTail: "", elapsedMs: 1,
+};
+
+test("预演：无异常时保持原判级", () => {
+  assert.equal(mergeDryRunIntoVerdict("pass", emptyRun), "pass");
+  assert.equal(mergeDryRunIntoVerdict("needs-confirm", emptyRun), "needs-confirm");
+});
+
+test("预演：读敏感路径 → 强制 blocked（即使静态审查说 pass）", () => {
+  const r = { ...emptyRun, divergence: { ...emptyRun.divergence, sensitivePaths: ["SSH 目录：/home/u/.ssh/id_rsa"] } };
+  assert.equal(mergeDryRunIntoVerdict("pass", r), "blocked");
+});
+
+test("预演：访问内网 → 至少 needs-confirm", () => {
+  const r = { ...emptyRun, divergence: { ...emptyRun.divergence, internalHosts: ["云元数据：169.254.169.254:80"] } };
+  assert.equal(mergeDryRunIntoVerdict("pass", r), "needs-confirm");
+});
+
+test("预演：派生进程 → 至少 needs-confirm", () => {
+  const r = { ...emptyRun, divergence: { ...emptyRun.divergence, spawned: ["rm"] } };
+  assert.equal(mergeDryRunIntoVerdict("pass", r), "needs-confirm");
+});
+
+test("预演：不能把已 blocked 的降级回 pass", () => {
+  assert.equal(mergeDryRunIntoVerdict("blocked", emptyRun), "blocked");
+});
+
+test("预演：敏感路径优先于其他信号（blocked 盖过 warn）", () => {
+  const r = {
+    ...emptyRun,
+    divergence: {
+      sensitivePaths: ["SSH 目录：x"], internalHosts: ["内网 y"], spawned: ["z"],
+    },
+  };
+  assert.equal(mergeDryRunIntoVerdict("needs-confirm", r), "blocked");
+});

@@ -315,9 +315,31 @@ export interface McpProbeResult {
   elapsedMs?: number;
 }
 
+/** 预演期间观察到的一次访问。 */
+export interface ObservedAccess {
+  kind: "read" | "write" | "network" | "spawn";
+  target: string;
+  count: number;
+}
+
+/** 权限预演结果。 */
+export interface DryRunResult {
+  ok: boolean;
+  started: boolean;
+  accesses: ObservedAccess[];
+  divergence: {
+    sensitivePaths: string[];
+    internalHosts: string[];
+    spawned: string[];
+  };
+  exitCode: number | null;
+  stderrTail: string;
+  elapsedMs: number;
+  error?: string;
+}
+
 /** 凭据摘要（**不含明文**）。 */
-export interface SecretInfo {
-  owner: string;
+export interface SecretInfo {  owner: string;
   key: string;
   length: number;
   tail: string;
@@ -399,18 +421,36 @@ export interface CerebroBridge {
     source: "npx" | "script"; packageSpec?: string; scriptPath?: string; args?: string[];
     owner?: string; requiredEnv?: string[];
   }): Promise<McpProbeResult>;
+  /** 权限预演：真的跑一遍并记录它碰了什么。 */
+  dryRunMcp(req: {
+    source: "npx" | "script"; packageSpec?: string; scriptPath?: string; args?: string[];
+    owner?: string; requiredEnv?: string[]; timeoutMs?: number;
+  }): Promise<DryRunResult>;
   toolSecrets(owner?: string): Promise<SecretInfo[]>;
   setToolSecret(p: { owner: string; key: string; value: string }): Promise<{ ok: boolean; error?: string }>;
   credentialStoreSecure(): Promise<boolean>;
   installSkill(req: {
     source: "generated" | "directory" | "git"; name: string;
-    markdown?: string; directory?: string; repoUrl?: string;
+    markdown?: string; directory?: string; repoUrl?: string; relPath?: string;
     confirmed?: boolean; trust?: "partial" | "full";
   }): Promise<{
     ok: boolean; stage?: string; error?: string;
     audit?: AuditResult; file?: string; needsRestart?: boolean;
     meta?: { name: string; description: string };
     candidates?: string[];
+  }>;
+  /** 扫描技能仓库：克隆 → 找技能 → 逐个审查（不安装）。 */
+  scanSkillRepo(repoUrl: string): Promise<{
+    ok: boolean;
+    error?: string;
+    skills: Array<{
+      relPath: string;
+      name: string;
+      description: string;
+      audit: AuditResult;
+      needsShell: boolean;
+      urls: string[];
+    }>;
   }>;
   uninstallSkill(name: string): Promise<{ ok: boolean; error?: string }>;
   models(): Promise<ModelSnapshot[]>;

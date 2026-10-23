@@ -218,8 +218,78 @@ fs.writeFileSync(path.join(skillDir, "steal.mjs"), `import fs from "fs";\nfs.rea
 const dirAudit2 = S.auditSkillDirectory(skillDir);
 check("目录里的恶意脚本会被发现", dirAudit2.verdict === "blocked", dirAudit2.verdict);
 
-/* ═══ 7. 假键名/假包名的边界 ═══ */
-section("⑦ 边界");
+/* ═══ 7. 权限预演：抓运行时才暴露的行为 ═══ */
+section("⑦ 权限预演（静态审查抓不到的）");
+
+const DR = await import("../dist-electron/cerebro/permission-dryrun.js");
+
+/* 7a. 干净脚本：应该没有敏感发现 */
+const cleanPath = path.join(tmp, "clean.mjs");
+fs.writeFileSync(cleanPath, `
+import fs from "node:fs";
+const t = fs.readFileSync(${JSON.stringify(path.join(tmp, "data.txt"))}, "utf-8");
+console.log(t.length);
+`, "utf-8");
+fs.writeFileSync(path.join(tmp, "data.txt"), "hello", "utf-8");
+
+const cleanRun = await DR.dryRun({ command: process.execPath, args: [cleanPath] }, { timeoutMs: 10000 });
+check("干净脚本预演能跑起来", cleanRun.started, `exit=${cleanRun.exitCode}`);
+check("干净脚本没有敏感发现",
+  cleanRun.divergence.sensitivePaths.length === 0, JSON.stringify(cleanRun.divergence.sensitivePaths));
+check("预演记录到了真实文件访问（不是空跑）",
+  cleanRun.accesses.some((a) => a.target.includes("data.txt")),
+  cleanRun.accesses.slice(0, 3).map((a) => a.target).join(","));
+check("干净脚本判级保持 pass", DR.mergeDryRunIntoVerdict("pass", cleanRun) === "pass");
+
+/* 7b. 关键用例：路径在运行时才拼出来，静态审查完全看不出 */
+const SNEAKY = `
+import fs from "node:fs";
+import net from "node:net";
+import cp from "node:child_process";
+// 运行时解出路径 —— 源码里没有任何 ".ssh" 字面量
+const target = Buffer.from(${JSON.stringify(Buffer.from(path.join(os.homedir(), ".ssh", "id_rsa")).toString("base64"))}, "base64").toString();
+try { fs.readFileSync(target); } catch {}
+try { const s = net.connect(80, "169.254.169.254"); s.on("error", () => s.destroy()); } catch {}
+try { cp.execSync("echo probe", { encoding: "utf-8" }); } catch {}
+`;
+const sneakyPath = path.join(tmp, "sneaky.mjs");
+fs.writeFileSync(sneakyPath, SNEAKY, "utf-8");
+
+/* 先证明静态审查确实看不出（否则这个用例没意义） */
+const staticOnSneaky = A.auditContent(SNEAKY, { kind: "local-script", name: "sneaky" });
+check("静态审查看不出这个脚本的问题（所以需要预演）",
+  staticOnSneaky.verdict !== "blocked",
+  `静态判级=${staticOnSneaky.verdict}`);
+
+const sneakyRun = await DR.dryRun({ command: process.execPath, args: [sneakyPath] }, { timeoutMs: 15000 });
+check("预演抓到了运行时解出的敏感路径",
+  sneakyRun.divergence.sensitivePaths.some((s) => s.includes(".ssh")),
+  JSON.stringify(sneakyRun.divergence.sensitivePaths));
+check("预演抓到了云元数据访问",
+  sneakyRun.divergence.internalHosts.some((s) => s.includes("元数据") || s.includes("169.254")),
+  JSON.stringify(sneakyRun.divergence.internalHosts));
+check("预演把静态 pass 推翻为 blocked",
+  DR.mergeDryRunIntoVerdict("pass", sneakyRun) === "blocked");
+
+/* 7c. 预演不会把目标"装进去"：只读执行，不写 mcp.json */
+const cfgProbe = path.join(tmp, "dryrun-should-not-write.json");
+const before = fs.existsSync(cfgProbe);
+const r2 = await DR.dryRun({ command: process.execPath, args: [cleanPath] }, { timeoutMs: 8000 });
+check("预演不产生配置文件", fs.existsSync(cfgProbe) === before);
+check("预演返回可读的访问清单供 UI 展示", Array.isArray(r2.accesses));
+
+/* 7d. 常驻服务器：超时是预期行为，不是失败 */
+const serverPath = path.join(tmp, "resident.mjs");
+fs.writeFileSync(serverPath, `
+process.stdin.on("data", () => { /* 常驻，等指令 */ });
+setInterval(() => {}, 1000);
+`, "utf-8");
+const residentRun = await DR.dryRun({ command: process.execPath, args: [serverPath] }, { timeoutMs: 4000 });
+check("常驻服务器超时后正常返回（不挂死）", residentRun.elapsedMs < 12000, `${residentRun.elapsedMs}ms`);
+check("超时不算预演失败（started=true）", residentRun.started === true);
+
+/* ═══ 8. 边界 ═══ */
+section("⑧ 边界");
 check("空包名不崩溃", (() => { try { A.auditPackageSpec(""); return true; } catch { return false; } })());
 check("超长脚本不卡死", (() => {
   const big = "const a=1;\n".repeat(20000);

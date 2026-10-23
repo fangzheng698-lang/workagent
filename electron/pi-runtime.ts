@@ -79,11 +79,18 @@ import {
   type SecretInfo,
 } from "./cerebro/tool-credentials.js";
 import {
+  dryRun,
+  mergeDryRunIntoVerdict,
+  type DryRunResult,
+} from "./cerebro/permission-dryrun.js";
+import {
   installSkill,
   auditSkillDirectory,
   auditSkillContent,
   cloneSkillRepo,
   findSkillDirs,
+  parseSkillMarkdown,
+  skillCapabilities,
   type SkillMeta,
 } from "./cerebro/skill-installer.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
@@ -1987,13 +1994,16 @@ export class PiRuntime {
     requiredEnv?: string[];
     /** 用户在确认界面上点了"我确认风险"。 */
     confirmed?: boolean;
+    /** 是否跳过预演（仅 full trust 下允许；预演会真实执行，用户可能不想跑）。 */
+    skipDryRun?: boolean;
     /** 是否跳过审查（仅 full trust 下允许）。 */
     trust?: "partial" | "full";
   }): Promise<{
     ok: boolean;
-    stage?: "validate" | "audit" | "credentials" | "probe" | "write";
+    stage?: "validate" | "audit" | "dryrun" | "credentials" | "probe" | "write";
     error?: string;
     audit?: AuditResult;
+    dryRun?: DryRunResult;
     probe?: ProbeResult;
     tools?: string[];
     configPath?: string;
@@ -2001,14 +2011,15 @@ export class PiRuntime {
     const nameErr = validateServerName(req.name);
     if (nameErr) return { ok: false, stage: "validate", error: nameErr };
 
-    /* 1. 审查 */
+    const trust = req.trust ?? "partial";
+
+    /* 1. 静态审查 */
     const audit = await this.auditInstall({
       kind: req.source === "npx" ? "npm-package" : "local-script",
       name: req.name,
       packageSpec: req.packageSpec,
       scriptPath: req.scriptPath,
     });
-    const trust = req.trust ?? "partial";
     if (audit.verdict === "blocked" && trust !== "full") {
       return { ok: false, stage: "audit", error: "静态审查未通过，拒绝安装", audit };
     }
@@ -2029,50 +2040,103 @@ export class PiRuntime {
     }
     const env = this.vault().envFor(req.name, required);
 
-    /* 3. 探活：真的 spawn 一遍，走完 initialize + tools/list */
     const launch = req.source === "npx"
       ? npxLaunchSpec(req.packageSpec!, { args: req.args, env })
       : scriptLaunchSpec(req.scriptPath!, { args: req.args, env });
 
+    /* 3. 权限预演：真的跑一遍，看它碰了什么 */
+    let dry: DryRunResult | undefined;
+    if (!req.skipDryRun || trust !== "full") {
+      dry = await dryRun(launch, { timeoutMs: 25_000 });
+
+      /**
+       * 预演发现的敏感访问一律阻断 —— 这是**事实**，不是猜测。
+       * 即使静态审查说 pass，即使源码里搜不到 ".ssh"（路径可能是
+       * 运行时解出来的），"它读了 SSH 私钥"这件事已经发生了。
+       */
+      const verdict = mergeDryRunIntoVerdict(audit.verdict, dry);
+      if (verdict === "blocked" && trust !== "full") {
+        return {
+          ok: false, stage: "dryrun", audit, dryRun: dry,
+          error: `预演发现越界行为：${[
+            ...dry.divergence.sensitivePaths,
+            ...dry.divergence.internalHosts,
+          ].join("；")}`,
+        };
+      }
+      if (verdict === "needs-confirm" && !req.confirmed && trust !== "full") {
+        return {
+          ok: false, stage: "dryrun", audit, dryRun: dry,
+          error: "预演发现需要你知悉的行为（访问内网 / 派生进程），确认后才能继续",
+        };
+      }
+    }
+
+    /* 4. 探活：确认它真的能用 */
     // npx 首次会同步装包，先预热避免握手超时
     if (req.source === "npx") {
       const pre = await prefetchNpxPackage(req.packageSpec!);
       if (!pre.ok && pre.error) {
-        // 预热失败不直接判死：可能只是 npm 的清理警告，握手还能成
         this.appendTrace({ type: "tool", tool: "install:prefetch", requested: req.packageSpec!, ok: false, reason: pre.error });
       }
     }
 
     const probe = await probeMcpServer(launch);
     if (!probe.ok) {
-      return { ok: false, stage: "probe", audit, probe, error: probe.error };
+      return { ok: false, stage: "probe", audit, dryRun: dry, probe, error: probe.error };
     }
 
-    /* 4. 写配置 */
+    /* 5. 写配置 */
     const w = writeMcpEntry(this.mcpConfigPath(), {
       name: req.name,
       launch,
       description: req.description,
       requiredEnv: required,
     });
-    if (!w.ok) return { ok: false, stage: "write", audit, probe, error: w.error };
+    if (!w.ok) return { ok: false, stage: "write", audit, dryRun: dry, probe, error: w.error };
 
     this.appendTrace({
       type: "tool",
       tool: `install:mcp:${req.name}`,
       requested: `${req.source}:${req.packageSpec ?? req.scriptPath}`,
       ok: true,
-      reason: `已装 ${probe.tools.length} 个工具`,
+      reason: `已装 ${probe.tools.length} 个工具；预演 ${dry ? `${dry.accesses.length} 次访问` : "已跳过"}`,
     });
     this.pushSnapshot();
 
     return {
       ok: true,
       audit,
+      dryRun: dry,
       probe,
       tools: probe.tools.map((t) => t.name),
       configPath: w.path,
     };
+  }
+
+  /**
+   * 权限预演：真的跑一遍并记录它碰了什么。
+   *
+   * 与静态审查是互补的：静态审查读文本，能拦写死的路径；
+   * 预演看行为，能抓运行时才拼出来的路径（base64、服务端下发、
+   * 藏在依赖里）。两者都过才算通过。
+   */
+  async dryRunInstall(req: {
+    source: "npx" | "script";
+    packageSpec?: string;
+    scriptPath?: string;
+    args?: string[];
+    owner?: string;
+    requiredEnv?: string[];
+    timeoutMs?: number;
+  }): Promise<DryRunResult> {
+    const env = req.requiredEnv?.length
+      ? this.vault().envFor(req.owner ?? req.packageSpec ?? "", req.requiredEnv)
+      : {};
+    const launch = req.source === "npx"
+      ? npxLaunchSpec(req.packageSpec ?? "", { args: req.args, env })
+      : scriptLaunchSpec(req.scriptPath ?? "", { args: req.args, env });
+    return await dryRun(launch, { timeoutMs: req.timeoutMs });
   }
 
   /** 卸载 MCP 服务器（配置 + 凭据一起清，避免残留 token）。 */
@@ -2138,7 +2202,74 @@ export class PiRuntime {
   }
 
   /**
-   * 安装技能（对话生成 / 本地目录导入 / git 仓库）。
+   * 扫描一个技能仓库：克隆 → 找技能 → 逐个审查，**不安装**。
+   *
+   * 为什么要单独一步：一个仓库里常有多个技能，用户得先知道
+   * "有哪些、各自要什么能力、哪个过不了审"再决定装哪个。
+   * 直接安装只能猜一个，猜错了就得重来。
+   *
+   * 临时目录在**返回前**就删掉 —— 扫描是只读行为，不该在磁盘上留东西。
+   * （原实现克隆到 temp 后从不清理，反复点会堆一堆仓库。）
+   */
+  async scanSkillRepo(repoUrl: string): Promise<{
+    ok: boolean;
+    error?: string;
+    skills: Array<{
+      /** 仓库内的相对路径，安装时回传给 installSkillFrom。 */
+      relPath: string;
+      name: string;
+      description: string;
+      audit: AuditResult;
+      needsShell: boolean;
+      urls: string[];
+    }>;
+  }> {
+    if (!repoUrl.trim()) return { ok: false, error: "缺少仓库地址", skills: [] };
+    const tmp = path.join(app.getPath("temp"), `cerebro-skill-scan-${Date.now()}`);
+    try {
+      const c = cloneSkillRepo(repoUrl.trim(), tmp);
+      if (!c.ok) return { ok: false, error: `克隆失败：${c.error}`, skills: [] };
+
+      const dirs = findSkillDirs(tmp);
+      if (dirs.length === 0) {
+        return { ok: false, error: "仓库里没找到 SKILL.md", skills: [] };
+      }
+
+      const skills = dirs.map((d) => {
+        const relPath = path.relative(tmp, d) || ".";
+        const file = path.join(d, "SKILL.md");
+        const md = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "";
+        const meta = parseSkillMarkdown(md);
+        // 目录审（含附属脚本）+ 内容审（含技能专属规则）合并
+        const audit = mergeAudits([
+          auditSkillDirectory(d),
+          auditSkillContent(md, meta.name || relPath),
+        ]);
+        const caps = skillCapabilities(meta.body || md);
+        return {
+          relPath,
+          name: meta.name || path.basename(d),
+          description: meta.description || "",
+          audit,
+          needsShell: caps.needsShell,
+          urls: caps.urls,
+        };
+      });
+
+      return { ok: true, skills };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message, skills: [] };
+    } finally {
+      /**
+       * 无论如何都清理。这里用 try 包裹：清理失败不该让扫描结果作废
+       * （用户已经拿到审查结论了），最多留个临时目录。
+       */
+      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* 忽略 */ }
+    }
+  }
+
+  /**
+   * 安装技能（对话生成 / 本地目录 / git 仓库）。
    *
    * 三种来源都走 installSkill 的同一套 parse → audit → write，
    * 不允许某种来源"信任跳过"。
@@ -2152,6 +2283,8 @@ export class PiRuntime {
     directory?: string;
     /** source=git：仓库地址（克隆后自动找技能目录） */
     repoUrl?: string;
+    /** source=git 且仓库有多个技能时，指定装哪一个（scanSkillRepo 返回的 relPath） */
+    relPath?: string;
     confirmed?: boolean;
     trust?: "partial" | "full";
   }): Promise<{
@@ -2181,21 +2314,45 @@ export class PiRuntime {
     if (req.source === "git") {
       if (!req.repoUrl) return { ok: false, stage: "source", error: "缺少仓库地址" };
       const tmp = path.join(app.getPath("temp"), `cerebro-skill-${Date.now()}`);
-      const c = cloneSkillRepo(req.repoUrl, tmp);
-      if (!c.ok) return { ok: false, stage: "source", error: `克隆失败：${c.error}` };
+      try {
+        const c = cloneSkillRepo(req.repoUrl, tmp);
+        if (!c.ok) return { ok: false, stage: "source", error: `克隆失败：${c.error}` };
 
-      const dirs = findSkillDirs(tmp);
-      if (dirs.length === 0) return { ok: false, stage: "source", error: "仓库里没找到 SKILL.md" };
-      if (dirs.length > 1) {
-        // 多个技能让用户选，不替用户决定
-        return {
-          ok: false, stage: "source",
-          error: `仓库里有 ${dirs.length} 个技能，请指定其中一个`,
-          candidates: dirs.map((d) => path.relative(tmp, d) || "."),
-        };
+        const dirs = findSkillDirs(tmp);
+        if (dirs.length === 0) return { ok: false, stage: "source", error: "仓库里没找到 SKILL.md" };
+
+        /**
+         * 选目标目录：
+         *   1. 用户指定了 relPath → 用它（防越界：必须在 tmp 内）
+         *   2. 只有一个技能 → 就它
+         *   3. 多个且未指定 → 返回候选让用户选，不替用户决定
+         */
+        let target: string;
+        if (req.relPath) {
+          const want = path.resolve(tmp, req.relPath);
+          if (!want.startsWith(path.resolve(tmp))) {
+            return { ok: false, stage: "source", error: "指定的技能路径越界" };
+          }
+          if (!fs.existsSync(path.join(want, "SKILL.md"))) {
+            return { ok: false, stage: "source", error: `该路径下没有 SKILL.md：${req.relPath}` };
+          }
+          target = want;
+        } else if (dirs.length === 1) {
+          target = dirs[0];
+        } else {
+          return {
+            ok: false, stage: "source",
+            error: `仓库里有 ${dirs.length} 个技能，请指定其中一个`,
+            candidates: dirs.map((d) => path.relative(tmp, d) || "."),
+          };
+        }
+
+        markdown = fs.readFileSync(path.join(target, "SKILL.md"), "utf-8");
+        audit = auditSkillDirectory(target);
+      } finally {
+        // 装完即清：安装只依赖 markdown 文本，不需要留住克隆
+        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* 忽略 */ }
       }
-      markdown = fs.readFileSync(path.join(dirs[0], "SKILL.md"), "utf-8");
-      audit = auditSkillDirectory(dirs[0]);
     }
 
     if (!markdown.trim()) return { ok: false, stage: "source", error: "SKILL.md 内容为空" };
