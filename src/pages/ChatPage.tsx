@@ -105,16 +105,92 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
 
   const activeConvId = rt.conversations.find((c) => c.active)?.id ?? "";
 
+  /**
+   * 程序自身的滚动不应被当成"用户上翻"。
+   *
+   * ⚠️ 踩过的坑：pinToBottom 设置 scrollTop 会异步触发 scroll 事件，
+   * 那一刻如果恰好在中间帧（内容正在增高），dist 可能远大于 80，
+   * onScroll 就把 stickBottomRef 判成 false —— 从此不再跟随。
+   * 症状是"输出到一半就不跟了"，且只在内容长得快时出现，极难复现。
+   *
+   * 用 pendingPinRef 打标记：我们自己发起的滚动，忽略紧随其后的那次事件。
+   */
+  const pendingPinRef = useRef(false);
+
+  /**
+   * ★ 贴底用「最后一条消息 scrollIntoView」，而不是 `scrollTop = scrollHeight`。
+   *
+   * ## 为什么 scrollTop 方案不行（实测数据）
+   *
+   * 本项目的 `.conversation` 同时是 **flex 列容器** 和**滚动容器**
+   * （`display:flex; flex-direction:column; overflow-y:auto`）。
+   * 这种组合下 `scrollTop = scrollHeight` 有问题：
+   *
+   *   设完后 scrollTop 只到 9660，而真实可滚范围到 9786 ——
+   *   `distToBottom` 残差 126px，最后一条消息 bottom=860 而容器 bottom=748，
+   *   也就是**最后一条被挤出视口 112px**。用户看到的是"没到最新"。
+   *
+   * 对照实验中 `lastEl.scrollIntoView({block:"end"})` 直接把
+   * lastBottom 对到 748（与 convBottom 完全一致），一次到位。
+   *
+   * ## 兜底
+   *
+   * 没有子元素时（空对话）才退回 scrollTop 方案。
+   */
   const pinToBottom = () => {
     const el = scrollRef.current;
     if (!el) return;
-    el.scrollTop = el.scrollHeight;
+    pendingPinRef.current = true;
+
+    const kids = el.children;
+    const last = kids.length > 0 ? (kids[kids.length - 1] as HTMLElement) : null;
+
+    if (last) {
+      /**
+       * scrollIntoView 之后不能立刻读 dist：布局还没 flush，
+       * 读到的是滚动前的旧值（我第一版就是这样，导致"兜底"永远触发，
+       * 结果退回不可靠的 scrollTop 方案，路径随机成败 —— 实测 3/6 通过）。
+       * 必须等两帧、布局稳定后再做一次精确对齐。
+       */
+      last.scrollIntoView({ block: "end", inline: "nearest" });
+    }
+
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const cur = scrollRef.current;
+      if (!cur) return;
+      /**
+       * 精确对齐：用子元素的真实底边与容器底边算差值，直接补偿。
+       *
+       * 不用 `scrollTop = scrollHeight` —— 在这个 flex 滚动容器里它算不准
+       * （实测差 126px，最后一条被挤出视口 112px）。
+       * 用 lastEl.getBoundingClientRect() 与容器 rect 的差才是真实值。
+       */
+      const cs = cur.children;
+      const le = cs.length > 0 ? (cs[cs.length - 1] as HTMLElement) : null;
+      if (le) {
+        const delta = le.getBoundingClientRect().bottom - cur.getBoundingClientRect().bottom;
+        if (Math.abs(delta) > 1) cur.scrollTop += delta;
+      } else {
+        cur.scrollTop = cur.scrollHeight;
+      }
+      requestAnimationFrame(() => { pendingPinRef.current = false; });
+    }));
   };
 
   /* 用户手动上滚 → 解除跟随；滚回底部附近 → 恢复跟随。 */
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
+    if (pendingPinRef.current) return; // 这是我们自己滚的，不算用户意图
+    /**
+     * ⚠️ 流式输出期间不采信 scroll 事件。
+     *
+     * 输出时内容持续增高，浏览器会不断调整 scrollTop，产生的 scroll 事件
+     * 与"用户真的往上翻"无法区分。若在此时把 stickBottomRef 判成 false，
+     * 跟随就会在这次输出剩余时间里中断 —— 表现是"输出到一半画面不跟了"。
+     * 用户真想看上面的内容，输出结束后再往上翻即可（那时事件可信）。
+     */
+    if (rt.streaming) return;
     const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
     stickBottomRef.current = dist < 80;
   };
@@ -128,21 +204,90 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
   }, [activeConvId]);
 
   /**
-   * ② 组件**重新挂载**时回底。
+   * ② 组件**重新挂载**时回底 + 持续跟随内容高度变化。
    *
    * App.tsx 用 `page === "对话" && <ChatPage/>` 渲染，切到别的页再切回来，
    * ChatPage 是全新实例（scrollRef 新对象、scrollTop=0）。而 rt.blocks
-   * 是外部状态、一直装着完整历史 —— 于是画面停在最顶上，
-   * 用户看到的是最早的几条消息，以为"对话回到开头了"。
+   * 是外部状态、一直装着完整历史 —— 于是画面停在最顶上。
    *
-   * 这条 effect 只在挂载时跑一次（依赖空数组）。用双 rAF 是因为首次
-   * 渲染时内容高度可能还没最终确定（字体/图片/代码块异步撑高），
-   * 单帧容易滚不到位。
+   * ★ 为什么必须用 ResizeObserver 而不是一两帧 rAF：
+   *   挂载那一刻 DOM 虽然在了，**高度还没稳定**——Markdown 异步渲染、
+   *   代码高亮、图片加载、字体替换都会在此后继续撑高内容。
+   *   只在挂载后滚一两次，滚到的是"当时那点高度"，之后内容变高就停在
+   *   半途（这正是用户反馈"切回来没到最新消息"的残留原因）。
+   *
+   *   ResizeObserver 盯住滚动容器的内容高度：只要还在跟随（用户没主动
+   *   上翻），每次高度变化都重新贴底 —— 无论是首屏渲染、流式追加、
+   *   还是异步资源加载完成。
    */
   useEffect(() => {
     stickBottomRef.current = true;
-    const id = requestAnimationFrame(() => requestAnimationFrame(pinToBottom));
-    return () => cancelAnimationFrame(id);
+    requestAnimationFrame(() => requestAnimationFrame(pinToBottom));
+
+    /**
+     * 首屏兜底：历史回填（hydrateHistory）是异步的，常常在组件挂载**之后**
+     * 才把 blocks 填进来；Markdown 渲染、代码高亮、字体加载又会再撑高。
+     * 实测初始加载残留 140px（最后一条被切掉 125px）。
+     *
+     * 这里的做法：挂载后 4 秒内每 150ms 检查一次，**只有位置不对才动手**。
+     * 一旦连续 4 次都已在底部（说明内容稳定了），提前退出 —— 不做无谓抖动。
+     */
+    let stableCount = 0;
+    const kickoff = window.setInterval(() => {
+      const el2 = scrollRef.current;
+      if (!el2) return;
+      if (!stickBottomRef.current) { window.clearInterval(kickoff); return; }
+
+      const cs = el2.children;
+      const le = cs.length > 0 ? (cs[cs.length - 1] as HTMLElement) : null;
+      if (!le) return;
+      const delta = le.getBoundingClientRect().bottom - el2.getBoundingClientRect().bottom;
+      if (Math.abs(delta) > 2) {
+        stableCount = 0;
+        pinToBottom();
+      } else if (++stableCount >= 4) {
+        window.clearInterval(kickoff);
+      }
+    }, 150);
+    const stopKickoff = window.setTimeout(() => window.clearInterval(kickoff), 4000);
+
+    const el = scrollRef.current;
+    if (!el) return () => { window.clearInterval(kickoff); window.clearTimeout(stopKickoff); };
+    const ro = new ResizeObserver(() => {
+      if (stickBottomRef.current) pinToBottom();
+    });
+    ro.observe(el);
+
+    /**
+     * 用 MutationObserver 兜住"子节点增删"：
+     * ResizeObserver 只报已观察元素的尺寸变化，新插入的节点不在观察列表里，
+     * 且新节点刚插入时自身高度可能还是 0。
+     * 所以这里在每次结构变化后：① 把新子节点纳入观察 ② 等一帧再贴底。
+     */
+    const observed = new WeakSet<Element>();
+    const observeChildren = () => {
+      for (const child of Array.from(el.children)) {
+        if (!observed.has(child)) {
+          observed.add(child);
+          ro.observe(child);
+        }
+      }
+    };
+    observeChildren();
+
+    const mo = new MutationObserver(() => {
+      observeChildren();
+      if (!stickBottomRef.current) return;
+      requestAnimationFrame(pinToBottom);
+    });
+    mo.observe(el, { childList: true, subtree: false });
+
+    return () => {
+      ro.disconnect();
+      mo.disconnect();
+      window.clearInterval(kickoff);
+      window.clearTimeout(stopKickoff);
+    };
   }, []);
 
   /* ③ 内容变化 / 流式输出：只有用户在跟随才贴底 */
