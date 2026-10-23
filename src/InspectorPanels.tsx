@@ -9,6 +9,7 @@
 import { useEffect, useState } from "react";
 import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw } from "lucide-react";
 import { CortexAvatar } from "./CortexAvatar";
+import { fmtDuration } from "./components";
 import type { Runtime } from "./usePiRuntime";
 import type { WorkspaceStats, TraceRecord, MemoryInfo } from "./bridge";
 
@@ -38,50 +39,44 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
       </div>
 
       <div className="inspector-section">
-        <div className="section-title">时间线</div>
-        {rt.blocks.length === 0 ? (
-          <p className="muted-text">暂无记录。</p>
+        <div className="section-title">
+          <span>事件链</span>
+          <b className="sec-count">{rt.trajectory.events.length} 步</b>
+        </div>
+        {rt.trajectory.events.length === 0 ? (
+          <p className="muted-text">
+            {rt.blocks.length === 0
+              ? "还没有对话内容。"
+              : "本轮的链式记录会在下一轮结束后出现（证据链按轮落盘）。"}
+          </p>
         ) : (
+          /**
+           * 事件链：把 normalizeTrace 归一出的事件按 seq 顺序串成一条链。
+           *
+           * 与旧的"时间线（最近 12 条消息摘要）"的区别：
+           *   · 数据源从内存 blocks 换成落盘的 trace 投影 —— 刷新/切页仍完整
+           *   · 保留因果顺序（seq）与真实耗时（durationMs），工具之间的大段
+           *     空档能由"思考 2.1s"这类事件解释，不再莫名断片
+           *   · 用户消息、工具调用、被拦、错误、思考、自评、门禁都在同一条链上，
+           *     而不是分散在两个互相独立的面板里
+           */
           <div className="conv-timeline">
-            {rt.blocks.slice(-12).map((b) => {
-              if (b.kind === "user") {
-                return (
-                  <div className="tl-row tl-user" key={b.id}>
-                    <span className="tl-dot user" />
-                    <span className="tl-text">{(b.text ?? "").length > 60 ? `${(b.text ?? "").slice(0, 60)}…` : (b.text ?? "")}</span>
-                  </div>
-                );
-              }
-              if (b.kind === "assistant" && b.text) {
-                /**
-                 * 时间线只显示"说了什么"，不显示 markdown 源码。
-                 * 直接塞 b.text 会把 ``` fence 当纯文本暴露在界面上
-                 * （e2e 的"三反引号没有裸露"断言抓到的就是这个）。
-                 * 剥掉围栏行，代码块位置显示占位说明。
-                 */
-                const plain = (b.text ?? "")
-                  .split("\n")
-                  .filter((line) => !line.trim().startsWith("```"))
-                  .join(" ")
-                  .replace(/\s+/g, " ")
-                  .trim();
-                if (!plain) return null;
-                return (
-                  <div className="tl-row" key={b.id}>
-                    <span className="tl-dot assistant" />
-                    <span className="tl-text">{plain.length > 60 ? `${plain.slice(0, 60)}…` : plain}</span>
-                  </div>
-                );
-              }
-              if (b.kind === "tool" && b.call) {
-                return (
-                  <div className="tl-row tl-tool" key={b.id}>
-                    <span className={`tl-dot tool ${b.call.phase}`} />
-                    <span className="tl-text"><code>{b.call.tool}</code> {b.call.arg}</span>
-                  </div>
-                );
-              }
-              return null;
+            {rt.trajectory.events.slice(-40).map((e) => {
+              const tone = eventTone(e.type, e.status);
+              return (
+                <div className={`tl-row tl-${tone}`} key={`${e.seq}-${e.at}`}>
+                  <span className={`tl-dot ${tone}`} />
+                  <span className="tl-seq">{e.seq}</span>
+                  <span className="tl-text" title={e.detail ?? e.summary}>
+                    <b className="tl-kind">{eventLabel(e.type)}</b>
+                    {e.tool && <code>{e.tool}</code>}
+                    <span className="tl-sum">{e.summary ?? ""}</span>
+                    {typeof e.durationMs === "number" && e.durationMs > 0 && (
+                      <em className="tl-dur">{fmtDuration(e.durationMs)}</em>
+                    )}
+                  </span>
+                </div>
+              );
             })}
           </div>
         )}
@@ -114,6 +109,51 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
   );
 }
 
+/**
+ * 事件类型 → 视觉色调。
+ *
+ * 分档依据是"用户该不该被这条打扰"：
+ *   warn（琥珀）—— 被拦截，需要知情（红会让人以为任务失败，实际是被保护）
+ *   bad（红）    —— 真的失败了
+ *   ok（绿）     —— 成功
+ *   think（紫）  —— 推理段，非成败，只是解释耗时
+ *   info（灰）   —— 中性记录（用户消息、压缩、改写）
+ */
+function eventTone(type: string, status?: string): "ok" | "bad" | "warn" | "info" | "think" | "user" {
+  if (type === "blocked") return "warn";
+  if (type === "error") return "bad";
+  if (type === "thinking") return "think";
+  if (type === "user_message") return "user";
+  if (type === "tool_call" || type === "tool_result") return status === "fail" ? "bad" : "ok";
+  if (type === "self_review" || type === "completion_gate" || type === "bypass_audit") {
+    return status === "fail" ? "bad" : status === "pending" ? "warn" : "ok";
+  }
+  if (status === "fail") return "bad";
+  if (status === "blocked") return "warn";
+  return "info";
+}
+
+/** 事件类型 → 中文短标签（面板里做前缀，比纯色块更好认）。 */
+function eventLabel(type: string): string {
+  switch (type) {
+    case "user_message": return "你说";
+    case "agent_decision": return "答复";
+    case "tool_call": return "工具";
+    case "tool_result": return "返回";
+    case "path_rewritten": return "路径";
+    case "approval_requested": return "待批";
+    case "approval_resolved": return "审批";
+    case "blocked": return "拦截";
+    case "error": return "错误";
+    case "compaction": return "压缩";
+    case "thinking": return "思考";
+    case "self_review": return "自评";
+    case "completion_gate": return "门禁";
+    case "bypass_audit": return "审计";
+    default: return type;
+  }
+}
+
 /** 把一条 trace 记录压缩成面板里的一行可读摘要。 */
 function evidenceLine(r: TraceRecord): { summary: string; tone: "ok" | "bad" | "warn" | "info" } {
   const short = (s: string) => (s.length > 46 ? `${s.slice(0, 46)}…` : s);
@@ -129,6 +169,15 @@ function evidenceLine(r: TraceRecord): { summary: string; tone: "ok" | "bad" | "
       return { summary: `错误 · ${short(r.message ?? "")}`, tone: "bad" };
     case "compaction":
       return { summary: `上下文压缩 · ${short(r.message ?? "")}`, tone: "info" };
+    case "thinking":
+      /**
+       * 思考行只有元数据（"12 段 / 840 字" + 耗时），没有原文 ——
+       * 原文不落盘是刻意决定，见 pi-runtime 的 flushThinkingTrace。
+       */
+      return {
+        summary: `思考 ${r.message ?? ""}${r.durationMs ? ` · ${fmtDuration(r.durationMs)}` : ""}`.trim(),
+        tone: "info",
+      };
     case "prompt":
       return { summary: short(r.message ?? r.requested ?? "提示"), tone: "info" };
     default:

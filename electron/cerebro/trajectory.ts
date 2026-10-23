@@ -37,6 +37,7 @@ export type TrajectoryEventType =
   | "blocked"           // 被隔离策略拦下
   | "error"
   | "compaction"
+  | "thinking"          // 思考段（仅元数据：段数/字数/耗时，无原文）
   | "self_review"       // 完成自评
   | "completion_gate"   // 完成门禁
   | "bypass_audit";     // 绕过审计
@@ -65,7 +66,7 @@ export interface TrajectoryEvent {
 /** trace.jsonl 一行的形状（与 pi-runtime 的 TraceRecord 对应）。 */
 export interface TraceRow {
   ts: string;
-  type: "tool" | "blocked" | "prompt" | "error" | "compaction";
+  type: "tool" | "blocked" | "prompt" | "error" | "compaction" | "thinking";
   tool?: string;
   requested?: string;
   resolved?: string;
@@ -178,6 +179,25 @@ export function normalizeTrace(rows: TraceRow[]): TrajectoryEvent[] {
         events.push({
           seq, type: "compaction", at: r.ts,
           summary: (r.message ?? "上下文压缩").slice(0, 80),
+        });
+        break;
+      }
+      case "thinking": {
+        /**
+         * 思考段：只有元数据（"12 段 / 840 字" + durationMs），没有原文。
+         *
+         * 它在链条里的作用是**解释空档**：一条长任务里，工具调用之间的
+         * 大段时间往往花在推理上。没有这条，时间线上就是莫名的空白。
+         *
+         * 状态固定 ok —— 思考不存在"失败"这回事（推理了就是推理了）。
+         */
+        events.push({
+          seq,
+          type: "thinking",
+          at: r.ts,
+          status: "ok",
+          summary: r.message ? `思考 ${r.message}` : "思考",
+          durationMs: r.durationMs,
         });
         break;
       }

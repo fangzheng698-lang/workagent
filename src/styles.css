@@ -1204,6 +1204,38 @@ td b { color: #405372; font-weight: 600; }
 .tl-dot.tool.error { background: #d05a5a; }
 .tl-dot.tool.running { background: #e5a341; }
 
+/* ── 事件链（链式轨迹视图） ──
+   与旧"时间线摘要"的差别：多了序号、类型标签、耗时，且按 seq 严格排序。
+   序号是小号等宽灰字，不抢视觉；类型标签用色区分，方便快速定位"哪一步失败了"。 */
+.tl-seq {
+  font-family: var(--mono); font-size: 8.5px; color: #a8b6cc;
+  min-width: 14px; text-align: right; flex-shrink: 0; margin-top: 1px;
+}
+.tl-kind {
+  font-weight: 600; font-size: 10px; margin-right: 5px; color: #405372;
+}
+.tl-sum { color: #5b6b82; }
+.tl-dur {
+  margin-left: 5px; font-style: normal; font-size: 9px; color: #98a6bd;
+  font-family: var(--mono);
+}
+/* 各色调：dot 与左右文字微调，保证一眼能分出成败 */
+.tl-dot.ok { background: #35a87c; }
+.tl-dot.bad { background: #d05a5a; }
+.tl-dot.warn { background: #e5a341; }
+.tl-dot.info { background: #c8d4e8; }
+.tl-dot.user { background: #4779f5; }
+.tl-dot.think { background: #9b8cf0; }
+/**
+ * 思考行整体弱化：它是"解释空档"的辅助信息，不该和工具成败抢注意力。
+ * 淡色 + 斜体标签即可，不做折叠（面板空间有限，折叠反而多一次点击）。
+ */
+.tl-row.tl-think { opacity: 0.78; }
+.tl-row.tl-think .tl-kind { color: #7a6bd8; font-style: italic; }
+.tl-row.tl-bad .tl-kind { color: #c0504d; }
+.tl-row.tl-warn .tl-kind { color: #b4791f; }
+.tl-row.tl-user .tl-kind { color: #315fcb; }
+
 /* 专家信息各区块 */
 .expert-dirlist { display: flex; flex-direction: column; gap: 3px; }
 .dir-row {

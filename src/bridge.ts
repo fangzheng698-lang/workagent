@@ -85,7 +85,11 @@ export interface GuardProbeResult {
 
 export interface TraceRecord {
   ts: string;
-  type: "tool" | "blocked" | "prompt" | "error" | "compaction";
+  /**
+   * `thinking` 只有元数据（段数/字数/耗时），没有推理原文 ——
+   * 原文刻意不落盘，见 electron/pi-runtime.ts 的 flushThinkingTrace()。
+   */
+  type: "tool" | "blocked" | "prompt" | "error" | "compaction" | "thinking";
   tool?: string;
   requested?: string;
   resolved?: string;
