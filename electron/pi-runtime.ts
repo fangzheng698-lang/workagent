@@ -1320,6 +1320,20 @@ export class PiRuntime {
          */
         const capability = this.buildCapabilityNotice();
         if (capability) blocks.push(capability);
+        /**
+         * 近轮结论通知放在能力通知之后（整个 system 块的最末端）。
+         *
+         * 为什么需要它：outcomes.jsonl 里躺着每一轮真实的失败结论
+         * （完成门禁 fail / 自评 flag），但它们此前只写进文件、只出现在
+         * 轨迹面板 —— **模型从来不知道**。于是同一轮失败换一个问法再问，
+         * 模型重复同样的错。这条通知把上一轮的真实失败灌回本轮请求，
+         * 闭环"记录 → 回灌 → 改正"。
+         *
+         * 只取最近一轮：更早的失败要么已修复，要么与本轮无关，
+         * 全量注入只会稀释注意力。没有失败的轮次不注入（零噪音）。
+         */
+        const outcome = this.buildOutcomeNotice();
+        if (outcome) blocks.push(outcome);
         if (blocks.length === 0) return undefined;
         return {
           systemPrompt: `${event.systemPrompt}\n\n${blocks.join("\n\n")}`,
@@ -3133,7 +3147,30 @@ export class PiRuntime {
       toolCalls: this.turnToolCalls.length,
       aborted: this.turnAborted,
     });
+    this.emitSkillHint(gate);
     this.emitBypassAudit();
+  }
+
+  /**
+   * 沉淀提示：门禁通过且本轮有实质执行时，提醒把做法沉淀为技能。
+   *
+   * 为什么挂在这里：门禁 pass = "这轮真的做成了"，是唯一同时满足
+   * 「有真实过程」和「结果可信」两个条件的时刻 —— 此刻提示沉淀，
+   * 用户点开就能看到刚才的命令序列，写得出来；换任何其他时机
+   * （每轮结束 / 手动）要么太吵要么已经忘了过程。
+   *
+   * 阈值 toolCalls >= 3：一两个调用的轮次（问个路、读个文件）
+   * 没有沉淀价值，不提示。notice 是旁注块，不进 assistant 文本。
+   */
+  private emitSkillHint(gate: GateResult): void {
+    if (gate.decision !== "pass") return;
+    if (this.turnToolCalls.length < 3) return;
+    this.emit({
+      type: "notice",
+      text:
+        "本轮任务已完成。本次的做法（命令序列 / 处理流程）之后可能复用的话，" +
+        "可以在「专家 · 工具 · 技能」页把它沉淀成技能，下次直接引用。",
+    });
   }
 
   /**
@@ -3432,6 +3469,56 @@ export class PiRuntime {
       );
     }
     return `<cerebro-capability-notice>\n${lines.join("\n")}\n</cerebro-capability-notice>`;
+  }
+
+  /**
+   * 近轮结论通知：把**上一轮真实的失败结论**灌回本轮 system 上下文。
+   *
+   * 为什么需要它：outcomes.jsonl 里躺着每一轮真实的失败结论
+   * （完成门禁 fail / 自评 flag），但它们此前只写进文件、只出现在
+   * 轨迹面板 —— 模型从来不知道。于是同一个失败换一个问法再问，
+   * 模型重复同样的错。这条通知补上"回灌"这一环。
+   *
+   * 三条设计约束：
+   *   · **只取最近一轮** —— 更早的失败要么已修复、要么与本轮无关，
+   *     全量注入只会稀释注意力；
+   *   · **没有失败就不注入** —— 门禁 pass/skip 的轮次零噪音；
+   *   · **fail-open** —— 读文件出任何问题都当没有结论，
+   *     绝不让通知链路弄挂请求。
+   */
+  private buildOutcomeNotice(): string {
+    let records: Array<{ turn: number; kind: string; payload: Record<string, unknown> }>;
+    try {
+      records = this.outcomes?.readAll() ?? [];
+    } catch {
+      return "";
+    }
+    if (records.length === 0) return "";
+    const lastTurn = records.reduce((m, r) => Math.max(m, r.turn), 0);
+    const failures: string[] = [];
+    for (const rec of records) {
+      if (rec.turn !== lastTurn) continue;
+      const p = rec.payload ?? {};
+      if (rec.kind === "completion_gate") {
+        const decision = String(p.decision ?? "");
+        if (decision === "pass" || decision === "skip") continue;
+        const list = Array.isArray(p.failures) ? (p.failures as string[]) : [];
+        failures.push(`完成门禁未通过：${list.length > 0 ? list.join("；") : String(p.reason ?? "原因见记录")}`);
+      } else if (rec.kind === "self_review") {
+        const verdict = String(p.verdict ?? "");
+        if (verdict === "pass") continue;
+        const list = Array.isArray(p.issues) ? (p.issues as string[]) : [];
+        failures.push(`上一轮自评发现问题（${verdict}）：${list.length > 0 ? list.join("；") : "见上轮记录"}`);
+      }
+    }
+    if (failures.length === 0) return "";
+    return [
+      "<cerebro-outcome-notice>",
+      "以下是系统记录的上一轮执行结论（真实记录，不是推测）：",
+      ...failures.map((f) => `- ${f}`),
+      "如与本轮任务无关可忽略；如相关，请直接改正，不要重复同样的失败。",
+      "</cerebro-outcome-notice>",
+    ].join("\n");
   }
 
   /** 给当前会话命名（Pi 原生能力）。 */
