@@ -98,6 +98,14 @@ contextBridge.exposeInMainWorld("cerebro", {
   bgCancel: (id: string) => ipcRenderer.invoke("cerebro:bg-cancel", id),
   bgLog: (id: string) => ipcRenderer.invoke("cerebro:bg-log", id),
 
+  /* 多 Agent 协作（模式：agents）。 */
+  multiAgent: (req: {
+    goal: string;
+    topology?: "supervisor" | "peer" | "pipeline" | null;
+    workerCount?: number;
+    budgetMs?: number;
+  }) => ipcRenderer.invoke("cerebro:multi-agent", req),
+
   /** MCP 服务器清单。 */
   mcpServers: () => ipcRenderer.invoke("cerebro:mcp"),
 

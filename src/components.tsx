@@ -269,7 +269,15 @@ export function BlockView({ b }: { b: ChatBlock }) {
     case "thinking":
       return <ProcessBlock text={b.text ?? ""} done={Boolean(b.done)} />;
     case "notice":
-      return <div className="compaction-note"><CircleDot size={13} /> {b.text}</div>;
+      /**
+       * 旁注块。多行内容（多 Agent 结果）必须保留换行 ——
+       * 原先一律单行渲染，结果段落会被压成一长条，完全没法读。
+       */
+      return (
+        <div className={`compaction-note ${(b.text ?? "").includes("\n") ? "multiline" : ""}`}>
+          <CircleDot size={13} /> <span>{b.text}</span>
+        </div>
+      );
     default:
       return null;
   }

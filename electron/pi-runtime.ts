@@ -270,6 +270,17 @@ export type RuntimeEvent =
   /** 网络/网关失败后的自动重试状态。Pi 内置指数退避，这里只负责让它可见。 */
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
   | { type: "snapshot"; snapshot: RuntimeSnapshot }
+  /**
+   * 一段**非对话产出**的旁注，直接落成对话里的 notice 块。
+   *
+   * 用于多 Agent 结果这类结构上不属于"某条 assistant 消息"的内容 ——
+   * 硬塞进流式通道会变成一串无主语境的片段。
+   *
+   * ⚠️ 这个类型**必须**在联合里显式声明：曾经用 `as never` 强转发出，
+   * 类型检查放行但没有对应 `case`，前端 switch 静默丢弃 ——
+   * 表现为"多 Agent 跑完了但对话里什么都没有"。
+   */
+  | { type: "notice"; text: string }
   | { type: "turn-end" }
   | { type: "compaction"; phase: "start" | "end"; reason: string; tokensBefore?: number; tokensAfter?: number }
   | { type: "context"; tokens: number | null; window: number; percent: number | null }
@@ -387,6 +398,11 @@ export class PiRuntime {
    * 按会话落到 .cerebro/outcomes.jsonl，写穿 + fail-open。
    */
   private outcomes: OutcomeStore | null = null;
+
+  /** 多 Agent worker 复用主会话的模型运行时（见 start() 里的说明）。 */
+  private modelRuntimeRef: ModelRuntime | null = null;
+  private pinnedModelRef: ResolvedModel | null = null;
+  private agentDirRef: string | null = null;
   /** 用户工具凭据库（懒建；null 表示还没用到安装功能）。 */
   private credVault: ToolCredentialVault | null = null;
   private turnAudit: Omit<BypassAuditInput, "trust" | "alwaysAllowed"> = {
@@ -666,6 +682,16 @@ export class PiRuntime {
     });
 
     this.session = session;
+    /**
+     * 留住模型运行时与钉死的模型 —— 多 Agent 的 worker 要复用它们。
+     *
+     * 复用而不是重建：ModelRuntime.create 会读 models.json、建凭据存储，
+     * 每个 worker 各建一份既慢又可能与主会话解析出不同的 provider 状态。
+     * "怎么连模型"与"谁来用"无关，所以共用；"看到什么历史"才需要隔离。
+     */
+    this.modelRuntimeRef = modelRuntime ?? null;
+    this.pinnedModelRef = pinnedModel ?? null;
+    this.agentDirRef = agentDir;
     // 结论存储跟着会话工作区走（"这个项目这一轮做得怎么样"才有意义）
     this.outcomes = new OutcomeStore(ws);
     /**
@@ -3469,6 +3495,169 @@ export class PiRuntime {
   }
 
   /* ─────────────────── 对外操作 ─────────────────── */
+
+  /**
+   * 多 Agent 协作执行。
+   *
+   * ## 为什么不复用 this.session
+   *
+   * worker 用独立的 session（理由见下方 makeSession 的注释）。主会话保持不变 ——
+   * 用户在对话里看到的是"这件事被 4 个 agent 一起做完了"，而不是 4 份
+   * 互相穿插的中间推理。
+   *
+   * ## 结果怎么回到对话
+   *
+   * 不用 session 事件，而是一条明确的 notice 块 + 结构化 details。
+   * 理由：多 agent 的执行过程不是"一条消息流"，硬塞进流式通道会变成
+   * 一堆无主语境的片段。
+   */
+  async runMultiAgentTask(req: {
+    goal: string;
+    topology?: "supervisor" | "peer" | "pipeline" | null;
+    workerCount?: number;
+    budgetMs?: number;
+  }): Promise<{
+    ok: boolean;
+    summary: string;
+    topology: string | null;
+    details: Array<{ title: string; ok: boolean; output?: string; error?: string }>;
+    unfinished: Array<{ title: string; reason: string }>;
+    messageCount: number;
+    error?: string;
+  }> {
+    const ws = this.workspace;
+    if (!ws) throw new Error("会话工作区未就绪，无法执行多 Agent 任务");
+    /**
+     * 先用局部变量接住：TS 的收窄在下面的 async 闭包里不生效
+     * （闭包可能在 await 之后执行，编译器不敢假设字段没变）。
+     */
+    const modelRuntime = this.modelRuntimeRef;
+    const pinnedModel = this.pinnedModelRef;
+    if (!modelRuntime || !pinnedModel) {
+      throw new Error("模型运行时未就绪（网关配置缺失），无法创建 worker");
+    }
+
+    const { runMultiAgent } = await import("./agents/runner.js");
+    const { PiAgentRunner } = await import("./agents/pi-runner.js");
+    const { createAgentSession, DefaultResourceLoader } = await import("@earendil-works/pi-coding-agent");
+
+    const agentDir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
+    const traceId = `ma-${Date.now().toString(36)}`;
+
+    /**
+     * 建一个轻量 worker session。
+     *
+     * ## systemPrompt 为什么不能直接传
+     *
+     * `createAgentSession` **没有** systemPrompt 选项（实测 TS 报
+     * "Object literal may only specify known properties"）。Pi 的系统提示
+     * 由资源加载器渲染（含工具用法说明），只能通过 extension 的
+     * `before_agent_start` 事件往里**追加**，不能整体替换 ——
+     * 替换掉模型就不知道怎么用工具了（与主会话同一决策，见 buildCerebroExtension）。
+     */
+    const makeSession = async (spec: { systemPrompt: string; tools: string[] }) => {
+      const persona = spec.systemPrompt.trim();
+      const loader = new DefaultResourceLoader({
+        cwd: ws,
+        agentDir,
+        extensionFactories: [
+          {
+            name: "cerebro-worker",
+            hidden: true,
+            factory: (pi: import("@earendil-works/pi-coding-agent").ExtensionAPI) => {
+              if (!persona) return;
+              pi.on("before_agent_start", (event) => {
+                const base = String((event as { systemPrompt?: string }).systemPrompt ?? "");
+                return { systemPrompt: `${base}\n\n<cerebro-worker-role>\n${persona}\n</cerebro-worker-role>` };
+              });
+            },
+          },
+        ],
+      });
+      await loader.reload();
+      const { session } = await createAgentSession({
+        cwd: ws,
+        agentDir,
+        modelRuntime,
+        model: pinnedModel,
+        thinkingLevel: "medium",
+        resourceLoader: loader,
+        tools: spec.tools,
+      });
+      return {
+        async prompt(text: string) {
+          await session.prompt(text);
+          const msgs = (session.messages ?? []) as Array<{ role?: string; content?: unknown }>;
+          const last = msgs.filter((m) => m?.role === "assistant").pop();
+          if (!last) return "";
+          if (typeof last.content === "string") return last.content;
+          if (Array.isArray(last.content)) {
+            return last.content
+              .map((c) => {
+                const o = c as { type?: string; text?: string };
+                return o?.type === "text" && typeof o.text === "string" ? o.text : "";
+              })
+              .join("");
+          }
+          return "";
+        },
+        async dispose() {
+          try { session.dispose(); } catch { /* 已释放 */ }
+        },
+      };
+    };
+
+    const factory = { create: makeSession };
+
+    /* 主管决策：只读推理（不授任何工具）。 */
+    const decide = async (systemPrompt: string, goal: string) => {
+      const s = await makeSession({ systemPrompt, tools: [] });
+      try {
+        return await s.prompt(goal);
+      } finally {
+        await s.dispose();
+      }
+    };
+
+    const result = await runMultiAgent(
+      {
+        goal: req.goal,
+        traceId,
+        workerCount: req.workerCount ?? 3,
+        budgetMs: req.budgetMs ?? 600_000,
+        ...(req.topology ? { forceTopology: req.topology } : {}),
+      },
+      {
+        decide,
+        makeWorker: (i) =>
+          new PiAgentRunner(`worker-${i + 1}`, {
+            id: `worker-${i + 1}`,
+            /* systemPrompt 在 runner 内部按拓扑提示补；这里给基础人设。 */
+            systemPrompt: "你是 Cortex 的子任务执行者。只完成交给你的这一件事。",
+            tools: ["read", "write", "edit", "ls", "grep", "find"],
+          }, factory) as never,
+      },
+    );
+
+    /** 把结果落进对话：一条 notice + 详细内容。 */
+    const detailText = result.details
+      .map((d, i) => `### ${i + 1}. ${d.title}${d.ok ? "" : "（失败）"}\n\n${d.ok ? (d.output ?? "") : (d.error ?? "")}`)
+      .join("\n\n");
+    this.emit({
+      type: "notice",
+      text: [`【多 Agent · ${result.topology ?? "未执行"}】`, result.summary, detailText].join("\n\n"),
+    });
+
+    return {
+      ok: result.ok,
+      summary: result.summary,
+      topology: result.topology,
+      details: result.details,
+      unfinished: result.unfinished,
+      messageCount: result.messages.length,
+      ...(result.error ? { error: result.error } : {}),
+    };
+  }
 
   async prompt(text: string): Promise<void> {
     if (!this.session) throw new Error("Pi Runtime 未启动");

@@ -30,6 +30,11 @@ export type RuntimeEvent =
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
   | { type: "snapshot"; snapshot: RuntimeSnapshot }
+  /**
+   * 旁注块：多 Agent 结果这类不属于某条 assistant 消息的产出。
+   * 与主进程 RuntimeEvent 的 `notice` 一一对应（两处都要声明）。
+   */
+  | { type: "notice"; text: string }
   | { type: "turn-end" }
   | { type: "compaction"; phase: "start" | "end"; reason: string; tokensBefore?: number; tokensAfter?: number }
   | { type: "context"; tokens: number | null; window: number; percent: number | null }
@@ -436,6 +441,22 @@ export interface CerebroBridge {
   bgList(onlyRunning?: boolean): Promise<BackgroundTaskSnapshot[]>;
   bgCancel(id: string): Promise<{ ok: boolean }>;
   bgLog(id: string): Promise<{ ok: boolean; content: string; truncated: boolean }>;
+
+  /** 多 Agent 协作（模式 = agents）。 */
+  multiAgent(req: {
+    goal: string;
+    topology?: "supervisor" | "peer" | "pipeline" | null;
+    workerCount?: number;
+    budgetMs?: number;
+  }): Promise<{
+    ok: boolean;
+    summary: string;
+    topology: string | null;
+    details: Array<{ title: string; ok: boolean; output?: string; error?: string }>;
+    unfinished: Array<{ title: string; reason: string }>;
+    messageCount: number;
+    error?: string;
+  }>;
   mcpServers(): Promise<McpServerInfo[]>;
   saveMcpServer(name: string, cfg: unknown | null): Promise<{ ok: boolean; servers?: number; error?: string }>;
   mcpConfigPath(): Promise<string>;

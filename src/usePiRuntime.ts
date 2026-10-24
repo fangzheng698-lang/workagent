@@ -254,6 +254,19 @@ export function usePiRuntime() {
           setBypass(e.findings);
           return;
 
+        /**
+         * 旁注块：多 Agent 结果这类**不属于某条 assistant 消息**的产出。
+         *
+         * 用独立块而不是拼进 assistant 文本：它在结构上不是模型说的话，
+         * 混进去会让"这句到底是谁说的"变得含糊（也会被算进 assistant 字数统计）。
+         */
+        case "notice":
+          setBlocks((prev) => [
+            ...prev,
+            { id: nextId(), kind: "notice", text: e.text, at: Date.now() },
+          ]);
+          return;
+
         case "text":
           setStreaming(true);
           setBlocks((prev) => {
