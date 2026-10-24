@@ -21,7 +21,7 @@
  * 比串行还难排查。所以默认让用户显式提高，而不是默认拉满。
  */
 import type { CircuitBreaker, ConcurrencyGate } from "./guardrails.js";
-import { BoundaryGuard, type BoundarySpec } from "./guardrails.js";
+import { BoundaryGuard, checkAcceptanceFeasible, type BoundarySpec } from "./guardrails.js";
 import { PROTOCOL_VERSION, type Envelope, type MessageType, type Payload } from "./protocol.js";
 
 /** 一个 agent 的执行能力（由 runtime 层注入，调度器不直接碰 SDK）。 */
@@ -213,6 +213,30 @@ export async function runSupervisor(
     await acquire();
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), Math.min(workerTimeout, Math.max(1000, deadlineAt - sched["now"]())));
+
+    /**
+     * 派活前先做可行性检查。
+     *
+     * 实测：验收写"out/kb-candidates.md 存在"、工具却只有 read/ls，
+     * worker 会返 ok=true 且内容完整，只是开头说"我没权限写文件" ——
+     * 结果是 4/4 全绿但一个文件都没生成。这种假成功必须在这里拦住，
+     * 而且要拦在**花掉 80 秒之前**。
+     */
+    const feasible = checkAcceptanceFeasible({
+      acceptance: subtask.acceptance,
+      allowedTools: subtask.boundary.allowedTools,
+    });
+    if (!feasible.feasible) {
+      clearTimeout(timer);
+      release();
+      const result: Payload["result"] = {
+        ok: false,
+        error: `子任务不可执行：${feasible.reason}`,
+      };
+      sched["emit"]("result", worker.id, opts.orchestratorId, ctx.traceId, result, { ttlMs: 30_000 });
+      results.push({ subtask, result, workerId: worker.id });
+      return;
+    }
 
     sched["emit"]("task", opts.orchestratorId, worker.id, ctx.traceId, {
       title: subtask.title,
@@ -455,6 +479,18 @@ export async function runPipeline(
     const instruction = stage.buildInstruction(upstream);
     const startedAt = sched["now"]();
     const remaining = Math.max(5_000, deadlineAt - startedAt);
+
+    /** 与 supervisor 同一道检查：验收要写文件但边界只读 → 断链，别跑。 */
+    const feasible = checkAcceptanceFeasible({
+      acceptance: stage.acceptance,
+      allowedTools: stage.boundary.allowedTools,
+    });
+    if (!feasible.feasible) {
+      const result: Payload["result"] = { ok: false, error: `阶段不可执行：${feasible.reason}` };
+      results.push({ stage: stage.name, result, durationMs: 0 });
+      sched["emit"]("result", stage.runner.id, "orchestrator", ctx.traceId, result, { ttlMs: 30_000 });
+      return { stages: results, ok: false, haltedAt: stage.name, anomalies: [feasible.reason ?? "边界不可行"] };
+    }
 
     sched["emit"]("task", "orchestrator", stage.runner.id, ctx.traceId, {
       title: `流水线阶段：${stage.name}`,
