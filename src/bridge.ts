@@ -22,7 +22,7 @@ export type RuntimeEvent =
   /** 绕过审计（仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
-  | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string }
+  | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string; diffStat?: { added: number; removed: number } }
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }

@@ -412,6 +412,35 @@ code { font-family: var(--mono); }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
 }
 .tool-line-dur { margin-left: auto; font-size: 10px; color: #a8b3c6; font-style: normal; flex-shrink: 0; }
+/* diff 统计（+N −M），git 同款配色 */
+.tool-line-diff { display: inline-flex; gap: 4px; margin-left: auto; flex-shrink: 0; font-size: 10px; font-family: var(--mono); }
+.tool-line-dur + .tool-line-diff { margin-left: 8px; }
+.tool-line-diff .add { color: #2f8b4c; font-style: normal; }
+.tool-line-diff .del { color: #c04c4c; font-style: normal; }
+
+/* ══════════════ 编辑聚合卡（对齐 WorkBuddy 的多编辑分组） ══════════════
+ * 只在 ≥2 个连续 edit/write 时出现。比单行重一点（浅底圆角），
+ * 但摊薄到 N 行远轻于旧的"每调用一张卡"。 */
+.edit-group {
+  background: #f7f9fd; border: 1px solid #e9eef7; border-radius: 9px;
+  padding: 5px 9px 6px; display: flex; flex-direction: column; gap: 2px;
+}
+.edit-group.live { border-color: #d8e5ff; background: #f5f8ff; }
+.edit-group.bad { border-color: #f4dcdc; background: #fdf7f7; }
+.edit-group-head {
+  display: flex; align-items: center; gap: 6px;
+  font-size: 11px; color: #354866; padding: 1px 0 3px;
+}
+.edit-group-head b { font-weight: 500; }
+.edit-group-head .tool-line-diff { margin-left: auto; }
+.edit-group-ic {
+  width: 14px; height: 14px; display: grid; place-items: center;
+  color: #4a90d9; flex-shrink: 0;
+}
+.edit-group-ic.live { color: var(--blue); }
+.edit-group-ic.bad { color: var(--red); }
+/* 组内单行继承 .tool-line 的全部形态，只是左边不再需要额外缩进 */
+.edit-group-rows .tool-line-head { padding-left: 0; }
 .tool-line-tag {
   font-size: 9.5px; padding: 1px 5px; border-radius: 4px; flex-shrink: 0;
 }

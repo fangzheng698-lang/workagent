@@ -50,6 +50,7 @@ import {
 } from "./memory-ops.js";
 
 import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
+import { extractDiffStat } from "./cerebro/diff-stat.js";
 import {
   classifyTool,
   decideGate,
@@ -259,7 +260,7 @@ export type RuntimeEvent =
   /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
-  | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string }
+  | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string; diffStat?: { added: number; removed: number } }
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
@@ -807,6 +808,7 @@ export class PiRuntime {
         const callId = (e as { toolCallId?: string }).toolCallId;
         const tool = (e as { toolName?: string }).toolName ?? "unknown";
         const isError = Boolean((e as { isError?: boolean }).isError);
+        const raw = (e as { result?: unknown }).result;
         // 日记素材：把本轮对应调用的结果标记上
         const turnCall = this.turnToolCalls.find((c) => c.callId === callId);
         if (turnCall) turnCall.ok = !isError;
@@ -815,8 +817,15 @@ export class PiRuntime {
           callId: callId ?? "",
           tool,
           ok: !isError,
-          result: isError ? undefined : summarizeResult((e as { result?: unknown }).result),
-          error: isError ? summarizeResult((e as { result?: unknown }).result) : undefined,
+          result: isError ? undefined : summarizeResult(raw),
+          error: isError ? summarizeResult(raw) : undefined,
+          /**
+           * edit/write 的 diff 统计。SDK 把「展示用 diff」放在结果的
+           * `details.diff`（EditToolDetails），summarizeResult 只读 content
+           * —— 之前这里把它整个丢掉了，UI 想显示 `+N -M` 也无米下锅。
+           * 统计在主进程算一次，前端只拿两个数字，不传整段 diff 文本。
+           */
+          diffStat: extractDiffStat(raw),
         });
         // 证据链：真的落一行，含真实耗时
         const started = callId ? this.callStartedAt.get(callId) : undefined;

@@ -27,6 +27,8 @@ export interface ToolInvocation {
   rewrite?: { from: string; to: string };
   blocked?: { requested: string; reason: string };
   durationMs?: number;
+  /** edit/write 的变更量（+N -M），由主进程从 SDK 的 details.diff 统计。 */
+  diffStat?: { added: number; removed: number };
 }
 
 export interface ChatBlock {
@@ -315,6 +317,7 @@ export function usePiRuntime() {
                       result: e.result,
                       error: e.error,
                       durationMs: Date.now() - b2.at,
+                      diffStat: e.diffStat,
                     },
                   }
                 : b2,
