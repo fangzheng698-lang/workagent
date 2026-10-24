@@ -124,6 +124,21 @@ export interface SkillInfo {
   modelMayInvoke: boolean;
 }
 
+/** 后台任务快照（与主进程 BackgroundTask 结构一致，前端只读）。 */
+export interface BackgroundTaskSnapshot {
+  id: string;
+  command: string;
+  status: "running" | "done" | "failed" | "cancelled";
+  startedAt: number;
+  endedAt: number | null;
+  exitCode: number | null;
+  logFile: string;
+  /** 输出尾部（最多 8KB），详情预览用。 */
+  tail: string;
+  bytes: number;
+  error?: string;
+}
+
 /** `!` 命令的执行结果。output 已同时包含 stdout 与 stderr（按到达顺序）。 */
 export type ShellResult =
   | { ok: true; output: string; exitCode: number | null; truncated: boolean; durationMs: number }
@@ -412,6 +427,15 @@ export interface CerebroBridge {
   chooseFiles(): Promise<string[]>;
   approve(id: string, decision: "allow" | "always" | "deny"): Promise<{ ok: boolean }>;
   pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string }>>;
+
+  /* 后台任务：起/列/取消/读日志。 */
+  bgStart(command: string): Promise<
+    | { ok: true; task: BackgroundTaskSnapshot }
+    | { ok: false; error: string }
+  >;
+  bgList(onlyRunning?: boolean): Promise<BackgroundTaskSnapshot[]>;
+  bgCancel(id: string): Promise<{ ok: boolean }>;
+  bgLog(id: string): Promise<{ ok: boolean; content: string; truncated: boolean }>;
   mcpServers(): Promise<McpServerInfo[]>;
   saveMcpServer(name: string, cfg: unknown | null): Promise<{ ok: boolean; servers?: number; error?: string }>;
   mcpConfigPath(): Promise<string>;

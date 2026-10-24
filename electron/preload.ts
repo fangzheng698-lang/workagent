@@ -92,6 +92,12 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 当前待审批列表。 */
   pendingApprovals: () => ipcRenderer.invoke("cerebro:pending-approvals"),
 
+  /* 后台任务：长命令不阻塞对话，左下角胶囊显示运行中数量。 */
+  bgStart: (command: string) => ipcRenderer.invoke("cerebro:bg-start", command),
+  bgList: (onlyRunning?: boolean) => ipcRenderer.invoke("cerebro:bg-list", onlyRunning),
+  bgCancel: (id: string) => ipcRenderer.invoke("cerebro:bg-cancel", id),
+  bgLog: (id: string) => ipcRenderer.invoke("cerebro:bg-log", id),
+
   /** MCP 服务器清单。 */
   mcpServers: () => ipcRenderer.invoke("cerebro:mcp"),
 

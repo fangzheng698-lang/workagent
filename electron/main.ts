@@ -546,6 +546,39 @@ app.whenReady().then(() => {
     }
   });
 
+  /* ─────────── 后台任务（长命令不阻塞对话） ─────────── */
+
+  /**
+   * 后台执行命令。
+   *
+   * 与 `cerebro:shell` 的区别只有一个：**不等待**。`!` 前缀默认仍走同步
+   * （用户敲 `!ls` 期待立刻看到结果），只有明确的"后台"意图才走这里。
+   */
+  ipcMain.handle("cerebro:bg-start", (_e, command: string) => {
+    try {
+      const r = runtime?.startBackgroundTask(command);
+      if (!r) return { ok: false as const, error: "Pi Runtime 未启动" };
+      if (!r.ok) return { ok: false as const, error: r.error };
+      return { ok: true as const, task: r.task };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /** 任务列表（`running` 只返回运行中，胶囊用）。 */
+  ipcMain.handle("cerebro:bg-list", (_e, onlyRunning?: boolean) => {
+    const all = runtime?.backgroundTasks() ?? [];
+    return onlyRunning ? all.filter((t) => t.status === "running") : all;
+  });
+
+  ipcMain.handle("cerebro:bg-cancel", (_e, id: string) => ({
+    ok: runtime?.cancelBackgroundTask(id) ?? false,
+  }));
+
+  ipcMain.handle("cerebro:bg-log", (_e, id: string) =>
+    runtime?.readBackgroundLog(id) ?? { ok: false, content: "", truncated: false },
+  );
+
   /**
    * 选文件（附件）。返回绝对路径数组。
    *

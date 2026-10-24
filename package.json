@@ -40,6 +40,7 @@
     "verify:approval": "node scripts/verify-approval.mjs",
     "verify:agents": "node scripts/verify-agent-core.mjs",
     "verify:bg": "node scripts/verify-background-tasks.mjs",
+    "verify:bgui": "node scripts/verify-bg-ui.mjs",
     "verify:plus": "node scripts/verify-plus-menu.mjs",
     "verify:trajectory": "node scripts/verify-trajectory.mjs",
     "verify:chain": "node scripts/verify-event-chain.mjs",
