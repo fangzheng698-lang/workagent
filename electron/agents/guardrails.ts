@@ -273,3 +273,57 @@ export class BoundaryGuard {
     return Date.now() - this.startedAt;
   }
 }
+
+/** 写类工具 —— 判定"验收要求写文件"时用。 */
+export const WRITE_TOOLS = ["write", "edit", "bash", "powershell"] as const;
+
+/**
+ * 检测**验收标准与工具边界互相矛盾**的情况。
+ *
+ * ## 这是实测撞出来的真缺陷，不是理论洁癖
+ *
+ * 主管拆出的验收标准写的是：`out/kb-candidates.md 存在`。
+ * 而 worker 只被授予 `read` / `ls`。结果 4 个 worker **全部返回
+ * ok=true、内容看上去也完整**，只是每条开头都在说"我没有写文件的权限，
+ * 下面是可直接保存为…的内容"。
+ *
+ * 危害比失败大得多：
+ *   · 用户看到"4/4 成功"，实际上一个文件都没生成
+ *   · 逐条读才发现全在道歉，而且要把正文手工复制出来才有产物
+ *   · 调度器完全没能力发现 —— 它只问"worker 说成功了吗"
+ *
+ * 所以要在**派活之前**做一次静态检查：验收要求的产出类型和工具边界
+ * 必须相容。不相容就快速失败，并说清该加什么工具 ——
+ * 这比让 worker 跑 80 秒再产出"我不能写"有价值。
+ */
+export function checkAcceptanceFeasible(input: {
+  acceptance: string[];
+  allowedTools?: string[];
+}): { feasible: boolean; reason?: string } {
+  const allow = input.allowedTools;
+  /* 空白名单 = 只读模式（与 BoundaryGuard 同一语义）。 */
+  const effective = allow && allow.length > 0 ? allow : ["read", "ls", "grep", "find"];
+  const canWrite = WRITE_TOOLS.some((t) => effective.includes(t));
+
+  /**
+   * 只做**保守**判定：明确提到"文件/路径存在/写到/保存"才算要求写入。
+   * 宁可漏判（worker 真的写不了时会自己报错），也不要误判把正常任务拦掉 ——
+   * 比如验收写"报告中指出三个风险"，那不需要写文件。
+   */
+  const wantWrite = input.acceptance.some((a) =>
+    /\.(md|txt|json|csv|tsv|html|yml|yaml|log|pdf|xlsx?|docx?)\s*(存在|已生成|生成|落盘)/.test(a) ||
+    /(写入|写到|保存到|输出到|落盘到|生成)\s*[\w./-]*\.(md|txt|json|csv|tsv|html|yml|yaml|log)/.test(a) ||
+    /(文件|产物|artifact).{0,12}(存在|生成|落盘)/.test(a),
+  );
+
+  if (wantWrite && !canWrite) {
+    return {
+      feasible: false,
+      reason:
+        `验收要求产出文件，但工具边界是只读（${effective.join(", ")}）—— ` +
+        `worker 只能把内容写在回复里，文件不会真的生成。` +
+        `请给该子任务的 boundary.allowedTools 加上 write（或 bash）。`,
+    };
+  }
+  return { feasible: true };
+}

@@ -61,7 +61,7 @@ const schedulerUrl = pathToFileURL(bundle("electron/agents/scheduler.ts", "sched
 const promptUrl = pathToFileURL(bundle("electron/agents/orchestrator-prompt.ts", "prompt.mjs")).href;
 const protocolUrl = pathToFileURL(bundle("electron/agents/protocol.ts", "protocol.mjs")).href;
 
-const { ConcurrencyGate, CircuitBreaker, BoundaryGuard } = await import(guardrailsUrl);
+const { ConcurrencyGate, CircuitBreaker, BoundaryGuard, checkAcceptanceFeasible } = await import(guardrailsUrl);
 const { runSupervisor, runPeer, runPipeline } = await import(schedulerUrl);
 const { validatePlan, ORCHESTRATOR_SYSTEM_PROMPT, WORKER_TOPOLOGY_HINTS } = await import(promptUrl);
 const { PROTOCOL_VERSION } = await import(protocolUrl);
@@ -193,6 +193,54 @@ await check("步数预算超限即拦截", () => {
   const v = g.tick();
   assert.notEqual(v, null, "第 4 次应超限");
   assert.equal(v.kind, "steps");
+  return true;
+});
+
+/* ══════════ ④b 验收 × 边界 相容性（实测撞出的假成功） ══════════ */
+console.log("\n── 验收/边界相容性 ──");
+
+await check("验收要写文件 + 只读边界 → 判不可行（这是 4/4 假成功的根因）", () => {
+  const r = checkAcceptanceFeasible({
+    acceptance: ["out/kb-candidates.md 存在", "对比矩阵至少 4 个候选"],
+    allowedTools: ["read", "ls"],
+  });
+  assert.equal(r.feasible, false, "应判不可行");
+  assert.ok(/只读/.test(r.reason ?? ""), `理由要说明边界只读：${r.reason}`);
+  assert.ok(/write/.test(r.reason ?? ""), `要指出该加什么：${r.reason}`);
+  return true;
+});
+
+await check("验收要写文件 + 有 write → 可行", () => {
+  const r = checkAcceptanceFeasible({
+    acceptance: ["out/report.md 存在"],
+    allowedTools: ["read", "write"],
+  });
+  assert.equal(r.feasible, true, r.reason);
+  return true;
+});
+
+await check("验收只要判断（不提文件）+ 只读边界 → 可行（不能误拦）", () => {
+  const r = checkAcceptanceFeasible({
+    acceptance: ["指出三个风险并按严重度排序", "给出唯一推荐"],
+    allowedTools: ["read", "ls"],
+  });
+  assert.equal(r.feasible, true, `不该误拦：${r.reason}`);
+  return true;
+});
+
+await check("未设边界（默认只读）+ 验收要文件 → 不可行", () => {
+  const r = checkAcceptanceFeasible({ acceptance: ["生成 summary.json"] });
+  assert.equal(r.feasible, false);
+  return true;
+});
+
+await check("「文件不存在则创建」这类否定表述不该误判成要求写", () => {
+  /* 保守判定：宁可漏判也不误拦。仍算可行，由 worker 自己报权限问题。 */
+  const r = checkAcceptanceFeasible({
+    acceptance: ["说明当配置项缺失时的默认行为"],
+    allowedTools: ["read"],
+  });
+  assert.equal(r.feasible, true);
   return true;
 });
 
@@ -472,7 +520,13 @@ await check("prompt 要求输出 JSON", () => {
 await check("三种拓扑都有 worker 提示，且各自强调关键约束", () => {
   assert.ok(WORKER_TOPOLOGY_HINTS.supervisor.includes("看不到主管"), "supervisor: 强调上下文隔离");
   assert.ok(WORKER_TOPOLOGY_HINTS.peer.includes("保留分歧"), "peer: 强调保留分歧");
-  assert.ok(WORKER_TOPOLOGY_HINTS.pipeline.includes("断链"), "pipeline: 强调别硬撑");
+  assert.ok(WORKER_TOPOLOGY_HINTS.pipeline.includes("不要硬撑"), "pipeline: 强调别硬撑");
+  /**
+   * 必须区分"首段没有上游是正常的" —— 否则第一段会花大篇幅解释
+   * "我没收到上游"，实测浪费 129 秒（185s 链路里第一段占 70%）。
+   */
+  assert.ok(WORKER_TOPOLOGY_HINTS.pipeline.includes("第一段"), "pipeline: 必须说明首段没有上游是正常的");
+  assert.ok(/不要花篇幅讨论/.test(WORKER_TOPOLOGY_HINTS.pipeline), "pipeline: 明确禁止讨论没上游");
   return true;
 });
 
