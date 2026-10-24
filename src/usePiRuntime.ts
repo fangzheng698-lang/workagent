@@ -33,13 +33,41 @@ export interface ToolInvocation {
 
 export interface ChatBlock {
   id: string;
-  kind: "user" | "assistant" | "tool" | "notice" | "error" | "compaction" | "thinking";
+  kind: "user" | "assistant" | "tool" | "notice" | "error" | "compaction" | "thinking" | "agent-run";
   text?: string;
   call?: ToolInvocation;
   /** 落块时间（ms）—— 任务中心算真实耗时用。 */
   at: number;
   /** 仅 thinking 块：本轮已结束（渲染层据此自动折叠）。 */
   done?: boolean;
+  /**
+   * 仅 agent-run 块：多 Agent 协作的实时进度（按 worker 归组）。
+   *
+   * 独立块而不是把进度混进对话正文：worker 是**配角**，
+   * 它的中间步骤不该占据主叙事，也不该被当成模型对用户说的话。
+   */
+  run?: AgentRunState;
+}
+
+/** 单个 worker 的运行状态。 */
+export interface WorkerState {
+  id: string;
+  title: string;
+  status: "running" | "ok" | "failed";
+  /** 最近几步工具调用（只留尾部，避免长任务把内存吃满）。 */
+  steps: Array<{ tool: string; arg: string; phase: "start" | "end"; ok?: boolean }>;
+  /** 已产出的文本（累积，用于展示 worker 正在写什么）。 */
+  text: string;
+  error?: string;
+  startedAt: number;
+  endedAt?: number;
+}
+
+export interface AgentRunState {
+  traceId: string;
+  workers: Record<string, WorkerState>;
+  /** worker 出现顺序（UI 按此排序，避免顺序乱跳）。 */
+  order: string[];
 }
 
 export interface ContextState {
@@ -253,6 +281,75 @@ export function usePiRuntime() {
           // 主进程只在有可提醒项时才发，这里直接覆盖
           setBypass(e.findings);
           return;
+
+        /**
+         * 多 Agent worker 进度：落进**一个**持续更新的 agent-run 块，
+         * 按 worker 归组。
+         *
+         * ## 为什么不每个事件一个块
+         *
+         * 一次协作可能有几十上百个事件，每事件一块会把对话刷成几百行。
+         * 用户要的是"现在几个 worker 在做什么"，不是完整流水。
+         *
+         * ## 为什么按 traceId 找块
+         *
+         * 可能连发两次协作（第一次还没结束就发第二次 —— 虽然 UI 有
+         * 防抖，但不能假设）。用 traceId 定位才不会把两轮混在一起。
+         */
+        case "agent-progress": {
+          const ev = e as Extract<import("./bridge").RuntimeEvent, { type: "agent-progress" }>;
+          setBlocks((prev) => {
+            const idx = prev.findIndex(
+              (b) => b.kind === "agent-run" && b.run?.traceId === ev.traceId,
+            );
+            const base: ChatBlock = idx >= 0
+              ? prev[idx]
+              : { id: nextId(), kind: "agent-run", at: Date.now(), run: { traceId: ev.traceId, workers: {}, order: [] } };
+            const run: AgentRunState = base.run ?? { traceId: ev.traceId, workers: {}, order: [] };
+            const workers = { ...run.workers };
+            const order = [...run.order];
+
+            const cur: WorkerState = workers[ev.workerId] ?? {
+              id: ev.workerId,
+              title: "",
+              status: "running",
+              steps: [],
+              text: "",
+              startedAt: Date.now(),
+            };
+            if (!order.includes(ev.workerId)) order.push(ev.workerId);
+
+            let next: WorkerState = cur;
+            if (ev.kind === "start") {
+              next = { ...cur, title: ev.title ?? cur.title, status: "running" };
+            } else if (ev.kind === "tool") {
+              /**
+               * 只保留尾部 25 步：长任务的步骤数可以上百，
+               * 全留会让"最近在做什么"被埋在历史里，也占内存。
+               */
+              const steps = [...cur.steps, {
+                tool: ev.tool ?? "tool",
+                arg: ev.arg ?? "",
+                phase: ev.phase ?? "start",
+                ok: ev.ok,
+              }].slice(-25);
+              next = { ...cur, steps };
+            } else if (ev.kind === "text") {
+              /* 只留尾部 1200 字：进程内展示"正在写什么"够用。 */
+              const merged = cur.text + (ev.delta ?? "");
+              next = { ...cur, text: merged.length > 1200 ? merged.slice(-1200) : merged };
+            } else if (ev.kind === "end") {
+              next = { ...cur, status: ev.ok ? "ok" : "failed", endedAt: Date.now(), ...(ev.error ? { error: ev.error } : {}) };
+            }
+            workers[ev.workerId] = next;
+
+            const updated: ChatBlock = { ...base, run: { ...run, workers, order } };
+            return idx >= 0
+              ? [...prev.slice(0, idx), updated, ...prev.slice(idx + 1)]
+              : [...prev, updated];
+          });
+          return;
+        }
 
         /**
          * 旁注块：多 Agent 结果这类**不属于某条 assistant 消息**的产出。

@@ -511,6 +511,18 @@ await check("prompt 要求如实报告未完成（不许瞒）", () => {
   return true;
 });
 
+/**
+ * 主管最容易的退化是"把两件独立的事揉成一个子任务"——
+ * 实测：目标里明确问了两个问题，主管只拆出 1 个子任务，
+ * 多 Agent 直接退化成单 Agent，用户白花协调成本。
+ */
+await check("prompt 明确要求可并行部分必须拆开（防退化）", () => {
+  assert.ok(/可并行的部分必须拆开/.test(ORCHESTRATOR_SYSTEM_PROMPT), "要有这条硬性要求");
+  assert.ok(/退化/.test(ORCHESTRATOR_SYSTEM_PROMPT), "要说明后果是退化成单 Agent");
+  assert.ok(/反例/.test(ORCHESTRATOR_SYSTEM_PROMPT) && /正例/.test(ORCHESTRATOR_SYSTEM_PROMPT), "要给正反例");
+  return true;
+});
+
 await check("prompt 要求输出 JSON", () => {
   assert.ok(/"topology"/.test(ORCHESTRATOR_SYSTEM_PROMPT));
   assert.ok(/"subtasks"/.test(ORCHESTRATOR_SYSTEM_PROMPT));

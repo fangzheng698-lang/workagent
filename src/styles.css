@@ -1095,6 +1095,57 @@ td b { color: #405372; font-weight: 600; }
   margin-left: 2px;
 }
 
+/* ══════════════ 多 Agent 实时进度 ══════════════
+ * worker 是配角：单独成块、有边界、结束自动折叠，不占对话正文。
+ * 但运行中必须展开 —— 用户要看到"它在动"，否则会以为卡死。 */
+.agent-run {
+  border: 1px solid #e6e1fb; border-radius: 9px; background: #faf8ff;
+  padding: 5px 9px 6px; display: flex; flex-direction: column; gap: 2px;
+}
+.agent-run.live { border-color: #ddd4fb; background: #f8f5ff; }
+.agent-run.bad { border-color: #f4dcdc; background: #fdf8f8; }
+.agent-run-head {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  border: 0; background: transparent; padding: 2px 0; cursor: pointer;
+  font-size: 11px; color: #4b4170; text-align: left;
+}
+.agent-run-head b { font-weight: 500; }
+.agent-run-count { color: #a49ec0; font-size: 10px; }
+.agent-run-head svg:last-child { margin-left: auto; color: #b6b0cc; }
+.agent-run-ic { width: 14px; height: 14px; display: grid; place-items: center; color: #8b7fd4; flex-shrink: 0; }
+.agent-run-ic.live { color: #7c6bd8; }
+.agent-run-ic.bad { color: var(--red); }
+.agent-run-rows { display: flex; flex-direction: column; gap: 4px; padding-left: 20px; }
+.agent-worker {
+  border-left: 2px solid #ece7fb; padding: 2px 0 2px 8px;
+  display: flex; flex-direction: column; gap: 1px;
+}
+.agent-worker.running { border-left-color: #c9befa; }
+.agent-worker.ok { border-left-color: #cfe8d9; }
+.agent-worker.failed { border-left-color: #f4d4d4; }
+.agent-worker-head { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: #4b4170; }
+.agent-worker-head b { font-weight: 500; }
+.agent-worker-dot { width: 12px; display: grid; place-items: center; flex-shrink: 0; }
+.agent-worker-dot.running { color: #7c6bd8; }
+.agent-worker-dot.ok { color: #2f8b4c; }
+.agent-worker-dot.failed { color: var(--red); }
+.agent-worker-title {
+  color: #8b83a8; font-size: 10px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px;
+}
+.agent-worker-now {
+  margin-left: auto; font-family: var(--mono); font-size: 9.5px; color: #9a92b8;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 200px;
+}
+.agent-worker-step {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 9.5px; color: #8b83a8; padding-left: 17px;
+}
+.agent-worker-step code {
+  font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.agent-worker-err { font-size: 9.5px; color: var(--red); padding-left: 17px; line-height: 1.5; }
+
 /* ══════════════ 工作区 ══════════════ */
 .file-list { padding: 4px 0; }
 .file-row.selected { background: var(--blue-soft); border-radius: 7px; color: #2f5fd0; }
