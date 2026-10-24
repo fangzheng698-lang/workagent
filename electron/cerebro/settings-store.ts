@@ -111,13 +111,17 @@ export interface Settings {
  * "Cortex 编码" 预设，把刚注册好的联网工具直接覆盖掉，
  * 表现就是"访问百度/查天气都不行"（模型手里根本没有联网工具）。
  *
- * 只读与批处理预设**也带上联网工具**：读网页是只读操作，禁掉它没有
+ * 只读预设**也带上联网工具**：读网页是只读操作，禁掉它没有
  * 安全收益，只会让"只读审阅"连资料都查不了。
+ *
+ * 2026-10-24 精简：批处理预设（可写但不执行 shell）零使用被移除 ——
+ * 它的能力是编码预设去掉 bash 的真子集，"不执行 shell"的诉求用
+ * 计划模式（一句话约束）或工具页临时取消 bash 都能覆盖，不值得
+ * 占一个常驻专家位。
  */
 const WEB_TOOLS = ["fetch", "web_search"];
 const ALL_TOOLS = ["read", "write", "edit", "bash", "ls", "grep", "find", ...WEB_TOOLS];
 const READ_ONLY_TOOLS = ["read", "ls", "grep", "find", ...WEB_TOOLS];
-const NO_SHELL_TOOLS = ["read", "write", "edit", "ls", "grep", "find", ...WEB_TOOLS];
 
 export const DEFAULT_SETTINGS: Settings = {
   tenantId: "",
@@ -141,7 +145,7 @@ export const DEFAULT_SETTINGS: Settings = {
     {
       id: "review",
       name: "只读审阅",
-      desc: "只有 read / ls / grep / find，不写不改，适合排查与代码评审。",
+      desc: "只有 read / ls / grep / find + 联网检索，不写不改，适合排查与代码评审。",
       tools: READ_ONLY_TOOLS,
       trust: "partial",
       persona:
@@ -149,18 +153,6 @@ export const DEFAULT_SETTINGS: Settings = {
         "也不得执行任何命令。需要改动时，把改动方案写成建议交给用户。",
       builtIn: true,
       tone: "violet",
-    },
-    {
-      id: "batch",
-      name: "批处理",
-      desc: "可写文件但不执行 shell：无人值守跑批，命令一律阻断。",
-      tools: NO_SHELL_TOOLS,
-      trust: "partial",
-      persona:
-        "你处于批处理模式：可以读写会话目录内的文件，但不得执行 shell 命令。" +
-        "产出要落盘成文件，并在最后给出一份结果清单。",
-      builtIn: true,
-      tone: "green",
     },
   ],
   ui: { navOpen: true, inspectorOpen: true, compact: false },
