@@ -51,6 +51,7 @@ import {
 
 import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
 import { extractDiffStat } from "./cerebro/diff-stat.js";
+import { BackgroundTaskManager, type BackgroundTask } from "./agents/background-tasks.js";
 import {
   classifyTool,
   decideGate,
@@ -3500,7 +3501,51 @@ export class PiRuntime {
     return this.session?.getUserMessagesForForking() ?? [];
   }
 
+  /* ─────────── 后台任务 ─────────── */
+
+  /**
+   * 惰性初始化后台任务管理器。
+   *
+   * 为什么不放在 constructor 里：日志目录在会话工作区内，而工作区要等
+   * start() 解析完才能确定。构造期建目录会落到错误位置（甚至 cwd）。
+   */
+  private bgTasks: BackgroundTaskManager | null = null;
+
+  private bgManager(): BackgroundTaskManager | null {
+    if (this.bgTasks) return this.bgTasks;
+    const ws = this.workspace;
+    if (!ws) return null;
+    this.bgTasks = new BackgroundTaskManager(path.join(ws, ".cerebro", "tasks"), 5);
+    return this.bgTasks;
+  }
+
+  startBackgroundTask(command: string): { ok: true; task: BackgroundTask } | { ok: false; error: string } {
+    const mgr = this.bgManager();
+    if (!mgr) return { ok: false, error: "会话工作区未就绪" };
+    const ws = this.workspace;
+    const r = mgr.start(command, ws);
+    if (r.ok) {
+      this.appendTrace({ type: "prompt", message: `[后台] ${command.slice(0, 160)}` });
+    }
+    return r;
+  }
+
+  backgroundTasks(): BackgroundTask[] {
+    return this.bgManager()?.all() ?? [];
+  }
+
+  cancelBackgroundTask(id: string): boolean {
+    return this.bgManager()?.cancel(id) ?? false;
+  }
+
+  readBackgroundLog(id: string): { ok: boolean; content: string; truncated: boolean } {
+    return this.bgManager()?.readLog(id) ?? { ok: false, content: "", truncated: false };
+  }
+
   dispose() {
+    /* 后台任务必须一起清场，否则窗口关了子进程还在跑。 */
+    this.bgTasks?.dispose();
+    this.bgTasks = null;
     this.unsubscribe?.();
     this.session?.dispose();
     this.session = null;

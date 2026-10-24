@@ -1022,6 +1022,59 @@ td b { color: #405372; font-weight: 600; }
   font-size: 10px; color: #a3afc2; line-height: 1.6;
 }
 
+/* ══════════════ 后台任务胶囊（对齐 WorkBuddy） ══════════════
+ * 常驻区域必须极小：平时一个胶囊，点开才是列表。
+ * 不做进度条 —— shell 没有可靠进度来源，猜错比不显示更糟。 */
+.bg-tasks { position: relative; }
+.bg-capsule {
+  border: 0; background: transparent; color: #74839d;
+  display: inline-flex; align-items: center; gap: 5px; padding: 6px 8px;
+  border-radius: 7px; font-size: 11px; white-space: nowrap;
+}
+.bg-capsule:hover { background: #f1f5fc; color: #3e6fe6; }
+.bg-capsule.live { color: var(--blue); }
+.bg-capsule.bad { color: var(--red); }
+.bg-capsule.live span { font-variant-numeric: tabular-nums; }
+.bg-pop {
+  position: absolute; left: 0; bottom: 40px; width: 340px; z-index: 13;
+  background: #fff; border: 1px solid #e4ebf6; border-radius: 12px; padding: 6px;
+  box-shadow: 0 16px 44px #17284d26; max-height: 320px; overflow-y: auto;
+}
+.bg-pop-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 6px 6px; color: #354866; font-size: 11px;
+}
+.bg-pop-head b { font-weight: 500; }
+.bg-empty { margin: 0; padding: 10px 8px; font-size: 10.5px; color: #93a1b8; }
+.bg-row {
+  display: flex; gap: 7px; padding: 6px 6px; border-radius: 8px; align-items: flex-start;
+}
+.bg-row:hover { background: #f7f9fd; }
+.bg-dot { width: 14px; display: grid; place-items: center; flex-shrink: 0; padding-top: 2px; color: #93a1b8; }
+.bg-row.running .bg-dot { color: var(--blue); }
+.bg-row.done .bg-dot { color: #2f8b4c; }
+.bg-row.failed .bg-dot, .bg-row.cancelled .bg-dot { color: var(--red); }
+.bg-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.bg-cmd {
+  font-family: var(--mono); font-size: 10.5px; color: #354866;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.bg-meta { display: flex; gap: 7px; align-items: center; font-size: 9.5px; color: #93a1b8; }
+.bg-meta em { font-style: normal; font-variant-numeric: tabular-nums; }
+.bg-status.done { color: #2f8b4c; }
+.bg-status.failed, .bg-status.cancelled { color: var(--red); }
+.bg-status.running { color: var(--blue); }
+.bg-err { font-size: 9.5px; color: var(--red); line-height: 1.5; }
+.bg-tail {
+  margin: 3px 0 0; padding: 4px 6px; background: #f7f9fd; border-radius: 5px;
+  font-family: var(--mono); font-size: 9.5px; color: #71809a; line-height: 1.5;
+  max-height: 52px; overflow: hidden; white-space: pre-wrap; word-break: break-all;
+}
+.bg-cancel {
+  border: 0; background: transparent; color: #b6c1d2; padding: 2px; border-radius: 4px; flex-shrink: 0;
+}
+.bg-cancel:hover { color: var(--red); background: var(--red-soft); }
+
 /* ══════════════ 工作区 ══════════════ */
 .file-list { padding: 4px 0; }
 .file-row.selected { background: var(--blue-soft); border-radius: 7px; color: #2f5fd0; }

@@ -12,6 +12,7 @@ import { ApprovalCard } from "../Approval";
 import { ContextPopover } from "../ContextPopover";
 import { ModelPicker } from "../ModelPicker";
 import { PlusMenu } from "../PlusMenu";
+import { BackgroundTasks } from "../BackgroundTasks";
 import { groupEditBlocks, shortFile } from "../edit-group";
 import type { ChatBlock } from "../usePiRuntime";
 import type { Runtime } from "../usePiRuntime";
@@ -423,6 +424,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
               {attachments.length > 0 && <span className="attach-count">{attachments.length}</span>}
             </button>
             {shellOut && <span className="shell-running"><SquareTerminal size={13} /> 执行中…</span>}
+            <BackgroundTasks notify={notify} />
           </div>
           <div className="composer-right">
             <ModelPicker rt={rt} notify={notify} onOpenSettings={onOpenSettings} />
