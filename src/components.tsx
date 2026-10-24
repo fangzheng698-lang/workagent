@@ -75,6 +75,12 @@ export function ToolCallCard({ call }: { call: ToolInvocation }) {
         </span>
         <span className="tool-line-verb">{toolVerb(call, phase)}</span>
         <code className="tool-line-arg">{call.arg || "—"}</code>
+        {call.diffStat && (
+          <span className="tool-line-diff">
+            {call.diffStat.added > 0 && <em className="add">+{call.diffStat.added}</em>}
+            {call.diffStat.removed > 0 && <em className="del">−{call.diffStat.removed}</em>}
+          </span>
+        )}
         {call.durationMs != null && call.durationMs > 0 && (
           <em className="tool-line-dur">{fmtDuration(call.durationMs)}</em>
         )}

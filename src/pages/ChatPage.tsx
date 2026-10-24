@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Activity, AlertTriangle, Clock3, FolderOpen, GitBranch, RefreshCw, Send,
+  Activity, AlertTriangle, Check, Clock3, FolderOpen, GitBranch, RefreshCw, Send,
   ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Wrench, ChevronDown,
   ChevronUp, Bot, Paperclip, Square,
 } from "lucide-react";
@@ -12,6 +12,8 @@ import { ApprovalCard } from "../Approval";
 import { ContextPopover } from "../ContextPopover";
 import { ModelPicker } from "../ModelPicker";
 import { PlusMenu } from "../PlusMenu";
+import { groupEditBlocks, shortFile } from "../edit-group";
+import type { ChatBlock } from "../usePiRuntime";
 import type { Runtime } from "../usePiRuntime";
 
 /** 建议卡：每一条都会真的发出去，所以不能写"试试越界"这种会让工具失败的话术之外的内容。 */
@@ -528,7 +530,18 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         {rt.blocks.length === 0 && (
           <EmptyState title="还没有消息" hint="说点什么，Cortex 会真的去执行。" />
         )}
-        {rt.blocks.map((b) => <BlockView key={b.id} b={b} />)}
+        {/*
+          连续的 edit/write 聚合成一张轻卡（对齐 WorkBuddy）。
+          单个编辑仍是普通单行；≥2 个连续编辑才成组 —— 这正是
+          "一轮里改了同一批文件"的形态，散着排会让人觉得碎。
+        */}
+        {groupEditBlocks(rt.blocks).map((item) =>
+          "group" in item ? (
+            <EditGroupCard key={item.key} group={item.group} />
+          ) : (
+            <BlockView key={item.key} b={item.block} />
+          ),
+        )}
         {rt.approvals.map((a) => (
           <ApprovalCard
             key={a.id}
@@ -569,6 +582,43 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         {rt.bypass.length > 0 && <BypassNote findings={rt.bypass} />}
       </div>
       {composer}
+    </div>
+  );
+}
+
+/**
+ * 编辑组卡片：标题 + 组内单行 + 实时状态。
+ *
+ * 视觉上比单行重一点（浅底、圆角），但**远轻于旧的工具卡片** ——
+ * 它聚合的是 2~N 行，摊薄后每行成本更低；且只在连续编辑时出现，
+ * 不会回到"每个调用一张卡"的割裂老路。
+ * 分组逻辑在 `edit-group.ts`（纯函数，可被门禁直接 import 验证）。
+ */
+function EditGroupCard({ group }: { group: ChatBlock[] }) {
+  const calls = group.map((b) => b.call!).filter(Boolean);
+  const files = new Set(calls.map((c) => shortFile(c.arg)));
+  const running = calls.some((c) => c.phase === "running");
+  const failed = calls.some((c) => c.phase === "error" || c.blocked);
+  const added = calls.reduce((n, c) => n + (c.diffStat?.added ?? 0), 0);
+  const removed = calls.reduce((n, c) => n + (c.diffStat?.removed ?? 0), 0);
+
+  return (
+    <div className={`edit-group ${running ? "live" : ""} ${failed ? "bad" : ""}`}>
+      <div className="edit-group-head">
+        <span className={`edit-group-ic ${running ? "live" : failed ? "bad" : ""}`}>
+          {running ? <RefreshCw size={12} className="spin" /> : <Check size={12} />}
+        </span>
+        <b>{running ? "正在编辑文件" : `已修改 ${files.size} 个文件 · ${calls.length} 处`}</b>
+        {(added > 0 || removed > 0) && (
+          <span className="tool-line-diff">
+            {added > 0 && <em className="add">+{added}</em>}
+            {removed > 0 && <em className="del">−{removed}</em>}
+          </span>
+        )}
+      </div>
+      <div className="edit-group-rows">
+        {group.map((b) => <BlockView key={b.id} b={b} />)}
+      </div>
     </div>
   );
 }
