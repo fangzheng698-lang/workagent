@@ -110,6 +110,49 @@ export function summarizeResult(input: {
 }
 
 /**
+ * 判断"这个目标明显包含多个可独立处理的点，但主管只拆了 1 个子任务"。
+ *
+ * ## 为什么需要这个兜底
+ *
+ * 实测：目标写明「分别用一句话回答两个问题：(1) 为什么索引能加速 (2) 为什么要限流」，
+ * 主管给出 **1 个**子任务「回答索引与限流两问」—— 多 Agent 直接退化成
+ * 单 Agent，用户白花协调成本。
+ *
+ * 在 prompt 里加"可并行的必须拆开"之后**仍然这样**：LLM 的保守倾向
+ * 靠提示词约束不住。所以需要机制层兜底 —— 检测到就带着具体理由打回一次。
+ *
+ * ## 判据为什么这么保守
+ *
+ * 只在**三重条件同时成立**时才打回：
+ *   1. 只拆了 1 个子任务
+ *   2. 目标里出现多个并列标记（(1)(2)、①②、第一/第二、以及/分别/各自）
+ *   3. 目标长度足够（短句里的"和"多是同一个事物的两面，不该硬拆）
+ *
+ * 宁可漏判也不误判：把一个本该单干的目标强行拆开，会产出两段
+ * 互相矛盾的碎片 —— 比不拆更糟。
+ */
+export function looksUnderSplit(goal: string, subtaskCount: number): { split: boolean; reason?: string } {
+  if (subtaskCount > 1) return { split: false };
+  if (goal.trim().length < 20) return { split: false };
+
+  const markers: string[] = [];
+  if (/[(（]\s*1\s*[)）]/.test(goal) || /[(（]\s*①\s*[)）]/.test(goal)) markers.push("编号列举 (1)");
+  if (/[①②③④⑤]/.test(goal)) markers.push("圈号列举 ①②");
+  if (/第一.{0,6}第二/.test(goal)) markers.push("第一/第二");
+  if (/(分别|各自|逐个|逐一)/.test(goal)) markers.push("分别/各自");
+  if (/(并且|以及).{0,30}(并且|以及)/.test(goal)) markers.push("多段并列");
+
+  if (markers.length === 0) return { split: false };
+  return {
+    split: true,
+    reason:
+      `目标里明显包含多个可独立处理的点（${markers.join("、")}），但你只拆了 1 个子任务。` +
+      `这样多 Agent 就退化成单 Agent，协调成本白花。请把它们拆成 2 个以上各自可验收的子任务；` +
+      `只有当后一件事确实要用前一件事的产出时才合并。`,
+  };
+}
+
+/**
  * 跑一次多 agent 协作。
  *
  * 失败路径全部显式：
@@ -154,9 +197,36 @@ export async function runMultiAgent(
     }
 
     const parsed = validatePlan(extractJson(raw));
-    if (parsed.ok) { plan = parsed; break; }
+    if (parsed.ok && parsed.plan) {
+      /**
+       * 机制层兜底：拆得过粗时打回一次（不靠 prompt 自觉）。
+       *
+       * 只在**第一次**尝试时打回 —— 第二次仍这样说明模型确实认为
+       * 该合成一件（或提示词没被遵守），再逼它就只是烧钱了。
+       * 此时接受原计划，但把这层偏差记进 messages 供排查。
+       */
+      if (attempt === 1 && topologyWantsSplit(req)) {
+        const under = looksUnderSplit(req.goal, parsed.plan.subtasks.length);
+        if (under.split) {
+          lastErrors = [under.reason ?? "子任务拆得过粗"];
+          continue;
+        }
+      }
+      plan = parsed;
+      break;
+    }
     lastErrors = parsed.errors;
   }
+
+/**
+ * 只有 supervisor（真正并行的拓扑）才要求"拆得够细"。
+ *
+ * pipeline 是串行依赖链、peer 是同一议题多视角 —— 它们 1 个子任务
+ * 也合理，不该拿并行拓扑的标准去要求。
+ */
+function topologyWantsSplit(req: MultiAgentRequest): boolean {
+  return (req.forceTopology ?? "supervisor") === "supervisor";
+}
 
   if (!plan?.ok || !plan.plan) {
     return {

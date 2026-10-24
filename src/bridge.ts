@@ -35,6 +35,20 @@ export type RuntimeEvent =
    * 与主进程 RuntimeEvent 的 `notice` 一一对应（两处都要声明）。
    */
   | { type: "notice"; text: string }
+  /** 多 Agent worker 的实时进度（旁路，不占对话正文）。 */
+  | {
+      type: "agent-progress";
+      traceId: string;
+      kind: "start" | "tool" | "text" | "end";
+      workerId: string;
+      title?: string;
+      tool?: string;
+      arg?: string;
+      phase?: "start" | "end";
+      ok?: boolean;
+      error?: string;
+      delta?: string;
+    }
   | { type: "turn-end" }
   | { type: "compaction"; phase: "start" | "end"; reason: string; tokensBefore?: number; tokensAfter?: number }
   | { type: "context"; tokens: number | null; window: number; percent: number | null }
@@ -181,6 +195,13 @@ export interface RuntimeSnapshot {
   trace: { file: string; count: number };
   persona: string;
   bash: "blocked" | "unrestricted";
+  /**
+   * 真实启动就绪（session + 模型运行时都就绪）。
+   *
+   * 不要用 `workspace` 判断 —— 它由 tenantId/conversationId 算出来，
+   * runtime 一构造就有值，那时 start() 可能刚跑一半。
+   */
+  ready: boolean;
 }
 
 /** 智能体配置 = 工具集 + 信任级别 + 画像。三项都真实生效（没有 model 字段）。 */

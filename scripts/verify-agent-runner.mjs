@@ -42,7 +42,52 @@ execFileSync(esbuildBin, [
   "--format=esm", "--platform=node", "--bundle", `--outfile=${outFile}`,
 ], { stdio: "pipe" });
 
-const { runMultiAgent, extractJson, summarizeResult } = await import(pathToFileURL(outFile).href);
+const { runMultiAgent, extractJson, summarizeResult, looksUnderSplit } = await import(pathToFileURL(outFile).href);
+
+/* ══════════ 拆解兜底（looksUnderSplit） ══════════ */
+console.log("\n── 拆解兜底 ──");
+
+await check("编号列举 + 只拆 1 个 → 判拆得过粗（实测撞到的退化）", () => {
+  const r = looksUnderSplit(
+    "分别用一句话回答两个问题：(1) 为什么索引能加速查询 (2) 为什么要做限流", 1,
+  );
+  assert.equal(r.split, true, "应判过粗");
+  assert.ok(/编号列举/.test(r.reason ?? ""), `理由要点明依据：${r.reason}`);
+  assert.ok(/退化/.test(r.reason ?? ""), "要说明后果");
+  return true;
+});
+
+await check("已拆多个 → 不判过粗（不打扰正常计划）", () => {
+  assert.equal(looksUnderSplit("(1) 问 A (2) 问 B", 2).split, false);
+  assert.equal(looksUnderSplit("(1) 问 A (2) 问 B", 3).split, false);
+  return true;
+});
+
+await check("短目标里只有「和」→ 不误判（可能是同一个事物的两面）", () => {
+  /* 长度 < 20，宁可漏判也不硬拆 */
+  assert.equal(looksUnderSplit("查一下 A 和 B", 1).split, false);
+  return true;
+});
+
+await check("有并列标记但目标很短 → 不误判", () => {
+  assert.equal(looksUnderSplit("(1) A (2) B", 1).split, false);
+  return true;
+});
+
+await check("「分别」这类词也能识别", () => {
+  assert.equal(looksUnderSplit("请分别说明缓存穿透和缓存雪崩的成因与应对手段", 1).split, true);
+  return true;
+});
+
+await check("圈号列举 ①② 也能识别", () => {
+  assert.equal(looksUnderSplit("回答两件事：①为什么需要索引 ②为什么需要限流", 1).split, true);
+  return true;
+});
+
+await check("没有并列标记的长目标 → 不误判", () => {
+  assert.equal(looksUnderSplit("帮我分析这个项目的架构问题并给出改进建议，重点看依赖方向", 1).split, false);
+  return true;
+});
 
 /** 合法计划 JSON（可按需覆盖字段）。 */
 const validPlan = (over = {}) => JSON.stringify({

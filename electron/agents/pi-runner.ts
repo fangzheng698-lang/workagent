@@ -30,14 +30,40 @@ export interface SessionFactory {
   /**
    * 创建独立 session 并返回"发一句话拿最终文本"的能力。
    *
-   * 这里刻意不暴露整个 AgentSession：runner 只需要 prompt → 文本，
+   * 刻意不暴露整个 AgentSession：runner 只需要 prompt → 文本，
    * 暴露越多，调度层就越可能偷偷用上主会话才有的能力。
+   *
+   * `onProgress` 是**可选**的旁路通道：worker 在独立 session 里跑，
+   * 中间过程默认完全不可见（这是隔离的代价）。有了它才能把
+   * "正在读什么/刚刚改了什么"报给 UI，而不用把 session 本身交出去。
    */
-  create(spec: RunnerSpec): Promise<{
+  create(
+    spec: RunnerSpec,
+    onProgress?: (ev: WorkerProgress) => void,
+  ): Promise<{
     prompt(text: string, signal: AbortSignal): Promise<string>;
     dispose(): Promise<void>;
   }>;
 }
+
+/**
+ * worker 进度事件（给 UI 看的，不是协议消息）。
+ *
+ * ## 为什么要单独一个类型
+ *
+ * 协议消息（CAP/1）描述的是 **agent 之间**的语义（派活/交活/协商）。
+ * 这里是"给用户看的过程"，粒度更细、频率更高、不参与任何决策。
+ * 混进协议会让日志被噪声淹没，也无法按需关掉。
+ */
+export type WorkerProgress =
+  /** worker 开始执行某个任务。 */
+  | { kind: "start"; workerId: string; title: string }
+  /** 调了某个工具（含参数摘要）。 */
+  | { kind: "tool"; workerId: string; tool: string; arg: string; phase: "start" | "end"; ok?: boolean }
+  /** 产出了一段文本（增量，UI 可累积）。 */
+  | { kind: "text"; workerId: string; delta: string }
+  /** 结束。 */
+  | { kind: "end"; workerId: string; ok: boolean; error?: string };
 
 /**
  * 用 SessionFactory 构造一个可被调度器调用的 AgentRunner。
@@ -56,12 +82,16 @@ export class PiAgentRunner {
     readonly id: string,
     private readonly spec: RunnerSpec,
     private readonly factory: SessionFactory,
+    /** 进度上报（可选）。上层转成 UI 事件。 */
+    private readonly onProgress?: (ev: WorkerProgress) => void,
   ) {}
 
   async run(input: {
     instruction: string;
     boundary: { allowedTools?: string[] };
     signal: AbortSignal;
+    /** 短标题（进度里显示用）。 */
+    title?: string;
   }): Promise<{ ok: boolean; output?: string; error?: string }> {
     if (this.disposed) return { ok: false, error: `worker「${this.id}」已释放` };
     if (input.signal.aborted) return { ok: false, error: "已取消（未开始执行）" };
@@ -83,13 +113,27 @@ export class PiAgentRunner {
     }
 
     let session: Awaited<ReturnType<SessionFactory["create"]>> | null = null;
+    /**
+     * 进度旁路：每个 worker 的 start/tool/text/end 都往这里报，
+     * 由上层转成 UI 事件。**失败不影响执行** —— 进度是锦上添花，
+     * 不能因为它出错就把任务搞挂（回调里自己 try/catch）。
+     */
+    const report = (ev: WorkerProgress) => {
+      if (!this.onProgress) return;
+      try { this.onProgress(ev); } catch { /* 进度上报失败不影响任务 */ }
+    };
+
+    report({ kind: "start", workerId: this.id, title: input.title ?? "" });
     try {
-      session = await this.factory.create({ ...this.spec, tools: effective });
+      session = await this.factory.create({ ...this.spec, tools: effective }, report);
       const output = await session.prompt(input.instruction, input.signal);
+      report({ kind: "end", workerId: this.id, ok: true });
       return { ok: true, output };
     } catch (e) {
       const aborted = input.signal.aborted;
-      return { ok: false, error: aborted ? "任务被中止" : (e as Error).message };
+      const error = aborted ? "任务被中止" : (e as Error).message;
+      report({ kind: "end", workerId: this.id, ok: false, error });
+      return { ok: false, error };
     } finally {
       /** 无论成败都释放 —— 漏掉一个 session 就是一个常驻内存的会话。 */
       try { await session?.dispose(); } catch { /* 释放失败不该掩盖任务结果 */ }

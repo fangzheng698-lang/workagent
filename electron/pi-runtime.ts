@@ -245,6 +245,13 @@ export interface RuntimeSnapshot {
   persona: string;
   /** bash 的实际处置：部分信任下真阻断，完全信任下不隔离。 */
   bash: "blocked" | "unrestricted";
+  /**
+   * 真实启动就绪（session + 模型运行时都就绪）。
+   *
+   * 不要用 `workspace` 判断 —— 它由 tenantId/conversationId 算出来，
+   * runtime 一构造就有值，那时 start() 可能刚跑一半。
+   */
+  ready: boolean;
 }
 
 /** 发给 Renderer 的归一化事件。只暴露 UI 需要的字段，不泄露 SDK 对象。 */
@@ -281,6 +288,26 @@ export type RuntimeEvent =
    * 表现为"多 Agent 跑完了但对话里什么都没有"。
    */
   | { type: "notice"; text: string }
+  /**
+   * 多 Agent 的 worker 进度（旁路通道，不是对话正文）。
+   *
+   * 为什么不复用 tool-start/tool-end：那会让 UI 无法区分
+   * "主会话在调工具"和"某个 worker 在调工具" —— 后者是配角，
+   * 不该占据主叙事。独立事件让前端能把它渲染成归组的进度区。
+   */
+  | {
+      type: "agent-progress";
+      traceId: string;
+      kind: "start" | "tool" | "text" | "end";
+      workerId: string;
+      title?: string;
+      tool?: string;
+      arg?: string;
+      phase?: "start" | "end";
+      ok?: boolean;
+      error?: string;
+      delta?: string;
+    }
   | { type: "turn-end" }
   | { type: "compaction"; phase: "start" | "end"; reason: string; tokensBefore?: number; tokensAfter?: number }
   | { type: "context"; tokens: number | null; window: number; percent: number | null }
@@ -501,6 +528,23 @@ export class PiRuntime {
   /** 当前生效的信任级别（只读，供 applyPreset 判断是否被覆盖）。 */
   get currentTrust(): TrustLevel {
     return this.opts.trust;
+  }
+
+  /**
+   * 是否真的**启动完成**（session + 模型运行时都就绪）。
+   *
+   * ## 为什么不能用 workspace 判就绪
+   *
+   * `workspace` 是从 tenantId/conversationId **算出来**的，runtime 一构造
+   * 就有值 —— 但那时 `start()` 可能刚跑一半（模型注册表还没建、session
+   * 还是 null）。用它当就绪判据等于没判：外部拿到 "ready" 后立刻调用
+   * 依赖模型的能力（多 Agent、压缩），就会报"模型运行时未就绪"。
+   *
+   * 实测踩到：`verify-agent-progress` 等 workspace 就发多 Agent 请求，
+   * 8 次里偶发失败，错误正是"网关配置缺失"。
+   */
+  get isReady(): boolean {
+    return this.session !== null && this.modelRuntimeRef !== null && this.pinnedModelRef !== null;
   }
 
   /** 运行期切换信任级别（对应 UI 的信任选择器）。 */
@@ -1801,6 +1845,12 @@ export class PiRuntime {
       trace: { file: this.traceFile(), count: this.traceCount() },
       persona: this.persona,
       bash: this.opts.trust === "full" ? "unrestricted" : "blocked",
+      /**
+       * 真实就绪标志。外部（UI / 门禁 / 集成）应据此判断能否调用
+       * 依赖模型的能力，而不是拿 `workspace` 有没有值当判据
+       * （那在 start() 跑一半时就已经有值了，见 isReady 的注释）。
+       */
+      ready: this.isReady,
     };
   }
 
@@ -3555,8 +3605,10 @@ export class PiRuntime {
      * `before_agent_start` 事件往里**追加**，不能整体替换 ——
      * 替换掉模型就不知道怎么用工具了（与主会话同一决策，见 buildCerebroExtension）。
      */
-    const makeSession = async (spec: { systemPrompt: string; tools: string[] }) => {
-      const persona = spec.systemPrompt.trim();
+    const makeSession = async (
+      spec: { systemPrompt: string; tools: string[] },
+      report?: (ev: import("./agents/pi-runner.js").WorkerProgress) => void,
+    ) => {      const persona = spec.systemPrompt.trim();
       const loader = new DefaultResourceLoader({
         cwd: ws,
         agentDir,
@@ -3584,6 +3636,47 @@ export class PiRuntime {
         resourceLoader: loader,
         tools: spec.tools,
       });
+
+      /**
+       * 订阅 worker session 的事件 → 转成进度。
+       *
+       * ## 为什么这些事件不能直接转发给前端
+       *
+       * 它们带的是 `AgentMessage` 对象（含完整 toolCall/toolResult 结构），
+       * 直接透传等于把 SDK 的数据形状泄漏到 renderer，一旦 SDK 升级就崩。
+       * 所以在这里**降维**成字符串级别的进度（工具名 + 参数摘要 + 状态）。
+       *
+       * ## 只转三类事件
+       *
+       * `tool_execution_start` / `tool_execution_end` / 文本增量。
+       * 其余（turn_start、message_update 的非文本部分、queue_update…）
+       * 对用户没有信息量，转过去只是噪声。
+       */
+      const workerId = "worker";
+      const unsub = session.subscribe((e: {
+        type?: string;
+        toolName?: string;
+        args?: unknown;
+        isError?: boolean;
+        assistantMessageEvent?: { type?: string; delta?: string };
+      }) => {
+        if (!report) return;
+        if (e.type === "tool_execution_start") {
+          report({
+            kind: "tool", workerId, tool: e.toolName ?? "tool",
+            arg: summarizeArgs(e.args), phase: "start",
+          });
+        } else if (e.type === "tool_execution_end") {
+          report({
+            kind: "tool", workerId, tool: e.toolName ?? "tool",
+            arg: summarizeArgs(e.args), phase: "end", ok: !e.isError,
+          });
+        } else if (e.type === "message_update" && e.assistantMessageEvent?.type === "text_delta") {
+          const d = e.assistantMessageEvent.delta;
+          if (d) report({ kind: "text", workerId, delta: d });
+        }
+      });
+
       return {
         async prompt(text: string) {
           await session.prompt(text);
@@ -3602,12 +3695,42 @@ export class PiRuntime {
           return "";
         },
         async dispose() {
+          /* 先退订再释放 —— 只 dispose 不退订会留一个挂着的监听器。 */
+          try { unsub?.(); } catch { /* 已退订 */ }
           try { session.dispose(); } catch { /* 已释放 */ }
         },
       };
     };
 
     const factory = { create: makeSession };
+
+    /**
+     * 把 worker 的进度转成 UI 事件。
+     *
+     * ## 为什么用独立的 `agent-progress` 事件而不是复用 tool-start
+     *
+     * 复用会让 UI 无法区分"主会话在调工具"和"某个 worker 在调工具" ——
+     * 而这两件事在用户眼里的意义完全不同（后者是配角，不该占据主叙事）。
+     * 独立事件让前端能把它渲染成**归组的进度区**，而不是混进对话正文。
+     */
+    const pushProgress = (ev: {
+      kind: string; workerId: string; title?: string; tool?: string;
+      arg?: string; phase?: string; ok?: boolean; error?: string; delta?: string;
+    }) => {
+      this.emit({
+        type: "agent-progress",
+        traceId,
+        kind: ev.kind as "start" | "tool" | "text" | "end",
+        workerId: ev.workerId,
+        title: ev.title,
+        tool: ev.tool,
+        arg: ev.arg,
+        phase: ev.phase as "start" | "end" | undefined,
+        ok: ev.ok,
+        error: ev.error,
+        delta: ev.delta,
+      });
+    };
 
     /* 主管决策：只读推理（不授任何工具）。 */
     const decide = async (systemPrompt: string, goal: string) => {
@@ -3635,7 +3758,10 @@ export class PiRuntime {
             /* systemPrompt 在 runner 内部按拓扑提示补；这里给基础人设。 */
             systemPrompt: "你是 Cortex 的子任务执行者。只完成交给你的这一件事。",
             tools: ["read", "write", "edit", "ls", "grep", "find"],
-          }, factory) as never,
+          }, factory, (ev) => {
+            /* 把 worker 内部固定的 "worker" 换成真实编号，UI 才能分栏显示。 */
+            pushProgress({ ...ev, workerId: `worker-${i + 1}` });
+          }),
       },
     );
 

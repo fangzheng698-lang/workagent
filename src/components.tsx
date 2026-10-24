@@ -3,7 +3,7 @@ import {
   FolderOpen, Inbox, RefreshCw, Search, ShieldAlert, SquareTerminal, Wrench,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ChatBlock, ToolInvocation } from "./usePiRuntime";
+import type { AgentRunState, ChatBlock, ToolInvocation } from "./usePiRuntime";
 import { MessageBody } from "./Markdown";
 
 export function Dot({ tone }: { tone: string }) {
@@ -223,6 +223,103 @@ function ProcessBlock({ text, done }: { text: string; done: boolean }) {
   );
 }
 
+/**
+ * 多 Agent 实时进度：按 worker 归组显示。
+ *
+ * ## 为什么需要它
+ *
+ * worker 跑在独立 session 里（隔离是必须的），代价是**中间过程完全
+ * 不可见** —— 一次协作要几分钟，用户只看到"发送了然后什么都不动"，
+ * 会以为卡死。这个块把那几分钟填上：哪个 worker 在调什么工具、
+ * 正在写什么。
+ *
+ * ## 为什么不做成流式正文
+ *
+ * worker 是**配角**。把它的中间步骤铺进对话正文，会让"模型对我说的话"
+ * 和"某个 worker 的自言自语"混成一片 —— 这正是单行工具调用花了很大
+ * 力气才解决的那类问题。所以它单独成块、有边界、可折叠。
+ *
+ * ## 为什么全部结束后自动折叠
+ *
+ * 任务结束时用户要的是**结论**（下面那条 notice 块），不是过程。
+ * 过程留在原地可展开回看，但不占屏。
+ */
+export function AgentRunBlock({ run }: { run: AgentRunState }) {
+  const workers = run.order.map((id) => run.workers[id]).filter(Boolean);
+  const running = workers.filter((w) => w.status === "running").length;
+  const failed = workers.filter((w) => w.status === "failed").length;
+  const [open, setOpen] = useState(running > 0);
+  const autoRef = useRef(false);
+
+  /**
+   * 首次从"有 worker 在跑"变为"全部结束"时自动收一次。
+   *
+   * 用 ref 记住已经自动收过：否则用户手动展开后会被下一次渲染强行收掉 ——
+   * 那是"我明明点开了它自己又闭上"的典型恼人行为。
+   */
+  useEffect(() => {
+    if (running === 0 && !autoRef.current) {
+      autoRef.current = true;
+      setOpen(false);
+    }
+  }, [running]);
+
+  if (workers.length === 0) return null;
+
+  return (
+    <div className={`agent-run ${running > 0 ? "live" : failed > 0 ? "bad" : ""}`}>
+      <button className="agent-run-head" onClick={() => setOpen(!open)}>
+        <span className={`agent-run-ic ${running > 0 ? "live" : failed > 0 ? "bad" : ""}`}>
+          {running > 0 ? <RefreshCw size={12} className="spin" /> : <Check size={12} />}
+        </span>
+        <b>
+          {running > 0
+            ? `${running} 个 agent 工作中`
+            : failed > 0
+              ? `多 Agent 完成（${failed} 个失败）`
+              : "多 Agent 已完成"}
+        </b>
+        <span className="agent-run-count">{workers.length} 个</span>
+        {open ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+      </button>
+
+      {open && (
+        <div className="agent-run-rows">
+          {workers.map((w) => {
+            /* 只显示 start 阶段，避免 start/end 成对刷屏。 */
+            const starts = w.steps.filter((s) => s.phase === "start");
+            const last = starts.slice(-1)[0];
+            return (
+              <div className={`agent-worker ${w.status}`} key={w.id}>
+                <div className="agent-worker-head">
+                  <span className={`agent-worker-dot ${w.status}`}>
+                    {w.status === "running"
+                      ? <RefreshCw size={10} className="spin" />
+                      : w.status === "ok" ? <Check size={10} /> : <AlertTriangle size={10} />}
+                  </span>
+                  <b>{w.id}</b>
+                  {w.title && <span className="agent-worker-title">{w.title}</span>}
+                  {last && w.status === "running" && (
+                    <code className="agent-worker-now">{last.tool} {last.arg}</code>
+                  )}
+                </div>
+                {starts.slice(-3).map((s, i) => (
+                  <div className="agent-worker-step" key={`${w.id}-s${i}`}>
+                    <ToolIcon id={s.tool} size={10} />
+                    <span>{s.tool}</span>
+                    <code>{s.arg || "—"}</code>
+                  </div>
+                ))}
+                {w.error && <div className="agent-worker-err">{w.error}</div>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function BlockView({ b }: { b: ChatBlock }) {
   switch (b.kind) {
     case "user":
@@ -268,6 +365,8 @@ export function BlockView({ b }: { b: ChatBlock }) {
       );
     case "thinking":
       return <ProcessBlock text={b.text ?? ""} done={Boolean(b.done)} />;
+    case "agent-run":
+      return b.run ? <AgentRunBlock run={b.run} /> : null;
     case "notice":
       /**
        * 旁注块。多行内容（多 Agent 结果）必须保留换行 ——
