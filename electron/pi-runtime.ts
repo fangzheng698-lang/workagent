@@ -2933,7 +2933,10 @@ export class PiRuntime {
       };
     }
     const gw = this.gateway;
-    if (!gw?.baseUrl || !gw.model) return null;
+    if (!gw?.baseUrl || !gw.model) {
+      console.warn(`[memory-extract] gw 为 null（this.gateway=${JSON.stringify(this.gateway)}），跳过`);
+      return null;
+    }
     return { baseUrl: gw.baseUrl, apiKey: gw.apiKey, model: gw.model };
   }
 
@@ -2989,7 +2992,19 @@ export class PiRuntime {
           .slice(-12)
           .map((h) => (h.kind === "tool" ? `tool: ${h.text}` : `${h.kind}: ${h.text}`))
           .join("\n");
-    if (!source.trim()) return empty;
+    if (!source.trim()) {
+      /**
+       * 排障锚点：source 空 = 轮内字段空（不在轮次中）且 history() 回落也空。
+       * 后者通常意味着 sessionManager 没恢复历史（重启竞态 / cwd 不匹配），
+       * 是"萃取静默不产出"的高频根因，必须留痕。
+       */
+      const hist = this.history();
+      console.warn(
+        `[memory-extract] source 为空，跳过（history=${hist.length} 条）——` +
+          `若持续出现，检查会话历史是否恢复`,
+      );
+      return empty;
+    }
 
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 20000);
@@ -3026,7 +3041,8 @@ export class PiRuntime {
         choices?: Array<{ message?: { content?: string } }>;
       };
       raw = (payload.choices?.[0]?.message?.content ?? "").trim();
-    } catch {
+    } catch (e) {
+      console.warn(`[memory-extract] 请求失败：${(e as Error).message}`);
       return empty; // 超时/网络错误：不阻塞本轮
     } finally {
       clearTimeout(timer);
