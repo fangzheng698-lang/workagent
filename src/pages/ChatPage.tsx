@@ -423,6 +423,16 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
   const ctxPercent = rt.snapshot?.context?.percent ?? rt.ctx?.percent ?? null;
   const trustLabel = rt.trust === "partial" ? "部分信任" : "完全信任";
   const activePreset = rt.settings?.agents.find((a) => a.id === rt.activePresetId);
+  /**
+   * 工具数显示**以 runtime 快照为准**，预设定义只作回落。
+   *
+   * 曾经的坑：这里直接显示 `activePreset.tools.length`（settings 侧的
+   * 预设定义），把"意图"当成了"结果"—— runtime 真实 active 是 6 个时
+   * 界面也写 9，排查"切换预设不生效"时直接被界面带偏。快照里的
+   * `tools[].active` 是 setActiveTools 从 SDK 读回的真实状态。
+   */
+  const snapshotActiveToolCount = (rt.snapshot?.tools ?? []).filter((t) => t.active).length;
+  const activeToolCount = snapshotActiveToolCount > 0 ? snapshotActiveToolCount : activePreset?.tools.length ?? 0;
 
   const composer = (
     <div
@@ -619,7 +629,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         {activePreset && (
           <div className="preset-hint">
             <Bot size={14} />
-            当前配置「{activePreset.name}」：{activePreset.tools.length} 个工具 · {activePreset.trust === "full" ? "完全信任" : "部分信任"}
+            当前配置「{activePreset.name}」：{activeToolCount} 个工具 · {trustLabel}
           </div>
         )}
       </div>

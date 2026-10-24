@@ -127,6 +127,24 @@ export function usePiRuntime() {
     ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string;
   }>>([]);
   const [trust, setTrustState] = useState<TrustLevel>("partial");
+  /**
+   * trust 的**权威当前值**（ref 镜像 state）。
+   *
+   * 为什么需要 ref：start() 是 useCallback，闭包捕获的 `trust` 可能是
+   * 旧值；而 start 又必须先等设置加载完（见 settingsLoaded）—— 等完
+   * 之后 state 已更新但闭包里的还是旧的。ref 永远读得到最新值。
+   */
+  const trustRef = useRef<TrustLevel>("partial");
+  /**
+   * 设置加载 promise。start() 先 await 它再读 trustRef。
+   *
+   * 曾经的坑（2026-10-24 实测）：trust state 初值是 "partial"，
+   * App 挂载时 rt.start() 抢在 b.settings() 同步之前执行，把这个
+   * **默认值**当显式选择传给主进程 —— 主进程"显式 trust 优先于预设"
+   * 的安全语义于是把用户保存的 full 静默改回 partial，每次重启都
+   * 复发（表现：bash 又开始弹审批，用户以为自己的选择没被保存）。
+   */
+  const settingsLoaded = useRef<Promise<unknown> | null>(null);
   /** 待审批请求。并发可能多条，所以是数组。 */
   const [approvals, setApprovals] = useState<import("./Approval").ApprovalRequest[]>([]);
   /** 正在处理中的审批 id（防重复点击）。 */
@@ -249,11 +267,13 @@ export function usePiRuntime() {
 
     // 静态真实信息：环境、设置、模型列表
     void b.env().then(setEnv).catch(() => setEnv(null));
-    void b.settings().then((s) => {
+    const settingsPromise = b.settings().then((s) => {
       setSettings(s);
       setActivePresetId(s.activeAgentId);
       setTrustState(s.trust);
+      trustRef.current = s.trust;
     }).catch(() => setSettings(null));
+    settingsLoaded.current = settingsPromise;
 
     const off = b.onEvent((e: RuntimeEvent) => {
       switch (e.type) {
@@ -398,6 +418,7 @@ export function usePiRuntime() {
           setSnapshot(e.snapshot);
           if (e.snapshot.workspace) setWorkspace(e.snapshot.workspace);
           setTrustState(e.snapshot.trust);
+          trustRef.current = e.snapshot.trust;
           return;
 
         case "tool-start": {
@@ -622,7 +643,13 @@ export function usePiRuntime() {
     }
     setConn("starting");
     setError("");
-    const r = await b.start({ ...opts, trust });
+    /**
+     * 先等设置加载完再启动 —— 否则 trustRef 还是默认值 "partial"，
+     * 会被当成显式选择压掉用户保存的偏好（见 settingsLoaded 注释）。
+     * 设置加载失败不阻断启动：主进程侧还有自己的 settings.trust 兜底。
+     */
+    await settingsLoaded.current?.catch(() => null);
+    const r = await b.start({ ...opts, trust: trustRef.current });
     if (r.ok) {
       setWorkspace(r.workspace);
       setConn("ready");
@@ -639,7 +666,7 @@ export function usePiRuntime() {
     setConn("error");
     setError(r.error);
     return false;
-  }, [trust, refresh, hydrateHistory]);
+  }, [refresh, hydrateHistory]);
 
   const send = useCallback(async (text: string) => {
     const b = bridge();
@@ -724,6 +751,7 @@ export function usePiRuntime() {
 
   const setTrust = useCallback(async (t: TrustLevel) => {
     setTrustState(t);
+    trustRef.current = t;
     await bridge()?.setTrust(t);
     await refresh();
   }, [refresh]);
@@ -741,6 +769,7 @@ export function usePiRuntime() {
     if (r?.ok) {
       setActivePresetId(preset.id);
       setTrustState(r.trust);
+      trustRef.current = r.trust;
     }
     await refresh();
     return r ?? { ok: false as const, error: "无桥接" };

@@ -372,6 +372,22 @@ export class PiRuntime {
   private callStartedAt = new Map<string, number>();
   /** 智能体画像：真实注入系统提示，空串表示不注入。 */
   private persona = "";
+  /**
+   * 能力通知：上次注入系统提示的「工具集 + 信任级别」签名。
+   *
+   * ## 为什么需要（2026-10-24 实测）
+   *
+   * 工具的 **schema** 由 SDK 每轮真实下发（declareToolChanges 保证
+   * transcript 声明与 live loadout 一致），但模型对"我有什么工具"的
+   * 自我认知会被会话历史带偏：恢复的旧会话（task-1792627267313）切成
+   * coding 预设后，抓包证实请求里 9 个工具一个不少，模型却引用自己
+   * 几小时前的结论"没有 write 工具"拒绝执行 —— 历史叙事赢了真实
+   * schema。对策是把"当前真实能力"写进每轮系统提示，能力发生变化时
+   * 再显式声明历史结论作废。
+   */
+  private lastCapabilityNotice: string | null = null;
+  /** 本会话是否从已有 transcript 恢复（恢复的会话更可能带陈旧能力断言）。 */
+  private resumedWithHistory = false;
   /* ── 自动记忆萃取的状态 ── */
   /** 已经走过的轮数（agent_end 计数），用于萃取节流。 */
   private turnCount = 0;
@@ -686,6 +702,8 @@ export class PiRuntime {
      */
     const sessionManager = SessionManager.continueRecent(ws, sessionDir);
     const resumed = sessionManager.getEntryCount() > 0;
+    // 记住"这是恢复的会话"：首轮能力通知要显式作废 transcript 里的陈旧结论
+    this.resumedWithHistory = resumed;
 
     const { session } = await createAgentSession({
       cwd: ws,
@@ -1293,6 +1311,15 @@ export class PiRuntime {
          */
         if (userProfile) blocks.push(`<cerebro-user-profile>\n${userProfile}\n</cerebro-user-profile>`);
         if (memory) blocks.push(`<cerebro-long-term-memory>\n${memory}\n</cerebro-long-term-memory>`);
+        /**
+         * 能力通知放在**最后**（离请求最近），但它是唯一每轮必有的块。
+         *
+         * 顺序考量：画像/记忆是"稳定的人设与项目事实"，能力通知是"当前
+         * 事实"。两者冲突时能力通知赢（它更接近请求、且描述的是这一轮
+         * 真实下发的 schema），所以放最后。
+         */
+        const capability = this.buildCapabilityNotice();
+        if (capability) blocks.push(capability);
         if (blocks.length === 0) return undefined;
         return {
           systemPrompt: `${event.systemPrompt}\n\n${blocks.join("\n\n")}`,
@@ -3360,6 +3387,51 @@ export class PiRuntime {
   setPersona(text: string): void {
     this.persona = String(text || "");
     this.pushSnapshot();
+  }
+
+  /**
+   * 构造「当前真实能力」通知块，每轮注入系统提示。
+   *
+   * ## 为什么每轮都注入（2026-10-24 实测的教训）
+   *
+   * SDK 的 `declareToolChanges` 每轮把 transcript 已声明的工具与 live
+   * loadout 做差、把差量写进 system 消息 —— 工具 schema 层从来不会
+   * "切换不生效"（抓包证实：恢复的旧会话切成 coding 后，请求里 9 个
+   * 工具一个不少）。真正的失败在**认知层**：模型引用自己在旧预设下
+   * 写进 transcript 的结论（"我没有 write 工具"），新轮次被自己的
+   * 历史说服，拒绝执行。系统提示里放一份"当前事实"比让模型翻历史
+   * 回忆可靠得多。
+   *
+   * 能力签名（工具集 + 信任级别）相比上次注入发生变化时，额外声明
+   * "历史结论作废" —— 不写这一句，模型会把旧断言当作默认状态；
+   * 会话是恢复的且为首轮时同样声明（历史里大概率有陈旧断言）。
+   */
+  private buildCapabilityNotice(): string {
+    const s = this.session;
+    if (!s) return "";
+    const active = s.getActiveToolNames();
+    if (active.length === 0) return "";
+    const trust = this.currentTrust;
+    const trustLine =
+      trust === "full"
+        ? "完全信任（shell 命令直接执行，不弹审批）"
+        : "部分信任（shell 命令执行前需用户审批）";
+    const signature = `${active.join(",")}|${trust}`;
+    const firstTurn = this.lastCapabilityNotice === null;
+    const changed = !firstTurn && this.lastCapabilityNotice !== signature;
+    const stale = changed || (firstTurn && this.resumedWithHistory);
+    this.lastCapabilityNotice = signature;
+    const lines = [
+      `当前真实可用工具（${active.length} 个）：${active.join("、")}`,
+      `信任级别：${trustLine}`,
+      "以上名单就是本轮下发给你的函数列表：需要读写文件、执行命令时直接调用对应工具，不要另行估计数量，也不要以「我记得我没有某工具」为由跳过。",
+    ];
+    if (stale) {
+      lines.push(
+        "注意：本会话此前提到的任何「没有某工具」「不能写文件」等结论，如与上方当前状态冲突，一律以上方为准 —— 不得引用旧结论拒绝执行。",
+      );
+    }
+    return `<cerebro-capability-notice>\n${lines.join("\n")}\n</cerebro-capability-notice>`;
   }
 
   /** 给当前会话命名（Pi 原生能力）。 */
