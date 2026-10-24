@@ -105,9 +105,13 @@ export default function WorkspacePage({ rt, notify }: { rt: Runtime; notify: (m:
                     <span className="guard-tool">{g.tool}</span>
                     <code className="guard-input">{g.input}</code>
                     <span className={`guard-kind ${g.kind}`}>
-                      {g.kind === "block" ? "拦截" : g.kind === "rewrite" ? "改写" : "放行"}
+                      {g.kind === "block" ? "拦截"
+                        : g.kind === "approval" ? "需审批"
+                        : g.kind === "rewrite" ? "改写" : "放行"}
                     </span>
-                    <span className="guard-note">{g.kind === "block" ? g.reason : (g.path ?? "")}</span>
+                    <span className="guard-note">
+                      {g.kind === "block" || g.kind === "approval" ? g.reason : (g.path ?? "")}
+                    </span>
                   </div>
                 ))}
               </div>

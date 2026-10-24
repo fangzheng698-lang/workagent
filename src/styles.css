@@ -923,6 +923,7 @@ td b { color: #405372; font-weight: 600; }
 .guard-kind { font-size: 10px; text-align: center; border-radius: 5px; padding: 2px 4px; }
 .guard-kind.block { background: var(--red-soft); color: var(--red); }
 .guard-kind.rewrite { background: var(--amber-soft); color: #a67a2c; }
+.guard-kind.approval { background: #eef1fe; color: #4a5fc1; }
 .guard-kind.pass { background: var(--green-soft); color: #1c7d55; }
 
 /* ══════════════ 工作区 ══════════════ */

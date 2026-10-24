@@ -69,12 +69,18 @@ test("前缀识别：普通消息不触发", () => {
 
 /**
  * 与 electron/cerebro/path-guard.ts 的规则对齐：
- *   · 相对路径含 .. 逃逸 → block
+ *   · 相对路径含 .. 逃逸 → block（模型自己都没说清要去哪，不给审批）
  *   · 绝对路径落在会话目录内 → pass
- *   · 绝对路径落在会话目录外 → block
+ *   · 绝对路径落在会话目录外 → **approval**（用户确认后放行）
+ *   · 系统保护路径 / SSH 私钥目录 → block（给审批也不放行）
  *   · 无 path 参数的写操作 → 视为当前目录
- * 这里用纯字符串规则复刻，验证"判据本身"是否正确。
+ *
+ * ⚠️ 这里是"判据复刻"，真代码的验证在 verify-path-approval.mjs（直接
+ * import 编译产物）。改了 path-guard.ts 就必须同步这两处 —— 手抄版
+ * 不同步就是测试假绿（历史上已踩过一次）。
  */
+const PROTECTED = ["/System", "/Library", "/usr", "/bin", "/sbin", "/etc", "/var", "/private", "/dev", "/Network"];
+
 function decidePathKind(input, sessionDir) {
   const raw = typeof input.path === "string" ? input.path : "";
   if (!raw) return "pass";
@@ -90,7 +96,11 @@ function decidePathKind(input, sessionDir) {
     return "pass";
   }
   const norm = raw.replace(/\/+/g, "/");
-  return norm === sessionDir || norm.startsWith(`${sessionDir}/`) ? "pass" : "block";
+  if (norm === sessionDir || norm.startsWith(`${sessionDir}/`)) return "pass";
+  const isProtected =
+    PROTECTED.some((p) => norm === p || norm.startsWith(`${p}/`)) ||
+    norm.startsWith("/Users/qz/.ssh");
+  return isProtected ? "block" : "approval";
 }
 
 const SESSION = "/Users/qz/CerebroWorkspace/tenant-east-gov/_conversations/c1";
@@ -110,11 +120,16 @@ test("路径守卫：绝对路径在会话内放行", () => {
   assert.equal(decidePathKind({ path: SESSION }, SESSION), "pass");
 });
 
-test("路径守卫：绝对路径越界拦截", () => {
+test("路径守卫：系统保护路径不给审批", () => {
   assert.equal(decidePathKind({ path: "/etc/passwd" }, SESSION), "block");
   assert.equal(decidePathKind({ path: "/Users/qz/.ssh/id_rsa" }, SESSION), "block");
-  // 前缀相似但不能误判为内部
-  assert.equal(decidePathKind({ path: `${SESSION}-evil/x` }, SESSION), "block");
+  assert.equal(decidePathKind({ path: "/System/Library/x" }, SESSION), "block");
+});
+
+test("路径守卫：会话外普通路径走审批而非硬拦", () => {
+  assert.equal(decidePathKind({ path: "/Users/qz/Desktop/notes.md" }, SESSION), "approval");
+  // 前缀相似：既不能被误判成会话内，也不能被当成系统路径直接拒绝
+  assert.equal(decidePathKind({ path: `${SESSION}-evil/x` }, SESSION), "approval");
 });
 
 test("路径守卫：无 path 参数视为当前目录", () => {

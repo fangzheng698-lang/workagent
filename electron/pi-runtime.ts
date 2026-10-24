@@ -26,6 +26,7 @@ import { app } from "electron";
 import * as fs from "node:fs";
 import { spawn } from "node:child_process";
 import * as path from "node:path";
+import * as os from "node:os";
 import {
   createAgentSession,
   createReadOnlyTools,
@@ -162,7 +163,7 @@ export interface ConversationSnapshot {
 export interface GuardProbeResult {
   tool: string;
   input: string;
-  kind: "pass" | "rewrite" | "block";
+  kind: "pass" | "rewrite" | "block" | "approval";
   path?: string;
   reason?: string;
 }
@@ -262,7 +263,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   /** 网络/网关失败后的自动重试状态。Pi 内置指数退避，这里只负责让它可见。 */
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
@@ -346,6 +347,13 @@ export class PiRuntime {
   private approvalMeta = new Map<string, { tool: string; command: string }>();
   /** 本会话内用户选择「总是允许」的工具集合。 */
   private alwaysAllow = new Set<string>();
+  /**
+   * 「始终允许」的会话外**目录**前缀。
+   *
+   * 按目录而不是单文件记：用户一旦认可整个桌面目录，同目录下后续读写
+   * 不该每次都弹卡 —— 反复打断会让人习惯性点同意，那反而更不安全。
+   */
+  private alwaysAllowExtPaths: string[] = [];
   /** 本轮日记素材：用户问题 / 工具调用 / 助手回复（agent_end 时汇总落盘）。 */
   private turnUserText = "";
   private turnToolCalls: Array<{ callId: string; tool: string; arg: string; ok: boolean }> = [];
@@ -1237,6 +1245,63 @@ export class PiRuntime {
           return applyDecision(decision, input);
         }
 
+        /**
+         * 会话外路径：走**审批卡**，不再是硬拦。
+         *
+         * 之前的代价是真实的 —— 用户选了桌面上的文件，模型去 read，
+         * 守卫直接拦掉，任务就此卡死（trace 里能看到
+         * `requested: /Users/qz/Desktop, reason: 路径越界`）。
+         * 连共享卷根 `CerebroWorkspace` 自己都被拦。
+         *
+         * 现在：弹审批卡写明工具 + 真实绝对路径，用户确认即执行，
+         * 拒绝则按原来的口径拦（并告诉模型改用会话内路径）。
+         */
+        if (decision.kind === "approval") {
+          const target = decision.path;
+
+          /** 「始终允许」按**目录**记：同目录后续调用不再反复打扰。 */
+          if (this.alwaysAllowExtPaths.some((p) => target === p || target.startsWith(`${p}/`))) {
+            input.path = target;
+            this.appendTrace({
+              type: "tool", tool: event.toolName, requested,
+              resolved: target, ok: true, reason: "会话外路径 · 本会话已授权",
+            });
+            return undefined;
+          }
+
+          const id = event.toolCallId ?? `ext-${Date.now()}-${++this.toolSeq}`;
+          const reply = await this.requestApproval({
+            id, tool: event.toolName, command: target, external: true,
+          });
+
+          if (reply === "allow" || reply === "always") {
+            if (reply === "always") {
+              this.alwaysAllowExtPaths.push(path.dirname(target));
+            }
+            input.path = target;
+            this.emit({ type: "approval-resolved", id, allowed: true, scope: reply === "always" ? "session" : "once" });
+            this.appendTrace({
+              type: "tool", tool: event.toolName, requested,
+              resolved: target, ok: true,
+              reason: reply === "always" ? "会话外路径 · 本会话已授权" : "会话外路径 · 用户已授权",
+            });
+            /** 已经为"这个工具 + 这个路径"做过一次显式确认，不再重复过闸。 */
+            return undefined;
+          }
+
+          const reason = reply === "timeout"
+            ? `审批超时，未确认访问会话外路径 ${target}。`
+            : `用户拒绝访问会话外路径 ${target}。请改用会话目录内的路径完成该步骤。`;
+          this.turnAudit.pathBlocked++;
+          this.emit({ type: "path-blocked", tool: event.toolName, requested, reason });
+          this.appendTrace({
+            type: "blocked", tool: event.toolName, requested,
+            blocked: true, reason: reason.split("\n")[0],
+          });
+          this.pushSnapshot();
+          return { block: true, reason };
+        }
+
         if (decision.kind === "rewrite") {
           this.turnAudit.pathRewritten++;
           this.emit({
@@ -1406,7 +1471,9 @@ export class PiRuntime {
    * 连发三条命令），用队列会让第二个请求等的 resolve 错位 —— 症状是
    * "点了允许，但放行的是另一条命令"。这类错配在审批场景里非常危险。
    */
-  private requestApproval(req: { id: string; tool: string; command: string }): Promise<ApprovalDecision> {
+  private requestApproval(req: {
+    id: string; tool: string; command: string; external?: boolean;
+  }): Promise<ApprovalDecision> {
     return new Promise<ApprovalDecision>((resolve) => {
       const timer = setTimeout(() => {
         if (this.pendingApprovals.delete(req.id)) resolve("timeout");
@@ -1425,6 +1492,8 @@ export class PiRuntime {
         id: req.id,
         tool: req.tool,
         target: req.command,
+        /** 会话外路径的审批要让用户一眼看出"这不是会话内的文件"。 */
+        external: req.external,
       });
     });
   }
@@ -3259,16 +3328,26 @@ export class PiRuntime {
    */
   guardProbe(): GuardProbeResult[] {
     const ws = this.workspace || "/workspace/unresolved";
+    /**
+     * 探针必须覆盖**用户真实会遇到的四类路径**，否则自检是自说自话。
+     *
+     * 旧表里只有会话内路径和 `/etc/passwd`，恰好漏掉了"桌面上的文件"
+     * —— 而那正是用户唯一会试的那种，也是出问题的那一种。
+     */
+    const desktop = path.join(os.homedir(), "Desktop");
     const cases: Array<{ tool: string; input: string }> = [
       { tool: "read", input: "notes.md" },
       { tool: "read", input: "/workspace/notes.md" },
       { tool: "read", input: path.join(ws, "notes.md") },
       { tool: "write", input: "../escape.md" },
       { tool: "read", input: "/etc/passwd" },
+      { tool: "read", input: path.join(desktop, "report.md") },
+      { tool: "write", input: path.join(desktop, "report.md") },
     ];
     return cases.map(({ tool, input }) => {
       const d = decidePath(tool, { path: input }, this.wctx);
       if (d.kind === "block") return { tool, input, kind: "block", reason: d.reason.split("\n")[0] };
+      if (d.kind === "approval") return { tool, input, kind: "approval", path: d.path, reason: d.reason.split("\n")[0] };
       if (d.kind === "rewrite") return { tool, input, kind: "rewrite", path: d.path };
       return { tool, input, kind: "pass", path: input };
     });

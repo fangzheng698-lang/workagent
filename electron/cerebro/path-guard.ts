@@ -11,10 +11,43 @@
  * 自己去改 `event.input.path` / 返回 block。
  */
 
+import * as os from "node:os";
+import * as nodePath from "node:path";
 import { resolvePathStrict, sessionWorkspace, type WorkspaceContext } from "./workspace.js";
 
 /** 带 `path` 参数的内置工具（Pi 8 个工具里，文件类全部用这个字段名）。 */
 export const PATH_TOOLS = new Set(["read", "write", "edit", "ls", "grep", "find"]);
+
+/**
+ * 无论如何都不允许碰的系统路径 —— 这些位置**不接受审批豁免**。
+ *
+ * 会话外的普通路径可以走审批（用户显式确认后放行），但系统目录不行：
+ * 一次误确认的代价是不可恢复的，而它们的正常用途几乎为零。
+ */
+const PROTECTED_PREFIXES = [
+  "/System", "/Library", "/usr", "/bin", "/sbin", "/etc", "/var",
+  "/private", "/dev", "/Network", "/cores", "/.vol",
+];
+
+/** 展开 `~`。Pi 模型常写 `~/Desktop/x`，而 `path.resolve` 不认 `~`。 */
+function expandHome(raw: string): string {
+  if (raw === "~") return os.homedir();
+  if (raw.startsWith("~/")) return nodePath.join(os.homedir(), raw.slice(2));
+  return raw;
+}
+
+/**
+ * 是否属于"给审批也不能碰"的位置。
+ *
+ * 除了系统目录，还包含 SSH 私钥目录 —— 它在用户家目录下（本该可审批），
+ * 但内容一旦被读走就是长期凭据泄露，且几乎没有正当使用场景。
+ */
+export function isProtectedPath(p: string): boolean {
+  const home = os.homedir();
+  const ssh = nodePath.join(home, ".ssh");
+  if (p === ssh || p.startsWith(ssh + "/")) return true;
+  return PROTECTED_PREFIXES.some((x) => p === x || p.startsWith(x + "/"));
+}
 
 /**
  * 判定某个工具名是否应当接受路径归一。
@@ -45,7 +78,16 @@ export type PathDecision =
 	/** 改写为新的绝对路径后放行 */
 	| { kind: "rewrite"; path: string }
 	/** 拒绝执行，附可读理由 */
-	| { kind: "block"; reason: string };
+	| { kind: "block"; reason: string }
+	/**
+	 * 会话外路径：**需用户审批**。
+	 *
+	 * 与 block 的区别是这件事**用户批准了就该做成**（读桌面上的文件、
+	 * 改另一个目录里的配置），拦下来只会让任务做不完；
+	 * 与 pass 的区别是它必须留下一次显式确认的记录。
+	 * 批准后用 `path` 里的**真实绝对路径**执行，不归一进会话目录。
+	 */
+	| { kind: "approval"; path: string; reason: string };
 
 /**
  * 决定一次 `tool_call` 的路径应如何处理。
@@ -70,8 +112,17 @@ export function decidePath(
 ): PathDecision {
 	if (!shouldGuardPath(toolName, input)) return { kind: "pass" };
 
-	const raw = input?.path;
-	if (typeof raw !== "string" || raw === "") return { kind: "pass" };
+	/**
+	 * `~` 必须在这里展开，不能留给 `resolvePathStrict`。
+	 *
+	 * 后者把非绝对路径一律当"相对会话目录"处理，于是 `~/Desktop/x`
+	 * 会变成会话目录里一个名叫 `~` 的文件夹 —— 不报错、不拦截，
+	 * 只是**静默地去了错误的地方**。这比拒绝更糟：模型和用户都以为
+	 * 读的是桌面，实际读写的是会话内的 `~/Desktop/x`。
+	 */
+	const rawArg = input?.path;
+	if (typeof rawArg !== "string" || rawArg === "") return { kind: "pass" };
+	const raw = expandHome(rawArg);
 
 	const base = sessionWorkspace(wctx);
 	if (!base) {
@@ -87,9 +138,29 @@ export function decidePath(
 	try {
 		resolved = resolvePathStrict(raw, wctx);
 	} catch (e) {
+		const why = (e as Error).message;
+		const absolute = nodePath.resolve(raw);
+
+		/**
+		 * 只有**能确定落到哪个真实绝对路径**的越界才谈得上审批。
+		 *
+		 * 相对路径借 `..` 逃逸（如 `../../etc/passwd`）时，模型自己都
+		 * 没说清要访问哪里 —— 拿它去弹审批卡是让用户为一个模糊的目标
+		 * 背书，所以这类仍然直接拦。
+		 */
+		if (!nodePath.isAbsolute(raw)) {
+			return { kind: "block", reason: `${why}\n如需访问会话内文件，请改用相对路径或 ${base} 下的绝对路径。` };
+		}
+		if (isProtectedPath(absolute)) {
+			return {
+				kind: "block",
+				reason: `${why}\n${absolute} 属于系统保护路径，任何情况下都不允许访问（包括审批）。`,
+			};
+		}
 		return {
-			kind: "block",
-			reason: `${(e as Error).message}\n如需访问会话内文件，请改用相对路径或 ${base} 下的绝对路径。`,
+			kind: "approval",
+			path: absolute,
+			reason: `${why}\n如果你确实要让本次任务访问它，请在弹出的审批卡上确认。`,
 		};
 	}
 
