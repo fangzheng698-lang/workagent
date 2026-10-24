@@ -143,12 +143,31 @@ function push(e: RuntimeEvent) {
  * 系统提示（before_agent_start 注入画像）。三者都改完再把 SDK 的真实
  * 状态读回来返回 —— 界面显示的是应用结果，不是应用意图。
  */
-function applyPreset(preset: AgentPreset): { activeTools: string[]; trust: TrustLevel; persona: string } {
+function applyPreset(
+  preset: AgentPreset,
+  opts?: {
+    /**
+     * 是否让预设覆盖信任级别（默认覆盖，与历史行为一致）。
+     *
+     * 启动路径必须传 false：`pi:start` 允许显式指定 trust，而这条路径
+     * 后面紧接着应用预设 —— 预设里存的是 full 时，会把刚指定的
+     * partial 立刻改回去。
+     *
+     * 实测后果（2026-10-24）：以 `start({trust:"partial"})` 启动后，
+     * snapshot.trust 变回 "full"，于是 bash **不经审批直接执行** ——
+     * 用户以为自己在"部分信任"，实际是完全信任。这是安全语义的静默
+     * 降级，比按钮失灵严重得多。
+     */
+    overrideTrust?: boolean;
+  },
+): { activeTools: string[]; trust: TrustLevel; persona: string } {
   if (!runtime) throw new Error("Pi Runtime 未启动");
-  runtime.setTrust(preset.trust);
+  const overrideTrust = opts?.overrideTrust !== false;
+  const trust = overrideTrust ? preset.trust : (runtime.currentTrust ?? preset.trust);
+  if (overrideTrust) runtime.setTrust(preset.trust);
   runtime.setPersona(preset.persona);
   const activeTools = runtime.setActiveTools(preset.tools);
-  return { activeTools, trust: preset.trust, persona: preset.persona };
+  return { activeTools, trust, persona: preset.persona };
 }
 
 function createWindow() {
@@ -336,7 +355,14 @@ app.whenReady().then(() => {
         const preset = settings.agents.find((a) => a.id === settings.activeAgentId);
         if (preset) {
           try {
-            applyPreset(preset);
+            /**
+             * `overrideTrust: false` —— 显式传入的 trust 优先于预设。
+             *
+             * pi:start 的 opts.trust 来自调用方明确的意图（设置页切换、
+             * 门禁/集成脚本），而预设是"上次保存的偏好"。启动时让偏好
+             * 覆盖刚下达的指令，等于指令无效。
+             */
+            applyPreset(preset, { overrideTrust: opts.trust === undefined });
           } catch (e) {
             console.warn(`[cerebro] 应用预设失败：${(e as Error).message}`);
           }

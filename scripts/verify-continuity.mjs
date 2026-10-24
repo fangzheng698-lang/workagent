@@ -143,6 +143,14 @@ const m = await page.evaluate(() => {
     okLineCount: conv.querySelectorAll(".tool-line.ok").length,
     blockedOrErrorOpen: [...conv.querySelectorAll(".tool-line.blocked, .tool-line.error")]
       .filter((l) => l.querySelector(".tool-line-detail")).length,
+    /* ── 编辑聚合卡（对齐 WorkBuddy 图1/图2）── */
+    groupCards: [...conv.querySelectorAll(".edit-group")].map((g) => ({
+      head: (g.querySelector(".edit-group-head")?.innerText || "").replace(/\n/g, " ").slice(0, 50),
+      rows: g.querySelectorAll(".tool-line").length,
+      hasDiff: /\+\d+/.test(g.querySelector(".edit-group-head")?.innerText || ""),
+    })),
+    /** 单行上直接带 diff 统计的（+N −M） */
+    lineDiffCount: conv.querySelectorAll(".tool-line .tool-line-diff").length,
   };
 });
 
@@ -192,6 +200,28 @@ check(
   m.blockedOrErrorOpen > 0 || m.okLineCount === m.toolLineCount,
   `报错拦截展开 ${m.blockedOrErrorOpen} 个`,
 );
+
+/* ── 编辑聚合卡（WorkBuddy 图1/图2）── */
+console.log(`   聚合卡 ${m.groupCards.length} 张，单行 diff ${m.lineDiffCount} 个`);
+if (m.groupCards.length > 0) {
+  check(
+    "连续编辑聚合成了组卡（不再是散行）",
+    m.groupCards.every((g) => g.rows >= 2),
+    m.groupCards.map((g) => `${g.rows}行`).join(","),
+  );
+  check(
+    "组卡标题带汇总信息（文件数/处数或实时状态）",
+    m.groupCards.every((g) => /已修改|正在编辑/.test(g.head)),
+    m.groupCards.map((g) => g.head).join(" | ").slice(0, 80),
+  );
+} else {
+  console.log("⏭️  本会话没有 ≥2 连续编辑的段落，跳过聚合卡断言");
+}
+if (m.lineDiffCount > 0) {
+  check("单行带 diff 统计（+N −M）", true, `${m.lineDiffCount} 个`);
+} else {
+  console.log("⏭️  本会话历史里没有 diff 数据（旧记录没存），跳过单行 diff 断言");
+}
 
 /* 交互仍要可用：点一行能展开详情 */
 if (m.toolLineCount > 0) {

@@ -481,6 +481,11 @@ export class PiRuntime {
     return sessionWorkspace(this.wctx);
   }
 
+  /** 当前生效的信任级别（只读，供 applyPreset 判断是否被覆盖）。 */
+  get currentTrust(): TrustLevel {
+    return this.opts.trust;
+  }
+
   /** 运行期切换信任级别（对应 UI 的信任选择器）。 */
   setTrust(trust: TrustLevel): void {
     this.opts = { ...this.opts, trust };
