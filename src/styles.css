@@ -249,7 +249,7 @@ code { font-family: var(--mono); }
 }
 .composer textarea::placeholder { color: #a1aec3; }
 .composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.composer-tools { display: flex; gap: 4px; flex-wrap: wrap; }
+.composer-tools { display: flex; gap: 4px; flex-wrap: wrap; position: relative; }
 .composer-tools button {
   border: 0; background: transparent; color: #74839d; display: flex; align-items: center;
   gap: 6px; padding: 7px 8px; border-radius: 7px; font-size: 11px;
@@ -945,6 +945,53 @@ td b { color: #405372; font-weight: 600; }
 .guard-kind.rewrite { background: var(--amber-soft); color: #a67a2c; }
 .guard-kind.approval { background: #eef1fe; color: #4a5fc1; }
 .guard-kind.pass { background: var(--green-soft); color: #1c7d55; }
+
+/* ══════════════ 「+」聚合菜单（对齐 WorkBuddy） ══════════════ */
+.plus-menu { position: relative; }
+.plus-btn {
+  border: 0; background: transparent; color: #74839d;
+  display: flex; align-items: center; padding: 7px 8px; border-radius: 7px;
+}
+.plus-btn:hover, .plus-btn.active { background: #f1f5fc; color: #3e6fe6; }
+.plus-pop {
+  position: absolute; left: 0; bottom: 44px; width: 268px; z-index: 14;
+  background: #fff; border: 1px solid #e4ebf6; border-radius: 13px; padding: 6px;
+  box-shadow: 0 16px 44px #17284d26; max-height: 340px; overflow-y: auto;
+}
+.plus-pop-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 4px 6px 6px; color: #354866; font-size: 11px;
+}
+.plus-pop-head b { font-weight: 500; }
+.plus-pop-head .icon-button { width: 20px; height: 20px; }
+.plus-row {
+  display: flex; align-items: center; gap: 9px; width: 100%; text-align: left;
+  border: 0; background: transparent; padding: 7px 7px; border-radius: 8px;
+  font-size: 11.5px; color: #354866;
+}
+.plus-row:hover { background: #f4f7fd; }
+.plus-row.pick.on { background: #eef4ff; }
+.plus-row-ic {
+  width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center;
+  background: #eef3fc; color: #6c83b2; flex-shrink: 0;
+}
+.plus-row-ic.blue { background: #e7efff; color: #4678f5; }
+.plus-row-ic.violet { background: #f0ecfe; color: #7c6bd8; }
+.plus-row-ic.green { background: #e8f6ef; color: #2f8b62; }
+.plus-row-ic.amber { background: #fdf3e3; color: #a0701f; }
+.plus-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.plus-row-text b { font-weight: 500; font-size: 11.5px; }
+.plus-row-text small {
+  color: #93a1b8; font-size: 10px; line-height: 1.5;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.plus-row > svg:last-child { color: #b6c1d2; flex-shrink: 0; }
+.plus-row.pick.on > svg:last-child { color: #3e6fe6; }
+.plus-empty { margin: 0; padding: 10px 8px; font-size: 10.5px; color: #93a1b8; }
+.plus-note {
+  margin: 4px 6px 2px; padding-top: 6px; border-top: 1px solid #eef2f8;
+  font-size: 10px; color: #a3afc2; line-height: 1.6;
+}
 
 /* ══════════════ 工作区 ══════════════ */
 .file-list { padding: 4px 0; }

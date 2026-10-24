@@ -11,6 +11,7 @@ import { AttachmentBar, flattenFiles, filePathOf, useAutoGrow, usePrefixComposer
 import { ApprovalCard } from "../Approval";
 import { ContextPopover } from "../ContextPopover";
 import { ModelPicker } from "../ModelPicker";
+import { PlusMenu } from "../PlusMenu";
 import type { Runtime } from "../usePiRuntime";
 
 /** 建议卡：每一条都会真的发出去，所以不能写"试试越界"这种会让工具失败的话术之外的内容。 */
@@ -396,6 +397,21 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         />
         <div className="composer-footer">
           <div className="composer-tools">
+            <PlusMenu
+              rt={rt}
+              notify={notify}
+              onPickFiles={() => void pickAttachment()}
+              onInsertSkill={(name) => {
+                /* 与 `/` 前缀一致：技能以 `/名字` 的形式进输入框，光标落在后面 */
+                const next = prompt.trim() ? `${prompt.trimEnd()}\n/${name} ` : `/${name} `;
+                setPrompt(next);
+                setCtxOpen(false);
+                window.setTimeout(() => {
+                  taRef.current?.focus();
+                  taRef.current?.setSelectionRange(next.length, next.length);
+                }, 0);
+              }}
+            />
             <button onClick={() => setTrustOpen(!trustOpen)}>
               <ShieldCheck size={15} />{trustLabel}<ChevronDown size={13} />
             </button>
