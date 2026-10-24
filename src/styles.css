@@ -383,26 +383,44 @@ code { font-family: var(--mono); }
 .note-meta { margin-left: auto; font-size: 10px; font-weight: 500; color: var(--green); }
 .note-card p { margin: 0; font-size: 12.5px; line-height: 1.8; color: var(--ink-2); }
 
-/* 工具调用 */
-.tool-call {
-  border: 1px solid #e7edf7; border-radius: 11px; background: #fff; overflow: hidden;
-  box-shadow: 0 2px 10px #284a800a;
+/* 工具调用 —— WorkBuddy 式单行（不再是整宽卡片）
+ *
+ * 助手正文是无边框纯文本，工具调用若是带边框+阴影的整宽卡片，
+ * 两者视觉重量差太远，交错出现就会"割裂"。这里把它压成一行：
+ * 无边框、无底色、字号略小、左侧留一个色点表示状态，
+ * 让它读起来像正文叙述里的一句动作，而不是插进来一张卡片。 */
+.tool-line { display: flex; flex-direction: column; gap: 0; margin: -2px 0; }
+.tool-line-head {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  border: 0; background: transparent; padding: 2px 0; cursor: pointer;
+  font-size: 11.5px; line-height: 1.7; color: #5c6b85; text-align: left;
+  border-radius: 5px; transition: background 120ms ease;
 }
-.tool-call.blocked { border-color: #f4d4d4; }
-.tool-call-head { display: flex; align-items: center; gap: 8px; padding: 9px 12px; }
-.tool-call-icon {
-  width: 24px; height: 24px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0;
-  background: #eef3fc; color: #6c83b2;
+.tool-line-head:disabled { cursor: default; }
+.tool-line-head:not(:disabled):hover { background: #f4f7fd; }
+.tool-line-ic {
+  display: grid; place-items: center; flex-shrink: 0;
+  width: 14px; height: 14px; color: #8395b2;
 }
-.tool-call-icon.ok { background: #e7efff; color: #4678f5; }
-.tool-call-icon.blocked { background: var(--red-soft); color: var(--red); }
-.tool-call-head b { font-size: 11.5px; color: #354866; }
-.tool-call-head code { font-size: 11px; color: #74839d; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tool-call-result { margin-left: auto; display: flex; align-items: center; gap: 4px; font-size: 10.5px; flex-shrink: 0; }
-.tool-call-result.ok { color: var(--green); }
-.tool-call-result.blocked { color: var(--red); }
-.tool-call-result.running { color: var(--blue); }
-.tool-call-result.approval { color: #c58b2b; }
+.tool-line-ic.ok { color: #4a90d9; }
+.tool-line-ic.error { color: var(--red); }
+.tool-line-ic.blocked { color: var(--red); }
+.tool-line-ic.running { color: var(--blue); }
+.tool-line-verb { color: #354866; font-weight: 500; flex-shrink: 0; }
+.tool-line-arg {
+  font-family: var(--mono); font-size: 10.5px; color: #71809a;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.tool-line-dur { margin-left: auto; font-size: 10px; color: #a8b3c6; font-style: normal; flex-shrink: 0; }
+.tool-line-tag {
+  font-size: 9.5px; padding: 1px 5px; border-radius: 4px; flex-shrink: 0;
+}
+.tool-line-tag.bad { background: var(--red-soft); color: var(--red); }
+.tool-line-tag.warn { background: var(--amber-soft); color: #a0701f; }
+.tool-line-head svg:last-child { color: #b6c1d2; flex-shrink: 0; }
+/* 详情缩进对齐动词位置，让"展开的内容"属于上面那一行 */
+.tool-line-detail { padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.tool-line.error .tool-line-detail, .tool-line.blocked .tool-line-detail { margin: 2px 0 4px; }
 
 .rewrite {
   display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
@@ -732,15 +750,17 @@ td b { color: #405372; font-weight: 600; }
 .spin { animation: spin 1.1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* 工具结果 */
-.tool-result { border-top: 1px dashed #eef2f8; background: #fbfcfe; padding: 8px 12px; }
+/* 工具结果 —— 现在是单行工具块展开后的内容，不再是卡片内嵌区域 */
+.tool-result {
+  border-left: 2px solid #eaeff8; border-radius: 0 6px 6px 0;
+  background: #fafcfe; padding: 6px 10px;
+}
 .tool-result pre {
   margin: 0; font-family: var(--mono); font-size: 10.5px; line-height: 1.7;
   color: #5d6f8f; white-space: pre-wrap; word-break: break-word; max-height: 180px; overflow: auto;
 }
-.tool-result.error { background: #fffafa; }
+.tool-result.error { background: #fffafa; border-left-color: #f6dada; }
 .tool-result.error pre { color: #c96a70; }
-.tool-call.running { border-color: #d8e5ff; }
 
 /* 压缩 / 错误 / 流式 */
 .compaction-note {

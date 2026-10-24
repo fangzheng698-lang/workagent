@@ -1,6 +1,6 @@
 import {
-  AlertTriangle, ArrowRight, Ban, Check, ChevronDown, ChevronUp, CircleDot, FileText,
-  FolderOpen, Inbox, RefreshCw, Search, ShieldAlert, SquareTerminal, Wrench, X,
+  AlertTriangle, ArrowRight, Check, ChevronDown, ChevronUp, CircleDot, FileText,
+  FolderOpen, Inbox, RefreshCw, Search, ShieldAlert, SquareTerminal, Wrench,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ChatBlock, ToolInvocation } from "./usePiRuntime";
@@ -30,46 +30,110 @@ export function EmptyState({ title, hint }: { title: string; hint?: string }) {
   );
 }
 
-/** 单个工具调用块 —— 数据全部来自真实 Runtime 事件。 */
+/**
+ * 单个工具调用 —— WorkBuddy 式**单行**形态。
+ *
+ * ## 为什么不再是整宽卡片
+ *
+ * 之前每个调用都是一张带边框、白底、阴影的整宽卡片（实测 876px 宽，
+ * 带结果时高 168px），而助手正文是**无边框纯文本**。两种视觉重量差得太远，
+ * 交错出现时（实测序列 `MTToTTToTToTTToTTTToMToT`）观感是"被反复打断"——
+ * 用户说的"割裂感、不连续"就是这个。
+ *
+ * WorkBuddy 的做法是把动作压成**一行**：图标 + 动词 + 文件名 + 变化量，
+ * 紧贴正文，读起来像一条连续的叙述。
+ *
+ * ## 折叠策略（顺势对齐）
+ *
+ * 结果默认**不显示**。工具输出动辄几千字，铺开就是把对话顶走十几屏；
+ * 真正要看时点一下。报错和拦截仍然直接展开 —— 那是用户必须看见的信息，
+ * 藏起来等于让错误静默。
+ *
+ * ## 动词而非工具名
+ *
+ * `read`/`write` 是 API 名字，`已读取`/`已修改` 是人话。信息量一样，
+ * 但前者让每一行都像日志，后者才像"它在做事"。
+ */
 export function ToolCallCard({ call }: { call: ToolInvocation }) {
   const phase = call.blocked ? "blocked" : call.phase;
+  /** 有输出可看才给展开箭头，否则那一行不该有"点了没反应"的交互。 */
+  const hasDetail = Boolean(call.result?.trim() || call.error?.trim() || call.blocked || call.rewrite);
+  const [open, setOpen] = useState(false);
+  /** 报错/拦截默认展开：这类信息不该要求用户再点一次才看得到。 */
+  const showDetail = open || phase === "blocked" || phase === "error";
+
   return (
-    <div className={`tool-call ${phase}`}>
-      <div className="tool-call-head">
-        <span className={`tool-call-icon ${phase}`}><ToolIcon id={call.tool} /></span>
-        <b>{call.tool}</b>
-        <code>{call.arg || "—"}</code>
-        <span className={`tool-call-result ${phase}`}>
-          {phase === "running" && <><RefreshCw size={12} className="spin" /> 执行中</>}
-          {phase === "ok" && <><Check size={12} /> 完成{call.durationMs != null ? ` · ${fmtDuration(call.durationMs)}` : ""}</>}
-          {phase === "error" && !call.blocked && <><X size={12} /> 失败</>}
-          {phase === "blocked" && <><Ban size={12} /> 已拦截</>}
+    <div className={`tool-line ${phase}`}>
+      <button
+        className="tool-line-head"
+        onClick={() => hasDetail && setOpen(!open)}
+        disabled={!hasDetail}
+        title={hasDetail ? (open ? "收起详情" : "查看详情") : undefined}
+      >
+        <span className={`tool-line-ic ${phase}`}>
+          {phase === "running" ? <RefreshCw size={12} className="spin" /> : <ToolIcon id={call.tool} size={12} />}
         </span>
-      </div>
+        <span className="tool-line-verb">{toolVerb(call, phase)}</span>
+        <code className="tool-line-arg">{call.arg || "—"}</code>
+        {call.durationMs != null && call.durationMs > 0 && (
+          <em className="tool-line-dur">{fmtDuration(call.durationMs)}</em>
+        )}
+        {phase === "error" && !call.blocked && <span className="tool-line-tag bad">失败</span>}
+        {phase === "blocked" && <span className="tool-line-tag warn">已拦截</span>}
+        {hasDetail && (open ? <ChevronUp size={11} /> : <ChevronDown size={11} />)}
+      </button>
 
-      {call.rewrite && (
-        <div className="rewrite">
-          <span className="rw-label">路径改写</span>
-          <span className="rw-from">{call.rewrite.from}</span>
-          <ArrowRight size={11} />
-          <span className="rw-to">{call.rewrite.to}</span>
+      {showDetail && (
+        <div className="tool-line-detail">
+          {call.rewrite && (
+            <div className="rewrite">
+              <span className="rw-label">路径改写</span>
+              <span className="rw-from">{call.rewrite.from}</span>
+              <ArrowRight size={11} />
+              <span className="rw-to">{call.rewrite.to}</span>
+            </div>
+          )}
+
+          {call.blocked && (
+            <div className="block-reason">
+              <AlertTriangle size={13} />
+              <div>
+                <b>{call.blocked.reason}</b>
+                <span>如需访问会话内文件，请改用相对路径或会话目录下的绝对路径。</span>
+              </div>
+            </div>
+          )}
+
+          <ToolResultBlock text={call.result} />
+          <ToolResultBlock text={call.error} isError />
         </div>
       )}
-
-      {call.blocked && (
-        <div className="block-reason">
-          <AlertTriangle size={13} />
-          <div>
-            <b>{call.blocked.reason}</b>
-            <span>如需访问会话内文件，请改用相对路径或会话目录下的绝对路径。</span>
-          </div>
-        </div>
-      )}
-
-      <ToolResultBlock text={call.result} />
-      <ToolResultBlock text={call.error} isError />
     </div>
   );
+}
+
+/**
+ * 工具动词 —— 说"它做了什么"，而不是"它调了哪个 API"。
+ *
+ * 拿不到对应动词时退回工具名：宁可技术上精确，也不要编一个不准确的动词。
+ */
+function toolVerb(call: ToolInvocation, phase: string): string {
+  if (phase === "running") {
+    const live: Record<string, string> = {
+      read: "正在读取", write: "正在写入", edit: "正在修改",
+      ls: "正在列出", grep: "正在搜索", find: "正在查找",
+      bash: "正在执行", powershell: "正在执行",
+    };
+    return live[call.tool] ?? `正在调用 ${call.tool}`;
+  }
+  if (phase === "blocked") return "已拦截";
+  if (phase === "error") return "执行失败";
+  const done: Record<string, string> = {
+    read: "已读取", write: "已写入", edit: "已修改",
+    ls: "已列出", grep: "已搜索", find: "已查找",
+    bash: "已执行", powershell: "已执行",
+  };
+  return done[call.tool] ?? `已调用 ${call.tool}`;
 }
 
 /**
