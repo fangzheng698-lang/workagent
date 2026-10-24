@@ -17,24 +17,43 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
-  Bot, Check, ChevronRight, Paperclip, Plus, Sparkles, Wrench, X,
+  Bot, Check, ChevronRight, ListChecks, MessageSquare, Network, Paperclip,
+  Plus, Sparkles, Wrench, X,
 } from "lucide-react";
 import type { AgentPreset, SkillInfo } from "./bridge";
 import type { Runtime } from "./usePiRuntime";
+import {
+  TOPOLOGY_META, WORK_MODES, modeMeta,
+  type AgentTopology, type WorkMode,
+} from "./modes";
 
-type Panel = "root" | "experts" | "tools" | "skills";
+type Panel = "root" | "modes" | "topology" | "experts" | "tools" | "skills";
+
+const MODE_ICON: Record<WorkMode, typeof MessageSquare> = {
+  chat: MessageSquare,
+  plan: ListChecks,
+  agents: Network,
+};
 
 export function PlusMenu({
   rt,
   notify,
   onPickFiles,
   onInsertSkill,
+  mode,
+  onModeChange,
+  topology,
+  onTopologyChange,
 }: {
   rt: Runtime;
   notify: (m: string) => void;
   onPickFiles: () => void;
   /** 选中技能 → 把 `/技能名` 填进输入框（与 `/` 前缀行为一致）。 */
   onInsertSkill: (name: string) => void;
+  mode: WorkMode;
+  onModeChange: (m: WorkMode) => void;
+  topology: AgentTopology | null;
+  onTopologyChange: (t: AgentTopology | null) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<Panel>("root");
@@ -125,6 +144,21 @@ export function PlusMenu({
                 <button className="icon-button" onClick={() => setOpen(false)} title="关闭"><X size={13} /></button>
               </div>
 
+              {/*
+                模式排在最前：它是**改变执行方式**的开关，
+                比"加一个文件"重要得多。放最后会被当成附属项。
+              */}
+              <button className="plus-row" onClick={() => setPanel("modes")}>
+                <span className="plus-row-ic blue">
+                  {(() => { const I = MODE_ICON[mode]; return <I size={14} />; })()}
+                </span>
+                <span className="plus-row-text">
+                  <b>模式</b>
+                  <small>当前：{modeMeta(mode).label}　{modeMeta(mode).hint}</small>
+                </span>
+                <ChevronRight size={13} />
+              </button>
+
               <button className="plus-row" onClick={onPickFiles}>
                 <span className="plus-row-ic"><Paperclip size={14} /></span>
                 <span className="plus-row-text"><b>附加文件</b><small>也可直接拖进来或粘贴</small></span>
@@ -156,6 +190,71 @@ export function PlusMenu({
                 </span>
                 <ChevronRight size={13} />
               </button>
+            </>
+          )}
+
+          {panel === "modes" && (
+            <>
+              <SubHead title="工作模式" onBack={() => setPanel("root")} />
+              {WORK_MODES.map((m) => {
+                const Icon = MODE_ICON[m.id];
+                const on = m.id === mode;
+                return (
+                  <button
+                    className={`plus-row pick ${on ? "on" : ""}`}
+                    key={m.id}
+                    onClick={() => {
+                      onModeChange(m.id);
+                      /* 切到多 Agent 时顺势进拓扑选择页 —— 否则用户切完
+                         不知道该不该再选拓扑，会以为默认就是唯一选择。 */
+                      if (m.id === "agents") setPanel("topology");
+                      else setOpen(false);
+                    }}
+                  >
+                    <span className={`plus-row-ic ${m.id === "agents" ? "violet" : m.id === "plan" ? "amber" : ""}`}>
+                      <Icon size={14} />
+                    </span>
+                    <span className="plus-row-text">
+                      <b>{m.label}</b>
+                      <small>{m.hint}{m.canMutate ? "" : "· 不会修改文件"}</small>
+                    </span>
+                    {on && <Check size={13} />}
+                  </button>
+                );
+              })}
+              <p className="plus-note">模式是持续状态：切换后之后每条消息都按该方式执行。</p>
+            </>
+          )}
+
+          {panel === "topology" && (
+            <>
+              <SubHead title="协作拓扑" onBack={() => setPanel("modes")} />
+              <button
+                className={`plus-row pick ${topology === null ? "on" : ""}`}
+                onClick={() => { onTopologyChange(null); setOpen(false); }}
+              >
+                <span className="plus-row-ic"><Sparkles size={13} /></span>
+                <span className="plus-row-text">
+                  <b>自动选择</b>
+                  <small>由主管根据目标判断用哪种（推荐）</small>
+                </span>
+                {topology === null && <Check size={13} />}
+              </button>
+              {TOPOLOGY_META.map((t) => (
+                <button
+                  className={`plus-row pick ${topology === t.id ? "on" : ""}`}
+                  key={t.id}
+                  onClick={() => { onTopologyChange(t.id); setOpen(false); }}
+                >
+                  <span className="plus-row-ic violet"><Network size={13} /></span>
+                  <span className="plus-row-text">
+                    <b>{t.label}</b>
+                    <small>{t.hint}</small>
+                  </span>
+                  {topology === t.id && <Check size={13} />}
+                </button>
+              ))}
+              <p className="plus-note">选定后只在「多 Agent」模式下生效。</p>
             </>
           )}
 

@@ -579,6 +579,34 @@ app.whenReady().then(() => {
     runtime?.readBackgroundLog(id) ?? { ok: false, content: "", truncated: false },
   );
 
+  /* ─────────── 多 Agent 协作 ─────────── */
+
+  /**
+   * 跑一次多 Agent 协作。
+   *
+   * 失败一律返回 `ok:false` + 原因，不抛到 renderer ——
+   * 多 agent 的失败模式很多（主管计划非法、worker 超时、预算用尽），
+   * 每一种都要能在对话里说清，而不是被当成"程序崩了"。
+   */
+  ipcMain.handle("cerebro:multi-agent", async (_e, req: {
+    goal: string;
+    topology?: "supervisor" | "peer" | "pipeline" | null;
+    workerCount?: number;
+    budgetMs?: number;
+  }) => {
+    if (!runtime) {
+      return { ok: false, summary: "", topology: null, details: [], unfinished: [], messageCount: 0, error: "Pi Runtime 未启动" };
+    }
+    try {
+      return await runtime.runMultiAgentTask(req);
+    } catch (e) {
+      return {
+        ok: false, summary: "", topology: null, details: [], unfinished: [], messageCount: 0,
+        error: (e as Error).message,
+      };
+    }
+  });
+
   /**
    * 选文件（附件）。返回绝对路径数组。
    *

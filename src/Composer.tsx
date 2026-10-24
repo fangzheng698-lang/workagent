@@ -16,6 +16,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, FolderOpen, Sparkles, SquareTerminal, X } from "lucide-react";
 import type { SkillInfo } from "./bridge";
+import { detectBackgroundShell } from "./modes";
 
 /** 触发候选列表的三种前缀。 */
 export type Prefix = "@" | "/" | "!";
@@ -48,17 +49,24 @@ export interface Suggestion {
  * 判据：光标所在行的**第一个非空白字符**是前缀，且光标到行首之间没有空格
  * （有空格说明前缀已经结束了，比如 "看下 @src/a.ts 这个文件"）。
  */
-export function detectPrefix(text: string, caret: number): { prefix: Prefix; query: string } | null {
+export function detectPrefix(text: string, caret: number): { prefix: Prefix; query: string; background?: boolean } | null {
   const before = text.slice(0, caret);
   const lineStart = before.lastIndexOf("\n") + 1;
   const line = before.slice(lineStart);
   const trimmedStart = line.replace(/^\s+/, "");
   const first = trimmedStart[0];
   if (first !== "@" && first !== "/" && first !== "!") return null;
-  const rest = trimmedStart.slice(1);
-  // 前缀后面不能再有空格（`!` 例外：`!ls -la` 整行都是命令）
+  /**
+   * `!!` = 后台执行（`!` 的同一键连按，学习成本最低）。
+   *
+   * 只在**紧邻**时判后台：`! !ls` 的第一个 `!` 在 shell 里是历史展开，
+   * 要求紧邻才能让语义不含糊（详见 modes.ts 的 detectBackgroundShell）。
+   */
+  const background = first === "!" && trimmedStart[1] === "!";
+  const rest = trimmedStart.slice(background ? 2 : 1);
+  // 前缀后面不能再有空格（`!` / `!!` 例外：整行都是命令）
   if (first !== "!" && /\s/.test(rest)) return null;
-  return { prefix: first as Prefix, query: rest };
+  return { prefix: first as Prefix, query: rest, background };
 }
 
 /** 把候选列表画在输入框上方。 */
@@ -113,7 +121,7 @@ export function usePrefixComposer(opts: {
   textareaRef: React.RefObject<HTMLTextAreaElement>;
   skills: SkillInfo[];
   files: string[];
-  onRunShell: (cmd: string) => void;
+  onRunShell: (cmd: string, opts?: { background?: boolean }) => void;
   /** 内置命令：选中即执行（不插入文本）。 */
   onCommand: (name: string) => void;
 }) {
@@ -163,8 +171,10 @@ export function usePrefixComposer(opts: {
     const after = value.slice(caret);
 
     if (s.kind === "!") {
-      // `!` 不插入，直接执行整行命令
-      onRunShell(value.slice(lineStart).replace(/^!\s*/, "").trim());
+      /* `!` / `!!` 不插入，直接执行整行命令；`!!` 走后台。 */
+      const line = value.slice(lineStart).trim();
+      const bg = detectBackgroundShell(line);
+      onRunShell(bg.command || line.replace(/^!\s*/, "").trim(), { background: bg.isBackground });
       setValue("");
       setState(null);
       return;
@@ -197,8 +207,9 @@ export function usePrefixComposer(opts: {
       const d = detectPrefix(value, caret);
       if (d?.prefix === "!" && e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
-        const cmd = value.replace(/^\s*!\s*/, "").trim();
-        if (cmd) { onRunShell(cmd); setValue(""); }
+        /* `!!` = 后台；`!` = 前台。区分在 detectPrefix 里做（紧邻判定）。 */
+        const { command } = detectBackgroundShell(value);
+        if (command) { onRunShell(command, { background: d.background === true }); setValue(""); }
         return true;
       }
       return false;

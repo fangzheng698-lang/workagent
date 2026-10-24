@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Activity, AlertTriangle, Check, Clock3, FolderOpen, GitBranch, RefreshCw, Send,
-  ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Wrench, ChevronDown,
+  Activity, AlertTriangle, Check, Clock3, FolderOpen, GitBranch, ListChecks, Network,
+  RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Wrench, ChevronDown,
   ChevronUp, Bot, Paperclip, Square,
 } from "lucide-react";
 import { CAPABILITY_LIST } from "../data";
@@ -14,6 +14,7 @@ import { ModelPicker } from "../ModelPicker";
 import { PlusMenu } from "../PlusMenu";
 import { BackgroundTasks } from "../BackgroundTasks";
 import { groupEditBlocks, shortFile } from "../edit-group";
+import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
 import type { ChatBlock } from "../usePiRuntime";
 import type { Runtime } from "../usePiRuntime";
 
@@ -40,6 +41,15 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
   const [files, setFiles] = useState<string[]>([]);
   const [skills, setSkills] = useState<import("../bridge").SkillInfo[]>([]);
   const [shellOut, setShellOut] = useState<string | null>(null);
+  /**
+   * 工作模式：持续状态，不是单条消息的前缀。
+   * 切换后之后每条消息都按该方式执行（详见 modes.ts 的说明）。
+   */
+  const [mode, setMode] = useState<WorkMode>("chat");
+  /** 多 Agent 拓扑；null = 由主管自动判断（推荐默认）。 */
+  const [topology, setTopology] = useState<AgentTopology | null>(null);
+  /** 多 Agent 执行中（禁用重复发送）。 */
+  const [agentsBusy, setAgentsBusy] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
 
@@ -66,9 +76,34 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
   }, [rt, rt.workspace]);
 
   /** `!` 命令：真实子进程，输出作为一条工具块显示在对话里。 */
-  const runShell = async (cmd: string) => {
+  /**
+   * 执行 shell：`!` 前台（等结果）、`!!` 后台（立刻返回，胶囊显示进度）。
+   *
+   * 两者不能合成一条"反正都会跑"的路径：
+   *   · 前台要等，用户期待立刻看到输出
+   *   · 后台不能等，否则输入区会一直被占着（那就等于没后台）
+   */
+  const runShell = async (cmd: string, opts?: { background?: boolean }) => {
     if (!cmd) return;
     onLeaveHome();
+
+    if (opts?.background) {
+      const r = await window.cerebro?.bgStart?.(cmd);
+      if (r?.ok) {
+        notify(`已在后台启动 ${r.task.id}：${cmd.slice(0, 40)}`);
+        rt.pushShellResult(cmd, {
+          ok: true,
+          output: `已在后台执行（${r.task.id}）。结果看输入框左下的任务胶囊。`,
+          exitCode: null,
+          truncated: false,
+          durationMs: 0,
+        });
+      } else {
+        notify(`后台启动失败：${r?.error ?? "无桥接"}`);
+      }
+      return;
+    }
+
     setShellOut(cmd);
     const r = await rt.runShell(cmd);
     setShellOut(null);
@@ -81,7 +116,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     textareaRef: taRef,
     skills,
     files,
-    onRunShell: (c) => void runShell(c),
+    onRunShell: (c, o) => void runShell(c, o),
     onCommand: (name) => {
       if (name === "compact") {
         void (async () => {
@@ -330,6 +365,52 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
       ? `${clean}\n\n[附加文件]\n${attachments.map((p) => `- ${p}`).join("\n")}`
       : clean;
     setAttachments([]);
+
+    /**
+     * 模式分流。
+     *
+     * ## 为什么 plan 只是"加一句约束"而不是换引擎
+     *
+     * 计划的本质是"先说清要做什么、不要动手"。这不需要另一套运行时 ——
+     * 只需要**不给工具**并明确要求。换引擎会让两边的行为分叉，
+     * 而且用户切回来时上下文就断了。
+     *
+     * ## 为什么 agents 走独立入口
+     *
+     * 它要建多个 worker session、受并发/熔断约束、产出结构化的
+     * details/unfinished —— 这些塞不进一次 prompt 调用。
+     */
+    if (mode === "plan") {
+      await rt.send(
+        `${withFiles}\n\n[工作模式：计划]\n请只输出计划：要做什么、分几步、每步的产出与验收标准、有哪些风险。` +
+        `**不要修改任何文件、不要执行任何命令**，等我确认后再执行。`,
+      );
+      return;
+    }
+
+    if (mode === "agents") {
+      if (agentsBusy) { notify("上一个多 Agent 任务还在执行"); return; }
+      setAgentsBusy(true);
+      try {
+        const r = await window.cerebro?.multiAgent?.({
+          goal: withFiles,
+          ...(topology ? { topology } : {}),
+          workerCount: 3,
+        });
+        if (!r) { notify("多 Agent 入口不可用（需 Electron 窗口）"); return; }
+        notify(
+          r.ok
+            ? `多 Agent 完成：${r.details.filter((d) => d.ok).length}/${r.details.length} 成功`
+            : `多 Agent 未全部完成：${r.error ?? r.summary.slice(0, 60)}`,
+        );
+      } catch (e) {
+        notify(`多 Agent 失败：${(e as Error).message}`);
+      } finally {
+        setAgentsBusy(false);
+      }
+      return;
+    }
+
     await rt.send(withFiles);
   };
 
@@ -404,6 +485,10 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
               rt={rt}
               notify={notify}
               onPickFiles={() => void pickAttachment()}
+              mode={mode}
+              onModeChange={setMode}
+              topology={topology}
+              onTopologyChange={setTopology}
               onInsertSkill={(name) => {
                 /* 与 `/` 前缀一致：技能以 `/名字` 的形式进输入框，光标落在后面 */
                 const next = prompt.trim() ? `${prompt.trimEnd()}\n/${name} ` : `/${name} `;
@@ -425,6 +510,21 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
             </button>
             {shellOut && <span className="shell-running"><SquareTerminal size={13} /> 执行中…</span>}
             <BackgroundTasks notify={notify} />
+            {/*
+              模式徽标：切到非默认模式时必须**持续可见**。
+              只看 `+` 菜单里的小字说明不够 —— 用户按发送时眼睛在输入框上，
+              看不到徽标就会「忘了自己在多 Agent 模式」而多花 10 倍时间。
+            */}
+            {mode !== "chat" && (
+              <span className={`mode-badge ${mode}`} title={`当前模式：${modeMeta(mode).label}`}>
+                {mode === "plan" ? <ListChecks size={12} /> : <Network size={12} />}
+                {modeMeta(mode).label}
+                {mode === "agents" && (
+                  <em>{topology ? TOPOLOGY_META.find((t) => t.id === topology)?.label : "自动"}</em>
+                )}
+                {agentsBusy && <em>执行中</em>}
+              </span>
+            )}
           </div>
           <div className="composer-right">
             <ModelPicker rt={rt} notify={notify} onOpenSettings={onOpenSettings} />
