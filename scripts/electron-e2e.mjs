@@ -6,7 +6,7 @@
  *
  * 本脚本刻意只断言「能被真实数据证伪」的事：
  *  - 能力层返回值必须与 UI 渲染值一致（不是 UI 自己编的）
- *  - 守卫探测必须真的拦下越界路径
+ *  - 守卫探测必须真的拦下系统路径、并把会话外路径转为审批
  *  - 设置必须真的落盘并能读回
  *  - 页面里的数字必须来自 snapshot，而不是常量
  */
@@ -280,8 +280,20 @@ check("navigate 对非法 entryId 明确报错而非静默", navRes?.ok === fals
 section("路径守卫自检（真实执行，不是文案）");
 const probes = await win.evaluate(() => window.cerebro.guardProbe());
 check("guardProbe 返回结果", Array.isArray(probes) && probes.length > 0, `${probes?.length} 条`);
-const escape = (probes ?? []).find((p) => p.kind === "block");
-check("越界路径被判定为 block", Boolean(escape), escape ? `${escape.tool} ${escape.input} → ${escape.reason?.slice(0, 30)}` : "无 block 结果");
+/**
+ * 契约（2026-10-24 起）：会话外路径**走审批**而不是硬拦。
+ *
+ * 旧断言要求"越界必须 block"，那条契约让用户选中的桌面文件永远读不到
+ * （trace 里连 `/Users/qz/Desktop` 和共享卷根都被拒）。现在分开验：
+ *   · 系统保护路径 → block（给审批也不放行）
+ *   · 会话外普通路径 → approval（用户确认后可读写删）
+ */
+const protectedHit = (probes ?? []).find((p) => p.kind === "block");
+check("系统保护路径被判定为 block", Boolean(protectedHit),
+  protectedHit ? `${protectedHit.tool} ${protectedHit.input} → ${protectedHit.reason?.slice(0, 30)}` : "无 block 结果");
+const extApproval = (probes ?? []).find((p) => p.kind === "approval" && /Desktop/.test(p.input));
+check("会话外普通路径（桌面）走审批而非硬拦", Boolean(extApproval),
+  extApproval ? `${extApproval.tool} ${extApproval.input}` : "没有桌面路径的 approval 结果");
 const inside = (probes ?? []).find((p) => p.kind === "pass");
 check("会话内路径被放行", Boolean(inside), inside ? `${inside.tool} ${inside.input}` : "无 pass 结果");
 

@@ -326,7 +326,10 @@ export function usePiRuntime() {
 
         /** 审批请求：挂到待决列表，UI 渲染审批卡。 */
         case "approval-request":
-          setApprovals((prev) => [...prev.filter((a) => a.id !== e.id), { id: e.id, tool: e.tool, target: e.target }]);
+          setApprovals((prev) => [
+            ...prev.filter((a) => a.id !== e.id),
+            { id: e.id, tool: e.tool, target: e.target, external: e.external },
+          ]);
           return;
 
         case "approval-resolved":
