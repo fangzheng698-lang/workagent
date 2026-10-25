@@ -520,6 +520,8 @@ export interface CerebroBridge {
   prompt(text: string): Promise<{ ok: true } | { ok: false; error: string }>;
   abort(): Promise<{ ok: true }>;
   compact(instructions?: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** 最近一次压缩实际下发的指令（界面展示 / 门禁取证）。 */
+  compactInstructions(): Promise<{ instructions: string; explicit: boolean; domains: string[] }>;
   setTrust(trust: TrustLevel): Promise<{ ok: true }>;
 
   forkPoints(): Promise<Array<{ entryId: string; text: string }>>;

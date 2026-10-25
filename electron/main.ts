@@ -115,7 +115,8 @@ import {
   exportSecurityAudit,
 } from "./cerebro/security-audit.js";
 import { backupRoot } from "./cerebro/auto-backup.js";
-import { probeDocker, probeImage, describeIsolation, DEFAULT_SANDBOX_CONFIG } from "./cerebro/sandbox-exec.js";
+import { probeDocker, probeImage, describeIsolation } from "./cerebro/sandbox-exec.js";
+import { DEFAULT_SANDBOX_CONFIG } from "./cerebro/sandbox-policy.js";
 
 /**
  * 是否加载开发服务器。
@@ -482,6 +483,16 @@ app.whenReady().then(() => {
       return { ok: false as const, error: (e as Error).message };
     }
   });
+
+  /**
+   * 最近一次压缩实际下发的指令。
+   *
+   * 用途：界面能直接显示「这次压缩要求摘要保留什么」，门禁也能拿到
+   * 真实下发值（而不是只验证 pure function 返回了什么）。
+   */
+  ipcMain.handle("pi:compact:instructions", () =>
+    runtime?.compactionInstructionsInfo() ?? { instructions: "", explicit: false, domains: [] },
+  );
 
   ipcMain.handle("pi:trust", (_e, trust: TrustLevel) => {
     runtime?.setTrust(trust);
