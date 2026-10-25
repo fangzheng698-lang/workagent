@@ -488,6 +488,23 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
             <b>{mem.semanticCount} / {mem.userCount} 条</b>
           </div>
         )}
+        {/*
+          过期条目必须显式提示。
+          过期事实与新鲜事实在文本上一模一样，只有时间能区分 ——
+          不给这个数，用户永远不会去清理，过期断言就会一直生效。
+          只在真的有过期项时显示，避免日常一排 "0 条" 的噪音。
+        */}
+        {mem?.freshness && mem.freshness.stale > 0 && (
+          <div className="mini-row">
+            <span>可能过期</span>
+            <b>{mem.freshness.stale} 条</b>
+          </div>
+        )}
+        {mem?.freshness && mem.freshness.stale > 0 && (
+          <p className="muted-text">
+            超过 30 天未更新的断言在使用前建议核实；注入时会自动附上时间提示。
+          </p>
+        )}
         {mem?.autoExtract && (
           <p className="muted-text">
             自动萃取已开启{mem.lastExtractAt ? `，上次新增 ${mem.lastExtractOps} 条` : "，尚未执行"}
