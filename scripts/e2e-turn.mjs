@@ -370,7 +370,65 @@ const cpRun = await page.evaluate(() => {
 });
 check("★ 压缩进行中标记为 running（不画分界）", cpRun.running === true);
 
-/* ══════════ ⑩ 无障碍 ══════════ */
+/* ══════════ ⑩ 改动视图（diff） ══════════ */
+
+await open("with-diff");
+/* 展开工具行 —— diff 在详情里 */
+await page.locator(".tool-line-head").first().click();
+await page.waitForTimeout(160);
+
+const dv = await page.evaluate(() => {
+  const head = document.querySelector(".diff-head");
+  const body = document.querySelector(".diff-body");
+  return {
+    hasHead: Boolean(head),
+    headText: head?.textContent ?? "",
+    /* 默认收起：先确认收起态 */
+    bodyVisibleBeforeClick: Boolean(body),
+    ariaExpanded: head?.getAttribute("aria-expanded") ?? null,
+  };
+});
+check("★ edit 的 diff 有独立入口（不再只有 +N −M）", dv.hasHead === true);
+check("折叠态显示文件名与增删数", /app\.ts/.test(dv.headText) && /\+2/.test(dv.headText) && /−1/.test(dv.headText), dv.headText);
+check("diff 默认收起（不顶走后续内容）", dv.bodyVisibleBeforeClick === false);
+check("diff 头部 aria-expanded=false", dv.ariaExpanded === "false");
+
+/* 展开后读真实的增删行 */
+await page.locator(".diff-head").click();
+await page.waitForTimeout(160);
+const dvOpen = await page.evaluate(() => {
+  const adds = [...document.querySelectorAll(".dv-line.add")];
+  const dels = [...document.querySelectorAll(".dv-line.del")];
+  return {
+    addCount: adds.length,
+    delCount: dels.length,
+    addTexts: adds.map((n) => n.querySelector(".dv-text")?.textContent ?? ""),
+    delTexts: dels.map((n) => n.querySelector(".dv-text")?.textContent ?? ""),
+    hasTrunc: Boolean(document.querySelector(".dv-trunc")),
+    /* 头部噪声不该出现在渲染结果里 */
+    bodyText: document.querySelector(".diff-body")?.textContent ?? "",
+  };
+});
+check("★ 新增行渲染出来", dvOpen.addCount === 2, `adds=${dvOpen.addCount}`);
+check("★ 删除行渲染出来", dvOpen.delCount === 1, `dels=${dvOpen.delCount}`);
+check("增删行内容正确", dvOpen.addTexts.join("|").includes("const a = 2") && dvOpen.delTexts.join("|").includes("const a = 1"),
+  `${dvOpen.addTexts}|${dvOpen.delTexts}`);
+check("★ diff --git / index / --- / +++ 头部噪声不渲染", !/diff --git|index 3f2a/.test(dvOpen.bodyText));
+check("未裁剪时不显示「还有 N 行」", dvOpen.hasTrunc === false);
+
+/* 裁剪态：必须如实告知 */
+await open("diff-truncated");
+await page.locator(".tool-line-head").first().click();
+await page.waitForTimeout(160);
+await page.locator(".diff-head").click();
+await page.waitForTimeout(160);
+const dvTrunc = await page.evaluate(() => {
+  const t = document.querySelector(".dv-trunc");
+  return { exists: Boolean(t), text: t?.textContent ?? "" };
+});
+check("★ 裁剪时必须如实说「还有 N 行未显示」", dvTrunc.exists === true && /还有 \d+ 行/.test(dvTrunc.text), dvTrunc.text);
+
+/* ══════════ ⑪ 无障碍 ══════════ */
 /**
  * 无障碍检查要在**有折叠体**的用例上做。
  *

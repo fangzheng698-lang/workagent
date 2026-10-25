@@ -1,11 +1,15 @@
 import {
   AlertTriangle, ArrowRight, Check, ChevronDown, ChevronUp, CircleDot, FileText,
   FolderOpen, Inbox, Minimize2, RefreshCw, Search, ShieldAlert, SquareTerminal, Wrench,
+  FileDiff,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentRunState, ChatBlock, ToolInvocation } from "./usePiRuntime";
 import { MessageBody } from "./Markdown";
 import { compactionView } from "./compaction";
+import {
+  countDiffLines, diffSummary, hasRealChanges, parseDiff,
+} from "./diff-parse";
 
 export function Dot({ tone }: { tone: string }) {
   return <span className={`status-dot ${tone}`} />;
@@ -57,8 +61,16 @@ export function EmptyState({ title, hint }: { title: string; hint?: string }) {
  */
 export function ToolCallCard({ call }: { call: ToolInvocation }) {
   const phase = call.blocked ? "blocked" : call.phase;
-  /** 有输出可看才给展开箭头，否则那一行不该有"点了没反应"的交互。 */
-  const hasDetail = Boolean(call.result?.trim() || call.error?.trim() || call.blocked || call.rewrite);
+  /**
+   * 有输出可看才给展开箭头，否则那一行不该有"点了没反应"的交互。
+   *
+   * `diff` 也要算进去：一次 edit 的 result 可能被 summarizeResult 压成
+   * 很短的一句，但 diff 里有真正的内容 —— 只看 result 会让"改了文件"
+   * 这一行变成不可展开，而用户最想看的就是改了什么。
+   */
+  const hasDetail = Boolean(
+    call.result?.trim() || call.error?.trim() || call.blocked || call.rewrite || call.diff?.trim(),
+  );
   const [open, setOpen] = useState(false);
   /** 报错/拦截默认展开：这类信息不该要求用户再点一次才看得到。 */
   const showDetail = open || phase === "blocked" || phase === "error";
@@ -113,6 +125,18 @@ export function ToolCallCard({ call }: { call: ToolInvocation }) {
 
           <ToolResultBlock text={call.result} />
           <ToolResultBlock text={call.error} isError />
+
+          {/*
+            改动视图放在结果**之后**：先看"它说做了什么"，再看"到底改了什么"。
+            反过来会让人先读代码再读结论，顺序是反的。
+          */}
+          {call.diff?.trim() ? (
+            <DiffView
+              diff={call.diff}
+              truncated={call.diffTruncated}
+              totalLines={call.diffTotalLines}
+            />
+          ) : null}
         </div>
       )}
     </div>
@@ -390,6 +414,125 @@ export function BlockView({ b, showThinking = true }: { b: ChatBlock; showThinki
     default:
       return null;
   }
+}
+
+/**
+ * 改动视图：把 diff 文本渲染成可读的增删行。
+ *
+ * ## 为什么不能只显示 `+12 −3`
+ *
+ * 那是"改了多少"，不是"改了什么"。用户看到「已修改 app.ts +12 −3」
+ * 之后仍然不知道动了哪几行，得自己开文件对照 —— 而 diff 早就已经在
+ * 手里了。等于算了不用。
+ *
+ * ## 为什么默认收起
+ *
+ * 一次改动可能几百行。展开状态铺在对话里会把后续内容顶走，
+ * 而多数时候用户只需要知道"改了哪个文件、大概多少"。
+ *
+ * ## 裁剪必须如实说
+ *
+ * `diffTruncated` 为真时显示「还有 N 行未显示」。静默截断会让用户
+ * 以为改动只有这么点，进而误判这次修改的规模。
+ */
+export function DiffView({
+  diff,
+  truncated,
+  totalLines,
+}: {
+  diff: string;
+  truncated?: boolean;
+  totalLines?: number;
+}) {
+  const parsed = useMemo(() => parseDiff(diff), [diff]);
+  const [open, setOpen] = useState(false);
+
+  /**
+   * 没有真实增删就不渲染。
+   *
+   * 全是上下文的 diff（改了行尾符之类）展开后是一堆"没变的内容"，
+   * 用户会以为功能坏了。这种情况直接不给入口。
+   */
+  if (!hasRealChanges(parsed.hunks)) return null;
+
+  const sum = diffSummary(parsed.hunks);
+  /** 本次实际渲染的行数（增删 + 上下文），用于算裁剪剩余量。 */
+  const shownLines = countDiffLines(parsed.hunks).added
+    + countDiffLines(parsed.hunks).removed
+    + countContext(parsed.hunks);
+
+  return (
+    <div className="diff-view">
+      <button
+        className="diff-head"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        title={open ? "收起改动" : "查看改动"}
+      >
+        <FileDiff size={12} />
+        <span className="dv-label">改动</span>
+        {parsed.files.length > 0 && (
+          <code className="dv-file">{parsed.files[0]}{parsed.files.length > 1 ? ` 等 ${parsed.files.length} 个文件` : ""}</code>
+        )}
+        <span className="dv-stat">
+          {sum.added > 0 && <em className="add">+{sum.added}</em>}
+          {sum.removed > 0 && <em className="del">−{sum.removed}</em>}
+        </span>
+        {sum.hunks > 1 && <span className="dv-hunks">{sum.hunks} 处</span>}
+        {open ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+      </button>
+
+      {open && (
+        <div className="diff-body">
+          {parsed.hunks.map((h, hi) => (
+            <div className="dv-hunk" key={`${h.header}-${hi}`}>
+              {/*
+                hunk 头只在有上下文提示时显示。纯 `@@ -1,5 +1,7 @@`
+                对用户没有信息量，只会占掉一行高度。
+              */}
+              {h.context ? <div className="dv-hunk-head">{h.context}</div> : null}
+              {h.lines.map((l, li) => (
+                <div className={`dv-line ${l.kind}`} key={li}>
+                  <span className="dv-no" aria-hidden>{l.kind === "add" ? "" : l.oldNo ?? ""}</span>
+                  <span className="dv-no" aria-hidden>{l.kind === "del" ? "" : l.newNo ?? ""}</span>
+                  <span className="dv-mark" aria-hidden>
+                    {l.kind === "add" ? "+" : l.kind === "del" ? "−" : " "}
+                  </span>
+                  {/*
+                    用 <span> 不用 <code>：diff 里常有缩进和特殊字符，
+                    code 的默认样式（等宽 + 背景）会和我们的行色冲突。
+                    等宽字体通过 CSS 指定即可。
+                    另外这里刻意**不做语法高亮** —— diff 的价值在"哪里变了"，
+                    不在"这段代码长什么样"，为高亮引语法解析器不划算。
+                  */}
+                  <span className="dv-text">{l.text || " "}</span>
+                </div>
+              ))}
+            </div>
+          ))}
+
+          {truncated ? (
+            <div className="dv-trunc">
+              {/*
+                如实说明被裁掉多少。静默截断会让用户以为改动只有这么点，
+                进而误判这次修改的规模。
+                已显示行数 = 本次解析到的行（含上下文），剩余 = 总数 − 已显示。
+              */}
+              还有 {Math.max(0, (totalLines ?? parsed.totalLines) - shownLines)} 行未显示
+              {totalLines ? `（原始共 ${totalLines} 行）` : ""}
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 数上下文行，用于裁剪提示里的"剩余行数"估算。 */
+function countContext(hunks: { lines: { kind: string }[] }[]): number {
+  let n = 0;
+  for (const h of hunks) for (const l of h.lines) if (l.kind === "context") n += 1;
+  return n;
 }
 
 /**

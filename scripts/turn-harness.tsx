@@ -81,6 +81,44 @@ const CASES: Record<string, () => {
     ],
   }),
 
+  /** 带 diff 的 edit：验证改动视图真的渲染出增删行。 */
+  "with-diff": () => ({
+    blocks: [
+      user("u1", "把常量改一下", at(0)),
+      tool("t1", "edit", "src/app.ts", at(1), {
+        result: "已写入 src/app.ts",
+        diffStat: { added: 2, removed: 1 },
+        diff: [
+          "diff --git a/src/app.ts b/src/app.ts",
+          "index 3f2a1b..8b1c2d 100644",
+          "--- a/src/app.ts",
+          "+++ b/src/app.ts",
+          "@@ -1,4 +1,5 @@ function main() {",
+          ' import x from "x";',
+          "-const a = 1;",
+          "+const a = 2;",
+          "+const b = 3;",
+          " export default a;",
+        ].join("\n"),
+      }),
+      asst("a1", "改好了。", at(2)),
+    ],
+  }),
+
+  /** diff 被裁剪：必须如实说"还有 N 行未显示"。 */
+  "diff-truncated": () => ({
+    blocks: [
+      user("u1", "大改", at(0)),
+      tool("t1", "edit", "big.ts", at(1), {
+        result: "ok",
+        diffTruncated: true,
+        diffTotalLines: 900,
+        diff: ["--- a/big.ts", "+++ b/big.ts", "@@ -1,2 +1,3 @@", " a", "+b"].join("\n"),
+      }),
+      asst("a1", "完成。", at(2)),
+    ],
+  }),
+
   /** 失败但有答案：失败状态要体现，答案不能被藏。 */
   "failed-with-answer": () => ({
     blocks: [

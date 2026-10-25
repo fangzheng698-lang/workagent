@@ -77,6 +77,8 @@ const win = await load("src/window.ts");
 const queueMod = await load("src/queue.ts");
 const draftMod = await load("src/draft.ts");
 const fileCand = await load("src/file-candidates.ts");
+const diffParse = await load("src/diff-parse.ts");
+const mdSafety = await load("src/markdown-safety.ts");
 
 /* ── 构造最小 ChatBlock ── */
 const user = (id, text) => ({ id, kind: "user", text, at: 1000 });
@@ -929,7 +931,183 @@ check("命中类别标注正确（供 UI 决定是否补目录提示）", () => 
   assert.equal(r[0].base, "ChatPage.tsx");
 });
 
-/* ══════════════ ⑫ 源码级不变量（防止实现被改回去） ══════════════ */
+/* ══════════════ ⑫ diff 解析 ══════════════ */
+
+const sampleDiff = `diff --git a/src/app.ts b/src/app.ts
+index 3f2a1b..8b1c2d 100644
+--- a/src/app.ts
++++ b/src/app.ts
+@@ -1,4 +1,5 @@ function main() {
+ import x from "x";
+-const a = 1;
++const a = 2;
++const b = 3;
+ export default a;
+`;
+
+check("★ 解析出 hunk 与文件", () => {
+  const r = diffParse.parseDiff(sampleDiff);
+  assert.equal(r.files.length, 1);
+  assert.equal(r.files[0], "src/app.ts");
+  assert.equal(r.hunks.length, 1);
+});
+
+check("★ 增删行分类正确", () => {
+  const r = diffParse.parseDiff(sampleDiff);
+  const kinds = r.hunks[0].lines.map((l) => l.kind);
+  assert.deepEqual(kinds, ["context", "del", "add", "add", "context"]);
+});
+
+check("★ 计数与主进程口径一致（+2 −1，不含 +++/--- 头）", () => {
+  const r = diffParse.parseDiff(sampleDiff);
+  const c = diffParse.countDiffLines(r.hunks);
+  assert.equal(c.added, 2, `added=${c.added}`);
+  assert.equal(c.removed, 1, `removed=${c.removed}`);
+});
+
+check("★ 头部噪声被丢弃（diff --git / index / --- / +++）", () => {
+  const r = diffParse.parseDiff(sampleDiff);
+  const all = r.hunks[0].lines.map((l) => l.text).join("\n");
+  assert.ok(!all.includes("diff --git"), "不该包含 diff --git");
+  assert.ok(!all.includes("index 3f2a"), "不该包含 index 行");
+});
+
+check("行号递增正确（旧号只给非新增，新号只给非删除）", () => {
+  const r = diffParse.parseDiff(sampleDiff);
+  const del = r.hunks[0].lines.find((l) => l.kind === "del");
+  assert.equal(del.oldNo, 2, `旧号=${del.oldNo}`);
+  assert.equal(del.newNo, undefined, "删除行不该有新行号");
+  const add = r.hunks[0].lines.filter((l) => l.kind === "add");
+  assert.equal(add[0].newNo, 2);
+  assert.equal(add[1].newNo, 3);
+});
+
+check("hunk 上下文提示被提取（函数签名）", () => {
+  const r = diffParse.parseDiff(sampleDiff);
+  assert.ok(/function main/.test(r.hunks[0].context), r.hunks[0].context);
+});
+
+check("多 hunk 分别成段", () => {
+  const two = `${sampleDiff}@@ -20,3 +21,3 @@ other() {
+ a
+-b
++c
+ d
+`;
+  const r = diffParse.parseDiff(two);
+  assert.equal(r.hunks.length, 2);
+});
+
+check("★ 全是上下文的 diff 不值得展示（避免'点了没反应'）", () => {
+  const noop = `--- a/x
++++ b/x
+@@ -1,2 +1,2 @@
+ a
+ b
+`;
+  const r = diffParse.parseDiff(noop);
+  assert.equal(diffParse.hasRealChanges(r.hunks), false);
+});
+
+check("有增删才值得展示", () => {
+  const r = diffParse.parseDiff(sampleDiff);
+  assert.equal(diffParse.hasRealChanges(r.hunks), true);
+});
+
+check("\\ No newline 提示不当成内容行", () => {
+  const d = `--- a/x
++++ b/x
+@@ -1 +1 @@
+-a
+\\ No newline at end of file
++b
+`;
+  const r = diffParse.parseDiff(d);
+  const texts = r.hunks[0].lines.map((l) => l.text);
+  assert.ok(!texts.some((t) => t.includes("No newline")), JSON.stringify(texts));
+});
+
+check("空 diff / 垃圾输入不抛错", () => {
+  assert.equal(diffParse.parseDiff("").hunks.length, 0);
+  assert.equal(diffParse.parseDiff("随便一段不是 diff 的字").hunks.length, 0);
+});
+
+check("摘要含增删数与该数", () => {
+  const r = diffParse.parseDiff(sampleDiff);
+  const s = diffParse.diffSummary(r.hunks);
+  assert.equal(s.added, 2);
+  assert.equal(s.removed, 1);
+  assert.equal(s.hunks, 1);
+});
+
+/* ══════════════ ⑬ Markdown URL 安全 ══════════════ */
+
+check("★ javascript: 链接必须被拦（这是现存风险，不是潜在）", () => {
+  assert.equal(mdSafety.isSafeUrl("javascript:alert(1)"), false);
+  assert.equal(mdSafety.safeUrlTransform("javascript:alert(1)"), "");
+});
+
+check("★ 大小写变体也要拦", () => {
+  assert.equal(mdSafety.isSafeUrl("JaVaScRiPt:alert(1)"), false);
+  assert.equal(mdSafety.isSafeUrl("JAVASCRIPT:alert(1)"), false);
+});
+
+check("★ 控制字符绕过要拦（java\\tscript:）", () => {
+  assert.equal(mdSafety.isSafeUrl("java\tscript:alert(1)"), false);
+  assert.equal(mdSafety.isSafeUrl("java\nscript:alert(1)"), false);
+  assert.equal(mdSafety.isSafeUrl("java\u0000script:alert(1)"), false);
+});
+
+check("★ data: 要拦（data:text/html 会执行）", () => {
+  assert.equal(mdSafety.isSafeUrl("data:text/html;base64,PHNjcmlwdD4="), false);
+});
+
+check("★ vbscript: / file: / blob: 都拦", () => {
+  assert.equal(mdSafety.isSafeUrl("vbscript:msgbox(1)"), false);
+  assert.equal(mdSafety.isSafeUrl("file:///etc/passwd"), false);
+  assert.equal(mdSafety.isSafeUrl("blob:https://x/y"), false);
+});
+
+check("正常协议放行", () => {
+  assert.equal(mdSafety.isSafeUrl("https://example.com/a"), true);
+  assert.equal(mdSafety.isSafeUrl("http://example.com"), true);
+  assert.equal(mdSafety.isSafeUrl("mailto:a@b.com"), true);
+  assert.equal(mdSafety.isSafeUrl("tel:+8610000"), true);
+});
+
+check("★ 相对路径全部放行（拦掉会让正常链接失效）", () => {
+  assert.equal(mdSafety.isSafeUrl("./docs/a.md"), true);
+  assert.equal(mdSafety.isSafeUrl("/api/x"), true);
+  assert.equal(mdSafety.isSafeUrl("#section"), true);
+  assert.equal(mdSafety.isSafeUrl("?q=1"), true);
+  assert.equal(mdSafety.isSafeUrl("a/b/c.md"), true);
+});
+
+check("相对路径里带冒号不被误判成协议（./a:b/c）", () => {
+  assert.equal(mdSafety.isSafeUrl("./a:b/c"), true, "这是相对路径，不是协议");
+});
+
+check("空 URL 不放行", () => {
+  assert.equal(mdSafety.isSafeUrl(""), false);
+  assert.equal(mdSafety.isSafeUrl("   "), false);
+});
+
+check("★ safeUrlTransform 对危险链接返回空串（保留文字、消除点击）", () => {
+  assert.equal(mdSafety.safeUrlTransform("javascript:x"), "");
+  assert.equal(mdSafety.safeUrlTransform("https://ok"), "https://ok");
+});
+
+check("★ 判定是否可安全引入 raw HTML", () => {
+  assert.equal(mdSafety.canEnableRawHtml(false), false, "没有 sanitize 就不许开 raw");
+  assert.equal(mdSafety.canEnableRawHtml(true), true);
+});
+
+check("能识别含有原始 HTML 的文本（评估需求真伪用）", () => {
+  assert.equal(mdSafety.containsRawHtml("<div class='x'>hi</div>"), true);
+  assert.equal(mdSafety.containsRawHtml("纯文本，没有标签"), false);
+});
+
+/* ══════════════ ⑭ 源码级不变量（防止实现被改回去） ══════════════ */
 
 const chatSrc = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf8");
 const followerSrc = fs.readFileSync(path.resolve("src/useScrollFollower.ts"), "utf8");
@@ -955,6 +1133,61 @@ check("滚动引擎挂的是手势事件，不是 scroll", () => {
 check("ChatPage 有 aria-live:log（屏幕阅读器播报新消息）", () => {
   assert.ok(/role="log"/.test(chatSrc));
   assert.ok(/aria-live="polite"/.test(chatSrc));
+});
+
+/* ══════════ Markdown 安全的守门断言 ══════════ */
+
+const mdSrc = fs.readFileSync(path.resolve("src/Markdown.tsx"), "utf8");
+
+check("★ Markdown 一定挂了 urlTransform（否则 javascript: 链接可点）", () => {
+  assert.ok(
+    /urlTransform=\{safeUrlTransform\}/.test(mdSrc),
+    "缺少 urlTransform：模型输出 [点我](javascript:...) 会变成可点链接",
+  );
+});
+
+check("★ 引入 rehype-raw 必须同时有 sanitize（这条守住注入面）", () => {
+  /**
+   * 这是本项目最重要的一条安全不变量。
+   *
+   * 现在没引 `rehype-raw`，所以 HTML 被丢弃、是安全的。但那个安全
+   * 依赖"没人为了支持 HTML 顺手加一行"。加了之后：
+   *   · 模型输出 `<img src=x onerror=alert(1)>` 会真的执行
+   *   · 而且不会有任何测试报警
+   *
+   * ## 判据必须先剥注释（这里踩过坑）
+   *
+   * 第一版直接对原文做正则，结果 `hasSanitize` 恒为 true —— 因为
+   * **实现里的注释提到了 `rehype-sanitize` 这个词**，正则把它当成了
+   * 真的引入了插件。变异验证时门禁死活不报警，才发现的。
+   *
+   * 只判**代码**，不判注释和字符串里的提及。
+   */
+  const code = mdSrc
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+  const hasRaw = /rehype-raw|rehypeRaw/.test(code);
+  const hasSanitize = /rehype-sanitize|rehypeSanitize/.test(code);
+  if (hasRaw) {
+    assert.ok(
+      hasSanitize,
+      "引入了 rehype-raw 却没有 rehype-sanitize —— 模型输出的 HTML 会被直接执行",
+    );
+  }
+  assert.ok(!hasRaw || hasSanitize);
+});
+
+check("★ 工具行在只有 diff 时也可展开（否则最想看的东西点不开）", () => {
+  const src = fs.readFileSync(path.resolve("src/components.tsx"), "utf8");
+  const idx = src.indexOf("const hasDetail");
+  assert.ok(idx > 0, "找不到 hasDetail");
+  const body = src.slice(idx, idx + 400)
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+  assert.ok(
+    /call\.diff/.test(body),
+    "hasDetail 必须算上 call.diff，否则 result 被摘要过时这一行不可展开",
+  );
 });
 
 check("★ 清空输入发生在「运行时就绪检查」之后（否则失败就丢字）", () => {

@@ -717,6 +717,79 @@ code { font-family: var(--mono); }
 .tool-line-head svg:last-child { color: #b6c1d2; flex-shrink: 0; }
 /* 详情缩进对齐动词位置，让"展开的内容"属于上面那一行 */
 .tool-line-detail { padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+
+/**
+ * 改动视图（diff）。
+ *
+ * ## 为什么用行内色带而不是卡片
+ *
+ * diff 的本质是"这一段文本变了"，不是"这里有个独立组件"。做成卡片
+ * 会在视觉上把它和消息割裂，用户得在"消息"和"卡片"之间切换注意力。
+ * 用行背景色带，读起来还是连续的文本，只是增删有颜色。
+ *
+ * ## 颜色只做两种
+ *
+ * 加绿减红，不用第三色标"修改"（那需要行内 diff，成本高且常误判）。
+ * "删除的+新增的"相邻出现，用户自然读成"这块被替换了"。
+ */
+.diff-view { margin-top: 2px; }
+.diff-head {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  border: 1px solid #e6ecf6; background: #f8fafd; border-radius: 7px;
+  padding: 4px 8px; cursor: pointer; font-family: inherit;
+  font-size: 10.5px; color: #6b7a95; line-height: 1.6;
+}
+.diff-head:hover { border-color: #c9d8ee; color: #4d6fa8; }
+.diff-head:focus-visible { outline: 2px solid #b9d1ff; outline-offset: 1px; }
+.diff-head svg { flex-shrink: 0; color: #93a1b8; }
+.dv-label { flex-shrink: 0; font-weight: 500; }
+.dv-file {
+  flex: 1; min-width: 0; text-align: left;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px; color: #7b8aa3;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dv-stat { flex-shrink: 0; display: inline-flex; gap: 5px; font-style: normal; }
+.dv-stat .add { color: #2f7d4f; font-style: normal; }
+.dv-stat .del { color: #c0453c; font-style: normal; }
+.dv-hunks { flex-shrink: 0; color: #a3adc0; }
+
+.diff-body {
+  margin-top: 4px; border: 1px solid #eef2f8; border-radius: 7px;
+  overflow: hidden; background: #fcfdff;
+}
+.dv-hunk + .dv-hunk { border-top: 1px solid #eef2f8; }
+.dv-hunk-head {
+  padding: 3px 8px; background: #f3f6fb;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 9.5px; color: #8b98ad;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dv-line {
+  display: flex; align-items: baseline;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px; line-height: 1.72;
+}
+.dv-no {
+  flex-shrink: 0; width: 30px; padding-right: 6px; text-align: right;
+  color: #b8c2d2; user-select: none; font-size: 9.5px;
+}
+.dv-mark {
+  flex-shrink: 0; width: 13px; text-align: center;
+  user-select: none; color: #a3adc0;
+}
+.dv-text { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: #45516a; }
+/* 增删行：背景色带 + 左侧竖线，扫读时能顺着往下找到下一处改动 */
+.dv-line.add { background: #f0f9f2; }
+.dv-line.add .dv-mark { color: #2f7d4f; }
+.dv-line.del { background: #fdf2f1; }
+.dv-line.del .dv-mark { color: #c0453c; }
+.dv-trunc {
+  padding: 5px 8px; background: #fffbf0;
+  border-top: 1px solid #f3e3bf;
+  font-size: 10px; color: #8a6520; line-height: 1.7;
+}
+
 .tool-line.error .tool-line-detail, .tool-line.blocked .tool-line-detail { margin: 2px 0 4px; }
 
 .rewrite {

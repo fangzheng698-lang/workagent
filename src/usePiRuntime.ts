@@ -30,6 +30,17 @@ export interface ToolInvocation {
   durationMs?: number;
   /** edit/write 的变更量（+N -M），由主进程从 SDK 的 details.diff 统计。 */
   diffStat?: { added: number; removed: number };
+  /**
+   * 展示用 diff 文本（主进程已按上限裁剪）。
+   *
+   * 只有 edit/write 这类会改文件的工具才有。存在这个字段就意味着
+   * 可以给用户看"改了什么"，而不只是 "+N −M" 的计数。
+   */
+  diff?: string;
+  /** 是否被裁剪过。为真时 UI 必须注明"还有 N 行未显示"。 */
+  diffTruncated?: boolean;
+  /** 裁剪前的总行数。 */
+  diffTotalLines?: number;
 }
 
 export interface ChatBlock {
@@ -495,6 +506,9 @@ export function usePiRuntime() {
                       error: e.error,
                       durationMs: Date.now() - b2.at,
                       diffStat: e.diffStat,
+                      diff: e.diff,
+                      diffTruncated: e.diffTruncated,
+                      diffTotalLines: e.diffTotalLines,
                     },
                   }
                 : b2,
