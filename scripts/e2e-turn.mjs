@@ -295,16 +295,23 @@ check("★ 没有答案的轮次不渲染操作栏", noAnswerBar === 0, `bars=${
 
 async function openAndReadDensity(query) {
   await open("long-turn", query);
-  /* 展开折叠体 */
-  await page.locator(".turn-process-head").first().click();
-  await page.waitForTimeout(180);
+  /**
+   * 展开折叠体。用 `getAttribute("aria-expanded")` 判断当前状态再决定是否点击 ——
+   * 盲目 click 在"本来就展开"时会把它收起，后续读到的是 hidden 的 body，
+   * 断言会读到 0 个元素（假失败）。`long-turn` 有 5 步，默认收起，
+   * 但密度档位不同时步数计算可能变化，所以按状态判断更稳。
+   */
+  const head = page.locator(".turn-process-head").first();
+  if ((await head.getAttribute("aria-expanded")) === "false") {
+    await head.click();
+    await page.waitForTimeout(180);
+  }
   return page.evaluate(() => {
     const body = document.querySelector(".turn-process-body");
     if (!body) return null;
     const runs = body.querySelectorAll(".tp-row-run");
     const groups = body.querySelectorAll(".edit-group");
     const rows = body.querySelectorAll(".tp-row");
-    /* 命令行是否在组内：看有没有 .edit-group 里包含 bash */
     return {
       rows: rows.length,
       detachedRuns: runs.length,
@@ -331,16 +338,58 @@ const dDirty = await openAndReadDensity("&density=nonsense");
 check("★ 脏密度值回退到默认，页面不崩", dDirty !== null && dDirty.editGroups >= 1,
   JSON.stringify(dDirty));
 
+/* ══════════ ⑨ 压缩分界线 ══════════ */
+
+await open("with-compaction");
+const cp = await page.evaluate(() => {
+  const turns = [...document.querySelectorAll(".turn")];
+  const divs = [...document.querySelectorAll(".compaction-divider")];
+  const d = divs[0];
+  return {
+    turnCount: turns.length,
+    dividerCount: divs.length,
+    title: d?.querySelector(".cp-title")?.textContent?.trim() ?? "",
+    detail: d?.querySelector(".cp-detail")?.textContent?.trim() ?? "",
+    running: d?.classList.contains("running") ?? null,
+    hasSeparatorRole: d?.getAttribute("role") ?? null,
+    /** ★ 分界线不能在任何一个 turn 内部 */
+    insideAnyTurn: turns.some((t) => t.querySelector(".compaction-divider")),
+  };
+});
+check("压缩块渲染成独立分隔行", cp.dividerCount === 1, `count=${cp.dividerCount}`);
+check("★ 分界线不在任何 turn 内部（折叠也吃不掉它）", cp.insideAnyTurn === false);
+check("分界标题写明「以上内容」", /以上内容/.test(cp.title), cp.title);
+check("分界显示 token 变化", /8000/.test(cp.detail) && /2000/.test(cp.detail), cp.detail);
+check("分界的 role=separator（语义上是分隔，不是消息）", cp.hasSeparatorRole === "separator");
+check("完成态的压缩块不是 running 样式", cp.running === false);
+
+await open("compaction-running");
+const cpRun = await page.evaluate(() => {
+  const d = document.querySelector(".compaction-divider");
+  return { running: d?.classList.contains("running") ?? null };
+});
+check("★ 压缩进行中标记为 running（不画分界）", cpRun.running === true);
+
 /* ══════════ ⑩ 无障碍 ══════════ */
+/**
+ * 无障碍检查要在**有折叠体**的用例上做。
+ *
+ * 之前这里沿用了上一个用例的页面状态，而那个用例（压缩进行中）没有
+ * 折叠体，于是断言读不到 header、误报失败 —— 这是测试自身的顺序依赖
+ * 缺陷，不是实现问题。
+ */
+await open("long-turn");
 const a11y = await page.evaluate(() => {
   const head = document.querySelector(".turn-process-head");
   return {
     hasAriaExpanded: head?.hasAttribute("aria-expanded"),
     isButton: head?.tagName === "BUTTON",
+    hasAriaControls: head?.hasAttribute("aria-controls"),
     logRole: document.querySelector(".conversation")?.getAttribute("role"),
   };
 });
 check("折叠头是 button 且有 aria-expanded", a11y.isButton === true && a11y.hasAriaExpanded === true);
+check("折叠头用 aria-controls 指向内容区", a11y.hasAriaControls === true);
 check("会话容器 role=log", a11y.logRole === "log");
 
 await browser.close();

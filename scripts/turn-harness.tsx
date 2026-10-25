@@ -15,6 +15,7 @@
 import { useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { TurnView } from "../src/TurnView";
+import { BlockView } from "../src/components";
 import { groupTurns } from "../src/turn-group";
 import { emptyDisclosureState, type DisclosureState } from "../src/disclosure-choice";
 import type { ChatBlock } from "../src/usePiRuntime";
@@ -119,6 +120,28 @@ const CASES: Record<string, () => {
     ],
   }),
 
+  /** 首屏之前/对话中间的顶层块：压缩分界行等。 */
+  "with-compaction": () => ({
+    blocks: [
+      user("u1", "第一个问题", at(0)),
+      tool("t1", "read", "a.md", at(1), { result: "a" }),
+      asst("a1", "第一个回答。", at(2)),
+      { id: "cp1", kind: "compaction", text: "上下文已压缩：8000 → 2000 tok", at: 3 },
+      user("u2", "第二个问题", at(4)),
+      tool("t2", "bash", "ls", at(5), { result: "x" }),
+      asst("a2", "第二个回答。", at(6)),
+    ],
+  }),
+
+  /** 压缩进行中：不该画成分界。 */
+  "compaction-running": () => ({
+    blocks: [
+      user("u1", "问题", at(0)),
+      asst("a1", "回答。", at(1)),
+      { id: "cp1", kind: "compaction", text: "上下文压缩中（手动触发）…", at: 2 },
+    ],
+  }),
+
   /** showThinking=false：已完成的推理不渲染行，但仍算"有过程"。 */
   "thinking-off": () => ({
     blocks: [
@@ -175,7 +198,20 @@ function Harness() {
       <div className="chat-page conversation-page" style={{ padding: 20 }}>
         <div className="conversation" role="log" aria-live="polite">
           {groups.map((g, i) => {
-            if (g.kind === "block") return null;
+            /**
+             * 顶层块（压缩分界线等）**必须真的渲染**，不能跳过。
+             *
+             * 早先这里 `return null` 把它们过滤掉了 —— 那会让 e2e
+             * 「分界线不在任何 turn 内部」这一条形同虚设（页面上压根
+             * 没有分界线，断言"不在 turn 里"当然通过）。
+             */
+            if (g.kind === "block") {
+              return (
+                <div key={g.key} data-block-id={g.block.id}>
+                  <BlockView b={g.block} />
+                </div>
+              );
+            }
             seen += 1;
             return (
               <TurnView

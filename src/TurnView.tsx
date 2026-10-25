@@ -281,7 +281,7 @@ export function TurnView({
   return (
     <div className="turn" data-turn-id={turn.turnId}>
       {/* 用户消息：右对齐带底色，不做 markdown 解释 —— 他敲什么就该看到什么 */}
-      <div className="message user">
+      <div className="message user" data-block-id={turn.user.id}>
         <div className="message-content">{turn.user.text}</div>
       </div>
 
@@ -322,7 +322,7 @@ export function TurnView({
             {planDensityGroups(turn.body, mode).map((item) =>
               item.kind === "detached-run" ? (
                 /* 命令优先模式：命令单独成行，视觉上比组内更醒目一点 */
-                <div className="tp-row tp-row-run" key={item.key}>
+                <div className="tp-row tp-row-run" key={item.key} data-block-id={item.block.id}>
                   <BlockView b={item.block} showThinking={showThinking} />
                 </div>
               ) : item.kind === "edit-group" ? (
@@ -333,6 +333,7 @@ export function TurnView({
                 <div
                   className={`tp-row${item.block.kind === "thinking" && isLiveThinking(item.block) ? " tp-row-live" : ""}`}
                   key={item.key}
+                  data-block-id={item.block.id}
                 >
                   <BlockView b={item.block} showThinking={showThinking} />
                 </div>
@@ -344,7 +345,7 @@ export function TurnView({
 
       {/* 答案永远在折叠体外面：它是这一轮产出的东西，不是过程的一部分 */}
       {turn.answer ? (
-        <div className="message assistant">
+        <div className="message assistant" data-block-id={turn.answer.id}>
           <div className="message-content plain">
             <MessageBody text={turn.answer.text ?? ""} rich />
           </div>
