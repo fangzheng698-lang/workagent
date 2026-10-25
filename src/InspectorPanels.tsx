@@ -11,7 +11,7 @@ import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, Refresh
 import { CortexAvatar } from "./CortexAvatar";
 import { fmtDuration } from "./components";
 import type { Runtime } from "./usePiRuntime";
-import type { WorkspaceStats, TraceRecord, MemoryInfo } from "./bridge";
+import type { WorkspaceStats, TraceRecord, MemoryInfo, CurationItem } from "./bridge";
 
 /* ══════════════ 对话信息 ══════════════ */
 
@@ -419,6 +419,25 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
   const [mem, setMem] = useState<MemoryInfo | null>(null);
   const [memDraft, setMemDraft] = useState<string | null>(null);
   const [memOpen, setMemOpen] = useState(false);
+  /**
+   * 逐条清理面板。
+   *
+   * ## 为什么是"一次只处理一条"的列表，而不是批量操作栏
+   *
+   * 过期只说明「很久没被确认过」，**不等于错**。一条三个月前的
+   * 「pandoc 默认 reference.docx 是 Letter 纸张」，只要没换 pandoc
+   * 版本就仍然成立 —— 删掉它模型会重新踩坑。
+   *
+   * 批量入口的害处不是"可能误删"，而是**它会改变人的行为**：
+   * 看到"7 条可能过期 + 一键清理"，几乎没人会逐条读完再点。
+   * 而清理后的丢失是静默的 —— 记忆只是变少了，事后无从判断少了什么。
+   *
+   * 所以这里刻意没有全选、没有批量删除、没有"按域清空"。
+   */
+  const [curation, setCuration] = useState<CurationItem[] | null>(null);
+  const [curationOpen, setCurationOpen] = useState(false);
+  /** 正在处理的事实原文（做单条 loading，避免连点）。 */
+  const [curationBusy, setCurationBusy] = useState<string | null>(null);
   const [dirs, setDirs] = useState<Array<{ name: string; kind: string }>>([]);
   const [skills, setSkills] = useState<SkillInfoLite[]>([]);
   const [diary, setDiary] = useState<{ path: string; exists: boolean; content: string } | null>(null);
@@ -437,6 +456,73 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
     // 专家面板打开时拉一次；记忆保存后由本地状态接管
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /**
+   * 拉取"需要过目"的清单。
+   *
+   * 每次操作后都重新拉，而不是本地删除该行：服务端的判定包含
+   * 「归一化后是否撞车」「路径是否可取」等界面算不出来的东西。
+   * 本地乐观删除会让界面与真实可删性脱节 —— 用户看到一条"已删"，
+   * 而服务端其实拒绝了。
+   */
+  const loadCuration = async () => {
+    const r = await rt.memoryCuration();
+    setCuration(r.items ?? []);
+  };
+
+  /** 确认一条仍然成立（重置它的新鲜度时钟）。 */
+  const confirmOne = async (item: CurationItem) => {
+    setCurationBusy(item.text);
+    try {
+      const r = await rt.memoryConfirm({ text: item.text });
+      if (r.ok) {
+        notify("已确认仍成立，30 天内不再提示");
+        await loadCuration();
+        /* 顺带刷新计数徽标，避免"已处理但还显示 7 条" */
+        setMem(await rt.memory());
+      } else {
+        notify(`确认失败：${r.error}`);
+        await loadCuration();
+      }
+    } finally {
+      setCurationBusy(null);
+    }
+  };
+
+  /**
+   * 删除一条。
+   *
+   * ## 为什么要二次确认
+   *
+   * 删除是这台机器上**唯一不可撤销的记忆操作**（有 .trash 备份，
+   * 但恢复要人工找文件）。一次误点就少一条事实，而少了什么不会
+   * 有任何后续提示。所以必须让人再读一遍那条原文再点确定。
+   *
+   * 文案里刻意把事实原文放进去：用户点"确定"时看到的是**这一条**，
+   * 而不是抽象的"确定删除吗"。
+   */
+  const deleteOne = async (item: CurationItem) => {
+    const ok = window.confirm(
+      `确认删除这条记忆？\n\n${item.text}\n\n（原文件会先备份到 memory/.trash/，需要时可手工恢复）`,
+    );
+    if (!ok) return;
+    setCurationBusy(item.text);
+    try {
+      const r = await rt.memoryDelete({ text: item.text });
+      if (r.ok) {
+        notify("已删除 1 条，原文件已备份");
+        await loadCuration();
+        setMem(await rt.memory());
+        setMemDraft((await rt.memory()).content);
+      } else {
+        notify(`删除失败：${r.error}`);
+        /* 失败也刷新：多半是"文件里已经没有这条了"，界面数据过期 */
+        await loadCuration();
+      }
+    } finally {
+      setCurationBusy(null);
+    }
+  };
 
   /**
    * 日记随轮次刷新：blocks 变化（= 有新回复/工具结果落地）就重读日记文件。
@@ -494,16 +580,77 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
           不给这个数，用户永远不会去清理，过期断言就会一直生效。
           只在真的有过期项时显示，避免日常一排 "0 条" 的噪音。
         */}
+        {/*
+          逐条过目入口。
+
+          ## 为什么计数只到 stale，但列出来还包括 aging
+
+          计数沿用 `freshness.stale`（≥30 天，界面上一直如此）；
+          点开来能看到 7~30 天的 aging —— 那些"该看一眼但还没到危险线"
+          的条目提前露出几条，用户才可能持续地逐条处理，而不是攒成
+          一堆过一次批量清掉（而批量清掉正是我们要避免的）。
+        */}
         {mem?.freshness && mem.freshness.stale > 0 && (
-          <div className="mini-row">
+          <button
+            className="mini-row curation-entry"
+            onClick={() => {
+              const next = !curationOpen;
+              setCurationOpen(next);
+              /* 首次展开时才拉：不展开就不打扰服务端 */
+              if (next) void loadCuration();
+            }}
+          >
             <span>可能过期</span>
-            <b>{mem.freshness.stale} 条</b>
-          </div>
+            <b>
+              {mem.freshness.stale} 条{curationOpen ? " ▴" : " ▾"}
+            </b>
+          </button>
         )}
-        {mem?.freshness && mem.freshness.stale > 0 && (
-          <p className="muted-text">
-            超过 30 天未更新的断言在使用前建议核实；注入时会自动附上时间提示。
-          </p>
+        {curationOpen && (
+          <div className="curation-list">
+            <p className="muted-text">
+              过期只说明「很久没被确认」，不等于错。逐条判断：仍成立就确认，确实不对才删。
+              {/* 明确写出"没有批量"—— 否则用户会一直找那个按钮 */}
+              这里没有批量操作，是刻意的。
+            </p>
+            {curation === null ? (
+              <p className="muted-text">读取中…</p>
+            ) : curation.length === 0 ? (
+              <p className="muted-text">没有需要过目的条目。</p>
+            ) : (
+              curation.map((it) => (
+                <div key={it.text} className="curation-item">
+                  <div className="curation-text">{it.text}</div>
+                  <div className="curation-meta">
+                    <span>
+                      {it.domain} · {it.days ?? "?"} 天前
+                      {it.confirmed ? "（曾确认）" : ""}
+                    </span>
+                    <span className={it.level === "stale" ? "curation-stale" : "curation-aging"}>
+                      {it.level === "stale" ? "可能已过时" : "待留意"}
+                    </span>
+                  </div>
+                  <div className="editor-actions">
+                    <button
+                      disabled={!it.canAct || curationBusy === it.text}
+                      onClick={() => void confirmOne(it)}
+                      title={it.canAct ? "确认这条今天仍然成立" : "无法唯一定位这条事实，已禁用"}
+                    >
+                      仍成立
+                    </button>
+                    <button
+                      className="danger-button"
+                      disabled={!it.canAct || curationBusy === it.text}
+                      onClick={() => void deleteOne(it)}
+                      title={it.canAct ? "删除这一条（会先备份整份文件）" : "无法唯一定位这条事实，已禁用"}
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         )}
         {mem?.autoExtract && (
           <p className="muted-text">

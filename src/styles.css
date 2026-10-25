@@ -2691,3 +2691,89 @@ body { min-width: 0; min-height: 560px; }
   }
   .jump-latest:hover { transform: translateX(-50%); }
 }
+
+/* ── 记忆逐条清理（右栏「可能过期」展开区） ──
+ *
+ * 刻意没有批量操作样式（没有全选列、没有底部"全部删除"栏）：
+ * 过期 ≠ 错误，逐条确认是产品约束，不是这里漏做。
+ */
+.curation-entry {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+  padding: 6px 0;
+}
+.curation-entry:hover b {
+  color: var(--blue);
+}
+
+.curation-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 10px;
+}
+
+.curation-item {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 9px 10px;
+  background: #fff;
+}
+
+.curation-text {
+  font-size: 11px;
+  line-height: 1.65;
+  color: var(--ink-2);
+  word-break: break-word;
+}
+
+.curation-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 10px;
+  color: var(--ink-4);
+}
+
+.curation-stale {
+  color: var(--red);
+  background: var(--red-soft);
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+
+.curation-aging {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-radius: 5px;
+  padding: 1px 6px;
+}
+
+/* 单条操作按钮：小、并列，不做主按钮（避免误点成"确认整个列表"） */
+.curation-item .editor-actions {
+  margin-top: 8px;
+  gap: 8px;
+}
+.curation-item .editor-actions button {
+  font-size: 10.5px;
+  padding: 3px 10px;
+}
+.curation-item .editor-actions button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.danger-button {
+  color: var(--red);
+  border-color: color-mix(in srgb, var(--red) 35%, var(--line));
+  background: var(--red-soft);
+}
+.danger-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 14%, #fff);
+}

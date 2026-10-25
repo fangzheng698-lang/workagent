@@ -341,6 +341,24 @@ export interface SecurityConfigView {
  *      / user（USER.md）/ episodic（diary，只读回看不注入）。
  * 这里暴露的是其中**可审阅的两层** + 萃取状态。
  */
+/**
+ * 一条待人工过目的记忆（可能过期）。
+ *
+ * 与 `memoryCuration()` 的返回一一对应。`canAct=false` 的条目
+ * 仍然会出现在列表里（它确实在过期，用户有权知道），但按钮必须置灰：
+ * 点了才报错会让用户以为是网络问题，反复点。
+ */
+export interface CurationItem {
+  text: string;
+  domain: string;
+  path: string;
+  days: number | null;
+  level: "unknown" | "fresh" | "aging" | "stale";
+  confirmed: boolean;
+  /** 能否唯一定位并操作（无路径 / 归一化撞车 → false）。 */
+  canAct: boolean;
+}
+
 export interface MemoryInfo {
   /** semantic 层：文件路径 / 是否存在 / 内容 / 注入开关。 */
   path: string;
@@ -615,6 +633,22 @@ export interface CerebroBridge {
   memoryAuto(payload: { enabled: boolean }): Promise<{ ok: boolean; enabled: boolean }>;
   /** 记忆注入预算（字节；0 或负数 = 不限）。 */
   setMemoryBudget(bytes: number): Promise<{ ok: boolean; bytes?: number; error?: string }>;
+
+  /**
+   * 记忆清理：列出需要人工过目的条目（aging + stale）。
+   *
+   * 刻意**没有**批量删除接口 —— 过期 ≠ 错误，逐条确认是设计约束。
+   */
+  memoryCuration(): Promise<{ items: CurationItem[]; total: number }>;
+  /** 确认一条记忆仍然成立（只刷新人工确认时间，不改文本）。 */
+  memoryConfirm(payload: { text: string }): Promise<
+    { ok: true; confirmedAt: string } | { ok: false; error: string }
+  >;
+  /** 删除一条记忆（单条；服务端先备份整份文件）。 */
+  memoryDelete(payload: { text: string }): Promise<
+    | { ok: true; path: string; backup: string; removed: string }
+    | { ok: false; error: string; matchCount?: number }
+  >;
   diary(): Promise<{ path: string; exists: boolean; content: string }>;
   deleteConversation(id: string): Promise<{ ok: boolean; error?: string }>;
 

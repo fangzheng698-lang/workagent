@@ -1056,6 +1056,32 @@ export function usePiRuntime() {
     return b.memorySave(payload);
   }, []);
 
+  /**
+   * 记忆清理：列出需要人工过目的条目（aging + stale）。
+   *
+   * 没有对应的批量删除封装 —— 逐条确认是产品约束（见 memory-curation.ts）。
+   * 界面层拿不到任何"一次删多条"的入口，想加也必须先改这里。
+   */
+  const memoryCuration = useCallback(async () => {
+    const b = bridge();
+    if (!b) return { items: [], total: 0 };
+    return b.memoryCuration();
+  }, []);
+
+  /** 确认一条记忆仍然成立（重置新鲜度时钟，不改事实文本）。 */
+  const memoryConfirm = useCallback(async (payload: { text: string }) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    return b.memoryConfirm(payload);
+  }, []);
+
+  /** 删除一条记忆（单条；主进程会先备份整份文件）。 */
+  const memoryDelete = useCallback(async (payload: { text: string }) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    return b.memoryDelete(payload);
+  }, []);
+
   /** 保存用户画像层（USER.md）。 */
   const memorySaveProfile = useCallback(async (payload: { content: string }) => {
     const b = bridge();
@@ -1417,6 +1443,7 @@ export function usePiRuntime() {
     toolSecrets, setToolSecret, credentialStoreSecure,
     installSkill, uninstallSkill, scanSkillRepo,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
+    memoryCuration, memoryConfirm, memoryDelete,
     skillCreate, diary, deleteConversation, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,
     securityAuditList, securityAuditClear, securityAuditExport, openBackupDir, sandboxProbe,

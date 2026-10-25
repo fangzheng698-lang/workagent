@@ -87,6 +87,21 @@ contextBridge.exposeInMainWorld("cerebro", {
   setMemoryBudget: (bytes: number) =>
     ipcRenderer.invoke("cerebro:memory:budget", { bytes }),
 
+  /**
+   * 记忆清理：列出需要人工过目的条目（aging + stale）。
+   *
+   * 刻意没有对应的"批量删除"接口。过期 ≠ 错误，见 memory-curation.ts。
+   */
+  memoryCuration: () => ipcRenderer.invoke("cerebro:memory:curation"),
+
+  /** 确认一条记忆仍然成立（只刷新人工确认时间，不改文本）。 */
+  memoryConfirm: (payload: { text: string }) =>
+    ipcRenderer.invoke("cerebro:memory:confirm", payload),
+
+  /** 删除一条记忆（单条；服务端会先备份整份文件）。 */
+  memoryDelete: (payload: { text: string }) =>
+    ipcRenderer.invoke("cerebro:memory:delete", payload),
+
   /** 日记（agent_end 自动落盘的轮次记录）。 */
   diary: () => ipcRenderer.invoke("cerebro:diary"),
 
