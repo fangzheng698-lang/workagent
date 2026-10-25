@@ -102,7 +102,7 @@ import {
 } from "./cerebro/skill-installer.js";
 import { filterSkillsByDomain } from "./cerebro/skill-domains.js";
 import { mergeSkillDomainIndex } from "./cerebro/skill-domain-index.js";
-import { memoryFileForDomain, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./cerebro/memory-domains.js";
+import { memoryFileForDomain, normalizeFact, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./cerebro/memory-domains.js";
 import {
   applyMemoryBudget,
   DEFAULT_MEMORY_BUDGET_BYTES,
@@ -127,6 +127,12 @@ import {
   META_FILENAME,
   type MemoryMetaFile,
 } from "./cerebro/memory-freshness.js";
+import {
+  planBulletDeletion,
+  planConfirm,
+  selectCurationItems,
+  type StaleItem,
+} from "./cerebro/memory-curation.js";
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import {
@@ -3344,11 +3350,12 @@ export class PiRuntime {
      */
     for (const d of this.memoryDomains) {
       if (!d || d === "general") continue;
-      const text = this.readFileSafe(this.domainMemoryPath(d));
+      const fp = this.domainMemoryPath(d);
+      const text = this.readFileSafe(fp);
       if (!text.trim()) continue;
       const bullets = splitBullets(text).bullets;
       ownBullets.push(...bullets);
-      for (const b of bullets) facts.push({ text: b, domain: d, freshness: note(b) });
+      for (const b of bullets) facts.push({ text: b, domain: d, path: fp, freshness: note(b) });
     }
 
     /**
@@ -3380,7 +3387,9 @@ export class PiRuntime {
           `[cerebro] 通用记忆剔除 ${claimedCount} 条已归属域文件的条目（剩余 ${kept.length} 条通用事实）`,
         );
       }
-      for (const b of kept) facts.push({ text: b, domain: "general", freshness: note(b) });
+      for (const b of kept) {
+        facts.push({ text: b, domain: "general", path: this.memoryPath, freshness: note(b) });
+      }
     }
     return facts;
   }
@@ -3425,7 +3434,12 @@ export class PiRuntime {
        * 新记录：firstAt = lastAt = now。
        */
       const cur = prev.facts[key];
-      prev.facts[key] = { firstAt: cur?.firstAt ?? now, lastAt: now };
+      /* 人工确认是独立信号，机器打时间戳无权清除它 */
+      prev.facts[key] = {
+        firstAt: cur?.firstAt ?? now,
+        lastAt: now,
+        ...(cur?.confirmedAt ? { confirmedAt: cur.confirmedAt } : {}),
+      };
       writeMeta(p, prev);
     } catch (e) {
       /* 时间戳是增益，写不进去不能让记忆写入失败 */
@@ -3555,6 +3569,142 @@ export class PiRuntime {
     } catch {
       return "";
     }
+  }
+
+  /* ─────────────── 记忆清理（逐条确认） ─────────────── */
+
+  /**
+   * 列出需要人工过目的记忆条目（aging + stale）。
+   *
+   * ## 数据源与注入完全一致
+   *
+   * 用 `collectMemoryFacts()` 而不是自己扫文件。理由和 budget 那一层
+   * 相同：界面说"有 7 条过期"而实际注入里是另一批，比不显示更糟 ——
+   * 用户会照着界面清理，清掉的却不是真正在生效的那些。
+   *
+   * ## 不列出"时间未知"的条目
+   *
+   * 没有依据说明它过期。列出来只会让列表变长、逼用户做无意义的判断。
+   */
+  memoryCurationList(): { items: StaleItem[]; total: number } {
+    try {
+      const facts = this.collectMemoryFacts();
+      const meta = this.memoryMeta();
+      const items = selectCurationItems(facts, meta.facts, factFingerprint);
+      return { items, total: facts.length };
+    } catch (e) {
+      console.warn(`[cerebro] 读取清理清单失败：${(e as Error).message}`);
+      return { items: [], total: 0 };
+    }
+  }
+
+  /**
+   * 确认一条事实「仍然成立」。
+   *
+   * 只写 `confirmedAt`，不动 `firstAt` —— 前者是"何时被核实"，
+   * 后者是"何时开始存在"，两个不同的事实，不能互相覆盖。
+   *
+   * ## 为什么只接受 text，不接受路径
+   *
+   * 路径由服务端从 `collectMemoryFacts()` 现查（见 findFactPath）。
+   * 若让界面回传路径，一个过期的界面状态就能让确认写到错误的文件里，
+   * 而写错的后果是静默的：另一条事实的时间被刷新，用户以为确认了 A。
+   */
+  memoryConfirm(text: string): { ok: true; confirmedAt: string } | { ok: false; error: string } {
+    const body = String(text ?? "").trim();
+    if (!body) return { ok: false, error: "目标为空" };
+    const metaPath = this.memoryMetaPath();
+    if (!metaPath) return { ok: false, error: "租户未配置，无法记录确认时间（fail-closed）" };
+
+    /* 必须确认这条事实此刻真的存在 —— 否则确认会写进一条已删事实的索引 */
+    const hit = this.collectMemoryFacts().find((f) => normalizeFact(f.text) === normalizeFact(body));
+    if (!hit) {
+      return { ok: false, error: "记忆里已经没有这条事实（可能已被删除或改写），请刷新后重试" };
+    }
+
+    try {
+      const meta = readMeta(metaPath);
+      const key = factFingerprint(hit.text);
+      const now = new Date().toISOString();
+      meta.facts[key] = planConfirm(meta.facts[key], hit.text, now);
+      if (!writeMeta(metaPath, meta)) {
+        return { ok: false, error: `写入时间索引失败：${metaPath}` };
+      }
+      this.appendTrace({
+        type: "compaction",
+        message: `记忆确认仍成立（${hit.domain}）：${hit.text.slice(0, 40)}`,
+      });
+      return { ok: true, confirmedAt: now };
+    } catch (e) {
+      return { ok: false, error: `确认失败：${(e as Error).message}` };
+    }
+  }
+
+  /**
+   * 删除一条事实。
+   *
+   * ## 逐条原则（这是本功能的硬约束，不是提示）
+   *
+   * 一次调用只删**一条**。没有 `memoryDeleteMany`，也没有"按域清空"。
+   * 过期只意味着"很久没确认过"，不等于错 —— 一条三个月前的 pandoc
+   * 版本事实很可能仍然成立，删掉就是让模型重新踩坑。批量入口会让人
+   * 倾向于"一次清干净"，而清理后的丢失是**静默的**：没有报错，
+   * 记忆只是变少了，事后无从判断少了什么。
+   *
+   * ## 删前留底
+   *
+   * 整份文件先复制到 `memory/.trash/<时间戳>-<文件名>`，再写回。
+   * 这不是"以防万一"—— 记忆是用户资产，一次误删可能就是几十条事实。
+   * 备份失败则**拒绝删除**（fail-closed）：宁可删不掉，也不能无底删。
+   */
+  memoryDelete(
+    text: string,
+  ):
+    | { ok: true; path: string; backup: string; removed: string }
+    | { ok: false; error: string; matchCount?: number } {
+    const body = String(text ?? "").trim();
+    if (!body) return { ok: false, error: "目标为空，无法定位要删哪一条" };
+
+    const hit = this.collectMemoryFacts().find((f) => normalizeFact(f.text) === normalizeFact(body));
+    if (!hit?.path) {
+      return { ok: false, error: "记忆里已经没有这条事实（可能已删除或改写），请刷新后重试" };
+    }
+
+    let content = "";
+    try {
+      content = fs.readFileSync(hit.path, "utf-8");
+    } catch (e) {
+      return { ok: false, error: `读取 ${hit.path} 失败：${(e as Error).message}` };
+    }
+
+    const plan = planBulletDeletion(content, hit.text);
+    if (!plan.ok) {
+      return { ok: false, error: plan.reason ?? "无法定位", matchCount: plan.matchCount };
+    }
+
+    /* 留底：整份原文件，不是只有被删那一行（恢复时需要完整上下文） */
+    let backup = "";
+    try {
+      const dir = path.join(path.dirname(hit.path), ".trash");
+      fs.mkdirSync(dir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      backup = path.join(dir, `${stamp}-${path.basename(hit.path)}`);
+      fs.copyFileSync(hit.path, backup);
+    } catch (e) {
+      return { ok: false, error: `备份失败，已取消删除（不留底不删）：${(e as Error).message}` };
+    }
+
+    try {
+      fs.writeFileSync(hit.path, plan.newContent ?? content, "utf-8");
+    } catch (e) {
+      return { ok: false, error: `写回 ${hit.path} 失败：${(e as Error).message}` };
+    }
+
+    this.appendTrace({
+      type: "compaction",
+      message: `记忆删除（${hit.domain}）：${hit.text.slice(0, 40)}｜备份 ${path.basename(backup)}`,
+    });
+    return { ok: true, path: hit.path, backup, removed: hit.text };
   }
 
   /** 读取用户画像层（USER.md）。语义与 readMemory 一致：关掉注入即返回空。 */

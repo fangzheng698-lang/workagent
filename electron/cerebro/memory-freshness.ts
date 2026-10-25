@@ -62,8 +62,23 @@ import * as path from "node:path";
 export interface FactMeta {
   /** 首次出现时间（ISO）。 */
   firstAt: string;
-  /** 最后一次被写入/确认的时间（ISO）。 */
+  /**
+   * 最后一次被**机器**写入/同步的时间（ISO）。
+   *
+   * ⚠️ 不参与新鲜度判定 —— 它由 `syncMeta` 机械刷新（事实还在就记一次），
+   * 按它算会让所有事实永远"新鲜"。留作排查用（能看出被反复确认过）。
+   */
   lastAt: string;
+  /**
+   * 最后一次**人工**确认为"仍然成立"的时间（ISO）。
+   *
+   * 与 `lastAt` 的区别是本字段存在的全部理由：
+   *   · `lastAt` = 机器看到它还在，不代表内容正确；
+   *   · `confirmedAt` = 有人真的读过并核实过，可以重置新鲜度时钟。
+   *
+   * 缺省不存在（历史事实 / 从未确认过）。
+   */
+  confirmedAt?: string;
 }
 
 export interface MemoryMetaFile {
@@ -122,7 +137,12 @@ export function readMeta(filePath: string): MemoryMetaFile {
       /* 只接受可解析的时间；坏值直接丢，不往下游传 NaN/Invalid Date */
       if (typeof m.firstAt !== "string" || Number.isNaN(Date.parse(m.firstAt))) continue;
       const lastAt = typeof m.lastAt === "string" && !Number.isNaN(Date.parse(m.lastAt)) ? m.lastAt : m.firstAt;
-      facts[k] = { firstAt: m.firstAt, lastAt };
+      const out: FactMeta = { firstAt: m.firstAt, lastAt };
+      /* 坏的人工确认时间丢弃（而不是整条丢弃）—— 最坏退回"未确认" */
+      if (typeof m.confirmedAt === "string" && !Number.isNaN(Date.parse(m.confirmedAt))) {
+        out.confirmedAt = m.confirmedAt;
+      }
+      facts[k] = out;
     }
     return { version: 1, facts };
   } catch {
@@ -156,6 +176,14 @@ export function writeMeta(filePath: string, meta: MemoryMetaFile): boolean {
  * 重新变成"崭新"，反而助长记忆膨胀的错觉。
  *
  * 索引体积可忽略（每条 ~60 字节），不做清理。
+ *
+ * ## ⚠️ 必须原样保留 confirmedAt
+ *
+ * 这一点极易写错：如果重建对象时只写 `{ firstAt, lastAt }`，那么
+ * 用户手工确认过的条目会在**下一次机器同步时被静默抹掉**，重新变成
+ * 过期。而且没有任何提示 —— 用户只会觉得"我确认了怎么又跳出来了"，
+ * 然后再确认、再被抹掉。这类"状态被后台覆盖"的 bug 最难查，
+ * 因为它只在特定时序下出现（先确认、后有萃取同步）。
  */
 export function syncMeta(
   meta: MemoryMetaFile,
@@ -170,7 +198,12 @@ export function syncMeta(
     if (!key) continue;
     const prev = next.facts[key];
     if (prev) {
-      next.facts[key] = { firstAt: prev.firstAt, lastAt: now };
+      next.facts[key] = {
+        firstAt: prev.firstAt,
+        lastAt: now,
+        /* 人工确认是独立信号，机器同步无权清除 */
+        ...(prev.confirmedAt ? { confirmedAt: prev.confirmedAt } : {}),
+      };
       touched += 1;
     } else {
       next.facts[key] = { firstAt: now, lastAt: now };
@@ -190,25 +223,48 @@ export const STALE_DAYS = 30;
 /**
  * 判断一条事实的新鲜度。
  *
- * ## 为什么按"首次出现"算，而不是"最后写入"
+ * ## 判据顺序：confirmedAt → firstAt
  *
  * `lastAt` 会在每次萃取同步时被刷新（因为事实还在，就记一次"确认"）。
  * 如果按它算，**所有事实永远都是新鲜的** —— 那我们做的这件事就没有意义。
  *
- * 真正想知道的是「这条断言是什么时候开始成立的」。那是 `firstAt`。
- * `lastAt` 留作排查用（能看出这条被反复确认过），不参与新鲜度判定。
+ * 所以基准取 `firstAt`（"这条断言何时开始成立"）。但有两种情况需要修正：
+ *
+ *   · `confirmedAt` 存在 → 用它。人工核实过"今天仍然成立"，从那一刻起
+ *     重新计时是正确的：这类事实确实被验证过，不该继续被标成过期。
+ *     没有这一步，"确认仍成立"按钮按了等于没按 —— 界面提示消失不了，
+ *     用户会以为功能坏了，然后转向批量删除。
+ *   · `firstAt` 本身没有权威性可言（它是机器第一次看到它的时间），
+ *     但在没有人工信号时它是唯一可用的信息，保留它。
+ *
+ * `lastAt` 始终不参与判定。
  */
 export function freshnessOf(
   meta: FactMeta | undefined,
   now: Date = new Date(),
 ): { level: Freshness; days: number | null } {
-  if (!meta?.firstAt) return { level: "unknown", days: null };
-  const t = Date.parse(meta.firstAt);
-  if (Number.isNaN(t)) return { level: "unknown", days: null };
-  const days = Math.floor((now.getTime() - t) / 86_400_000);
+  if (!meta) return { level: "unknown", days: null };
+  const basis = pickBasis(meta);
+  if (!basis) return { level: "unknown", days: null };
+  const days = Math.floor((now.getTime() - basis) / 86_400_000);
   if (days < FRESH_DAYS) return { level: "fresh", days };
   if (days < STALE_DAYS) return { level: "aging", days };
   return { level: "stale", days };
+}
+
+/**
+ * 选新鲜度的计时起点（毫秒时间戳；null = 无从判断）。
+ *
+ * 优先 `confirmedAt`（人工核实）；没有则 `firstAt`（首次写入）。
+ * 抽成函数是因为 `freshnessOf` 与界面展示需要**同一套**判断，
+ * 各写一份必然漂移。
+ */
+export function pickBasis(meta: FactMeta | undefined): number | null {
+  if (!meta) return null;
+  const c = meta.confirmedAt ? Date.parse(meta.confirmedAt) : NaN;
+  if (!Number.isNaN(c)) return c;
+  const f = Date.parse(meta.firstAt);
+  return Number.isNaN(f) ? null : f;
 }
 
 /** 天数 → 人话（用于注入标注）。 */
@@ -233,6 +289,12 @@ function humanDays(days: number): string {
  *
  * 时间未知（手改过 / 索引丢失）也不标：编不出时间就保持沉默，
  * 不假装知道。
+ *
+ * ## 措辞区分"记录"与"核实"
+ *
+ * 计时起点可能是 `firstAt`（机器第一次看到）或 `confirmedAt`（人工核实）。
+ * 两者对模型的意义不同：前者只说明"它存在很久了"，后者说明"有人查过
+ * 它当时是对的，但之后又过了这么久"。混用同一句话会让模型误判。
  */
 export function freshnessNote(
   meta: FactMeta | undefined,
@@ -240,8 +302,10 @@ export function freshnessNote(
 ): string {
   const { level, days } = freshnessOf(meta, now);
   if (level === "unknown" || level === "fresh" || days === null) return "";
-  if (level === "aging") return `（${humanDays(days)}记录）`;
-  return `（${humanDays(days)}记录，可能已过时，使用前建议核实）`;
+  const basisIsConfirmed = Boolean(meta?.confirmedAt) && !Number.isNaN(Date.parse(meta!.confirmedAt!));
+  const head = basisIsConfirmed ? `${humanDays(days)}核实过` : `${humanDays(days)}记录`;
+  if (level === "aging") return `（${head}）`;
+  return `（${head}，可能已过时，使用前建议核实）`;
 }
 
 /**
@@ -253,7 +317,14 @@ export function freshnessNote(
  *    标注算进去，否则标注会挤掉真实内容）；
  * 2. 单测里的"与改造前逐字节一致"断言：剥掉标注后必须与旧实现完全相同，
  *    这样才既保留原断言的保护力，又允许新增标注。
+ *
+ * ## 正则必须与 freshnessNote 的措辞同步
+ *
+ * 标注有两种措辞（`…记录` / `…核实过`）。这里用「以全角括号结尾、
+ * 内容含"记录"或"核实"」来匹配，而**不是**只认"记录" —— 否则
+ * 人工确认过的条目会剥不掉，导致它的标注被当成事实正文计入预算。
+ * 改措辞时务必同步改这里（单测里有对应用例守着）。
  */
 export function stripFreshnessNote(text: string): string {
-  return String(text ?? "").replace(/（[^（）]*记录[^（）]*）$/, "").trimEnd();
+  return String(text ?? "").replace(/（[^（）]*(?:记录|核实)[^（）]*）$/, "").trimEnd();
 }

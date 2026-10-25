@@ -1827,3 +1827,239 @@ test("index 落盘：坏时间条目被丢弃，不往下游传 Invalid Date", a
 test("index 落盘：目录不存在时写失败返回 false 而不抛", () => {
   assert.equal(writeMeta("/nonexistent-root-xyz/deep/.meta.json", emptyMeta()), false);
 });
+
+/* ── 22. 记忆清理（electron/cerebro/memory-curation.ts） ──
+ *
+ * 守的是「逐条确认」这条原则真的落实到了代码里：
+ *   · 没有批量入口（导出清单里不许出现 deleteMany/deleteAll）
+ *   · 只删点名那一条，不误伤相邻事实
+ *   · 归一化撞车时拒绝，绝不猜
+ *   · 只删 bullet 行，不把非 bullet 内容（标题/段落）重渲染丢掉
+ *   · 「确认仍成立」能真正重置新鲜度时钟（否则按钮等于没用）
+ *   · 机器同步不许抹掉人工确认（否则确认了又跳出来）
+ */
+const { planBulletDeletion, planConfirm, selectCurationItems } = await import(
+  "../dist-electron/cerebro/memory-curation.js"
+);
+/**
+ * 这些符号在第 21 节已经导入过（同名 const 不能重复声明）。
+ * 这里用别名，避免与上面的解构冲突 —— 同时保持各节自包含，
+ * 不依赖"必须按顺序执行"的隐式约定。
+ */
+const {
+  freshnessOf: freshnessOf2,
+  syncMeta: syncMeta2,
+  emptyMeta: emptyMeta2,
+  factFingerprint: factFingerprint2,
+  freshnessNote: freshnessNote2,
+  stripFreshnessNote: stripFreshnessNote2,
+} = await import("../dist-electron/cerebro/memory-freshness.js");
+
+test("清理：模块不导出任何批量删除入口（原则必须是硬约束）", async () => {
+  const mod = await import("../dist-electron/cerebro/memory-curation.js");
+  const names = Object.keys(mod);
+  for (const bad of ["deleteMany", "deleteAll", "bulkDelete", "clearDomain", "purge"]) {
+    assert.ok(!names.includes(bad), `出现了批量入口 ${bad} —— 逐条确认原则被绕过`);
+  }
+});
+
+test("删除计划：只删点名那一条，相邻事实原样保留", () => {
+  const content = "# 项目记忆\n\n- 事实甲\n- 事实乙\n- 事实丙\n";
+  const p = planBulletDeletion(content, "事实乙");
+  assert.equal(p.ok, true);
+  assert.equal(p.removedLine, "- 事实乙");
+  const out = p.newContent;
+  assert.ok(out.includes("- 事实甲"));
+  assert.ok(out.includes("- 事实丙"));
+  assert.ok(!out.includes("事实乙"), "被删的那条不能残留");
+});
+
+test("删除计划：不重渲染整个文件 —— 标题与说明段落必须原样保留", () => {
+  /**
+   * 若实现改成"解析成 bullets 再 renderMemory"，文件里这些非 bullet
+   * 内容会被整体丢掉。记忆文件是用户可能手改过的文本，不是本程序
+   * 独占的数据库。
+   */
+  const content = "# 项目记忆\n\n> 以下为人工维护，勿自动改写\n\n- 事实甲\n- 事实乙\n";
+  const p = planBulletDeletion(content, "事实甲");
+  assert.equal(p.ok, true);
+  assert.ok(p.newContent.startsWith("# 项目记忆"), "标题被吞了");
+  assert.ok(p.newContent.includes("> 以下为人工维护，勿自动改写"), "说明段落被吞了");
+});
+
+test("删除计划：归一化后撞车时拒绝，绝不猜（标点差异的两条）", () => {
+  const content = "- 这条事实\n- 这条事实。\n";
+  const p = planBulletDeletion(content, "这条事实");
+  assert.equal(p.ok, false);
+  assert.equal(p.matchCount, 2);
+  assert.match(p.reason, /拒绝猜测/);
+});
+
+test("删除计划：目标已不存在时拒绝（界面数据过期）", () => {
+  const p = planBulletDeletion("- 事实甲\n", "早就删掉的事实");
+  assert.equal(p.ok, false);
+  assert.equal(p.matchCount, 0);
+  assert.match(p.reason, /已经没有这条/);
+});
+
+test("删除计划：目标为空白时拒绝，不做任何猜测", () => {
+  for (const bad of ["", "   ", "\n"]) {
+    const p = planBulletDeletion("- 事实甲\n", bad);
+    assert.equal(p.ok, false);
+    assert.equal(p.matchCount, 0);
+  }
+});
+
+test("删除计划：标点/空白差异仍能匹配到唯一目标（按同一套归一化）", () => {
+  const p = planBulletDeletion("- pandoc 需 A4 reference.docx。\n", "pandoc需A4 reference.docx");
+  assert.equal(p.ok, true, "归一化必须与判重一致，否则用户点删除会「找不到」");
+});
+
+test("删除计划：非 bullet 行不会被当成目标删掉", () => {
+  /* 段落里出现同样的文字，不该被当成事实删掉 —— 只有 `- ` 开头才算事实 */
+  const content = "# 标题\n\n这句话是事实甲但不是条目\n\n- 事实乙\n";
+  const p = planBulletDeletion(content, "这句话是事实甲但不是条目");
+  assert.equal(p.ok, false);
+  assert.equal(p.matchCount, 0);
+});
+
+test("确认仍成立：写 confirmedAt，不动 firstAt（两个是不同的事实）", () => {
+  const prev = { firstAt: "2026-08-01T00:00:00Z", lastAt: "2026-09-01T00:00:00Z" };
+  const now = "2026-10-26T00:00:00Z";
+  const r = planConfirm(prev, "事实甲", now);
+  assert.equal(r.firstAt, "2026-08-01T00:00:00Z", "firstAt 记录了这条何时开始存在，不能被覆盖");
+  assert.equal(r.confirmedAt, now);
+});
+
+test("确认仍成立：重置新鲜度时钟（否则按钮按了等于没按）", () => {
+  const now = new Date("2026-10-26T00:00:00Z");
+  const meta = { firstAt: "2026-06-01T00:00:00Z", lastAt: "2026-06-01T00:00:00Z" };
+  assert.equal(freshnessOf2(meta, now).level, "stale", "确认前是过期");
+  const confirmed = planConfirm(meta, "事实甲", now.toISOString());
+  assert.equal(freshnessOf2(confirmed, now).level, "fresh", "确认后必须立刻变新鲜");
+});
+
+test("确认仍成立：无历史记录时 firstAt 取 now（唯一一处诚实编时间）", () => {
+  const now = "2026-10-26T00:00:00Z";
+  const r = planConfirm(undefined, "事实甲", now);
+  assert.equal(r.firstAt, now);
+  assert.equal(r.confirmedAt, now);
+});
+
+test("确认仍成立：坏时间的历史记录被忽略，不传 NaN 下去", () => {
+  const now = "2026-10-26T00:00:00Z";
+  const r = planConfirm({ firstAt: "not-a-date", lastAt: "bad" }, "事实甲", now);
+  assert.equal(r.firstAt, now);
+});
+
+test("机器同步：不许抹掉人工确认（否则确认了又跳出来）", () => {
+  const t1 = "2026-06-01T00:00:00Z";
+  const confirmedAt = "2026-10-26T00:00:00Z";
+  let meta = syncMeta2(emptyMeta2(), ["事实甲"], t1).meta;
+  const key = factFingerprint2("事实甲");
+  meta.facts[key] = planConfirm(meta.facts[key], "事实甲", confirmedAt);
+
+  /* 模拟一次萃取同步：事实还在，于是 lastAt 被刷新 */
+  meta = syncMeta2(meta, ["事实甲"], "2026-10-27T00:00:00Z").meta;
+  assert.equal(meta.facts[key].confirmedAt, confirmedAt, "人工确认被机器同步静默抹掉了");
+  assert.equal(meta.facts[key].lastAt, "2026-10-27T00:00:00Z");
+  /* 确认过的事实不该因为一次同步重新变成过期 */
+  assert.equal(freshnessOf2(meta.facts[key], new Date("2026-10-27T00:00:00Z")).level, "fresh");
+});
+
+test("注入标注：确认过的条目措辞是「核实过」，不是「记录」", () => {
+  const now = new Date("2026-10-26T00:00:00Z");
+  const note = freshnessNote2(
+    { firstAt: "2026-06-01T00:00:00Z", lastAt: "2026-06-01T00:00:00Z", confirmedAt: "2026-09-01T00:00:00Z" },
+    now,
+  );
+  assert.match(note, /核实过/, "人工确认与机器记录的语义不同，措辞必须区分");
+  assert.ok(!/记录/.test(note));
+});
+
+test("注入标注：「核实过」必须能被剥离干净（否则标注被当成事实计入预算）", () => {
+  const base = "pandoc 需 A4 reference.docx";
+  const note = freshnessNote2(
+    { firstAt: "2026-06-01T00:00:00Z", lastAt: "2026-06-01T00:00:00Z", confirmedAt: "2026-09-01T00:00:00Z" },
+    new Date("2026-10-26T00:00:00Z"),
+  );
+  assert.equal(stripFreshnessNote2(`${base}${note}`), base);
+});
+
+test("清理清单：只列 aging 与 stale，新鲜与未知不列", () => {
+  const now = new Date("2026-10-26T00:00:00Z");
+  const day = 86400000;
+  const facts = [
+    { text: "新鲜事实", domain: "general", path: "/m/MEMORY.md" },
+    { text: "中期事实", domain: "general", path: "/m/MEMORY.md" },
+    { text: "过期事实", domain: "coding", path: "/m/domains/coding.md" },
+    { text: "无时间事实", domain: "general", path: "/m/MEMORY.md" },
+  ];
+  const metaFacts = {
+    [factFingerprint2("新鲜事实")]: { firstAt: new Date(now - 2 * day).toISOString(), lastAt: "" },
+    [factFingerprint2("中期事实")]: { firstAt: new Date(now - 20 * day).toISOString(), lastAt: "" },
+    [factFingerprint2("过期事实")]: { firstAt: new Date(now - 45 * day).toISOString(), lastAt: "" },
+  };
+  const items = selectCurationItems(facts, metaFacts, factFingerprint2, now);
+  assert.deepEqual(items.map((i) => i.text), ["过期事实", "中期事实"], "最旧的排最前");
+  assert.equal(items[0].level, "stale");
+  assert.equal(items[1].level, "aging");
+});
+
+test("清理清单：带出真实文件路径与域（删除要精确定位）", () => {
+  const now = new Date("2026-10-26T00:00:00Z");
+  const facts = [{ text: "过期事实", domain: "coding", path: "/m/domains/coding.md" }];
+  const metaFacts = {
+    [factFingerprint2("过期事实")]: { firstAt: new Date(now - 60 * 86400000).toISOString(), lastAt: "" },
+  };
+  const [it] = selectCurationItems(facts, metaFacts, factFingerprint2, now);
+  assert.equal(it.path, "/m/domains/coding.md");
+  assert.equal(it.domain, "coding");
+  assert.equal(it.days, 60);
+});
+
+test("清理清单：确认过的条目带 confirmed 标记（界面要能说明「你确认过，又过了 N 天」）", () => {
+  const now = new Date("2026-10-26T00:00:00Z");
+  const facts = [{ text: "曾确认事实", domain: "general", path: "/m/MEMORY.md" }];
+  const metaFacts = {
+    [factFingerprint2("曾确认事实")]: {
+      firstAt: "2026-01-01T00:00:00Z",
+      lastAt: "",
+      confirmedAt: new Date(now - 40 * 86400000).toISOString(),
+    },
+  };
+  const [it] = selectCurationItems(facts, metaFacts, factFingerprint2, now);
+  assert.equal(it.confirmed, true);
+  assert.equal(it.days, 40, "天数按确认时间算，不是按 firstAt");
+});
+
+test("清理清单：拿不到路径的条目仍列出，但标记为不可操作", () => {
+  /**
+   * 不能因为"删不掉"就不显示 —— 它确实在过期，用户有权知道。
+   * 但按钮必须置灰（canAct=false），否则点下去才报错，用户会以为是故障。
+   */
+  const now = new Date("2026-10-26T00:00:00Z");
+  const facts = [{ text: "无路径事实", domain: "general", path: undefined }];
+  const metaFacts = {
+    [factFingerprint2("无路径事实")]: { firstAt: new Date(now - 50 * 86400000).toISOString(), lastAt: "" },
+  };
+  const [it] = selectCurationItems(facts, metaFacts, factFingerprint2, now);
+  assert.ok(it, "仍然要列出来");
+  assert.equal(it.canAct, false);
+});
+
+test("清理清单：归一化撞车的条目在列表里就标成不可操作（不等到点下去才报错）", () => {
+  const now = new Date("2026-10-26T00:00:00Z");
+  const old = new Date(now - 50 * 86400000).toISOString();
+  const facts = [
+    { text: "撞车事实", domain: "general", path: "/m/MEMORY.md" },
+    { text: "撞车事实。", domain: "general", path: "/m/MEMORY.md" },
+  ];
+  const metaFacts = {
+    [factFingerprint2("撞车事实")]: { firstAt: old, lastAt: "" },
+    [factFingerprint2("撞车事实。")]: { firstAt: old, lastAt: "" },
+  };
+  const items = selectCurationItems(facts, metaFacts, factFingerprint2, now);
+  assert.equal(items.length, 2);
+  assert.ok(items.every((i) => i.canAct === false), "两条都无法唯一定位，都该置灰");
+});

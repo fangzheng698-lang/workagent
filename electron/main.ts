@@ -662,6 +662,40 @@ app.whenReady().then(() => {
     }
   });
 
+  /* ─────────── 记忆清理（逐条确认，刻意无批量入口） ─────────── */
+
+  /**
+   * 列出需要人工过目的条目（aging + stale）。
+   *
+   * 返回值里**不含**任何"批量"字段（如可删除总数、全选 id 列表）——
+   * 这是有意的。界面上能点到"一次清干净"的入口，用户就会那么做，
+   * 而过期 ≠ 错误：一条三个月前的 pandoc 版本事实很可能仍然成立。
+   */
+  ipcMain.handle("cerebro:memory:curation", () => {
+    try {
+      return runtime?.memoryCurationList() ?? { items: [], total: 0 };
+    } catch (e) {
+      return { items: [], total: 0, error: (e as Error).message };
+    }
+  });
+
+  /** 确认一条「仍然成立」：只刷新人工确认时间，不改事实文本。 */
+  ipcMain.handle("cerebro:memory:confirm", (_e, payload: { text: string }) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.memoryConfirm(payload?.text ?? "");
+  });
+
+  /**
+   * 删除一条。
+   *
+   * 只接受 `text`，**不接受路径** —— 路径由运行时按当前事实现查。
+   * 让渲染层传路径的话，一个过期的界面状态就能让删除落到错误文件上。
+   */
+  ipcMain.handle("cerebro:memory:delete", (_e, payload: { text: string }) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.memoryDelete(payload?.text ?? "");
+  });
+
   /* ─────────── 技能沉淀（对话里的做法 → 可复用的 /技能） ─────────── */
 
   ipcMain.handle("cerebro:skill:create", (_e, payload: { name: string; description: string }) => {
