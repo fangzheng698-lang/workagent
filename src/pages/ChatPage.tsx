@@ -21,6 +21,13 @@ import { HIT_WHERE_LABEL, searchConversation, type SearchHit } from "../search";
 import {
   DEFAULT_WINDOW_TURNS, canLoadMore, nextWindowSize, trimWindow,
 } from "../window";
+import {
+  enqueue, dequeue, MAX_QUEUE, queueAgeLabel, shouldAutoSend, takeNext,
+  type QueuedMessage,
+} from "../queue";
+import {
+  isRestorableDraft, loadDraft, loadDraftFiles, saveDraft, saveDraftFiles,
+} from "../draft";
 import { useScrollFollower } from "../useScrollFollower";
 import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
 import type { Runtime } from "../usePiRuntime";
@@ -156,6 +163,63 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
   useEffect(() => {
     setDisclosure(emptyDisclosureState());
   }, [activeConvId]);
+
+  /**
+   * 草稿持久化。
+   *
+   * ## 为什么必须在切换会话时主动 load
+   *
+   * `prompt` 是普通 state，`useState("")` 只在挂载时取初值。切会话时
+   * 组件不重挂载（同一个 ChatPage），所以不写这个 effect 的话，
+   * 用户从会话 A 切到 B 会看到 A 的草稿 —— 更糟的是接着往 B 存。
+   *
+   * ## 顺序：先存旧的，再读新的
+   *
+   * effect 的 cleanup 在依赖变化时跑，正好用来存"离开前那个会话"的
+   * 草稿。用 ref 记当前会话 id，避免读写同一个键。
+   */
+  const draftConvRef = useRef(activeConvId);
+  useEffect(() => {
+    /*
+     * 存上一个会话的草稿（用 ref 里的旧 id，不能用 activeConvId ——
+     * 它已经是新值了，会写到新会话上去）。
+     */
+    if (draftConvRef.current !== activeConvId) {
+      saveDraft(draftConvRef.current, prompt);
+      saveDraftFiles(draftConvRef.current, attachments);
+      draftConvRef.current = activeConvId;
+      /* 读新会话的草稿 */
+      const text = loadDraft(activeConvId);
+      setPrompt(isRestorableDraft(text) ? text : "");
+      setAttachments(loadDraftFiles(activeConvId));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeConvId]);
+
+  /**
+   * 输入即时落盘（防抖 300ms）。
+   *
+   * 为什么防抖：每敲一个字写一次 localStorage 会拖慢输入（同步 API）。
+   * 300ms 是"用户停顿时"的合理阈值，也保证意外关窗最多丢 0.3 秒的输入。
+   *
+   * 为什么卸载时再存一次：防抖窗口内关窗会丢掉最后那次输入。cleanup
+   * 里同步存一次，覆盖这个缝隙 —— 这里必须用当前值而不是 ref 快照，
+   * 因为卸载后不会再有人补写。
+   */
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      saveDraft(activeConvId, prompt);
+      saveDraftFiles(activeConvId, attachments);
+    }, 300);
+    return () => window.clearTimeout(t);
+  }, [prompt, attachments, activeConvId]);
+
+  /**
+   * 回答队列。
+   *
+   * 流式期间允许排队，而不是把发送键变成"只能停止"。详见 `queue.ts`。
+   */
+  const [queue, setQueue] = useState<QueuedMessage[]>([]);
 
   /**
    * 消息级操作。
@@ -337,16 +401,50 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     </div>
   ) : null;
 
-
   const send = async (text = prompt) => {
     const clean = text.trim();
     if (!clean && attachments.length === 0) return;
-    setPrompt("");
     onLeaveHome();
+
+    /**
+     * ## 清空输入必须发生在**确认能发之后**
+     *
+     * 原来这里一进来就 `setPrompt("")`，然后才检查 `rt.conn !== "ready"`。
+     * 后果：运行时没就绪时，用户辛苦写的一段提示词被清空，屏幕上只留
+     * 一句"运行时未就绪"。用户要重新写一遍。
+     *
+     * 现在的顺序：先检查 → 不通过就**保留输入并提示** → 通过了才清。
+     * 顺带把草稿也保住（草稿是"确认发出后才清"，见 `draft.ts`）。
+     */
     if (rt.conn !== "ready") {
       notify(rt.conn === "unavailable" ? "需在 Electron 窗口内运行" : `运行时未就绪：${rt.error || "启动中"}`);
       return;
     }
+
+    /**
+     * 流式中：**排队**，不拒绝也不打断。
+     *
+     * 原来是"发送键变停止键"，用户想补一句只能等。排队让他现在就能写，
+     * 本轮结束后自动发出。想立刻停才按停止键 —— 两者是不同的意图。
+     */
+    if (rt.streaming) {
+      const r = enqueue(queue, clean, `q-${Date.now()}`, Date.now());
+      if (!r.ok) {
+        if (r.reason) notify(r.reason);
+        return;
+      }
+      setQueue(r.queue);
+      setPrompt("");
+      saveDraft(activeConvId, "");
+      saveDraftFiles(activeConvId, attachments);
+      setAttachments([]);
+      notify(`已排队（第 ${r.queue.length} 条），本轮结束后自动发出`);
+      return;
+    }
+
+    /* 确认能发 → 现在才清输入与草稿 */
+    setPrompt("");
+    saveDraft(activeConvId, "");
     /**
      * 附件处理：把路径附在消息末尾，用明确的分隔标出。
      *
@@ -406,6 +504,40 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     await rt.send(withFiles);
   };
 
+  /**
+   * 队列自动发送。
+   *
+   * ## 为什么用 ref 转发 `send`
+   *
+   * `send` 是普通函数（不是 useCallback），每次渲染都是新实例。
+   * effect 依赖它会导致"每次渲染都跑一遍"，所以把最新实例存进 ref，
+   * effect 只依赖真正需要的信号（streaming / aborted / queue）。
+   *
+   * ## 为什么延迟一拍
+   *
+   * 本轮刚结束时 `rt.streaming` 从 true 变 false，但 `rt.blocks` 的收尾
+   * 更新可能还在同一批 setState 里。立刻发会让新一轮的 user 块插在
+   * 上一轮答案之前。让出一拍，等 React 提交完这批更新。
+   */
+  const sendRef = useRef(send);
+  sendRef.current = send;
+
+  useEffect(() => {
+    if (!shouldAutoSend({
+      streaming: rt.streaming,
+      queueLength: queue.length,
+      aborted: rt.aborted,
+    })) return;
+
+    const t = window.setTimeout(() => {
+      const { next, rest } = takeNext(queue);
+      if (!next) return;
+      setQueue(rest);
+      void sendRef.current(next.text);
+    }, 0);
+    return () => window.clearTimeout(t);
+  }, [rt.streaming, rt.aborted, queue]);
+
   /** 选文件：走主进程对话框（拿绝对路径），比 <input type=file> 更可靠。 */
   const pickAttachment = async () => {
     const picked = await rt.chooseFiles();
@@ -439,6 +571,37 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
       }}
     >
       {composer3.pop}
+      {/*
+        队列面板。
+        放在输入框**上方**：它表达的是"这些已经交出去了，正在等"，
+        所以要在输入区之上而不是混进输入区。每条可单独撤销 ——
+        排队之后改主意很常见（"我刚才那句不必问了"）。
+      */}
+      {queue.length > 0 ? (
+        <div className="queue-panel" aria-label="待发送队列">
+          <div className="qp-head">
+            <Clock3 size={12} />
+            <b>{queue.length}</b> 条排队中 · 本轮结束后自动发出
+            <span className="qp-max">（上限 {MAX_QUEUE}）</span>
+          </div>
+          <ul className="qp-list">
+            {queue.map((m) => (
+              <li key={m.id}>
+                <span className="qp-age">{queueAgeLabel(m.queuedAt, Date.now())}</span>
+                <span className="qp-text">{m.text}</span>
+                <button
+                  className="qp-del"
+                  title="撤销这一条"
+                  aria-label={`撤销：${m.text.slice(0, 20)}`}
+                  onClick={() => setQueue((q) => dequeue(q, m.id))}
+                >
+                  <X size={11} />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <AttachmentBar files={attachments} onRemove={(f) => setAttachments((p) => p.filter((x) => x !== f))} />
       <div className="composer">
         <textarea
@@ -547,11 +710,34 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
                 · 输出中 → 同一个位置变成停止键（红色方块图标）
               位置恒定，肌肉记忆不用重建；红色 + 图标形态差异保证不会误点。
             */}
+            {/*
+              ★ 流式中：主位是停止键，但**旁边给一个排队键**。
+
+              原来的两态切换（空闲发送 / 输出中停止）有个缺口：输出中
+              用户想补一句时**没有可见的提交入口** —— Enter 虽然能走
+              排队分支，但他不知道有这个能力，只能干等。
+
+              所以流式时保留停止键（那是主操作，显式中止），在它左边
+              多一个较小的排队键（仅当输入框有内容时出现）。两个键
+              大小与位置都不同，不会误点。
+            */}
             {rt.streaming ? (
-              <button className="send-button stop" title="中止本轮执行（Esc）"
-                onClick={() => void rt.abort()} aria-label="中止">
-                <Square size={16} fill="currentColor" />
-              </button>
+              <>
+                {prompt.trim() ? (
+                  <button
+                    className="queue-button"
+                    title={`排队（第 ${queue.length + 1} 条），本轮结束后自动发出`}
+                    aria-label="排队发送"
+                    onClick={() => void send()}
+                  >
+                    <Clock3 size={15} />
+                  </button>
+                ) : null}
+                <button className="send-button stop" title="中止本轮执行（Esc）"
+                  onClick={() => void rt.abort()} aria-label="中止">
+                  <Square size={16} fill="currentColor" />
+                </button>
+              </>
             ) : (
               <button className="send-button" title="发送" onClick={() => void send()} aria-label="发送">
                 <Send size={17} />

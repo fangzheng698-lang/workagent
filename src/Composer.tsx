@@ -14,6 +14,7 @@
  * 所以这里的每个分支都必须打到真实能力（真实文件树 / 真实技能列表 / 真实子进程）。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
+import { rankFileCandidates } from "./file-candidates";
 import { FileText, FolderOpen, Sparkles, SquareTerminal, X } from "lucide-react";
 import type { SkillInfo } from "./bridge";
 import { detectBackgroundShell } from "./modes";
@@ -149,10 +150,27 @@ export function usePrefixComposer(opts: {
       return [...builtins, ...skillItems];
     }
     if (state.prefix === "@") {
-      return files
-        .filter((f) => !q || f.toLowerCase().includes(q))
-        .slice(0, 60)
-        .map((f) => ({ value: f, label: f, kind: "@" as Prefix }));
+      /**
+       * 文件候选要**排序**，不能只过滤。
+       *
+       * 原来 `filter(...).slice(0, 60)` 保留文件树的遍历顺序，于是
+       * 输入 `app` 时 `src/components/AppShell/index.tsx` 排在
+       * `src/app.ts` 前面，用户想要的 `ChatPage.tsx` 可能落到第 40 位。
+       * 排序判据（文件名命中 > 路径命中、前缀 > 中间、短路径优先）
+       * 在 `file-candidates.ts`，门禁可直接 import 验证。
+       */
+      return rankFileCandidates(files, q, 60).map((r) => ({
+        value: r.path,
+        label: r.path,
+        /**
+         * hint 只在"命中文件名"时补上目录，帮用户确认是哪个同名文件；
+         * 命中路径时 label 已经包含目录，再补就重复了。
+         */
+        ...(r.hitIn === "base" && r.base !== r.path
+          ? { hint: r.path.slice(0, r.path.length - r.base.length - 1) }
+          : {}),
+        kind: "@" as Prefix,
+      }));
     }
     return [];
   }, [state, skills, files]);
