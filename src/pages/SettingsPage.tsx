@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles, Download, Eraser } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
+import { DENSITY_META } from "../density";
 import type { SecurityRuleView } from "../bridge";
 
 /**
@@ -295,6 +296,48 @@ export default function SettingsPage({
                     <button className={`switch ${rt.settings.ui.compact ? "on" : ""}`}
                       onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, compact: !rt.settings!.ui.compact } })}>
                       {rt.settings.ui.compact ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+
+                  {/*
+                    对话展示密度。
+                    三档而不是一个开关：不同任务对"过程"的需求不一样 ——
+                    改 bug 想知道跑了什么命令，只想看结果时过程该整体折起来，
+                    排查疑难时又想连思考一起平铺。一个开关满足不了三种。
+                  */}
+                  <div className="setting-row setting-row-col">
+                    <div>
+                      <b>对话展示密度</b>
+                      <small>{DENSITY_META.find((m) => m.id === rt.density)?.hint}</small>
+                    </div>
+                    <div className="segmented">
+                      {DENSITY_META.map((m) => (
+                        <button
+                          key={m.id}
+                          className={rt.density === m.id ? "active" : ""}
+                          title={m.hint}
+                          onClick={() => rt.setDensity(m.id)}
+                        >
+                          {m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/*
+                    「显示思考」与密度是两个正交的维度：
+                    密度管"过程怎么组织"，这个管"推理行渲不渲染"。
+                    想只看工具不看推理 → 全折叠 + 关思考；
+                    想完整排查 → 平铺 + 开思考。混成一个开关反而表达不了。
+                  */}
+                  <div className="setting-row">
+                    <div>
+                      <b>显示思考过程</b>
+                      <small>关闭后不渲染已完成的推理；流式中仍显示"正在思考"指示器</small>
+                    </div>
+                    <button className={`switch ${rt.showThinking ? "on" : ""}`}
+                      onClick={() => rt.setShowThinking(!rt.showThinking)}>
+                      {rt.showThinking ? <><Check size={12} /> 开</> : "关"}
                     </button>
                   </div>
                 </>

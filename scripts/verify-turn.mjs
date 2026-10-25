@@ -45,17 +45,32 @@ if (!esbuildBin) {
 }
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-turn-"));
+/**
+ * 转译并**内联**相对依赖。
+ *
+ * 为什么必须 `--bundle`：esbuild 默认按文件逐个转译，产出的 import
+ * 语句是 `from "./edit-group"`（没有扩展名），而 Node 的 ESM 解析要求
+ * 显式扩展名 —— 于是 `density.ts` 依赖 `edit-group.ts` 时会
+ * `ERR_MODULE_NOT_FOUND`。
+ *
+ * 打包后相对依赖被内联，只剩 `import type`（编译期消除，不产生运行时
+ * 依赖），所以不会把 React 之类的东西拖进来。
+ */
 async function load(rel) {
   const out = path.join(tmpDir, path.basename(rel).replace(/\.ts$/, ".mjs"));
-  execFileSync(esbuildBin, [path.resolve(rel), "--format=esm", `--outfile=${out}`], {
-    stdio: "pipe",
-  });
+  execFileSync(
+    esbuildBin,
+    [path.resolve(rel), "--bundle", "--format=esm", `--outfile=${out}`],
+    { stdio: "pipe" },
+  );
   return import(pathToFileURL(out).href);
 }
 
 const turnGroup = await load("src/turn-group.ts");
 const disclosure = await load("src/disclosure-choice.ts");
 const scrollIntent = await load("src/scroll-intent.ts");
+const msgActions = await load("src/message-actions.ts");
+const density = await load("src/density.ts");
 
 /* ── 构造最小 ChatBlock ── */
 const user = (id, text) => ({ id, kind: "user", text, at: 1000 });
@@ -306,7 +321,199 @@ check("手势事件清单必须是四个，且不含 scroll", () => {
   assert.ok(!scrollIntent.GESTURE_EVENTS.includes("scroll"), "scroll 无法区分用户与内容增高");
 });
 
-/* ══════════════ ④ 源码级不变量（防止实现被改回去） ══════════════ */
+/* ══════════════ ④ 消息级操作 ══════════════ */
+
+const mkTurn = (userText, answerText, extra = {}) => {
+  const g = turnGroup.groupTurns([
+    user("u1", userText),
+    ...(extra.body ?? []),
+    ...(answerText ? [asst("a1", answerText)] : []),
+  ]);
+  return g[0];
+};
+
+check("有答案的轮次可以重新生成", () => {
+  const t = mkTurn("问题", "答案");
+  assert.equal(msgActions.regenerateAvailability(t, { active: false }).enabled, true);
+});
+
+check("★ 执行中的轮次不能重新生成（并给出原因）", () => {
+  const t = mkTurn("问题", "答案");
+  const r = msgActions.regenerateAvailability(t, { active: true });
+  assert.equal(r.enabled, false);
+  assert.ok(r.reason && r.reason.length > 4, "禁用必须带人话原因");
+});
+
+check("★ 没有答案的轮次不能重新生成（那是「重试」不是「重生成」）", () => {
+  const t = mkTurn("问题", "", { body: [tool("t1", "bash", "ls")] });
+  const r = msgActions.regenerateAvailability(t, { active: false });
+  assert.equal(r.enabled, false);
+  assert.ok(/没有产出答复/.test(r.reason ?? ""), r.reason);
+});
+
+check("复制只取答案，不含过程", () => {
+  const t = turnGroup.groupTurns([
+    user("u1", "问题"),
+    think("k1", "一大段推理"),
+    tool("t1", "read", "a.md"),
+    asst("a1", "  答案是这个  "),
+  ])[0];
+  const payload = msgActions.copyPayload(t);
+  assert.equal(payload, "答案是这个", "应 trim");
+  assert.ok(!payload.includes("推理"), "不该包含思考");
+  assert.ok(!payload.includes("a.md"), "不该包含工具");
+});
+
+check("重新生成的 prompt 是原始提问", () => {
+  const t = mkTurn("  帮我看看  ", "答案");
+  const plan = msgActions.regeneratePlan(t, { entryId: "e1", laterTurnCount: 0 });
+  assert.equal(plan.prompt, "帮我看看");
+  assert.equal(plan.entryId, "e1");
+});
+
+check("★ 最后一轮重生成不需要确认（无损）", () => {
+  const t = mkTurn("问题", "答案");
+  const plan = msgActions.regeneratePlan(t, { laterTurnCount: 0 });
+  assert.equal(plan.needsConfirm, false, "最后一轮只是重答，弹确认是多余摩擦");
+});
+
+check("★ 会丢后续轮次时必须确认，并报出丢弃数量", () => {
+  const t = mkTurn("问题", "答案");
+  const plan = msgActions.regeneratePlan(t, { laterTurnCount: 3 });
+  assert.equal(plan.needsConfirm, true);
+  assert.equal(plan.discardedTurns, 3);
+});
+
+check("分支：没有 entryId 时禁用并说明（不许拿假 id 去 navigate）", () => {
+  const r = msgActions.branchAvailability(undefined, { active: false, hasLaterTurns: true });
+  assert.equal(r.enabled, false);
+  assert.ok(/分叉点/.test(r.reason ?? ""), r.reason);
+});
+
+check("分支：最后一轮禁用（等价于重新生成，没有分叉价值）", () => {
+  const r = msgActions.branchAvailability("e1", { active: false, hasLaterTurns: false });
+  assert.equal(r.enabled, false);
+  assert.ok(/最后一轮/.test(r.reason ?? ""), r.reason);
+});
+
+check("分支：执行中禁用", () => {
+  const r = msgActions.branchAvailability("e1", { active: true, hasLaterTurns: true });
+  assert.equal(r.enabled, false);
+});
+
+check("分支：中间轮 + 有 entryId → 可用", () => {
+  const r = msgActions.branchAvailability("e1", { active: false, hasLaterTurns: true });
+  assert.equal(r.enabled, true);
+});
+
+check("识别历史回填的合成块 id（h0/h12 没有真实 entry）", () => {
+  assert.equal(msgActions.isSyntheticBlockId("h0"), true);
+  assert.equal(msgActions.isSyntheticBlockId("h12"), true);
+  assert.equal(msgActions.isSyntheticBlockId("u1"), false);
+  assert.equal(msgActions.isSyntheticBlockId("1712345"), false);
+});
+
+check("laterTurnCount 边界", () => {
+  assert.equal(msgActions.laterTurnCount(0, 1), 0);
+  assert.equal(msgActions.laterTurnCount(0, 4), 3);
+  assert.equal(msgActions.laterTurnCount(3, 4), 0);
+  assert.equal(msgActions.laterTurnCount(5, 4), 0, "越界返回 0，不返回负数");
+});
+
+/* ══════════════ ⑤ 展示密度 ══════════════ */
+
+check("密度归一：脏值回退到默认，不抛错", () => {
+  assert.equal(density.normalizeDensity("nonsense"), "fully-folded");
+  assert.equal(density.normalizeDensity(undefined), "fully-folded");
+  assert.equal(density.normalizeDensity(null), "fully-folded");
+  assert.equal(density.normalizeDensity(42), "fully-folded");
+  assert.equal(density.normalizeDensity("flat"), "flat");
+  assert.equal(density.normalizeDensity("command-first"), "command-first");
+});
+
+check("默认是全折叠（一轮动辄 20 次调用，先露答案）", () => {
+  assert.equal(density.DEFAULT_DENSITY, "fully-folded");
+});
+
+check("只有 command-first 提命令到外层", () => {
+  assert.equal(density.liftsCommands("command-first"), true);
+  assert.equal(density.liftsCommands("fully-folded"), false);
+  assert.equal(density.liftsCommands("flat"), false);
+});
+
+check("flat 不渲染内层分组", () => {
+  assert.equal(density.usesInnerGroups("flat"), false);
+  assert.equal(density.usesInnerGroups("command-first"), true);
+  assert.equal(density.usesInnerGroups("fully-folded"), true);
+});
+
+const mixedBody = [
+  think("k1", "想"),
+  tool("t1", "edit", "a.md"),
+  tool("t2", "edit", "a.md"),
+  tool("t3", "bash", "npm run build"),
+  tool("t4", "edit", "b.md"),
+  tool("t5", "edit", "b.md"),
+];
+
+check("★ fully-folded：命令留在组内，edit 连续聚合", () => {
+  const plan = density.planDensityGroups(mixedBody, "fully-folded");
+  const kinds = plan.map((p) => p.kind);
+  assert.ok(!kinds.includes("detached-run"), "全折叠不提命令");
+  const groups = plan.filter((p) => p.kind === "edit-group");
+  assert.equal(groups.length, 2, "a.md / b.md 各一组");
+});
+
+check("★ command-first：命令提到外层单独成行，其余仍聚合", () => {
+  const plan = density.planDensityGroups(mixedBody, "command-first");
+  const run = plan.find((p) => p.kind === "detached-run");
+  assert.ok(run, "命令应被提出来");
+  assert.equal(run.block.id, "t3");
+  const groups = plan.filter((p) => p.kind === "edit-group");
+  assert.equal(groups.length, 2, "命令打断聚合后仍是两组");
+});
+
+check("★ flat：完全不聚合，也不提命令（全部单块）", () => {
+  const plan = density.planDensityGroups(mixedBody, "flat");
+  assert.equal(plan.length, mixedBody.length);
+  assert.ok(plan.every((p) => p.kind === "single"));
+});
+
+check("★ 三档输出顺序都与输入一致（叙事链不能断）", () => {
+  for (const mode of ["flat", "command-first", "fully-folded"]) {
+    const plan = density.planDensityGroups(mixedBody, mode);
+    const ids = plan.flatMap((p) =>
+      p.kind === "edit-group" ? p.group.map((b) => b.id) : [p.block.id],
+    );
+    assert.deepEqual(ids, mixedBody.map((b) => b.id), `${mode} 顺序错乱`);
+  }
+});
+
+check("单个 edit 不聚合成组（一个不成组）", () => {
+  const plan = density.planDensityGroups([tool("t1", "edit", "a.md")], "fully-folded");
+  assert.equal(plan.length, 1);
+  assert.equal(plan[0].kind, "single");
+});
+
+check("命令工具识别：bash/powershell 算，read 不算", () => {
+  assert.equal(density.isRunTool("bash"), true);
+  assert.equal(density.isRunTool("powershell"), true);
+  assert.equal(density.isRunTool("read"), false);
+  assert.equal(density.isRunTool("grep"), false);
+});
+
+check("密度元数据覆盖三档且都有说明", () => {
+  assert.equal(density.DENSITY_META.length, 3);
+  for (const m of density.DENSITY_META) {
+    assert.ok(m.label && m.hint, `${m.id} 缺文案`);
+  }
+  assert.deepEqual(
+    density.DENSITY_META.map((m) => m.id).sort(),
+    ["command-first", "flat", "fully-folded"],
+  );
+});
+
+/* ══════════════ ⑥ 源码级不变量（防止实现被改回去） ══════════════ */
 
 const chatSrc = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf8");
 const followerSrc = fs.readFileSync(path.resolve("src/useScrollFollower.ts"), "utf8");
@@ -332,6 +539,24 @@ check("滚动引擎挂的是手势事件，不是 scroll", () => {
 check("ChatPage 有 aria-live:log（屏幕阅读器播报新消息）", () => {
   assert.ok(/role="log"/.test(chatSrc));
   assert.ok(/aria-live="polite"/.test(chatSrc));
+});
+
+check("★ ChatPage 不在渲染期预取 entryId（会无限重渲染白屏）", () => {
+  /**
+   * 这条守住一个真实事故：`entryIdOf` 曾经在回调里调 `ensureEntryId`，
+   * 而它内部 `setState`。切页回来重挂载时立刻无限循环，
+   * 整页白掉（`verify:chat` 报 delta=undefined）。
+   *
+   * 判据：`entryIdOf` 的实现体内不能出现 setState 类调用。
+   */
+  const start = chatSrc.indexOf("entryIdOf:");
+  assert.ok(start > 0, "找不到 entryIdOf 实现");
+  const impl = chatSrc.slice(start, start + 420);
+  assert.ok(
+    !/setState|forceEntryIdRefresh|setPendingRegen|notify\(/.test(impl),
+    `entryIdOf 必须是纯读取，实测到副作用：${impl.slice(0, 160)}`,
+  );
+  assert.ok(/entryIdCache\.current\.get/.test(impl), "应只读缓存");
 });
 
 check("折叠体 header 不回显命令（避免把元数据挤走）", () => {

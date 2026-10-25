@@ -29,14 +29,25 @@
  *
  * 失败优先于停止 —— 因为"没产出答案却显示正常"是最坏的误导。
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle, Check, ChevronDown, ChevronUp, RefreshCw, Square,
+  AlertTriangle, Check, ChevronDown, ChevronUp, Copy, GitBranch, RefreshCw, Square,
 } from "lucide-react";
 import type { ChatBlock } from "./usePiRuntime";
 import { BlockView, fmtDuration } from "./components";
 import { MessageBody } from "./Markdown";
-import { groupEditBlocks, shortFile } from "./edit-group";
+import { shortFile } from "./edit-group";
+import {
+  branchAvailability,
+  copyPayload,
+  regenerateAvailability,
+} from "./message-actions";
+import {
+  DEFAULT_DENSITY,
+  normalizeDensity,
+  planDensityGroups,
+  type TranscriptDensity,
+} from "./density";
 import {
   disclosureKey,
   resolveOpen,
@@ -206,6 +217,17 @@ export function useDisclosure(
   return { open, toggle, bodyRef };
 }
 
+/** 三个消息级动作的回调。缺哪个就不渲染哪个按钮。 */
+export type TurnActions = {
+  onCopy: (text: string) => void;
+  onRegenerate: (turn: TurnGroup) => void;
+  onBranch: (turn: TurnGroup, entryId: string) => void;
+  /** 该轮 user 块在 Pi 会话树里的真实入口 id（历史回填的块没有）。 */
+  entryIdOf: (turn: TurnGroup) => string | undefined;
+  /** 该轮之后还有几轮 —— 决定「重新生成会不会丢东西」。 */
+  laterTurnsOf: (turn: TurnGroup) => number;
+};
+
 /**
  * 一轮的完整渲染。
  */
@@ -216,6 +238,8 @@ export function TurnView({
   showThinking,
   disclosure,
   onDisclosureChange,
+  actions,
+  density,
 }: {
   turn: TurnGroup;
   live: boolean;
@@ -223,8 +247,26 @@ export function TurnView({
   showThinking: boolean;
   disclosure: DisclosureState;
   onDisclosureChange: (updater: (prev: DisclosureState) => DisclosureState) => void;
+  /**
+   * 消息级操作。**可选** —— 挂载页（e2e）和只读场景不传。
+   *
+   * 这样设计而不是内部写死回调：这些操作会改会话（截断、分叉），
+   * 属于运行时职责，渲染层只负责把意图报上去。缺了就不显示按钮，
+   * 而不是显示一个点了不响应的假按钮。
+   */
+  actions?: TurnActions;
+  /** 展示密度，默认全折叠。见 `density.ts`。 */
+  density?: TranscriptDensity;
 }) {
   const phase = turnPhase(turn, live, aborted);
+  /**
+   * 归一化在渲染期做，不在存储期做。
+   *
+   * 设置里可能是脏值（手改配置、旧版本遗留），如果存储期归一，
+   * 用户改了配置文件后要重启才生效。渲染期归一让下一次重绘就正常，
+   * 且脏值不会让整个对话崩掉。
+   */
+  const mode = normalizeDensity(density ?? DEFAULT_DENSITY);
   /** 本轮仍在思考（最后一段推理还在流）。 */
   const thinkingNow = live && isLiveThinking(turn.body[turn.body.length - 1] ?? ({} as ChatBlock));
 
@@ -267,12 +309,23 @@ export function TurnView({
 
           <div ref={d.bodyRef} className="turn-process-body" hidden={!d.open}>
             {/*
-              过程内仍做一次"连续 edit 聚合"：一轮里连改同一批文件时，
-              散成 10 行会让人看不出这是一次批量修改。
-              分组纯函数在 `edit-group.ts`，门禁 verify:editgroup 验它。
+              过程内的铺法由展示密度决定（见 `density.ts`）：
+
+                · flat          → 完全按原序平铺，不做 edit 聚合
+                · command-first → 命令（bash/powershell）提到外层单独成行，
+                                  其余仍按 edit 聚合
+                · fully-folded  → 全部按 edit 聚合（默认）
+
+              `useDensityGroups` 把这件事算成一个有序的渲染计划，
+              避免在 JSX 里写三层嵌套条件。
             */}
-            {groupEditBlocks(turn.body).map((item) =>
-              "group" in item ? (
+            {planDensityGroups(turn.body, mode).map((item) =>
+              item.kind === "detached-run" ? (
+                /* 命令优先模式：命令单独成行，视觉上比组内更醒目一点 */
+                <div className="tp-row tp-row-run" key={item.key}>
+                  <BlockView b={item.block} showThinking={showThinking} />
+                </div>
+              ) : item.kind === "edit-group" ? (
                 <div className="tp-row" key={item.key}>
                   <EditGroupCard group={item.group} />
                 </div>
@@ -298,8 +351,88 @@ export function TurnView({
         </div>
       ) : null}
 
+      {/*
+        回答的操作栏：只在**有答案且不在执行中**时出现。
+
+        刻意不放 hover 才显示的浮层（很多产品那样做）：这些操作会改动
+        会话内容，藏起来反而让用户以为是"随便点一下没事"。常驻一行、
+        小字号、灰色，比悬停浮层更难误触，也更容易被发现。
+      */}
+      {turn.answer && actions ? (
+        <MessageActionBar
+          turn={turn}
+          actions={actions}
+          active={live}
+        />
+      ) : null}
+
       {/* 告警/旁注永不被折叠：藏起来等于让问题静默 */}
       {turn.attached.map((b) => <BlockView b={b} key={b.id} />)}
+    </div>
+  );
+}
+
+/**
+ * 答案下方的一行操作：复制 / 重新生成 / 分支。
+ *
+ * ## 不可用时为什么仍然渲染按钮（而不是隐藏）
+ *
+ * 隐藏会让用户以为"这个功能不存在"。渲染成禁用态 + `title` 写清原因，
+ * 用户能学到**为什么**不能做（比如"这条历史消息没有可用的分叉点"），
+ * 这是可发现的诚实，比静默消失好。
+ */
+function MessageActionBar({
+  turn,
+  actions,
+  active,
+}: {
+  turn: TurnGroup;
+  actions: TurnActions;
+  active: boolean;
+}) {
+  const [copied, setCopied] = useState(false);
+  const entryId = actions.entryIdOf(turn);
+  const later = actions.laterTurnsOf(turn);
+
+  const regen = regenerateAvailability(turn, { active });
+  const branch = branchAvailability(entryId, { active, hasLaterTurns: later > 0 });
+
+  const copy = () => {
+    actions.onCopy(copyPayload(turn));
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+
+  return (
+    <div className="msg-actions">
+      <button
+        className={`msg-act${copied ? " done" : ""}`}
+        onClick={copy}
+        title="复制这条答复"
+      >
+        {copied ? <Check size={12} /> : <Copy size={12} />}
+        {copied ? "已复制" : "复制"}
+      </button>
+
+      <button
+        className="msg-act"
+        disabled={!regen.enabled}
+        title={regen.reason ?? (later > 0 ? `重新回答本轮（会丢弃后面 ${later} 轮）` : "重新回答本轮")}
+        onClick={() => regen.enabled && actions.onRegenerate(turn)}
+      >
+        <RefreshCw size={12} />
+        重新生成
+      </button>
+
+      <button
+        className="msg-act"
+        disabled={!branch.enabled}
+        title={branch.reason ?? "从这一轮分叉出一条新会话"}
+        onClick={() => branch.enabled && entryId && actions.onBranch(turn, entryId)}
+      >
+        <GitBranch size={12} />
+        分支
+      </button>
     </div>
   );
 }

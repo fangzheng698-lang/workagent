@@ -15,7 +15,8 @@ import { PlusMenu } from "../PlusMenu";
 import { BackgroundTasks } from "../BackgroundTasks";
 import { groupTurns } from "../turn-group";
 import { emptyDisclosureState, type DisclosureState } from "../disclosure-choice";
-import { TurnView } from "../TurnView";
+import { TurnView, type TurnActions } from "../TurnView";
+import { laterTurnCount, regeneratePlan } from "../message-actions";
 import { useScrollFollower } from "../useScrollFollower";
 import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
 import type { Runtime } from "../usePiRuntime";
@@ -151,6 +152,115 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
   useEffect(() => {
     setDisclosure(emptyDisclosureState());
   }, [activeConvId]);
+
+  /**
+   * 消息级操作。
+   *
+   * ## 为什么 entryId 要缓存并**在 effect 里预取**
+   *
+   * `resolveEntryId` 走一次 IPC（`forkPoints()`）。两个坑：
+   *
+   * 1. 渲染期直接 await → 每帧发一次请求
+   * 2. **渲染期触发 setState → React 报"渲染中更新状态"，重挂载时
+   *    直接无限重渲染卡死**（实测：切到别的页再切回对话，页面白掉）
+   *
+   * 所以改成：effect 里统一预取所有 user 文本的 entryId，渲染期**只读**
+   * 缓存。缓存未命中就是 `undefined`（分支按钮禁用并说明原因），
+   * 异步填好后由一次 setState 触发重渲染。
+   */
+  const entryIdCache = useRef(new Map<string, string>());
+  const [, forceEntryIdRefresh] = useState(0);
+
+  useEffect(() => {
+    if (!rt.blocks.length) return;
+    /**
+     * 每轮对话的 user 文本。去重：用户重复问同一句时只查一次。
+     */
+    const texts = Array.from(new Set(
+      rt.blocks
+        .filter((b) => b.kind === "user")
+        .map((b) => (b.text ?? "").trim())
+        .filter(Boolean),
+    ));
+    if (!texts.length) return;
+
+    let alive = true;
+    void (async () => {
+      let changed = false;
+      for (const text of texts) {
+        if (!alive) return;
+        if (entryIdCache.current.get(text)) continue;
+        const id = await rt.resolveEntryId(text).catch(() => undefined);
+        if (!alive) return;
+        /** 查不到也记一条空串：避免每次 blocks 变化都重查一遍。 */
+        entryIdCache.current.set(text, id ?? "");
+        if (id) changed = true;
+      }
+      if (alive && changed) forceEntryIdRefresh((n) => n + 1);
+    })();
+
+    return () => {
+      alive = false;
+    };
+  }, [rt.blocks, rt.resolveEntryId]);
+
+  /** 缓存失效：会话切换时。 */
+  useEffect(() => {
+    entryIdCache.current.clear();
+  }, [activeConvId]);
+
+  /**
+   * 「重新生成会丢掉后面几轮」的确认。
+   *
+   * 用二段式而不是 `window.confirm`：原生弹窗在 Electron 里样式割裂，
+   * 且会阻塞渲染进程。二段式把"确认"做成按钮自身的状态变化，
+   * 不打断滚动、不弹窗，用户还能反悔（再点一次以外的地方就复位）。
+   */
+  const [pendingRegen, setPendingRegen] = useState<{ key: string; discarded: number } | null>(null);
+
+  const turnActions = (index: number, total: number): TurnActions => ({
+    onCopy: (text) => {
+      void rt.copyText(text).then((ok) =>
+        notify(ok ? "已复制答复" : "复制失败：剪贴板不可用"),
+      );
+    },
+    onRegenerate: (turn) => {
+      const later = laterTurnCount(index, total);
+      const plan = regeneratePlan(turn, { laterTurnCount: later });
+      if (plan.needsConfirm) {
+        if (pendingRegen?.key !== turn.key) {
+          setPendingRegen({ key: turn.key, discarded: plan.discardedTurns });
+          return;
+        }
+      }
+      setPendingRegen(null);
+      void rt.regenerateTurn(plan.prompt).then((r) => notify(r.message));
+    },
+    onBranch: (_turn, entryId) => {
+      void rt.branchFromTurn(entryId).then((r) => notify(r.message));
+    },
+    /**
+     * 只读缓存 —— **绝不在这里触发 setState**。
+     *
+     * 渲染期更新状态会在重挂载时无限循环（实测切页回来白屏）。
+     * 预取在 effect 里做，这里只做同步读取。
+     */
+    entryIdOf: (turn) => {
+      const text = (turn.user.text ?? "").trim();
+      const hit = entryIdCache.current.get(text);
+      return hit || undefined;
+    },
+    laterTurnsOf: () => laterTurnCount(index, total),
+  });
+
+  /** 待确认的重生成：把丢弃轮数传给按钮做文案。 */
+  const regenBanner = pendingRegen ? (
+    <div className="regen-confirm">
+      <AlertTriangle size={13} />
+      <span>重新生成这一轮会丢弃后面 {pendingRegen.discarded} 轮对话（它们会折叠成摘要，可在会话树回溯）。</span>
+      <button className="secondary-button" onClick={() => setPendingRegen(null)}>取消</button>
+    </div>
+  ) : null;
 
 
   const send = async (text = prompt) => {
@@ -468,10 +578,14 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         {(() => {
           const groups = groupTurns(rt.blocks);
           const lastIdx = groups.length - 1;
+          /** 只数 turn，`block` 不参与"第几轮"。 */
+          const turnTotal = groups.filter((g) => g.kind === "turn").length;
+          let turnSeen = -1;
           return groups.map((g, i) => {
             if (g.kind === "block") {
               return <BlockView key={g.key} b={g.block} />;
             }
+            turnSeen += 1;
             /**
              * 只有**最后一个** turn 可能是活着的那一个。
              *
@@ -488,6 +602,8 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
                 showThinking={rt.showThinking}
                 disclosure={disclosure}
                 onDisclosureChange={setDisclosure}
+                actions={turnActions(turnSeen, turnTotal)}
+                density={rt.density}
               />
             );
           });
@@ -511,6 +627,8 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         {rt.streaming && (
           <div className="streaming-line"><RefreshCw size={12} className="spin" /> Cortex 正在处理…</div>
         )}
+        {/* 重新生成会丢内容时的确认条，紧贴操作发生处 */}
+        {regenBanner}
         {/*
           完成自评：只在有问题时出现。
           pass 不渲染 —— 每轮都弹一条"质量没问题"是纯噪音，

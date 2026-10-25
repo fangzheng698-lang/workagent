@@ -14,6 +14,7 @@ import type {
   AgentPreset, AppEnv, CerebroBridge, ConversationSnapshot, GuardProbeResult,
   ModelSnapshot, RuntimeEvent, RuntimeSnapshot, Settings, TraceRecord, TrajectoryView, TrustLevel,
 } from "./bridge";
+import { DEFAULT_DENSITY, normalizeDensity, type TranscriptDensity } from "./density";
 
 export type ConnState = "idle" | "starting" | "ready" | "error" | "unavailable";
 
@@ -126,6 +127,20 @@ export function usePiRuntime() {
    * 默认开：桌面版的价值之一就是过程可见，默认藏起来等于把能力藏了。
    */
   const [showThinking, setShowThinking] = useState(true);
+  /**
+   * 展示密度：一轮的过程怎么铺。
+   *
+   * 与 `showThinking` 分工不同：
+   *   · `showThinking` 管**推理行渲不渲染**
+   *   · `density` 管**过程整体怎么组织**（分组 / 命令优先 / 平铺）
+   *
+   * 两者正交 —— 想只看工具不看推理，可以「全折叠 + 关思考」；
+   * 想完整排查，可以「平铺 + 开思考」。
+   *
+   * 状态从 settings 派生（见下方 sync effect），写回也走 saveSettings，
+   * 这样重启后保持。
+   */
+  const [density, setDensityState] = useState<TranscriptDensity>(DEFAULT_DENSITY);
   /**
    * 最近一次完成自评结论。
    *
@@ -274,6 +289,20 @@ export function usePiRuntime() {
     });
     return filled;
   }, []);
+
+  /**
+   * 设置加载完成 / 被改写后，把持久化的密度同步进本地状态。
+   *
+   * 单向：settings → density。写入走 `setDensity`（先更新本地再落盘），
+   * 所以不需要反向同步，也不会因为 IPC 往返而出现"点了按钮要等一下才变"。
+   *
+   * 用 `normalizeDensity` 兜脏值：旧配置文件里没有 `ui.density`，
+   * 手改也可能写成任意字符串。
+   */
+  useEffect(() => {
+    if (!settings) return;
+    setDensityState(normalizeDensity(settings.ui?.density));
+  }, [settings]);
 
   useEffect(() => {
     const b = bridge();
@@ -711,6 +740,138 @@ export function usePiRuntime() {
     }
   }, []);
 
+  /**
+   * 复制一段文本到剪贴板。
+   *
+   * 为什么不用 `navigator.clipboard` 直接写：Electron 里在非安全上下文
+   * （file://）下它会失败，而渲染层没有 fs。走主进程没有额外成本，
+   * 且失败时能真正报错而不是静默丢内容。
+   * 兜底：clipboard 不可用时退到 execCommand（和 Markdown.tsx 的代码复制一致）。
+   */
+  const copyText = useCallback(async (text: string): Promise<boolean> => {
+    if (!text.trim()) return false;
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        return true;
+      } catch {
+        return false;
+      }
+    }
+  }, []);
+
+  /**
+   * 找一段 user 文本对应的 Pi 会话树 entryId。
+   *
+   * ## 为什么按文本匹配，不按块 id
+   *
+   * 渲染层的块 id 是我们自己编的（`nextId()` / 历史回填的 `h0`），
+   * 与 Pi 会话树的 entryId 没有映射关系。两者之间**唯一**的桥梁是
+   * `forkPoints()` 返回的 `{ entryId, text }`。
+   *
+   * 匹配策略：从后往前找第一个文本完全相同的 fork 点。
+   * 从后往前是因为用户重复问同一个问题时，最近的那次更可能是他要操作的；
+   * 完全相等而不是模糊匹配，避免匹配到一条语气相近但实际不同的消息。
+   *
+   * 找不到就返回 undefined —— 上层据此**禁用**分支按钮并说明原因，
+   * 绝不拿假 id 去 navigate。
+   */
+  const resolveEntryId = useCallback(async (userText: string): Promise<string | undefined> => {
+    const b = bridge();
+    if (!b) return undefined;
+    const points = await b.forkPoints().catch(() => []);
+    const target = userText.trim();
+    if (!target) return undefined;
+    for (let i = points.length - 1; i >= 0; i -= 1) {
+      if (points[i].text.trim() === target) return points[i].entryId;
+    }
+    return undefined;
+  }, []);
+
+  /**
+   * 重新生成某一轮：回到该轮的提问处，重发同一段文本。
+   *
+   * ## 为什么必须先 navigate 再 prompt
+   *
+   * Pi 的会话是追加式的。直接再 prompt 一次会变成"用户问了两遍"，
+   * 模型看到重复提问会困惑。先 `navigate(entryId)` 把会话树指针移回
+   * 那一轮的提问处（`summarize: true` 让被丢弃的分支折叠成摘要而不是
+   * 凭空消失），再 prompt 就等于"这一问第一次被回答"。
+   *
+   * ## 找不到 entryId 时怎么办
+   *
+   * 退回"直接重发"。这是有损的（会多出一条重复提问），但比什么都不做好 ——
+   * 而且此时会明确告知用户。**不假装成功**。
+   */
+  const regenerateTurn = useCallback(async (
+    userText: string,
+  ): Promise<{ ok: boolean; message: string }> => {
+    const b = bridge();
+    if (!b || !userText.trim()) return { ok: false, message: "运行时未就绪" };
+    if (streaming) return { ok: false, message: "本轮还在执行，先中止" };
+
+    const entryId = await resolveEntryId(userText);
+    if (entryId) {
+      const nav = await b.navigate(entryId);
+      if (!nav.ok) {
+        return { ok: false, message: `回退到本轮失败：${nav.error}` };
+      }
+      /**
+       * 回退后本地 blocks 已失效（后面那几轮在会话树里被折叠了）。
+       * 清空再重填，让界面与会话状态一致 —— 不做乐观更新。
+       */
+      setBlocks([]);
+    }
+
+    setStreaming(true);
+    setAborted(false);
+    setSelfReview(null);
+    setGate(null);
+    setBypass([]);
+    setBlocks((prev) => [
+      ...prev,
+      { id: nextId(), kind: "user", text: userText.trim(), at: Date.now() },
+    ]);
+    const r = await b.prompt(userText);
+    if (!r.ok) {
+      setStreaming(false);
+      setBlocks((prev) => [...prev, { id: nextId(), kind: "error", at: Date.now(), text: r.error }]);
+      return { ok: false, message: r.error };
+    }
+    return {
+      ok: true,
+      message: entryId ? "已回退到本轮并重新生成" : "未找到分叉点，已直接重发（会多出一条提问）",
+    };
+  }, [streaming, resolveEntryId]);
+
+  /**
+   * 从某一轮分叉：把会话指针移到该轮提问处，**不重发**。
+   *
+   * 与「重新生成」的唯一差别就是最后不发 prompt —— 分叉之后用户自己
+   * 输入新的问题，形成另一条路径。后续轮次被折叠成摘要保留（可回溯）。
+   */
+  const branchFromTurn = useCallback(async (
+    entryId: string,
+  ): Promise<{ ok: boolean; message: string }> => {
+    const b = bridge();
+    if (!b) return { ok: false, message: "运行时未就绪" };
+    const r = await b.navigate(entryId);
+    if (!r.ok) return { ok: false, message: `分叉失败：${r.error}` };
+    setBlocks([]);
+    setStreaming(false);
+    setAborted(false);
+    await refresh();
+    return { ok: true, message: "已从该轮分叉，后续内容折叠为摘要（可在会话树里回溯）" };
+  }, [refresh]);
+
   const abort = useCallback(async () => {
     await bridge()?.abort();
     setStreaming(false);
@@ -1126,6 +1287,20 @@ export function usePiRuntime() {
     return next;
   }, []);
 
+  /**
+   * 切换展示密度。
+   *
+   * 顺序：先改本地（立即生效）→ 再落盘（持久化）。
+   * 反过来会让用户点了按钮后等一个 IPC 往返才看到变化。
+   * 落盘失败不回滚本地：用户的选择是对的，重启后回到旧值比"点了没反应"好，
+   * 而且下一次成功保存会带上正确的值。
+   */
+  const setDensity = useCallback((next: TranscriptDensity) => {
+    const mode = normalizeDensity(next);
+    setDensityState(mode);
+    void saveSettings({ ui: { ...(settings?.ui ?? { navOpen: true, inspectorOpen: false, compact: false }), density: mode } });
+  }, [saveSettings, settings]);
+
   /* ── 安全中心：审计记录与备份目录 ── */
   const securityAuditList = useCallback(async (limit?: number) => {
     const b = bridge();
@@ -1162,6 +1337,8 @@ export function usePiRuntime() {
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
     start, send, abort, aborted, selfReview, gate, bypass, compact, setTrust, setTools, applyPreset, saveSettings,
     showThinking, setShowThinking,
+    density, setDensity,
+    copyText, regenerateTurn, branchFromTurn, resolveEntryId,
     switchConversation, newConversation, readFile, refresh, hydrateHistory,
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,

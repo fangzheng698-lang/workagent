@@ -137,12 +137,47 @@ function Harness() {
   const [disclosure, setDisclosure] = useState<DisclosureState>(emptyDisclosureState);
   const groups = useMemo(() => groupTurns(spec.blocks), [spec.blocks]);
 
+  /**
+   * 操作栏只在 `?actions=1` 时挂上。
+   *
+   * 默认不挂：多数用例验的是折叠与结构，多一行按钮会让选择器变复杂。
+   * 需要验操作栏时显式打开 —— 也让"不传 actions 就不渲染按钮"这条
+   * 契约本身被覆盖到。
+   */
+  const withActions = new URLSearchParams(location.search).get("actions") === "1";
+  const densityParam = new URLSearchParams(location.search).get("density");
+  const turnTotal = groups.filter((g) => g.kind === "turn").length;
+  let seen = -1;
+
+  /** 记录点击，供 e2e 断言"动作确实被上报了"。 */
+  const log = (what: string) => {
+    (window as unknown as { __acted?: string[] }).__acted ??= [];
+    (window as unknown as { __acted: string[] }).__acted.push(what);
+  };
+
+  const actions = withActions
+    ? {
+        onCopy: (text: string) => log(`copy:${text.slice(0, 20)}`),
+        onRegenerate: (t: { turnId: string }) => log(`regen:${t.turnId}`),
+        onBranch: (t: { turnId: string }, entryId: string) => log(`branch:${t.turnId}:${entryId}`),
+        /** 第一轮给假 entryId（模拟"中间轮可分叉"），最后一轮不给。 */
+        entryIdOf: (t: { turnId: string }) => (t.turnId === "u1" && turnTotal > 1 ? `entry-${t.turnId}` : undefined),
+        /** 按真实位置算后续轮数。 */
+        laterTurnsOf: (t: { turnId: string }) => {
+          const idx = groups.findIndex((g) => g.kind === "turn" && g.turnId === t.turnId);
+          return Math.max(0, turnTotal - 1 - idx);
+        },
+      }
+    : undefined;
+
   return (
     <div className="app-shell" style={{ display: "block", height: "auto", minHeight: 0 }}>
       <div className="chat-page conversation-page" style={{ padding: 20 }}>
         <div className="conversation" role="log" aria-live="polite">
-          {groups.map((g, i) =>
-            g.kind === "block" ? null : (
+          {groups.map((g, i) => {
+            if (g.kind === "block") return null;
+            seen += 1;
+            return (
               <TurnView
                 key={g.key}
                 turn={g}
@@ -151,9 +186,11 @@ function Harness() {
                 showThinking={spec.showThinking !== false}
                 disclosure={disclosure}
                 onDisclosureChange={setDisclosure}
+                actions={actions}
+                density={densityParam ? (densityParam as never) : undefined}
               />
-            ),
-          )}
+            );
+          })}
         </div>
       </div>
     </div>
