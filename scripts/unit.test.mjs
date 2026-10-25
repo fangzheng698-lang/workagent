@@ -986,3 +986,104 @@ test("域解析：目录名回查不影响 frontmatter 标签优先级", async (
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/* ── 15. 记忆分域（electron/cerebro/memory-domains.ts） ──
+ *
+ * 守的是"项目事实分域、人的偏好全局"这条边界，以及迁移的
+ * 三类安全性质：可预览、只复制、不覆盖。
+ */
+const {
+  classifyFact,
+  planMemoryMigration,
+  renderDomainMemory,
+  memoryFileForDomain,
+  sanitizeDomain,
+} = await import("../dist-electron/cerebro/memory-domains.js");
+
+test("记忆分类：强特征词命中即归域", () => {
+  assert.equal(classifyFact("pandoc 生成 docx 时页脚用宋体 9pt").domain, "office");
+  assert.equal(classifyFact("nmap 扫描 10.0.0.0/24 发现 3 台主机").domain, "pentest");
+  assert.equal(classifyFact("投标方案书需附资质文件").domain, "bid");
+  assert.equal(classifyFact("npm run build 前需 cd web").domain, "coding");
+  assert.equal(classifyFact("CTF 逆向题 flag{...} 在栈里").domain, "ctf");
+});
+
+test("记忆分类：判不出来落 general（宁可共享，不要错放）", () => {
+  const r = classifyFact("以后回复都用简体中文");
+  assert.equal(r.domain, "general");
+  assert.deepEqual(r.matched, []);
+});
+
+test("记忆分类：多域命中选命中词最多者，平票按词表顺序兜底", () => {
+  // office 命中 docx/pandoc/reference.docx，coding 只命中 npm → office
+  const r = classifyFact("npm 装完用 pandoc 和 reference.docx 生成 docx");
+  assert.equal(r.domain, "office");
+  assert.ok(r.matched.length >= 2);
+});
+
+test("迁移计划：按域分组且摘要可读（迁移必须先能看）", () => {
+  const bullets = [
+    "pandoc 生成 docx 需 A4 reference.docx",
+    "nmap 扫描结论：22 端口开放",
+    "以后结论先行",
+  ];
+  const plan = planMemoryMigration("x", bullets);
+  assert.equal(plan.facts.length, 3);
+  assert.equal(plan.byDomain.office.length, 1);
+  assert.equal(plan.byDomain.pentest.length, 1);
+  assert.equal(plan.unresolved, 1);
+  assert.match(plan.summary, /共 3 条/);
+  assert.match(plan.summary, /无法判定/);
+});
+
+test("迁移计划：空记忆不产生噪音摘要", () => {
+  assert.equal(planMemoryMigration("", []).summary, "无可迁移条目");
+});
+
+test("域名 → 文件路径：general 用通用层，其余进 domains/", () => {
+  assert.equal(memoryFileForDomain("general"), "MEMORY.md");
+  assert.equal(memoryFileForDomain(undefined), "MEMORY.md");
+  assert.equal(memoryFileForDomain(""), "MEMORY.md");
+  assert.equal(memoryFileForDomain("pentest"), "domains/pentest.md");
+});
+
+test("域名清洗：路径穿越与空值都被挡住", () => {
+  assert.equal(sanitizeDomain("../../etc/passwd"), "etc-passwd");
+  assert.equal(sanitizeDomain("Pentest"), "pentest");
+  assert.equal(sanitizeDomain(""), "general", "空串会退化成 .md 隐藏文件");
+  assert.equal(sanitizeDomain("a b/c"), "a-b-c");
+});
+
+test("渲染域记忆：标题写明作用域（否则用户以为改了不生效）", () => {
+  const md = renderDomainMemory("coding", ["用 vite"], "# 项目记忆");
+  assert.match(md, /# 项目记忆/);
+  assert.match(md, /作用域：coding/);
+  assert.match(md, /- 用 vite/);
+});
+
+test("通用层剔除：已归属域文件的条目不重复注入（分域真正生效的关键）", async () => {
+  const { retainUnclaimedGeneral, normalizeFact } = await import(
+    "../dist-electron/cerebro/memory-domains.js"
+  );
+  const general = ["pandoc 生成 docx 需 A4", "记忆文件在会话外需审批"];
+  const domain = ["pandoc 生成 docx 需 A4"]; // office 已认领
+  const r = retainUnclaimedGeneral(general, domain);
+  assert.deepEqual(r.kept, ["记忆文件在会话外需审批"]);
+  assert.equal(r.claimedCount, 1);
+});
+
+test("通用层剔除：标点/空白差异不影响认领判定", async () => {
+  const { retainUnclaimedGeneral } = await import("../dist-electron/cerebro/memory-domains.js");
+  const general = ["pandoc 生成 docx 需 A4 reference.docx。"];
+  const domain = ["pandoc生成docx需A4 reference.docx"]; // 无空格无句号
+  const r = retainUnclaimedGeneral(general, domain);
+  assert.equal(r.kept.length, 0, "同一条事实不应因标点差异被判成两条");
+  assert.equal(r.claimedCount, 1);
+});
+
+test("通用层剔除：未被任何域认领的条目全部保留", async () => {
+  const { retainUnclaimedGeneral } = await import("../dist-electron/cerebro/memory-domains.js");
+  const r = retainUnclaimedGeneral(["a", "b"], ["c", "d"]);
+  assert.deepEqual(r.kept, ["a", "b"]);
+  assert.equal(r.claimedCount, 0);
+});

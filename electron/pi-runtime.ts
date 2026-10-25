@@ -101,6 +101,7 @@ import {
 } from "./cerebro/skill-installer.js";
 import { filterSkillsByDomain } from "./cerebro/skill-domains.js";
 import { mergeSkillDomainIndex } from "./cerebro/skill-domain-index.js";
+import { memoryFileForDomain, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./cerebro/memory-domains.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import {
   gateSecurityCall,
@@ -418,6 +419,20 @@ export class PiRuntime {
   private skillDomains: string[] = [];
   /** 技能名 → 域 的手工索引（用户可在设置页覆盖 frontmatter 的分类）。 */
   private skillDomainIndex: Record<string, string> = mergeSkillDomainIndex();
+  /**
+   * 本智能体的记忆主域（来自 preset.domains）。空数组 = 只用通用层。
+   *
+   * ## 与 skillDomains 的关系
+   *
+   * 两者同源于 `preset.domains`，但语义不同：
+   *   · skillDomains 决定"**看得到**哪些技能"（过滤，可多域合并）；
+   *   · memoryDomains 决定"**读写**哪份记忆"（第一个域是主域 = 写入口）。
+   *
+   * 为什么写入只进主域：多域智能体（如渗透+CTF）写一条事实时，
+   * 无法判断它属于哪个域 —— 写进两个域会立刻产生两份要各自维护的副本。
+   * 所以写入收敛到主域，读取才展开。
+   */
+  private memoryDomains: string[] = [];
   /**
    * 最近一次技能过滤的真实结果（供设置页/自检展示）。
    *
@@ -3006,15 +3021,41 @@ export class PiRuntime {
   /* ─────────── 长期记忆 ─────────── */
 
   /**
-   * 记忆文件路径：**租户级**（`<workspace>/<tenant>/memory/MEMORY.md`）。
+   * **通用层**记忆文件：`<workspace>/<tenant>/memory/MEMORY.md`。
    *
-   * 为什么不放会话目录：记忆的语义是"跨会话沉淀"—— 放进某个会话目录
-   * 就跟着会话走，换个会话记忆全丢，那不叫记忆，叫笔记。
-   * 放租户根下，同一租户的所有会话共享，用户也可以直接手改这个文件。
+   * ## 三层记忆的作用域
+   *
+   *   USER.md（`userProfilePath`）  —— 人的偏好，**全局**，所有智能体都读
+   *   domains/<域>.md               —— 项目事实，**只在声明该域的智能体可见**
+   *   MEMORY.md（本方法）           —— 通用事实，所有智能体都读
+   *
+   * 为什么通用层不废弃：有些事实跨域成立（"记忆文件在会话外，写入需审批"
+   * 这种治理边界），按域复制一份等于让每个域各自维护同一条规则。
+   *
+   * 为什么 USER.md 坚决全局：用户偏好（"结论先行、不凭记忆回答"）是
+   * **人的属性**，渗透/CTF/投标完全一样。按域复制会导致"在每个智能体里
+   * 重新说一遍"，且三份副本各自演化、很快互相矛盾。
    */
   get memoryPath(): string {
     if (!this.opts.tenantId) return "";
     return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", "MEMORY.md");
+  }
+
+  /** 某个域的记忆文件路径（`memory/domains/<域>.md`）。 */
+  domainMemoryPath(domain: string): string {
+    if (!this.opts.tenantId) return "";
+    return path.join(
+      CEREBRO_WORKSPACE,
+      this.opts.tenantId,
+      "memory",
+      memoryFileForDomain(domain),
+    );
+  }
+
+  /** 本智能体**写入**记忆时用的文件：主域优先，没有域则写通用层。 */
+  private primaryMemoryPath(): string {
+    const primary = this.memoryDomains[0];
+    return primary && primary !== "general" ? this.domainMemoryPath(primary) : this.memoryPath;
   }
 
   /**
@@ -3029,13 +3070,97 @@ export class PiRuntime {
     return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", "USER.md");
   }
 
-  /** 读取记忆内容（每轮注入前都会重读；文件不存在/被关掉返回空串）。 */
+  /**
+   * 读取记忆内容（每轮注入前都会重读；文件不存在/被关掉返回空串）。
+   *
+   * ## 合并顺序：本域事实在前，通用事实在后
+   *
+   * 模型对靠前内容权重更高，而域事实是"这一轮真正用得上的"；
+   * 通用事实是兜底背景。两段用不同小标题隔开 —— 混成一坨时模型
+   * 分不清哪条是"只在本域成立"的，容易跨域误用。
+   */
   private readMemory(): string {
     if (this.opts.memoryEnabled === false) return "";
-    const p = this.memoryPath;
+    const sections: string[] = [];
+    const ownBullets: string[] = [];
+    /**
+     * 多域智能体（如 `["pentest","ctf"]`）会读到多个域文件。
+     * 每个域单独一节，不互相混淆。
+     */
+    for (const d of this.memoryDomains) {
+      if (!d || d === "general") continue;
+      const text = this.readFileSafe(this.domainMemoryPath(d));
+      if (!text.trim()) continue;
+      sections.push(`【${d} 域】\n${text.trim()}`);
+      ownBullets.push(...splitBullets(text).bullets);
+    }
+
+    /**
+     * 通用层要剔除"已被别的域认领"的条目。
+     *
+     * ## 为什么（实测 2026-10-25）
+     *
+     * 迁移只复制不删，所以迁移后通用 MEMORY.md 里仍有那 7 条 office 事实。
+     * 若不剔除，coding 智能体照样看到它们 —— **分域等于没做**；
+     * office 智能体则会看到同一批事实两遍（域文件 + 通用层）。
+     *
+     * 两个都是静默错误：没有报错、界面上看着都正常，只有抓包比对
+     * 注入内容才能发现。
+     *
+     * 剔除范围是**全部域文件**（不只本域的）：一条事实既然被归到
+     * office，它对 coding 就不该可见。这也让"改域标注但没删通用层
+     * 那条"这种人工操作立刻生效，不用用户自己记得清理。
+     */
+    const generalRaw = this.readFileSafe(this.memoryPath);
+    if (generalRaw.trim()) {
+      const allDomainBullets = this.collectAllDomainBullets();
+      const { kept, claimedCount } = retainUnclaimedGeneral(
+        splitBullets(generalRaw).bullets,
+        [...allDomainBullets, ...ownBullets],
+      );
+      if (claimedCount > 0) {
+        // 留痕：静默少几条是最难排查的形态
+        console.log(
+          `[cerebro] 通用记忆剔除 ${claimedCount} 条已归属域文件的条目（剩余 ${kept.length} 条通用事实）`,
+        );
+      }
+      if (kept.length > 0) {
+        const header = sections.length > 0 ? "【通用】\n" : "";
+        sections.push(`${header}${kept.map((b) => `- ${b}`).join("\n")}`);
+      }
+    }
+    return sections.join("\n\n");
+  }
+
+  /**
+   * 收集**所有**域文件里的条目（不限于本智能体的域）。
+   *
+   * 读全量的理由见 readMemory 的注释：判断"某条事实属于别人"需要知道
+   * 全部分配情况，只看自己的域无法判断。
+   *
+   * 失败一律返回空数组（fail-open：读不到别的域文件不该让记忆整体为空）。
+   */
+  private collectAllDomainBullets(): string[] {
+    if (!this.opts.tenantId) return [];
+    const dir = path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", "domains");
+    const out: string[] = [];
+    try {
+      if (!fs.existsSync(dir)) return out;
+      for (const f of fs.readdirSync(dir)) {
+        if (!f.endsWith(".md")) continue;
+        out.push(...splitBullets(this.readFileSafe(path.join(dir, f))).bullets);
+      }
+    } catch {
+      /* fail-open */
+    }
+    return out;
+  }
+
+  /** 读文件，失败/不存在返回空串（记忆链路绝不因 IO 抛错）。 */
+  private readFileSafe(p: string): string {
     if (!p || !fs.existsSync(p)) return "";
     try {
-      return fs.readFileSync(p, "utf-8").slice(0, 16 * 1024); // 16KB 上限：记忆是索引不是账本
+      return fs.readFileSync(p, "utf-8").slice(0, 16 * 1024);
     } catch {
       return "";
     }
@@ -3044,13 +3169,7 @@ export class PiRuntime {
   /** 读取用户画像层（USER.md）。语义与 readMemory 一致：关掉注入即返回空。 */
   private readUserProfile(): string {
     if (this.opts.memoryEnabled === false) return "";
-    const p = this.userProfilePath;
-    if (!p || !fs.existsSync(p)) return "";
-    try {
-      return fs.readFileSync(p, "utf-8").slice(0, 16 * 1024);
-    } catch {
-      return "";
-    }
+    return this.readFileSafe(this.userProfilePath);
   }
 
   /**
@@ -3073,8 +3192,17 @@ export class PiRuntime {
     autoExtract: boolean;
     lastExtractAt: number | null;
     lastExtractOps: number;
+    /** 当前智能体的记忆域（只读展示；空 = 只用通用层）。 */
+    domains: string[];
+    /** 当前实际可读的全部记忆文件（域文件 + 通用层），供界面解释"为什么少了"。 */
+    sources: Array<{ domain: string; path: string; exists: boolean; count: number }>;
   } {
-    const p = this.memoryPath;
+    /**
+     * `path/content` 保持**写入落点**的语义（主域文件），
+     * 不用合并后的内容 —— 设置页编辑框写回的必须是同一份文件，
+     * 否则用户看到合并内容、保存后却只覆盖其中一个文件，会静默丢另一半。
+     */
+    const p = this.primaryMemoryPath();
     const up = this.userProfilePath;
     let content = "";
     let exists = false;
@@ -3086,14 +3214,28 @@ export class PiRuntime {
         /* 读不到按空处理，UI 会显示路径让用户自查 */
       }
     }
-    let userContent = "";
-    if (up && fs.existsSync(up)) {
-      try {
-        userContent = fs.readFileSync(up, "utf-8");
-      } catch {
-        /* 同上 */
-      }
+    const userContent = this.readFileSafe(up);
+
+    /**
+     * sources 列的是**全部输入**（注入时的真实来源）。
+     * 为什么单独一份：只显示写入口会让用户以为"我没看到那些事实"，
+     * 而实际是读多份、只写一份。
+     */
+    const sources: Array<{ domain: string; path: string; exists: boolean; count: number }> = [];
+    for (const d of this.memoryDomains) {
+      if (!d || d === "general") continue;
+      const dp = this.domainMemoryPath(d);
+      const dc = this.readFileSafe(dp);
+      sources.push({ domain: d, path: dp, exists: Boolean(dp && fs.existsSync(dp)), count: splitBullets(dc).bullets.length });
     }
+    const generalPath = this.memoryPath;
+    sources.push({
+      domain: "general",
+      path: generalPath,
+      exists: Boolean(generalPath && fs.existsSync(generalPath)),
+      count: splitBullets(this.readFileSafe(generalPath)).bullets.length,
+    });
+
     return {
       path: p,
       exists,
@@ -3106,12 +3248,81 @@ export class PiRuntime {
       autoExtract: this.opts.memoryAutoExtract === true,
       lastExtractAt: this.lastExtractAt,
       lastExtractOps: this.lastExtractOps,
+      domains: [...this.memoryDomains],
+      sources,
     };
   }
 
-  /** 保存记忆内容（写租户级 MEMORY.md）+ 切换注入开关（即时生效，无需重启）。 */
+  /**
+   * 记忆分域迁移：把通用 MEMORY.md 的条目按域复制到 `memory/domains/*.md`。
+   *
+   * ## 三条安全约束（这是会改用户数据的操作）
+   *
+   * 1. **先出计划，再执行**：`dryRun: true` 只返回分类结果，不落盘。
+   *    一个不能先看的迁移，出问题时无法排查 —— 用户只会看到"记忆没了"。
+   * 2. **只复制不删**：原 MEMORY.md 原样保留（作为通用层继续生效）。
+   *    这样即使分类错了，事实还在原处，模型仍能读到。
+   * 3. **不覆盖已有域文件**：目标存在就跳过并在结果里标出。
+   *    宁可两边都有、短暂重复（去重是萃取层的事），也不静默丢一边。
+   */
+  migrateMemoryDomains(opts?: { dryRun?: boolean }): {
+    ok: boolean;
+    dryRun: boolean;
+    summary: string;
+    facts: Array<{ text: string; domain: string; matched: string[] }>;
+    written: Array<{ domain: string; path: string; count: number }>;
+    skipped: Array<{ domain: string; path: string; reason: string }>;
+    error?: string;
+  } {
+    const dryRun = opts?.dryRun !== false;
+    const src = this.memoryPath;
+    const empty = { ok: true as const, dryRun, summary: "", facts: [], written: [], skipped: [] };
+    if (!src) return { ...empty, ok: false, error: "租户未配置，无记忆文件可迁移" };
+    const raw = this.readFileSafe(src);
+    if (!raw.trim()) return { ...empty, summary: "源记忆为空，无需迁移" };
+
+    const { bullets } = splitBullets(raw);
+    const plan = planMemoryMigration(raw, bullets);
+    const facts = plan.facts.map((f) => ({ text: f.text, domain: f.domain, matched: f.matched }));
+
+    if (dryRun) {
+      return { ...empty, summary: plan.summary, facts };
+    }
+
+    const written: Array<{ domain: string; path: string; count: number }> = [];
+    const skipped: Array<{ domain: string; path: string; reason: string }> = [];
+    for (const [domain, list] of Object.entries(plan.byDomain)) {
+      // general 不迁移：它已经就是通用层本身
+      if (domain === "general") continue;
+      const target = this.domainMemoryPath(domain);
+      if (!target) continue;
+      if (fs.existsSync(target)) {
+        skipped.push({ domain, path: target, reason: "目标已存在，未覆盖（请人工合并）" });
+        continue;
+      }
+      try {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, renderDomainMemory(domain, list));
+        written.push({ domain, path: target, count: list.length });
+      } catch (e) {
+        skipped.push({ domain, path: target, reason: `写入失败：${(e as Error).message}` });
+      }
+    }
+    return { ...empty, summary: plan.summary, facts, written, skipped };
+  }
+
+  /**
+   * 保存记忆内容。
+   *
+   * 落点是**本智能体的主域文件**（`memory/domains/<域>.md`）；
+   * 没有声明域时回落到通用层 MEMORY.md。
+   *
+   * 为什么不在界面里选"存哪个域"：用户编辑记忆时的注意力在内容上，
+   * 多一个下拉框只会让人犹豫。域由当前智能体决定 —— 想改别的域，
+   * 切到那个智能体再改，语义更直观。
+   */
   saveMemory(content: string, enabled: boolean): { ok: true; path: string } | { ok: false; error: string } {
-    const p = this.memoryPath;
+    const p = this.primaryMemoryPath();
     if (!p) return { ok: false, error: "租户未配置，记忆文件无处安放（fail-closed）" };
     try {
       fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -3295,10 +3506,20 @@ export class PiRuntime {
     let applied = sem.applied.length + usr.applied.length;
     const skipped = sem.skipped.length + usr.skipped.length;
 
+    /**
+     * 写入落点：semantic 层进**主域文件**，user 层始终进全局 USER.md。
+     *
+     * 这个分离是分域方案的核心：项目事实分域（各域各自精进、互不干扰），
+     * 人的偏好全局（换域不用重说，也不会出现三份互相矛盾的副本）。
+     *
+     * 若智能体没声明域，primaryMemoryPath 回落到通用 MEMORY.md ——
+     * 老行为不变。
+     */
+    const semPath = this.primaryMemoryPath();
     try {
-      if (sem.applied.length) {
-        fs.mkdirSync(path.dirname(this.memoryPath), { recursive: true });
-        fs.writeFileSync(this.memoryPath, sem.text);
+      if (sem.applied.length && semPath) {
+        fs.mkdirSync(path.dirname(semPath), { recursive: true });
+        fs.writeFileSync(semPath, sem.text);
       }
       if (usr.applied.length) {
         fs.mkdirSync(path.dirname(this.userProfilePath), { recursive: true });
@@ -3769,6 +3990,12 @@ export class PiRuntime {
     this.skillDomains = Array.isArray(domains)
       ? domains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
       : [];
+    /**
+     * 记忆域与技能域同源：声明了域就意味着"记忆也该分域"。
+     * 一个智能体若只隔离技能却共享记忆，等于"方法论分开、事实混着"——
+     * 那是半隔离，比不隔离更难排查。
+     */
+    this.memoryDomains = [...this.skillDomains];
     /**
      * index 传的是**用户覆盖层**，不是完整索引 —— 每次都用出厂索引
      * 重新合并。这样升级带来的分类修正会生效，而用户改过的那几条
