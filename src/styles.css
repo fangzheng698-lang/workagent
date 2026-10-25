@@ -221,10 +221,19 @@ code { font-family: var(--mono); }
 /* ══════════════ 对话：首页 ══════════════ */
 .chat-page { padding: 24px 28px 0; display: flex; flex-direction: column; overflow: auto; flex: 1; }
 .welcome { text-align: center; padding: 6px 0 18px; }
+/*
+ * 欢迎页头像的底座。
+ *
+ * 参考图里机器人是**浮在一层青蓝光晕**上的，不是贴在一块紫色方块上。
+ * 所以这里去掉"圆角卡片"的观感（不描边、不用纯色块），改成一层很淡的
+ * 径向渐变：中心接近白，往外才蓝，和头像自带的 halo 叠在一起才有"悬浮"感。
+ * 紫色的那一版（#dfeaff→#f0ecff）会让脸偏暖，和机器人的冷白壳打架。
+ */
 .orb {
   width: 92px; height: 92px; margin: 0 auto 14px; display: grid; place-items: center;
-  border-radius: 30px; background: linear-gradient(145deg, #dfeaff, #f0ecff);
-  box-shadow: 0 14px 30px #7496e81f;
+  border-radius: 50%;
+  background: radial-gradient(circle at 50% 46%, #ffffff 0%, #eef6ff 48%, #e2edff 100%);
+  box-shadow: 0 16px 34px #7aa2ea26, inset 0 0 22px #d3e5ff80;
 }
 .welcome h2 { font-size: 25px; margin: 0 0 8px; letter-spacing: -.8px; }
 .welcome p { margin: 0; color: var(--ink-4); font-size: 13px; }
@@ -372,6 +381,26 @@ code { font-family: var(--mono); }
   margin: 8px 2px 0; padding-top: 8px; border-top: 1px solid #35486b;
   font-size: 10px; color: #8d9bb0; line-height: 1.65;
 }
+
+/* 自治度策略弹窗（复用 trust-pop 的深色底） */
+.policy-pop { width: 322px; }
+.pp-grid { margin-top: 6px; display: grid; gap: 2px; }
+.pp-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 8px; border-radius: 8px;
+}
+.pp-row:hover { background: #26385a; }
+.pp-cls { font-size: 11.5px; color: #dbe3ee; }
+.pp-seg { display: flex; gap: 2px; flex-shrink: 0; }
+.pp-seg-btn {
+  border: 1px solid #35486b; background: transparent; color: #a6b2c6;
+  font-size: 10px; padding: 2px 7px; border-radius: 6px; cursor: pointer;
+}
+.pp-seg-btn:hover:not(:disabled) { border-color: #4d6fa8; color: #e7ebf0; }
+.pp-seg-btn:disabled { opacity: 0.35; cursor: not-allowed; }
+.pp-seg-btn.on.lv-allow { background: #1f4d33; border-color: #2e7d4f; color: #b7e8c8; }
+.pp-seg-btn.on.lv-ask { background: #4d3f1f; border-color: #8a6d2e; color: #f0d9a8; }
+.pp-seg-btn.on.lv-deny { background: #4d2626; border-color: #8a3d3d; color: #f0b8b8; }
 
 /* 你可以试试 */
 .suggestions { max-width: 800px; width: 100%; margin: 0 auto 22px; }
@@ -2149,7 +2178,7 @@ body { min-width: 0; min-height: 560px; }
 
 @media (max-height: 720px) {
   .welcome { padding: 2px 0 10px; }
-  .orb { width: 68px; height: 68px; border-radius: 22px; margin-bottom: 9px; }
+  .orb { width: 68px; height: 68px; border-radius: 50%; margin-bottom: 9px; }
   .welcome h2 { font-size: 20px; }
   .suggestion-grid { gap: 8px; }
   .suggestion-card { padding: 10px 9px; }
