@@ -902,15 +902,16 @@ app.whenReady().then(() => {
   });
 
   /**
-   * 技能使用统计与淘汰建议（只给建议，不删文件）。
+   * 技能使用统计与淘汰建议（跨会话聚合；只给建议，不删文件）。
    *
-   * 设置页用它回答"我这一堆技能里哪些其实从没用过" —— 这是技能库
-   * 能自我瘦身的唯一依据，没有它技能只会单调增长。
+   * 设置页用它回答"我这一堆技能里哪些其实从没用过"。聚合跨会话是必需的：
+   * 技能库是全局资产，只看当前会话会让"30 天未使用"必然成立。
    */
   ipcMain.handle("cerebro:skills:usage", () => {
     try {
       return { ok: true as const, ...(runtime?.skillUsageInfo() ?? {
-        file: "", summary: "运行时未启动", usages: [], candidates: [], visible: 0,
+        file: "", globalFile: "", summary: "运行时未启动", usages: [], candidates: [],
+        visible: 0, sessionsScanned: 0, truncated: false,
       }) };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };

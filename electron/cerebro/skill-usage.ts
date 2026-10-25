@@ -202,6 +202,67 @@ export function findPruneCandidates(
   return out;
 }
 
+/**
+ * 合并多份命中流水为一份统计（**跨会话聚合的核心**）。
+ *
+ * ## 为什么必须跨会话
+ *
+ * 技能库是**全局**资产（`agent/skills/`），但命中流水按会话落盘
+ * （每个会话一个 `.cerebro/skill-usage.jsonl`）。按单会话统计的后果：
+ *   · 你在 A 会话用了 20 次某技能，B 会话里它显示"从未命中"，
+ *     于是被建议删除 —— 删完下次 A 会话又需要它；
+ *   · "30 天未命中"几乎必然成立（任何新会话都没有历史）。
+ * 换句话说，不聚合的淘汰建议基本是错的。
+ *
+ * ## 名字归一：目录名与 frontmatter 名可能不同
+ *
+ * 命中采集记的是**目录名**（`skills/<dir>/SKILL.md`），而 Pi 的
+ * `skill.name` 来自 frontmatter。实测 `prd-writing/` 里的 name 是
+ * 「Agent PRD撰写辅助Skill」—— 同一技能两个名字。
+ *
+ * 若不归一：`existing` 里有 frontmatter 名、统计里只有目录名，
+ * 于是该技能被算成"零命中"→ 建议删除一个天天在用的技能。
+ * 所以聚合时按 `aliases` 把两者并到同一个 key（取目录名为主键，
+ * 因为它稳定、可预测、不随作者改文案而变）。
+ *
+ * @param records   全部命中记录（来自所有会话）
+ * @param aliases   frontmatter 名 → 目录名 的映射（用于归并）
+ */
+export function aggregateHitRecords(
+  records: Array<{ name: string; at: string }>,
+  aliases: Record<string, string> = {},
+): SkillUsage[] {
+  const byKey = new Map<string, SkillUsage>();
+  for (const r of records) {
+    if (!r?.name) continue;
+    // 统一到目录名（主键）；没有映射的原样使用
+    const key = aliases[r.name] ?? r.name;
+    const at = typeof r.at === "string" ? r.at : "";
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, {
+        name: key,
+        hits: 1,
+        lastHitAt: at || null,
+        passAfterHit: 0,
+        failAfterHit: 0,
+        contradicted: 0,
+      });
+      continue;
+    }
+    prev.hits++;
+    /**
+     * lastHitAt 取**最晚**而不是"最后遍历到的那条"。
+     *
+     * 会话文件的遍历顺序不保证按时间（目录 readdir 顺序取决于文件系统），
+     * 直接覆盖会让 lastHitAt 回退 —— 于是"最近命中"变旧，
+     * 一个刚用过的技能被判成 30 天未使用。这个错误只在多会话时出现。
+     */
+    if (at && (!prev.lastHitAt || at > prev.lastHitAt)) prev.lastHitAt = at;
+  }
+  return [...byKey.values()];
+}
+
 /** 汇总成一个可读摘要（设置页/日志用）。 */
 export function summarizeUsage(usages: SkillUsage[], existing: string[]): string {
   const used = usages.filter((u) => u.hits > 0).length;
