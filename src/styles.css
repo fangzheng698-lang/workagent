@@ -616,6 +616,62 @@ code { font-family: var(--mono); }
 .load-earlier:hover { color: #4d6fa8; border-color: #c9d8ee; }
 .load-earlier:focus-visible { outline: 2px solid #b9d1ff; outline-offset: 1px; }
 
+/**
+ * 计划清单（plan 模式）。
+ *
+ * 钉在输入框上方，和队列面板同区但视觉上更"重"一点：队列是"还没发出去
+ * 的话"，计划是"我们要去哪" —— 后者信息价值更高，所以有边框和标题行。
+ *
+ * 勾选框用原生 `<input type=checkbox>`：它能被键盘操作、屏幕阅读器
+ * 正确播报、支持系统高亮。自己画一个反而会丢掉这些。
+ */
+.plan-dock {
+  margin: 0 0 6px; padding: 7px 10px 8px;
+  background: #fbfcff; border: 1px solid #e4ebf7; border-radius: 9px;
+}
+.pd-head {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 10.5px; color: #7d8ba4; line-height: 1.6;
+}
+.pd-head svg { color: #7b93c0; flex-shrink: 0; }
+.pd-head b { font-weight: 500; color: #5d7ba8; }
+.pd-prog {
+  margin-left: auto; color: #93a1b8;
+  font-variant-numeric: tabular-nums;
+}
+.pd-list {
+  list-style: none; margin: 5px 0 0; padding: 0;
+  display: grid; gap: 1px;
+  max-height: 168px; overflow-y: auto;
+}
+.pd-list label {
+  display: flex; align-items: flex-start; gap: 6px;
+  padding: 2px 2px; border-radius: 5px;
+  font-size: 11px; color: #54617a; line-height: 1.65;
+  cursor: pointer;
+}
+.pd-list label:hover { background: #f2f6fd; }
+.pd-list input {
+  margin: 3px 0 0; flex-shrink: 0;
+  accent-color: #5b88e8; cursor: pointer;
+}
+.pd-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* 已完成：变淡 + 删除线。删除线是"做完"最直观的信号，比只变灰清楚 */
+.pd-list label.done .pd-text { color: #a8b2c3; text-decoration: line-through; }
+
+/**
+ * 附件缩略图。
+ *
+ * 只对图片路径显示。尺寸固定（40px）避免不同图片把附件条撑成不同高度
+ * —— 高度跳变会让输入框上下抖。
+ */
+.attach-chip.is-img { padding-left: 3px; }
+.attach-thumb {
+  width: 40px; height: 30px; flex-shrink: 0;
+  object-fit: cover; border-radius: 4px;
+  border: 1px solid #e2e9f4; background: #f4f7fc;
+}
+
 .conversation {
   /* 撑满聊天区：不再居中限宽 —— 用户明确要求内容占满，旁边不留白。
      左右留 8px 只是防止卡片贴边，不是"留白"。 */

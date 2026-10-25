@@ -15,6 +15,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { rankFileCandidates } from "./file-candidates";
+import { isPreviewableImage } from "./paste-image";
 import { FileText, FolderOpen, Sparkles, SquareTerminal, X } from "lucide-react";
 import type { SkillInfo } from "./bridge";
 import { detectBackgroundShell } from "./modes";
@@ -263,14 +264,42 @@ export function usePrefixComposer(opts: {
   return { pop, onKeyDown, recompute, state };
 }
 
-/** 附件条：显示已选文件，可单独移除。 */
+/**
+ * 附件条：显示已选文件，可单独移除。
+ *
+ * ## 图片要显示缩略图，不是文件名
+ *
+ * 粘了截图之后显示 `paste-1792938000000.png` 是完全无用的信息 ——
+ * 用户记不住也没法确认是不是那张。缩略图让他一眼看出"对，就是这张"，
+ * 粘错了也能立刻发现。
+ *
+ * 只对**看起来是图片的路径**尝试预览（`isPreviewableImage`）。
+ * 普通文件路径不变，仍显示文件名 —— 对不存在的远端路径尝试加载
+ * 会得到一个破图图标，比不显示更糟。
+ *
+ * 用 `file://` 加载：这是 Electron 渲染进程，本地绝对路径能直接读。
+ * 浏览器预览下会失败，所以 `onError` 要降级回文件名（不显示破图）。
+ */
 export function AttachmentBar({ files, onRemove }: { files: string[]; onRemove: (f: string) => void }) {
   if (files.length === 0) return null;
   return (
     <div className="attach-bar">
       {files.map((f) => (
-        <span className="attach-chip" key={f} title={f}>
-          <FileText size={12} />
+        <span className={`attach-chip${isPreviewableImage(f) ? " is-img" : ""}`} key={f} title={f}>
+          {isPreviewableImage(f) ? (
+            <img
+              className="attach-thumb"
+              src={`file://${f}`}
+              alt=""
+              /* 加载失败就退回文件图标 —— 不留破图 */
+              onError={(e) => {
+                const img = e.currentTarget;
+                img.style.display = "none";
+                img.nextElementSibling?.removeAttribute("hidden");
+              }}
+            />
+          ) : null}
+          {isPreviewableImage(f) ? null : <FileText size={12} className="attach-ic" />}
           {f.split("/").pop()}
           <button onClick={() => onRemove(f)} title="移除"><X size={11} /></button>
         </span>
