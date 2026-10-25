@@ -167,14 +167,26 @@ function applyPreset(
      */
     overrideTrust?: boolean;
   },
-): { activeTools: string[]; trust: TrustLevel; persona: string } {
+): { activeTools: string[]; trust: TrustLevel; persona: string; skillDomains: string[] } {
   if (!runtime) throw new Error("Pi Runtime 未启动");
   const overrideTrust = opts?.overrideTrust !== false;
   const trust = overrideTrust ? preset.trust : (runtime.currentTrust ?? preset.trust);
   if (overrideTrust) runtime.setTrust(preset.trust);
   runtime.setPersona(preset.persona);
   const activeTools = runtime.setActiveTools(preset.tools);
-  return { activeTools, trust, persona: preset.persona };
+  /**
+   * 技能域跟着预设切换。
+   *
+   * 这是"切智能体后技能清单真的变"的唯一开关：`skillsOverride` 只在
+   * reload 时执行，而 SDK 渲染系统提示时才去取 getSkills()。
+   * 不调这一行，切到渗透智能体后 `<available_skills>` 仍是编码域那批，
+   * 且界面上看不出任何异常。
+   *
+   * 失败不影响预设其余部分 —— 工具与信任已经生效，技能域是增强，
+   * 不是安全边界（安全边界只有工具集 + trust）。
+   */
+  runtime.setSkillDomains(preset.domains);
+  return { activeTools, trust, persona: preset.persona, skillDomains: preset.domains ?? [] };
 }
 
 function createWindow() {
@@ -408,6 +420,18 @@ app.whenReady().then(() => {
              * 覆盖刚下达的指令，等于指令无效。
              */
             applyPreset(preset, { overrideTrust: opts.trust === undefined });
+            /**
+             * ★ 必须等技能重扫完成再让 start() 返回。
+             *
+             * 实测（2026-10-25）：setSkillDomains 触发的 reload 是异步的，
+             * 而 start() 一返回前端就可能立刻发消息 —— 此时 reload 还没跑完，
+             * 首轮请求用的是**旧的技能清单**（79 条全量），过滤形同虚设。
+             * 症状极隐蔽：稍等一两秒再问就正常了，抓包时好时坏。
+             *
+             * 只在这一处等待：它是"会话刚开始"的唯一时机，等一次几十毫秒
+             * 换"首轮就正确"；日常切域仍走不等待版（不能让界面假死）。
+             */
+            await runtime.reloadSkills();
           } catch (e) {
             console.warn(`[cerebro] 应用预设失败：${(e as Error).message}`);
           }
@@ -814,11 +838,48 @@ app.whenReady().then(() => {
     }
   });
 
-  /** 应用一个智能体预设（工具集 + 信任 + 画像，三项都真实生效）。 */
-  ipcMain.handle("pi:preset:apply", (_e, preset: AgentPreset) => {
+  /** 应用一个智能体预设（工具集 + 信任 + 画像 + 技能域，四项都真实生效）。 */
+  ipcMain.handle("pi:preset:apply", async (_e, preset: AgentPreset) => {
     try {
       settings = saveSettings(app.getPath("userData"), { ...settings, activeAgentId: preset.id });
-      return { ok: true as const, ...applyPreset(preset) };
+      const applied = applyPreset(preset);
+      /**
+       * 等技能重扫完成再返回。
+       *
+       * 这里的竞态比 start() 更容易撞上：用户点"切到渗透智能体"之后
+       * 紧接着就发任务，而 setSkillDomains 的 reload 还没跑完 ——
+       * 渗透智能体拿到的是编码域的技能清单，且界面显示"已切换"。
+       * await 之后返回的是**重扫完的真实状态**，前端拿到的即所见。
+       */
+      await runtime?.reloadSkills();
+      return { ok: true as const, ...applied, ...(runtime?.skillFilterInfo() ?? {}) };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /**
+   * 技能域过滤的真实结果（设置页「可用技能」用它解释"为什么少了几个"）。
+   *
+   * 页面上不能只显示"你有 N 个技能"，那和系统提示里实际下发的是两回事。
+   * 这里给的是过滤后的真实名单 + 被隐去的条目，让"技能不见了"可追溯。
+   */
+  ipcMain.handle("cerebro:skills:filter-info", () => {
+    try {
+      return { ok: true as const, ...(runtime?.skillFilterInfo() ?? {
+        total: 0, kept: 0, dropped: [], failOpen: false, domains: [], available: [],
+      }) };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /** 切换当前智能体的技能域（不换预设，只调域；空数组 = 不过滤）。 */
+  ipcMain.handle("cerebro:skills:domains", async (_e, domains: string[]) => {
+    try {
+      runtime?.setSkillDomains(domains);
+      await runtime?.reloadSkills();
+      return { ok: true as const, skillDomains: domains };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }

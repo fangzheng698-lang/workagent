@@ -496,6 +496,20 @@ export interface CerebroBridge {
   trajectory(): Promise<TrajectoryView>;
   history(): Promise<HistoryMessage[]>;
   skills(): Promise<SkillInfo[]>;
+  /** 技能域过滤的真实结果（总数 / 保留 / 被隐去的条目 / 是否 fail-open）。 */
+  skillFilterInfo(): Promise<{
+    ok?: boolean;
+    total: number;
+    kept: number;
+    dropped: string[];
+    failOpen: boolean;
+    domains: string[];
+    available: Array<{ name: string; description: string; file: string }>;
+    error?: string;
+  }>;
+  /** 切换当前智能体的技能域（空数组 = 不过滤）。 */
+  setSkillDomains(domains: string[]):
+    Promise<{ ok: boolean; skillDomains?: string[]; error?: string }>;
   memory(): Promise<MemoryInfo>;
   memorySave(payload: { content: string; enabled: boolean }):
     Promise<{ ok: boolean; path?: string; error?: string }>;

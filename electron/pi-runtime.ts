@@ -99,6 +99,8 @@ import {
   skillStandardCompact,
   type SkillMeta,
 } from "./cerebro/skill-installer.js";
+import { filterSkillsByDomain } from "./cerebro/skill-domains.js";
+import { mergeSkillDomainIndex } from "./cerebro/skill-domain-index.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import {
   gateSecurityCall,
@@ -400,6 +402,35 @@ export class PiRuntime {
   private callStartedAt = new Map<string, number>();
   /** 智能体画像：真实注入系统提示，空串表示不注入。 */
   private persona = "";
+  /**
+   * 当前智能体所属的技能域（来自 preset.domains）；空数组 = 不过滤。
+   *
+   * ## 为什么必须存在（2026-10-25 实测）
+   *
+   * 抓包发现编码智能体一轮请求的 system 有 41,429 字符，其中
+   * `<available_skills>` 占 36,818（88%），79 条技能里 69 条与本轮任务无关
+   * （baoyu-comic / wecomcli-todo / ab-test-setup …）。
+   *
+   * 这不是"多花点钱"，是**注意力稀释**：技能靠 description 语义匹配来选，
+   * 69 条无关条目把该用的那几条埋进噪音；领域之间还会串味（拿投标模板
+   * 写渗透报告）。域过滤后同一请求可降到约 8.6k 字符。
+   */
+  private skillDomains: string[] = [];
+  /** 技能名 → 域 的手工索引（用户可在设置页覆盖 frontmatter 的分类）。 */
+  private skillDomainIndex: Record<string, string> = mergeSkillDomainIndex();
+  /**
+   * 最近一次技能过滤的真实结果（供设置页/自检展示）。
+   *
+   * 为什么要把 dropped 记下来：静默过滤是最难排查的故障形态 ——
+   * 用户只会看到"某技能不见了"，却不知道是被域过滤砍的、还是被删了。
+   */
+  private lastSkillFilter: {
+    total: number;
+    kept: number;
+    dropped: string[];
+    failOpen: boolean;
+    domains: string[];
+  } | null = null;
   /**
    * 能力通知：上次注入系统提示的「工具集 + 信任级别」签名。
    *
@@ -793,6 +824,53 @@ export class PiRuntime {
           hidden: false,
         },
       ],
+      /**
+       * 技能按域过滤 —— 唯一能真正改变 `<available_skills>` 的入口。
+       *
+       * ## 为什么必须用这个钩子，不能在别处过滤
+       *
+       * 技能清单是 **SDK 在渲染系统提示时**用 `getSkills()` 的结果格式化的。
+       * 任何"事后处理"（改 systemPrompt 字符串、过滤 listSkills）都赶不上
+       * 它 —— systemPrompt 那段是 SDK 自己拼的，我们只在 before_agent_start
+       * 里往后追加。所以必须让 `getSkills()` 本身只返回本域技能。
+       *
+       * ## 为什么要写成箭头函数读 this，而不是捕获当前值
+       *
+       * `skillsOverride` 在**每次 reload() 时重新执行**（装/卸技能、切预设后的
+       * 资源重扫都会触发）。如果这里闭包捕获一份 `this.skillDomains` 的副本，
+       * 切到渗透智能体后重扫进来的仍是编码域的旧名单 —— 症状是"切了域但技能
+       * 没变"，且没有任何报错。读 this 才能跟着 setSkillDomains 走。
+       *
+       * ## fail-open
+       *
+       * 过滤结果为空时 filterSkillsByDomain 会原样返回全量并标 failOpen，
+       * 这里只 warn。技能全消失比看错技能更危险：用户看到的是
+       * "agent 突然什么都不会了"，而界面上没有任何线索。
+       */
+      skillsOverride: (base) => {
+        const filtered = filterSkillsByDomain(
+          base.skills ?? [],
+          this.skillDomains,
+          this.skillDomainIndex,
+        );
+        if (filtered.failOpen) {
+          console.warn(
+            `[cerebro] 技能域过滤后为空（域=${JSON.stringify(this.skillDomains)}），已按 fail-open 保留全部 ${filtered.total} 个技能`,
+          );
+        } else if (filtered.dropped.length > 0) {
+          console.log(
+            `[cerebro] 技能域过滤：${filtered.total} → ${filtered.kept}（域=${this.skillDomains.join(",") || "全部"}，隐去 ${filtered.dropped.length} 个）`,
+          );
+        }
+        this.lastSkillFilter = {
+          total: filtered.total,
+          kept: filtered.kept,
+          dropped: filtered.dropped,
+          failOpen: filtered.failOpen,
+          domains: [...this.skillDomains],
+        };
+        return { skills: filtered.skills, diagnostics: base.diagnostics ?? [] };
+      },
     });
     await loader.reload();
     this.resourceLoader = loader;
@@ -2274,7 +2352,9 @@ export class PiRuntime {
    * 数据来自 Pi 的资源加载器扫描结果（项目 .pi/skills + 用户 agentDir/skills），
    * 不是我们编的清单。没有就是空数组 —— 空态比假清单诚实。
    *
-   * 用途：输入框的 `/` 补全据此弹列表；用户选中后把技能名写进消息。
+   * **这是过滤后的名单**：`skillsOverride` 已经把非本域技能挡在 `getSkills()`
+   * 之外，所以这里读到的就是系统提示里真实下发的那批。输入框 `/` 补全与
+   * 系统提示必须同源，否则会出现"补全能选、模型却没这技能"的错觉。
    */
   listSkills(): Array<{ name: string; description: string; file: string; modelMayInvoke: boolean }> {
     const loader = this.resourceLoader;
@@ -3666,6 +3746,112 @@ export class PiRuntime {
   setPersona(text: string): void {
     this.persona = String(text || "");
     this.pushSnapshot();
+  }
+
+  /**
+   * 设置本智能体的技能域（真实影响 `<available_skills>`，下一轮生效）。
+   *
+   * ## 为什么切域必须立即 reload
+   *
+   * 技能清单是 SDK 在**渲染系统提示时**从 `getSkills()` 现取的，而
+   * `getSkills()` 的结果只在 `reload()` 时更新。所以改了 `skillDomains`
+   * 却不 reload，下一轮请求里的技能清单还是旧的 —— 这是"切了智能体
+   * 但技能没变"的唯一成因，且不报任何错。
+   *
+   * reload 是异步的，但这里**不 await**：调用方是 IPC handler 或 start()，
+   * 卡住它们会让界面在装技能时假死。技能清单晚一轮生效可以接受，
+   * 界面假死不可接受。真正需要同步的场景（e2e 断言）由调用方 await
+   * reloadSkills() 显式触发。
+   *
+   * 传空数组 = 不过滤（向后兼容：老预设没有 domains 字段）。
+   */
+  setSkillDomains(domains: string[] | undefined, index?: Record<string, string>): void {
+    this.skillDomains = Array.isArray(domains)
+      ? domains.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+      : [];
+    /**
+     * index 传的是**用户覆盖层**，不是完整索引 —— 每次都用出厂索引
+     * 重新合并。这样升级带来的分类修正会生效，而用户改过的那几条
+     * 仍然赢（见 mergeSkillDomainIndex 的注释）。
+     */
+    this.skillDomainIndex = mergeSkillDomainIndex(index);
+    void this.resourceLoader
+      ?.reload()
+      .then(() => {
+        /**
+         * reload 之后必须重建系统提示，否则新清单进不了请求。
+         * 详见 rebuildSystemPromptAfterSkillChange 的注释 ——
+         * 这是"状态对了、请求没变"的唯一解法。
+         */
+        this.rebuildSystemPromptAfterSkillChange();
+      })
+      .catch((e) => {
+        console.warn(`[cerebro] 技能域切换后 reload 失败：${(e as Error).message}`);
+      });
+  }
+
+  /** 显式等待技能重扫完成（e2e / 自检用；日常切域走 setSkillDomains 的不等待版）。 */
+  async reloadSkills(): Promise<void> {
+    await this.resourceLoader?.reload();
+    this.rebuildSystemPromptAfterSkillChange();
+  }
+
+  /**
+   * 技能重扫后强制重建系统提示。
+   *
+   * ## 为什么 reload 不够（这是本轮最隐蔽的一个坑）
+   *
+   * 读 SDK 源码（agent-session.js）确认：技能清单只在
+   * `_rebuildSystemPrompt()` 里通过 `getSkills()` 现取，并缓存进
+   * `_baseSystemPromptOptions`。`reload()` 只更新 loader 内部状态，
+   * **不会**碰 session 里那份已缓存的 options；`refreshContext()` 只重建
+   * 消息投影，也不重读 skills。
+   *
+   * 唯一的公开触发点：`_setActiveTools()` → `_rebuildSystemPrompt()`。
+   * 所以这里用 `setActiveToolsByName(当前工具集)` 触发一次重建 —— 工具集
+   * 不变，但重建过程会重新 `getSkills()`，新清单才进得去。
+   *
+   * 实测现象（没有这一步时）：`skillFilterInfo()` 已显示 79 → 18，
+   * 但抓包请求里仍是 79 条 —— "状态对了、请求没变"，只查状态永远发现不了。
+   */
+  private rebuildSystemPromptAfterSkillChange(): void {
+    const s = this.session;
+    if (!s) return;
+    try {
+      const active = s.getActiveToolNames();
+      if (active.length === 0) return;
+      s.setActiveToolsByName(active);
+    } catch (e) {
+      console.warn(`[cerebro] 技能变更后重建系统提示失败：${(e as Error).message}`);
+    }
+  }
+
+  /** 最近一次技能域过滤的真实结果（设置页「可用技能」用它解释为什么少了几个）。 */
+  skillFilterInfo(): {
+    total: number;
+    kept: number;
+    dropped: string[];
+    failOpen: boolean;
+    domains: string[];
+    available: Array<{ name: string; description: string; file: string }>;
+  } {
+    const info = this.lastSkillFilter ?? {
+      total: 0,
+      kept: 0,
+      dropped: [],
+      failOpen: false,
+      domains: [],
+    };
+    return {
+      ...info,
+      domains: [...info.domains],
+      dropped: [...info.dropped],
+      available: this.listSkills().map((s) => ({
+        name: s.name,
+        description: s.description,
+        file: s.file,
+      })),
+    };
   }
 
   /**

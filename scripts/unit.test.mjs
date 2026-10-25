@@ -782,3 +782,207 @@ test("应用：短串不做包含判断（避免「用 vite」误杀「用 vite 
   const r = applyMemoryOps("- 用 vite", [{ op: "ADD", layer: "semantic", text: "用 vite 5" }], "semantic");
   assert.equal(r.applied.length, 1);
 });
+
+/* ── 12. 技能按域过滤（electron/cerebro/skill-domains.ts） ──
+ *
+ * 这组守的是"切换智能体后技能清单真的变"，以及三条不变量：
+ *   fail-open（过滤空了不能不让做事）、general 恒在、只影响看得见什么。
+ */
+const {
+  filterSkillsByDomain,
+  inferSkillDomain,
+  resolveSkillDomain,
+  readSkillDomainTag,
+  GENERAL_DOMAIN,
+} = await import("../dist-electron/cerebro/skill-domains.js");
+
+const mk = (name) => ({ name, description: "", filePath: "" });
+
+test("域过滤：未声明域 = 不过滤（老配置升级后行为不变）", () => {
+  const all = [mk("a"), mk("b")];
+  for (const d of [undefined, []]) {
+    const r = filterSkillsByDomain(all, d, {});
+    assert.equal(r.kept, 2);
+    assert.deepEqual(r.dropped, []);
+    assert.equal(r.failOpen, false);
+  }
+});
+
+test("域过滤：只留本域 + general，其余被隐去且能报出名字", () => {
+  const all = [mk("coding-x", "coding"), mk("pentest-y", "pentest"), mk("git-fix", "general")];
+  const r = filterSkillsByDomain(all, ["coding"], {
+    "coding-x": "coding", "pentest-y": "pentest", "git-fix": "general",
+  });
+  assert.deepEqual(r.skills.map((s) => s.name), ["coding-x", "git-fix"]);
+  assert.equal(r.kept, 2);
+  assert.equal(r.total, 3);
+  assert.equal(r.dropped.length, 1);
+  assert.match(r.dropped[0], /pentest-y/);
+});
+
+test("域过滤：一个都不剩时 fail-open 保留全量（宁可见错，不可不见）", () => {
+  const all = [mk("p", "pentest"), mk("c", "ctf")];
+  const r = filterSkillsByDomain(all, ["coding"], { p: "pentest", c: "ctf" });
+  assert.equal(r.failOpen, true);
+  assert.equal(r.kept, 2, "过滤结果为空必须保留全量");
+  assert.deepEqual(r.dropped, []);
+});
+
+test("域过滤：域名大小写与空白被归一（防 Security/security 分家）", () => {
+  const all = [mk("x", "pentest")];
+  const r = filterSkillsByDomain(all, [" Pentest "], { x: "pentest" });
+  assert.equal(r.kept, 1);
+});
+
+test("域过滤：resolveSkillDomain 优先级 = frontmatter > 索引 > general", () => {
+  assert.equal(resolveSkillDomain({ name: "n", filePath: "" }, {}), GENERAL_DOMAIN);
+  assert.equal(resolveSkillDomain({ name: "n", filePath: "" }, { n: "ctf" }), "ctf");
+});
+
+test("域推断：只用于生成建议，命中 keywords 才归域，否则 general", () => {
+  assert.equal(inferSkillDomain("pentest-report"), "pentest");
+  assert.equal(inferSkillDomain("bid-template"), "bid");
+  assert.equal(inferSkillDomain("baoyu-comic"), "content");
+  assert.equal(inferSkillDomain("something-unrelated"), GENERAL_DOMAIN);
+  /**
+   * 关键边界：`security-audit`（工具审计，属编码域）不含 pentest 关键词，
+   * 因此落回 general —— 而不是被 "security" 这个词误判成渗透域。
+   * 这正是"推断只用于生成建议"的理由：猜错的代价是技能在被需要时找不到，
+   * 所以推断结果必须由人/脚本审阅后写入索引，不能直接上生产过滤。
+   */
+  assert.equal(inferSkillDomain("security-audit"), GENERAL_DOMAIN);
+});
+
+test("域标签：只读 frontmatter 区，正文里的 domain: 不算标签", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skilldom-"));
+  try {
+    const good = path.join(dir, "a.md");
+    fs.writeFileSync(good, "---\nname: a\ndomain: pentest\n---\n\n# a\n");
+    assert.equal(readSkillDomainTag(good), "pentest");
+
+    const bodyOnly = path.join(dir, "b.md");
+    fs.writeFileSync(bodyOnly, "---\nname: b\n---\n\n正文里提到 domain: ctf 不算\n");
+    assert.equal(readSkillDomainTag(bodyOnly), null);
+
+    assert.equal(readSkillDomainTag(path.join(dir, "missing.md")), null, "读失败必须 fail-open 返回 null");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ── 13. 出厂域索引（electron/cerebro/skill-domain-index.ts） ── */
+const { DEFAULT_SKILL_DOMAIN_INDEX, mergeSkillDomainIndex } = await import(
+  "../dist-electron/cerebro/skill-domain-index.js"
+);
+
+test("域索引：出厂分类覆盖实测噪音来源（钉钉/宝宇/营销都不进 general）", () => {
+  for (const n of ["dingtalk-todo", "wecomcli-msg", "baoyu-comic", "ab-test-setup", "seo-audit"]) {
+    assert.ok(DEFAULT_SKILL_DOMAIN_INDEX[n], `${n} 未登记，会落 general 从而长期占据上下文`);
+    assert.notEqual(DEFAULT_SKILL_DOMAIN_INDEX[n], "general");
+  }
+});
+
+test("域索引：用户覆盖优先于出厂（升级不吞用户修正）", () => {
+  const merged = mergeSkillDomainIndex({ "dingtalk-todo": "coding" });
+  assert.equal(merged["dingtalk-todo"], "coding");
+  // 没覆盖的仍取出厂值
+  assert.equal(merged["baoyu-comic"], "content");
+});
+
+test("域索引：脏值被忽略，不产生非法域名", () => {
+  const merged = mergeSkillDomainIndex({ "": "coding", x: "", y: 123 });
+  assert.ok(!("" in merged));
+  assert.ok(!("x" in merged));
+  assert.ok(!("y" in merged));
+});
+
+test("域过滤 + 出厂索引：编码域只留自家技能，绝大多数被隐去", () => {
+  const all = Object.keys(DEFAULT_SKILL_DOMAIN_INDEX).map((n) => ({ name: n, filePath: "" }));
+  const r = filterSkillsByDomain(all, ["coding"], DEFAULT_SKILL_DOMAIN_INDEX);
+  // 编码域含 superpowers 开发方法论 14 条 + 自身 2 条，合理数量是十几条
+  assert.ok(r.kept <= 20, `编码域技能应受控，实际 ${r.kept}`);
+  assert.ok(r.dropped.length >= 50, `应隐去大量无关技能，实际 ${r.dropped.length}`);
+  assert.equal(r.failOpen, false);
+  // 反向：越域的必须真的被砍掉
+  for (const n of ["dingtalk-todo", "baoyu-comic", "ab-test-setup"]) {
+    assert.ok(!r.skills.some((s) => s.name === n), `${n} 应被隐去`);
+  }
+});
+
+/* ── 14. 老配置补技能域（settings-store.normalize） ──
+ *
+ * 真实事故：磁盘上没有 domains 字段 → 过滤不执行 → 抓包仍是 79 条技能。
+ * 只改 DEFAULT_SETTINGS 对已存过设置的用户零效果。
+ */
+const { normalizeSettingsForTest } = await import("../dist-electron/cerebro/settings-store.js");
+
+test("老配置：内置预设补上 coding 域（默认值才对升级用户生效）", () => {
+  const s = normalizeSettingsForTest({
+    agents: [
+      { id: "coding", name: "C", desc: "", tools: [], trust: "full", persona: "", builtIn: true, tone: "blue" },
+      { id: "review", name: "R", desc: "", tools: [], trust: "partial", persona: "", builtIn: true, tone: "violet" },
+    ],
+  });
+  for (const a of s.agents) {
+    assert.deepEqual(a.domains, ["coding"], `${a.id} 未补默认域`);
+  }
+});
+
+test("老配置：用户自建预设**不**被压成 coding（否则其技能会被隐去）", () => {
+  const s = normalizeSettingsForTest({
+    agents: [
+      { id: "pentest-x", name: "渗透", desc: "", tools: [], trust: "full", persona: "", builtIn: false, tone: "blue" },
+    ],
+  });
+  assert.equal(s.agents[0].domains, undefined, "自建预设必须保持不过滤");
+});
+
+test("已显式配置的域不被迁移覆盖", () => {
+  const s = normalizeSettingsForTest({
+    agents: [
+      { id: "coding", name: "C", desc: "", tools: [], trust: "full", persona: "", builtIn: true, tone: "blue", domains: ["pentest", "ctf"] },
+    ],
+  });
+  assert.deepEqual(s.agents[0].domains, ["pentest", "ctf"]);
+});
+
+test("域解析：frontmatter name 与目录名不一致时仍能命中（真实踩坑）", async () => {
+  const { skillDirName } = await import("../dist-electron/cerebro/skill-domains.js");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skillname-"));
+  try {
+    // 复刻真实形态：目录 prd-writing，frontmatter name 是中文长名
+    const sd = path.join(dir, "prd-writing");
+    fs.mkdirSync(sd, { recursive: true });
+    const file = path.join(sd, "SKILL.md");
+    fs.writeFileSync(file, "---\nname: Agent PRD撰写辅助Skill\ndescription: x\n---\nbody\n");
+    const skill = { name: "Agent PRD撰写辅助Skill", filePath: file };
+    assert.equal(skillDirName(file), "prd-writing");
+    // 索引按目录名登记 → 必须命中 bid，而不是落 general
+    assert.equal(resolveSkillDomain(skill, { "prd-writing": "bid" }), "bid");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("域解析：目录名回查不影响 frontmatter 标签优先级", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "skilltag-"));
+  try {
+    const sd = path.join(dir, "foo");
+    fs.mkdirSync(sd, { recursive: true });
+    const file = path.join(sd, "SKILL.md");
+    fs.writeFileSync(file, "---\nname: foo\ndomain: ctf\n---\nbody\n");
+    // 索引说 coding，但文件自己标了 ctf → 文件赢
+    assert.equal(resolveSkillDomain({ name: "foo", filePath: file }, { foo: "coding" }), "ctf");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
