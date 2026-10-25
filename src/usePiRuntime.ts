@@ -15,6 +15,7 @@ import type {
   ModelSnapshot, RuntimeEvent, RuntimeSnapshot, Settings, TraceRecord, TrajectoryView, TrustLevel,
 } from "./bridge";
 import { DEFAULT_DENSITY, normalizeDensity, type TranscriptDensity } from "./density";
+import { approvalOutcomeBlocks } from "./approval-note";
 
 export type ConnState = "idle" | "starting" | "ready" | "error" | "unavailable";
 
@@ -59,6 +60,20 @@ export interface ChatBlock {
    * 它的中间步骤不该占据主叙事，也不该被当成模型对用户说的话。
    */
   run?: AgentRunState;
+  /**
+   * 仅旁注：渲染成**一行灰字**而不是全宽卡片。
+   *
+   * 审批结果专用 —— 见 `approval-note.ts`。卡片是"需要你处理"的形态，
+   * 而审批结束后没有任何事需要处理，把既成事实画成卡片只会顶走答案。
+   */
+  quiet?: boolean;
+  /**
+   * 仅审批拒绝的旁注：被拒的工具/目标 + 本轮连续拒绝的累计次数。
+   *
+   * 拒绝必须留痕（模型少做了一件事，答非所问时要能回溯），但不该刷屏：
+   * 相邻的拒绝由 `mergeDenyNotes` 合并成「×N」。
+   */
+  deny?: { tool: string; target: string; count: number };
 }
 
 /** 单个 worker 的运行状态。 */
@@ -190,6 +205,14 @@ export function usePiRuntime() {
   const settingsLoaded = useRef<Promise<unknown> | null>(null);
   /** 待审批请求。并发可能多条，所以是数组。 */
   const [approvals, setApprovals] = useState<import("./Approval").ApprovalRequest[]>([]);
+  /**
+   * 待审批请求的元信息（id → tool/target）。
+   *
+   * 为什么需要它：`approval-resolved` 事件只带 id 和结果，不带"批的是什么"。
+   * 拒绝的旁注要写出被拒的命令，否则用户只看到「已拒绝执行」，回溯不了是哪条。
+   * 结果一到就删，不比请求活得久。
+   */
+  const approvalMeta = useRef(new Map<string, { tool: string; target: string }>());
   /** 正在处理中的审批 id（防重复点击）。 */
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
   /** 自动重试状态（null = 没在重试）。 */
@@ -520,26 +543,32 @@ export function usePiRuntime() {
 
         /** 审批请求：挂到待决列表，UI 渲染审批卡。 */
         case "approval-request":
+          approvalMeta.current.set(e.id, { tool: e.tool, target: e.target });
           setApprovals((prev) => [
             ...prev.filter((a) => a.id !== e.id),
             { id: e.id, tool: e.tool, target: e.target, external: e.external },
           ]);
           return;
 
-        case "approval-resolved":
+        case "approval-resolved": {
           setApprovals((prev) => prev.filter((a) => a.id !== e.id));
+          const meta = approvalMeta.current.get(e.id);
+          approvalMeta.current.delete(e.id);
+          const made = approvalOutcomeBlocks(e, meta, nextId, Date.now());
+          if (!made.length) return;
           setBlocks((prev) => [
             ...prev,
-            {
-              id: nextId(),
-              kind: "notice",
-              at: Date.now(),
-              text: e.allowed
-                ? `已允许执行（${e.scope === "session" ? "本会话后续同类命令自动放行" : "仅本次"}）`
-                : "已拒绝执行",
-            },
+            /**
+             * 会话级授权只留一次：同一工具重复点「总是允许」不该刷出多行。
+             * 只对授权行去重 —— 拒绝行走 count 合并（见 `mergeDenyNotes`），
+             * 在这里按文本去重会让累计次数永远停在 1。
+             */
+            ...made.filter(
+              (n) => !(n.quiet && !n.deny && prev.some((p) => p.kind === "notice" && p.text === n.text)),
+            ),
           ]);
           return;
+        }
 
         /** 自动重试：让用户看到"在重试"而不是一直转圈。 */
         case "retry":
@@ -1085,6 +1114,19 @@ export function usePiRuntime() {
     return b.contextBreakdown();
   }, []);
 
+  /**
+   * 最近一次压缩后重读的结果。
+   *
+   * 为什么要单独查：重读是**静默发生**的（fail-open，失败只打日志）。
+   * 没有这个查询口时，"重读没生效"和"跳过了所有文件"在界面上完全一样
+   * —— 都只是"上下文里没有文件内容"，用户无从判断。
+   */
+  const compactRecall = useCallback(async () => {
+    const b = bridge();
+    if (!b) return null;
+    return b.compactRecall();
+  }, []);
+
   /** 新建技能（沉淀为可复用的 /技能）。 */
   const skillCreate = useCallback(async (payload: { name: string; description: string }) => {
     const b = bridge();
@@ -1375,7 +1417,7 @@ export function usePiRuntime() {
     toolSecrets, setToolSecret, credentialStoreSecure,
     installSkill, uninstallSkill, scanSkillRepo,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
-    skillCreate, diary, deleteConversation, contextBreakdown,
+    skillCreate, diary, deleteConversation, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,
     securityAuditList, securityAuditClear, securityAuditExport, openBackupDir, sandboxProbe,
     bridgeAvailable: Boolean(bridge()),

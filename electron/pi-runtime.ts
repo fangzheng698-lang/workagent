@@ -1763,6 +1763,9 @@ export class PiRuntime {
             return undefined;
           }
 
+          /* 与 shell 审批同理：拒绝/超时必须撤卡并留痕，否则卡片永远停在界面上。 */
+          this.emit({ type: "approval-resolved", id, allowed: false, scope: "once" });
+
           const reason = reply === "timeout"
             ? `审批超时，未确认访问会话外路径 ${target}。`
             : `用户拒绝访问会话外路径 ${target}。请改用会话目录内的路径完成该步骤。`;
@@ -1951,6 +1954,20 @@ export class PiRuntime {
       this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "本会话已授权" });
       return undefined;
     }
+
+    /**
+     * 拒绝 / 超时也必须发 `approval-resolved`（allowed: false）。
+     *
+     * ## 为什么这不是可有可无的一条事件
+     *
+     * 渲染层靠这条事件做两件事：**撤掉审批卡**、落一条"拒了什么"的痕迹。
+     * 原来只有 allow / always 发，于是：
+     *   · 点了「拒绝」的卡永远留在界面上 —— 点不动、又撤不掉（死卡）
+     *   · 60s 超时的卡同样留着，用户以为还在等他点
+     *   · "这次被拒了哪条命令"没有任何记录，后面答非所问时无从回溯
+     * 一次会话里拒几次，对话下面就堆几张死卡。
+     */
+    this.emit({ type: "approval-resolved", id, allowed: false, scope: "once" });
 
     const reason =
       reply === "timeout"

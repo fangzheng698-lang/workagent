@@ -24,6 +24,7 @@
  * 所以这里零依赖、无 JSX —— ChatPage 只负责渲染。
  */
 import type { ChatBlock } from "./usePiRuntime";
+import { mergeDenyNotes } from "./approval-note";
 
 /**
  * 过程类块：turn 里"它做了什么"，进折叠体。
@@ -182,7 +183,13 @@ function buildTurn(user: ChatBlock, rest: ChatBlock[]): TurnGroup {
     user,
     answer,
     body,
-    attached,
+    /**
+     * 附注在这里合并连续拒绝。
+     *
+     * 事件层不相邻（两次审批之间夹着工具块），归到本轮尾部后才真正相邻 ——
+     * 所以"三次拒绝显示成一行 ×3"只能在这一层做，见 `approval-note.ts`。
+     */
+    attached: mergeDenyNotes(attached),
   };
 }
 
