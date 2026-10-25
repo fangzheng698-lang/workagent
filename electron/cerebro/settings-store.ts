@@ -109,6 +109,15 @@ export interface Settings {
    */
   memoryAutoExtract?: boolean;
   /**
+   * 记忆注入的字节预算（默认 24KB；0 或负数 = 不限）。
+   *
+   * 为什么必须持久化：这个值是用户的偏好（"我的记忆多，别裁"），
+   * 而 `pi:start` 每次都会**新建** runtime —— 只放在运行时字段里，
+   * 一次重启就回到默认值，用户改过的设置在界面上"看起来保存了、
+   * 下次打开却失效"。这类"设置不生效"最难排查，因为界面显示是对的。
+   */
+  memoryBudgetBytes?: number;
+  /**
    * 安全中心配置（对齐 WorkBuddy「安全中心」）。
    *
    * 决策逻辑在 security-center.ts（纯函数），这里只负责持久化。
@@ -153,6 +162,8 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryEnabled: true,
   // 默认关：每轮多一次模型调用，且会改写用户的记忆文件，必须显式开启
   memoryAutoExtract: false,
+  // 24KB：足以容纳 120+ 条事实，作用是兜住异常增长，不是压榨正常用量
+  memoryBudgetBytes: 24 * 1024,
   agents: [
     {
       id: "coding",
@@ -333,6 +344,14 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
 
   if (typeof raw.memoryEnabled === "boolean") base.memoryEnabled = raw.memoryEnabled;
   if (typeof raw.memoryAutoExtract === "boolean") base.memoryAutoExtract = raw.memoryAutoExtract;
+  /**
+   * 预算只接受有限数字。脏值（字符串 / NaN / Infinity）一律回落到默认，
+   * 否则 `applyMemoryBudget` 会把 NaN 当"不限"，静默变成无预算保护 ——
+   * 那比崩溃更难发现。
+   */
+  if (typeof raw.memoryBudgetBytes === "number" && Number.isFinite(raw.memoryBudgetBytes)) {
+    base.memoryBudgetBytes = Math.floor(raw.memoryBudgetBytes);
+  }
 
   // 安全中心：逐字段清洗。规则条目缺 pattern/action 的直接丢弃。
   base.security = normalizeSecurity(raw.security);

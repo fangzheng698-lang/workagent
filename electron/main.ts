@@ -407,6 +407,14 @@ app.whenReady().then(() => {
           push,
         );
         await runtime.start();
+        /**
+         * 预算必须在 start() 之后立刻套上。
+         *
+         * 为什么不能只放在构造参数里就算了：`pi:start` 每次都会新建 runtime，
+         * 预算若只存运行时字段，一次重启就回默认值。这里从 settings 读回，
+         * 保证"改过就一直生效"。
+         */
+        runtime.setMemoryBudget(settings.memoryBudgetBytes ?? 24 * 1024);
 
         // 启动后接着应用当前预设（预设是本进程持有的真实状态，不是 UI 装饰）
         const preset = settings.agents.find((a) => a.id === settings.activeAgentId);
@@ -608,6 +616,30 @@ app.whenReady().then(() => {
     });
     runtime?.setMemoryAutoExtract(payload.enabled === true);
     return { ok: true as const, enabled: payload.enabled === true };
+  });
+
+  /**
+   * 记忆注入预算（字节）。0 或负数 = 不限（回到改造前行为）。
+   *
+   * 为什么做成可调：预算该多大取决于"记忆里装什么"，因人而异。
+   * 写死会让记忆多但重要的用户无故丢事实；可调也让排查时能把它
+   * 摘掉做对照 —— 这是定位"为什么这条记忆没进来"的必要手段。
+   */
+  ipcMain.handle("cerebro:memory:budget", (_e, payload: { bytes: number }) => {
+    try {
+      /**
+       * 落盘 + 即时生效。只改运行时字段的话，一次 `pi:start` 就回到默认 ——
+       * 用户会看到"设置保存了但下次没用"，而界面显示一切正常。
+       */
+      settings = saveSettings(app.getPath("userData"), {
+        ...settings,
+        memoryBudgetBytes: payload.bytes,
+      });
+      runtime?.setMemoryBudget(settings.memoryBudgetBytes ?? 24 * 1024);
+      return { ok: true as const, bytes: settings.memoryBudgetBytes };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
   });
 
   /* ─────────── 技能沉淀（对话里的做法 → 可复用的 /技能） ─────────── */
