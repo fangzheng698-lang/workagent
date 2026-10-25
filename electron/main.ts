@@ -540,6 +540,22 @@ app.whenReady().then(() => {
     runtime?.memoryInfo() ?? { path: "", exists: false, content: "", enabled: true },
   );
 
+  /**
+   * 记忆分域迁移（默认 dryRun，只出计划不落盘）。
+   *
+   * 默认 dryRun 而非直接执行：这个操作会往 `memory/domains/` 写文件，
+   * 分类错了虽不毁数据（只复制不删），但会让模型读到错位的域事实。
+   * 让用户先看一眼"哪条归到哪域"，是这类操作唯一负责任的做法。
+   */
+  ipcMain.handle("cerebro:memory:migrate", (_e, payload?: { dryRun?: boolean }) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    try {
+      return runtime.migrateMemoryDomains({ dryRun: payload?.dryRun !== false });
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
   /** 日记（agent_end 自动落盘的轮次记录，读最近 2 天）。 */
   ipcMain.handle("cerebro:diary", () =>
     runtime?.diaryInfo() ?? { path: "", exists: false, content: "" },

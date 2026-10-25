@@ -326,6 +326,10 @@ export interface MemoryInfo {
   autoExtract: boolean;
   lastExtractAt: number | null;
   lastExtractOps: number;
+  /** 当前智能体的记忆域（空 = 只用通用层）。可选：老后端不返回。 */
+  domains?: string[];
+  /** 当前实际读取的全部记忆文件（域文件 + 通用层）。 */
+  sources?: Array<{ domain: string; path: string; exists: boolean; count: number }>;
 }
 
 /** 用户自定义的模型条目（OpenAI 兼容端点）。 */
@@ -511,6 +515,16 @@ export interface CerebroBridge {
   setSkillDomains(domains: string[]):
     Promise<{ ok: boolean; skillDomains?: string[]; error?: string }>;
   memory(): Promise<MemoryInfo>;
+  /** 记忆分域迁移：默认只出计划（dryRun），确认后才落盘。 */
+  memoryMigrate(payload?: { dryRun?: boolean }): Promise<{
+    ok: boolean;
+    dryRun: boolean;
+    summary: string;
+    facts: Array<{ text: string; domain: string; matched: string[] }>;
+    written: Array<{ domain: string; path: string; count: number }>;
+    skipped: Array<{ domain: string; path: string; reason: string }>;
+    error?: string;
+  }>;
   memorySave(payload: { content: string; enabled: boolean }):
     Promise<{ ok: boolean; path?: string; error?: string }>;
   /** 保存用户画像层（USER.md）。 */

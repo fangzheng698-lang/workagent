@@ -63,6 +63,9 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   /** 长期记忆（租户级 MEMORY.md）。 */
   memory: () => ipcRenderer.invoke("cerebro:memory"),
+  /** 记忆分域迁移：默认只出计划（dryRun），确认后才落盘。 */
+  memoryMigrate: (payload?: { dryRun?: boolean }) =>
+    ipcRenderer.invoke("cerebro:memory:migrate", payload),
   memorySave: (payload: { content: string; enabled: boolean }) =>
     ipcRenderer.invoke("cerebro:memory:save", payload),
   /** 用户画像层（USER.md）保存。 */
