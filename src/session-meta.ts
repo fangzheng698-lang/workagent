@@ -1,0 +1,137 @@
+/**
+ * 会话元数据：固定（pin）与归档（archive）。
+ *
+ * ## 为什么是客户端元数据，不动会话数据
+ *
+ * 会话是磁盘上的真实目录（消息、文件、trace 都在里面）。pin/archive 是
+ * **视图层的组织动作**，不是数据操作：
+ *
+ *   · pin     —— 只是排序权重，钉在列表顶部
+ *   · archive —— 只是默认隐藏，数据一个字节都不动
+ *
+ * 把这两种动作做进后端（改目录、加标记文件）意味着：归档要把会话搬去
+ * 别的目录（恢复时再搬回来），中途任何一步失败，用户会话就散了。
+ * 客户端元数据没有这个风险——最坏情况是元数据丢了，会话还在老位置。
+ *
+ * ## 两条规则
+ *
+ * 1. **不能归档当前会话**。归档后它从列表消失，而用户还在里面打字——
+ *    下一次发送会发到一个"不存在"的会话上。要么拒绝（选这个），要么
+ *    先帮他切走（替他做决定更糟）。
+ * 2. **归档不是删除**。归档区可见、可一键恢复、有计数。静默隐藏会让
+ *    用户以为会话丢了。
+ */
+
+export interface SessionMeta {
+  /** 固定的会话 id（数组即集合；顺序不参与排序，见 orderConversations）。 */
+  pinned: string[];
+  /** 归档的会话 id。 */
+  archived: string[];
+}
+
+export const EMPTY_META: SessionMeta = { pinned: [], archived: [] };
+
+export function isPinned(meta: SessionMeta, id: string): boolean {
+  return meta.pinned.includes(id);
+}
+
+export function isArchived(meta: SessionMeta, id: string): boolean {
+  return meta.archived.includes(id);
+}
+
+export function togglePin(meta: SessionMeta, id: string): SessionMeta {
+  return {
+    ...meta,
+    pinned: meta.pinned.includes(id) ? meta.pinned.filter((x) => x !== id) : [...meta.pinned, id],
+  };
+}
+
+/**
+ * 归档。当前会话拒绝——见规则 1。
+ * 拒绝时返回原 meta 与原因，由调用方提示；不静默失败。
+ */
+export function archiveSession(
+  meta: SessionMeta,
+  id: string,
+  activeId: string,
+): { meta: SessionMeta; ok: boolean; reason?: string } {
+  if (id === activeId) {
+    return { meta, ok: false, reason: "先切换到其他会话，再归档这一个" };
+  }
+  if (meta.archived.includes(id)) return { meta, ok: true };
+  return {
+    meta: { pinned: meta.pinned.filter((x) => x !== id), archived: [...meta.archived, id] },
+    ok: true,
+  };
+}
+
+/** 取消归档。固定状态不恢复——归档时清掉 pin 是有意的（回来时按最近活动排，而不是钉在顶部）。 */
+export function unarchiveSession(meta: SessionMeta, id: string): SessionMeta {
+  return { ...meta, archived: meta.archived.filter((x) => x !== id) };
+}
+
+export interface OrderableConv {
+  id: string;
+  updatedAt: string;
+}
+
+/**
+ * 列表排序：**固定的在前，其余按更新时间新的在前**；归档的默认隐藏。
+ *
+ * 同组内按 updatedAt 而不是按 pin 的先后——"固定的哪个最近活跃哪个
+ * 在最上"比"先钉的更上"更符合直觉，也少维护一份顺序状态。
+ */
+export function orderConversations<T extends OrderableConv>(
+  convs: T[],
+  meta: SessionMeta,
+  opts: { showArchived?: boolean } = {},
+): T[] {
+  const pinned = new Set(meta.pinned);
+  const archived = new Set(meta.archived);
+  const visible = convs.filter((c) => opts.showArchived || !archived.has(c.id));
+  return [...visible].sort((a, b) => {
+    const ra = pinned.has(a.id) ? 0 : 1;
+    const rb = pinned.has(b.id) ? 0 : 1;
+    if (ra !== rb) return ra - rb;
+    return (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+  });
+}
+
+/** 归档计数（侧栏"已归档 (N)"开关用）。 */
+export function archivedCount(convs: OrderableConv[], meta: SessionMeta): number {
+  const archived = new Set(meta.archived);
+  return convs.filter((c) => archived.has(c.id)).length;
+}
+
+/* ── 持久化 ── */
+
+type Store = Pick<Storage, "getItem" | "setItem">;
+
+/** 键带租户：同一 userData 下切租户时，两边的固定/归档不串味。 */
+export const sessionMetaKey = (tenantId: string) => `cortex.sessionMeta.${tenantId || "default"}`;
+
+function sanitize(v: unknown): SessionMeta {
+  const arr = (x: unknown): string[] =>
+    Array.isArray(x) ? [...new Set(x.filter((s): s is string => typeof s === "string" && s.length > 0))] : [];
+  if (!v || typeof v !== "object") return EMPTY_META;
+  const o = v as Record<string, unknown>;
+  return { pinned: arr(o.pinned), archived: arr(o.archived) };
+}
+
+export function saveMeta(store: Store, key: string, meta: SessionMeta): void {
+  try {
+    store.setItem(key, JSON.stringify(meta));
+  } catch {
+    /* 配额满就只在内存里留 */
+  }
+}
+
+export function loadMeta(store: Store, key: string): SessionMeta {
+  try {
+    const raw = store.getItem(key);
+    if (!raw) return EMPTY_META;
+    return sanitize(JSON.parse(raw));
+  } catch {
+    return EMPTY_META;
+  }
+}
