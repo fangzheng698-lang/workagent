@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowDown, Clock3, FolderOpen, GitBranch, ListChecks, Network,
-  RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Target, Wrench, ChevronDown,
+  RefreshCw, Send, ShieldAlert, ShieldCheck, ShieldHalf, Sparkles, SquareTerminal, Target, Wrench, ChevronDown,
   ChevronUp, Bot, Paperclip, Square, Search, X,
 } from "lucide-react";
 import { CAPABILITY_LIST } from "../data";
@@ -39,6 +39,11 @@ import {
   loadCriteria, parseVerdicts, saveCriteria,
   type CriterionStatus,
 } from "../goal";
+import {
+  AUTONOMY_PRESETS, DEFAULT_POLICY, classifyRequest, levelLabel, loadPolicy,
+  policyLevel, policySummary, presetOfPolicy, savePolicy,
+  type PermissionLevel, type PolicyClass, type SessionPolicy,
+} from "../permission";
 import { useScrollFollower } from "../useScrollFollower";
 import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
 import type { Runtime } from "../usePiRuntime";
@@ -60,6 +65,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
 }) {
   const [prompt, setPrompt] = useState("");
   const [trustOpen, setTrustOpen] = useState(false);
+  const [policyOpen, setPolicyOpen] = useState(false);
   const [ctxOpen, setCtxOpen] = useState(false);
   const [attachments, setAttachments] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -90,6 +96,14 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
    */
   const [sentGoal, setSentGoal] = useState<{ objective: string; criteria: string[] } | null>(null);
   const [goalOverrides, setGoalOverrides] = useState<Record<string, boolean>>({});
+  /**
+   * 会话自治度策略（Permission Layer 的决策输入）。
+   *
+   * 与信任等级的分工：信任是**全局档位**（后端门控的总开关），策略是
+   * **本会话的细粒度规则**（哪类请求放行/询问/拒绝）。两者叠加：
+   * 策略说 allow 的请求自动放行，说 ask 的走审批卡，说 deny 的直接拒。
+   */
+  const [policy, setPolicy] = useState<SessionPolicy>(DEFAULT_POLICY);
   const taRef = useRef<HTMLTextAreaElement>(null);
 
   useAutoGrow(taRef, prompt);
@@ -214,6 +228,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
       saveDraft(draftConvRef.current, prompt);
       saveDraftFiles(draftConvRef.current, attachments);
       saveCriteria(localStorage, draftConvRef.current, goalCriteria);
+      savePolicy(localStorage, draftConvRef.current, policy);
       draftConvRef.current = activeConvId;
       /* 读新会话的草稿 */
       const text = loadDraft(activeConvId);
@@ -223,6 +238,8 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
       setGoalCriteria(loadCriteria(localStorage, activeConvId));
       setSentGoal(null);
       setGoalOverrides({});
+      /* 自治度策略同样按会话换——上个会话的"自主"不该带过来 */
+      setPolicy(loadPolicy(localStorage, activeConvId));
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConvId]);
@@ -242,9 +259,10 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
       saveDraft(activeConvId, prompt);
       saveDraftFiles(activeConvId, attachments);
       saveCriteria(localStorage, activeConvId, goalCriteria);
+      savePolicy(localStorage, activeConvId, policy);
     }, 300);
     return () => window.clearTimeout(t);
-  }, [prompt, attachments, activeConvId, goalCriteria]);
+  }, [prompt, attachments, activeConvId, goalCriteria, policy]);
 
   /**
    * 回答队列。
@@ -350,6 +368,34 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     () => goalProgress(goalStatuses, goalOverrides),
     [goalStatuses, goalOverrides],
   );
+
+  /**
+   * 策略层自动作答。
+   *
+   * ## 为什么放行类映射成 "always" 而不是 "allow"
+   *
+   * 逐次 allow 会让批量任务每一步都走一次 IPC 往返，而 always 正是
+   * 后端已有的语义（本会话对该工具放行）。用户选"均衡"档的意图就是
+   * "这个会话里别拿写文件烦我"，不是"每次都想一遍"。
+   *
+   * ## 为什么 deny 也自动答
+   *
+   * 策略说拒的请求，卡片只会闪一下就没——不如不渲染。模型的工具结果
+   * 里仍会拿到后端的拒绝理由，边界可解释。代价：用户看不到"策略刚刚
+   * 拒了什么"的即时反馈，只能从事后 transcript 里看到（后端留痕）。
+   *
+   * ## 运行中改策略怎么办
+   *
+   *  effect 依赖 rt.approvals 与 policy：在途请求会按**新策略**作答。
+   * 这是正确语义——策略在决策瞬间生效，用户提高自治度不应被在途请求卡住。
+   */
+  useEffect(() => {
+    for (const a of rt.approvals) {
+      const level = policyLevel(policy, classifyRequest(a));
+      if (level === "ask") continue;
+      void rt.decideApproval(a.id, level === "allow" ? "always" : "deny");
+    }
+  }, [rt.approvals, policy, rt]);
 
   /**
    * 消息级操作。
@@ -1062,6 +1108,19 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
             <button onClick={() => setTrustOpen(!trustOpen)}>
               <ShieldCheck size={15} />{trustLabel}<ChevronDown size={13} />
             </button>
+            {/*
+              自治度策略按钮。放在信任旁边是有意的：两者是**叠加**关系
+              （信任是全局档位，策略是本会话规则），分开放两个角落会让
+              用户以为只能二选一。
+            */}
+            <button
+              onClick={() => setPolicyOpen(!policyOpen)}
+              title={`会话自治度：${policySummary(policy)}`}
+            >
+              <ShieldHalf size={15} />
+              {presetOfPolicy(policy)?.label ?? "自定义"}
+              <ChevronDown size={13} />
+            </button>
             <button className="attach-btn" title="附加文件（也可直接拖进来）"
               onClick={() => void pickAttachment()}>
               <Paperclip size={15} />
@@ -1147,7 +1206,14 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
           onClose={() => setTrustOpen(false)}
         />
       )}
-      {/* 上下文详情：点 chip 打开，看清楚再决定压不压 */}
+      {policyOpen && (
+        <PolicyPopover
+          policy={policy}
+          onPickPreset={(p) => { setPolicy(p.policy); setPolicyOpen(false); }}
+          onSetLevel={(cls, level) => setPolicy((prev) => ({ ...prev, [cls]: level }))}
+          onClose={() => setPolicyOpen(false)}
+        />
+      )}      {/* 上下文详情：点 chip 打开，看清楚再决定压不压 */}
       {ctxOpen && <ContextPopover rt={rt} notify={notify} onClose={() => setCtxOpen(false)} />}
     </div>
   );
@@ -1360,14 +1426,21 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
             </>
           );
         })()}
-        {rt.approvals.map((a) => (
-          <ApprovalCard
-            key={a.id}
-            req={a}
-            busy={rt.approvalBusy === a.id}
-            onDecide={(d) => void rt.decideApproval(a.id, d)}
-          />
-        ))}
+        {/*
+          审批卡只渲染"询问"类的请求——放行/拒绝类已被策略层自动作答
+          （见上方 effect）。不过滤的话，这两类会闪一帧完整的卡再消失，
+          用户会以为"刚才是不是错过了什么"。
+        */}
+        {rt.approvals
+          .filter((a) => policyLevel(policy, classifyRequest(a)) === "ask")
+          .map((a) => (
+            <ApprovalCard
+              key={a.id}
+              req={a}
+              busy={rt.approvalBusy === a.id}
+              onDecide={(d) => void rt.decideApproval(a.id, d)}
+            />
+          ))}
         {rt.retry && (
           <div className="retry-line">
             <RefreshCw size={12} className="spin" />
@@ -1444,6 +1517,69 @@ function TrustPopover({ trust, onPick, onClose }: {
       <p className="trust-note">
         部分信任下 bash / powershell 命令会被阻断（它们不受会话目录约束）。
         文件写入始终受会话目录约束。
+      </p>
+    </div>
+  );
+}
+
+/**
+ * 自治度策略选择器。
+ *
+ * 与 TrustPopover 并排放是有意的：信任是**全局档位**，这里是**本会话
+ * 规则**，两者叠加生效。分开放两个角落会让用户以为只能二选一。
+ *
+ * 预设一键切换；单项可微调，微调后按钮显示"自定义"——不把微调过的
+ * 策略硬说成某一档，那会让用户以为改动没生效。
+ */
+function PolicyPopover({ policy, onPickPreset, onSetLevel, onClose }: {
+  policy: SessionPolicy;
+  onPickPreset: (p: (typeof AUTONOMY_PRESETS)[number]) => void;
+  onSetLevel: (cls: PolicyClass, level: PermissionLevel) => void;
+  onClose: () => void;
+}) {
+  const rows: Array<{ cls: PolicyClass; label: string }> = [
+    { cls: "read", label: "只读工具" },
+    { cls: "write", label: "写文件" },
+    { cls: "exec", label: "执行命令" },
+    { cls: "external", label: "会话外路径" },
+  ];
+  return (
+    <div className="trust-pop policy-pop" onMouseLeave={onClose}>
+      {AUTONOMY_PRESETS.map((p) => {
+        const on = (["read", "write", "exec", "external"] as const).every((k) => p.policy[k] === policy[k]);
+        return (
+          <button key={p.id} className={`trust-opt ${on ? "current" : ""}`} onClick={() => onPickPreset(p)}>
+            <b>{p.label}</b>
+            <span>{p.hint}</span>
+          </button>
+        );
+      })}
+      <div className="pp-grid" role="group" aria-label="按风险类逐项设置">
+        {rows.map(({ cls, label }) => (
+          <div className="pp-row" key={cls}>
+            <span className="pp-cls">{label}</span>
+            <div className="pp-seg">
+              {(["allow", "ask", "deny"] as PermissionLevel[]).map((lv) => {
+                const locked = cls === "external" && lv !== "ask";
+                return (
+                  <button
+                    key={lv}
+                    className={`pp-seg-btn lv-${lv} ${policy[cls] === lv ? "on" : ""}`}
+                    disabled={locked}
+                    title={locked ? "会话外路径不提供自动放行——要放行请在审批卡上点「总是允许该目录」" : undefined}
+                    onClick={() => onSetLevel(cls, lv)}
+                  >
+                    {levelLabel(lv)}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
+      <p className="trust-note">
+        策略只决定"要不要问你"，真正的阻断在后端：无人应答一律拒绝（fail-closed）。
+        未知工具与 MCP 永远走询问——能力声明不了的，按最坏打算处理。
       </p>
     </div>
   );
