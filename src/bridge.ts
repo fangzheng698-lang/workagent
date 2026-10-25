@@ -265,6 +265,28 @@ export interface SecurityRuleView {
   note?: string;
 }
 
+/** 沙箱配置（镜像 SandboxConfig）。 */
+export interface SandboxConfigView {
+  mode: "off" | "docker";
+  image: string;
+  shell: "sh" | "bash";
+  allowNetwork: boolean;
+  memoryMB: number;
+  cpus: number;
+  pidsLimit: number;
+  timeoutSec: number;
+  failClosed: boolean;
+}
+
+/** 沙箱真实探测结果（主进程实际跑 probeDocker + probeImage）。 */
+export interface SandboxProbe {
+  docker: { ok: boolean; version?: string; error?: string };
+  image: string;
+  imagePresent: boolean;
+  mode: "off" | "docker";
+  isolation: string;
+}
+
 /** 安全中心配置（镜像 SecurityConfig）。 */
 export interface SecurityConfigView {
   enabled: boolean;
@@ -278,6 +300,7 @@ export interface SecurityConfigView {
   fileRules: SecurityRuleView[];
   networkRules: SecurityRuleView[];
   autoBackup: { enabled: boolean; totalCapMB: number; fileCapMB: number };
+  sandbox?: SandboxConfigView;
 }
 
 /**
@@ -453,6 +476,8 @@ export interface CerebroBridge {
   securityAuditClear(): Promise<boolean>;
   securityAuditExport(): Promise<string | null>;
   backupDir(): Promise<string>;
+  /** 沙箱能力真实探测。 */
+  sandboxProbe(): Promise<SandboxProbe>;
 
   start(opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string }): Promise<
     | { ok: true; workspace: string; tenantId: string; conversationId: string; model?: string }

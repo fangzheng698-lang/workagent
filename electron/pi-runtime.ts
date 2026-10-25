@@ -112,6 +112,7 @@ import {
 } from "./cerebro/security-center.js";
 import { appendSecurityAudit } from "./cerebro/security-audit.js";
 import { backupFileBeforeModify, backupRoot } from "./cerebro/auto-backup.js";
+import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation } from "./cerebro/sandbox-exec.js";
 import { selfReview } from "./cerebro/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
 import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./cerebro/bypass-audit.js";
@@ -3532,6 +3533,55 @@ export class PiRuntime {
         exitCode: null,
         truncated: false,
         durationMs: Date.now() - started,
+      };
+    }
+
+    /**
+     * 沙箱模式：命令投进容器执行（内核级隔离）。
+     *
+     * 与策略层的关系不是替代，而是**叠加**：规则 deny / 审批仍然先跑，
+     * 沙箱解决的是"用户点了允许之后，命令到底能看到什么"——
+     * 策略层放行 `cat ~/.ssh/id_rsa`，沙箱层让它根本看不到那个文件。
+     *
+     * 沙箱不可用时的行为由 failClosed 决定，且**必须留痕**：
+     * 静默回落宿主会让用户以为有隔离，这是最坏的安全态。
+     */
+    const sbx = this.securityCfg.sandbox;
+    if (sbx?.mode === "docker") {
+      const r = await runInSandbox(command, cwd, {
+        ...DEFAULT_SANDBOX_CONFIG,
+        ...sbx,
+      });
+      if (!r.sandboxed && sbx.failClosed) {
+        this.securityAudit({
+          ts: Date.now(), kind: "沙箱执行", action: "blocked", tool: "bash",
+          detail: `${command.slice(0, 160)}｜未执行：${r.reason ?? "sandbox-unavailable"}`,
+        });
+        return {
+          ok: false,
+          output: `${r.output}\n\n沙箱不可用且已启用 fail-closed，命令**未执行**。` +
+            `如需在宿主直接执行，请在设置 → 安全中心 → 沙箱执行里切换模式。`,
+          exitCode: null, truncated: false, durationMs: r.durationMs,
+        };
+      }
+      if (!r.sandboxed) {
+        // fail-open：明确告知回落，绝不假装隔离成功
+        this.securityAudit({
+          ts: Date.now(), kind: "沙箱执行", action: "allowed", tool: "bash",
+          detail: `${command.slice(0, 160)}｜沙箱不可用，已按配置回落宿主执行`,
+        });
+      } else {
+        this.securityAudit({
+          ts: Date.now(), kind: "沙箱执行", action: "allowed", tool: "bash",
+          detail: `${command.slice(0, 160)}｜容器内执行 exit=${r.exitCode}`,
+        });
+      }
+      return {
+        ok: r.ok,
+        output: r.sandboxed ? r.output : `[沙箱不可用，已回落宿主执行] ${r.output}`,
+        exitCode: r.exitCode,
+        truncated: r.truncated,
+        durationMs: r.durationMs,
       };
     }
 

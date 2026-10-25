@@ -353,5 +353,27 @@ function normalizeSecurity(raw: unknown): SecurityConfig {
     if (typeof ab.totalCapMB === "number" && Number.isFinite(ab.totalCapMB)) base.autoBackup.totalCapMB = Math.max(0, ab.totalCapMB);
     if (typeof ab.fileCapMB === "number" && Number.isFinite(ab.fileCapMB)) base.autoBackup.fileCapMB = Math.max(0, ab.fileCapMB);
   }
+  /**
+   * 沙箱配置：每一项都要能解析出合法值，解析不出就用默认。
+   *
+   * mode 只认 off / docker —— 认不出的字符串一律回 off，绝不因为
+   * 拼错（"dockr"）就悄悄按"已隔离"对待。
+   */
+  if (r.sandbox && typeof r.sandbox === "object") {
+    const sb = r.sandbox as Partial<NonNullable<SecurityConfig["sandbox"]>>;
+    const num = (v: unknown, min: number, dflt: number) =>
+      typeof v === "number" && Number.isFinite(v) ? Math.max(min, v) : dflt;
+    base.sandbox = {
+      mode: sb.mode === "docker" ? "docker" : "off",
+      image: typeof sb.image === "string" && sb.image.trim() ? sb.image.trim() : "node:22-alpine",
+      shell: sb.shell === "bash" ? "bash" : "sh",
+      allowNetwork: sb.allowNetwork === true,
+      memoryMB: num(sb.memoryMB, 64, 1024),
+      cpus: num(sb.cpus, 0.1, 2),
+      pidsLimit: Math.floor(num(sb.pidsLimit, 16, 256)),
+      timeoutSec: num(sb.timeoutSec, 1, 120),
+      failClosed: sb.failClosed !== false,
+    };
+  }
   return base;
 }

@@ -72,6 +72,11 @@ try {
   check("数据安全（敏感保护/删除保护/批量删除审计）",
     panel.includes("敏感保护") && panel.includes("删除保护") && panel.includes("批量删除审计"));
   check("未匹配文件规则的删除下拉", panel.includes("未匹配文件规则的删除"));
+  check("沙箱执行分区", panel.includes("沙箱执行") && panel.includes("Docker 沙箱"));
+  check("沙箱可用性真实探测（docker / 镜像）",
+    panel.includes("沙箱可用性") && /Docker \d|Docker 不可用/.test(panel),
+    panel.match(/Docker[^\n]{0,40}/)?.[0] ?? "");
+  check("沙箱 fail-closed 开关", panel.includes("沙箱不可用时拒绝执行"));
   check("审计中心（导出/清空）", panel.includes("审计中心") && panel.includes("导出日志") && panel.includes("清空记录"));
   check("信任级别仍在（完整信任下规则也生效的说明）", panel.includes("完全信任"));
 
@@ -119,6 +124,12 @@ try {
 
   /* 审计中心空态诚实 */
   check("审计中心空态不伪造记录", panel.includes("暂无") || (await page.locator(".settings-panel .tag").count()) >= 0);
+
+  /* 留一张真实界面快照（门禁顺带产出，保证截图与代码同步） */
+  const docsDir = path.resolve("docs");
+  fs.mkdirSync(docsDir, { recursive: true });
+  await page.locator(".settings-panel").screenshot({ path: path.join(docsDir, "screenshot-security-center.png") })
+    .catch(() => { /* 截图失败不影响门禁结论 */ });
 } finally {
   await app.close().catch(() => {});
 }

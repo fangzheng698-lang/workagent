@@ -27,6 +27,7 @@
  */
 
 import * as os from "node:os";
+import { DEFAULT_SANDBOX_CONFIG, type SandboxConfig } from "./sandbox-exec.js";
 
 /* ─────────────────────────── 配置类型 ─────────────────────────── */
 
@@ -69,6 +70,15 @@ export interface SecurityConfig {
     /** 单文件大小上限（MB），超过则不备份（原样执行）。 */
     fileCapMB: number;
   };
+  /**
+   * 沙箱执行（内核级隔离）。
+   *
+   * 与上面那些规则的区别：规则是**策略**（在宿主上跑、事前判定），
+   * 沙箱是**强制**（命令根本看不到规则外的路径，绕不过）。
+   * 缺省 off —— 打开它意味着命令改在容器里跑，宿主工具链可能不可见，
+   * 这是用户要显式选择的行为变化，不能默认替他决定。
+   */
+  sandbox?: SandboxConfig;
 }
 
 /** 默认规则（对齐 WorkBuddy 截图的默认态）。 */
@@ -94,6 +104,7 @@ export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
   fileRules: [],
   networkRules: [],
   autoBackup: { enabled: true, totalCapMB: 3000, fileCapMB: 100 },
+  sandbox: structuredClone(DEFAULT_SANDBOX_CONFIG),
 };
 
 /** 安全闸的审计事件类型（对应 WorkBuddy「[命令安全]/[文件安全]/…」前缀）。 */
@@ -107,7 +118,8 @@ export type SecurityAuditKind =
   | "未匹配删除"
   | "模型行为审查"
   | "敏感保护"
-  | "注入防护";
+  | "注入防护"
+  | "沙箱执行";
 
 export interface SecurityAuditEntry {
   ts: number;

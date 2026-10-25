@@ -28,6 +28,8 @@ contextBridge.exposeInMainWorld("cerebro", {
   securityAuditClear: () => ipcRenderer.invoke("cerebro:security-audit:clear"),
   securityAuditExport: () => ipcRenderer.invoke("cerebro:security-audit:export"),
   backupDir: () => ipcRenderer.invoke("cerebro:backup:dir"),
+  /** 沙箱能力真实探测（docker / 镜像 / 隔离描述）。 */
+  sandboxProbe: () => ipcRenderer.invoke("cerebro:sandbox:probe"),
 
   /** 启动 Pi Runtime。失败返回原始错误，不降级成"演示模式"。 */
   start: (opts: { tenantId?: string; conversationId?: string; trust?: "partial" | "full"; cwd?: string }) =>
