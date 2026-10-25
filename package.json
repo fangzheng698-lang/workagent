@@ -56,7 +56,7 @@
     "verify:thinking": "node scripts/verify-thinking.mjs",
     "verify:skillstd": "node scripts/verify-skill-standard.mjs",
     "probe:extract": "node scripts/probe-extract-quality.mjs",
-    "gate": "npm run typecheck && npm run test && npm run build:ui && npm run verify:ui && npm run verify:layout && npm run verify:rename && npm run verify:trajectory && npm run verify:chain && npm run verify:chain:live && npm run verify:thinking && npm run verify:chat && npm run verify:compact && npm run verify:path && npm run verify:continuity && npm run verify:editgroup && npm run verify:approval && npm run verify:agents && npm run verify:agentrun && npm run verify:bg && npm run verify:bgui && npm run verify:modes && npm run verify:agprogress && npm run verify:plus"  },
+    "gate": "npm run typecheck && npm run test && npm run build:ui && npm run verify:ui && npm run verify:layout && npm run verify:rename && npm run verify:trajectory && npm run verify:chain && npm run verify:chain:live && npm run verify:thinking && npm run verify:skillstd && npm run verify:chat && npm run verify:compact && npm run verify:path && npm run verify:continuity && npm run verify:editgroup && npm run verify:approval && npm run verify:agents && npm run verify:agentrun && npm run verify:bg && npm run verify:bgui && npm run verify:modes && npm run verify:agprogress && npm run verify:plus"  },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.3.0",
     "lucide-react": "^0.468.0",
