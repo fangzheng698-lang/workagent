@@ -1,0 +1,246 @@
+/**
+ * 极简 OpenAI 兼容 mock 网关 —— 只为跑通「压缩 → 重读注入」这条链路。
+ *
+ * ## 为什么需要它（本机现实约束）
+ *
+ * 真实网关对**压缩摘要请求**一律 502 / 400001（实测，见 commit d1e28b0）。
+ * 于是"压缩成功后会不会重读"这件事在真实网关上根本走不到 —— 摘要就失败了。
+ *
+ * ## 它做什么 / 不做什么
+ *
+ * 做：回一个固定结构的摘要文本（带 ## Goal / ## Progress 等栏位），
+ *     让 SDK 认为压缩成功，从而触发 session_compact / compaction_end，
+ *     接着重读逻辑才会执行。
+ * 不做：不改任何业务逻辑，不伪造文件内容（重读的是磁盘上真实文件）。
+ *
+ * ## 安全性
+ *
+ * 只绑 127.0.0.1，端口由调用方指定（默认 0 = 随机）。不写入任何文件。
+ * 进程随脚本退出而关闭 —— 仅用于测试。
+ */
+import * as http from "node:http";
+
+export function startMockGateway(opts = {}) {
+  /**
+   * 两个固定响应：
+   * - 摘要响应：压缩时用（SDK 拿它当摘要正文）
+   * - 工具调用响应：普通对话时用，让模型"真的去 read 文件" ——
+   *   否则 readFiles 为空，重读逻辑没有候选可筛，门禁测不到东西。
+   */
+  const summaryText =
+    opts.summary ??
+    [
+      "## Goal",
+      "验证压缩后重读链路（mock 摘要）。",
+      "",
+      "## Constraints & Preferences",
+      "- (none)",
+      "",
+      "## Progress",
+      "### Done",
+      "- [x] mock 摘要已生成",
+      "### In Progress",
+      "- [ ] 重读验证",
+      "### Blocked",
+      "- (none)",
+      "",
+      "## Key Decisions",
+      "- **用 mock 网关**：真实网关拒摘要请求（502/400001）",
+      "",
+      "## Next Steps",
+      "1. 检查重读结果",
+      "",
+      "## Critical Context",
+      "- 验收标准：e2e_coding_baseline.py 连续两次 3/3",
+    ].join("\n");
+
+  /** 记录收到的请求，便于门禁断言「确实是摘要请求」。 */
+  const received = [];
+  /** 每次工具调用后已发过几次；用来决定是否还要继续调工具。 */
+  let toolRoundsLeft = opts.toolRounds ?? 2;
+  /** 从用户消息里抠出的文件路径（门禁把路径写进 prompt）。 */
+  let pendingPaths = [];
+  /** 已调用过的路径，避免无限循环。 */
+  const calledPaths = new Set();
+
+  /** 判断这次是不是压缩摘要请求：看是否含 SDK 的摘要提示词特征。 */
+  const isSummaryRequest = (text) =>
+    text.includes("structured context checkpoint summary") ||
+    text.includes("Additional focus:") ||
+    text.includes("<previous-summary>");
+
+  /**
+   * 造一个 tool_call 响应。
+   *
+   * 关键：必须是 OpenAI 兼容格式（tool_calls + function.arguments 为 JSON 串），
+   * Pi 的 openai-completions 适配器才认。
+   */
+  const toolCallDelta = (id, name, args) => ({
+    role: "assistant",
+    content: null,
+    tool_calls: [
+      {
+        index: 0,
+        id,
+        type: "function",
+        function: { name, arguments: JSON.stringify(args) },
+      },
+    ],
+  });
+
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      let parsed = null;
+      try {
+        parsed = JSON.parse(body || "{}");
+      } catch {
+        /* 非 JSON 请求不关心 */
+      }
+      const reqText = JSON.stringify(parsed ?? {});
+      const summary = isSummaryRequest(reqText);
+
+      received.push({
+        url: req.url,
+        streaming: parsed?.stream === true,
+        text: reqText.slice(0, 2000),
+      });
+
+      /**
+       * 用**请求体自身的大小**回一个可信的 usage。
+       *
+       * ## 为什么必须回真实量级（实测踩过）
+       *
+       * 早期固定回 `prompt_tokens: 100`，结果 `contextBreakdown` 显示
+       * 上下文只有 200 tok —— 而实际垫了 14 万字符。于是门禁的
+       * "已越过 keepRecent" 断言失败，看起来像实现问题，其实是 mock 在撒谎。
+       *
+       * Pi 用 usage.input 累计上下文占用，所以这里按请求体字符数 /4 折算
+       * （与 SDK 的 estimateTokens 同一口径），让统计接近真实。
+       */
+      const promptChars = reqText.length;
+      const promptTokens = Math.max(50, Math.ceil(promptChars / 4));
+      const usage = {
+        prompt_tokens: promptTokens,
+        completion_tokens: 100,
+        total_tokens: promptTokens + 100,
+      };
+      const wantsStream = parsed?.stream === true;
+      const model = parsed?.model ?? "mock-model";
+
+      /**
+       * 从**最后一条 user 消息**里抠文件路径。
+       *
+       * ## 为什么不能扫全部 messages（实测踩过）
+       *
+       * 早期版本扫整个 messages 数组，结果把 SDK 摘要正文里自带的
+       * `<read-files>` 路径（node_modules/.../README.md、/extensions.md）
+       * 也抓了出来 —— 那些是摘要产物，不是用户要读的文件。于是门禁
+       * 断言"小文件被选中"失败，而实际实现是对的。
+       *
+       * 只认最后一条 user 消息：那是本轮真实指令，也是门禁写路径的地方。
+       */
+      if (!summary) {
+        const msgs = parsed?.messages ?? [];
+        for (let i = msgs.length - 1; i >= 0; i -= 1) {
+          if (msgs[i]?.role !== "user") continue;
+          const c = typeof msgs[i].content === "string" ? msgs[i].content : JSON.stringify(msgs[i].content ?? "");
+          /* 只取绝对路径，且必须以常见代码/文本后缀结尾，避免抓到正文里的词。 */
+          for (const mm of c.matchAll(/(\/[^\s，。）"'`<>\]]+\.(?:md|txt|ts|tsx|py|json|js))\b/g)) {
+            /* 跳过 SDK 摘要块里的路径（那是压缩产物，不该被"重读"）。 */
+            if (c.includes("<read-files>") || c.includes("<modified-files>")) continue;
+            if (!pendingPaths.includes(mm[1])) pendingPaths.push(mm[1]);
+          }
+          break; // 只看最后一条 user
+        }
+      }
+
+      /**
+       * 决定这一轮回什么：
+       *   1. 摘要请求 → 摘要
+       *   2. 还有没读过的路径 → tool_call（read）
+       *   3. 否则 → 纯文本回复
+       *
+       * 为什么必须真的发 tool_call：SDK 的 readFiles 是从 assistant 消息里的
+       * toolCall 块抽出来的（extractFileOpsFromMessage）。只回文本，等于
+       * 历史里没有任何 read —— 重读候选为空，门禁什么都测不到。
+       */
+      const nextPath = pendingPaths.find((p) => !calledPaths.has(p));
+      const wantTool = !summary && nextPath && toolRoundsLeft > 0;
+      if (wantTool) {
+        calledPaths.add(nextPath);
+        toolRoundsLeft -= 1;
+      }
+
+      if (!wantsStream) {
+        res.writeHead(200, { "content-type": "application/json" });
+        const message = summary
+          ? { role: "assistant", content: summaryText }
+          : wantTool
+            ? { role: "assistant", content: null, tool_calls: [{ id: `call_${Date.now()}`, type: "function", function: { name: "read", arguments: JSON.stringify({ path: nextPath }) } }] }
+            : { role: "assistant", content: "收到" };
+        res.end(
+          JSON.stringify({
+            id: "chatcmpl-mock",
+            object: "chat.completion",
+            created: Math.floor(Date.now() / 1000),
+            model,
+            choices: [{ index: 0, message, finish_reason: summary || !wantTool ? "stop" : "tool_calls" }],
+            usage,
+          }),
+        );
+        return;
+      }
+
+      /* SSE 流式：这是 Pi 实际用的模式（streamFn）。 */
+      res.writeHead(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+        connection: "keep-alive",
+      });
+      const send = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+      const chunk = (delta, finish = null) => ({
+        id: "chatcmpl-mock",
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model,
+        choices: [{ index: 0, delta, finish_reason: finish }],
+      });
+
+      if (wantTool) {
+        send(chunk({ role: "assistant", content: null }));
+        send(chunk(toolCallDelta(`call_${Date.now()}`, "read", { path: nextPath })));
+        send(chunk({}, "tool_calls"));
+        send({ id: "chatcmpl-mock", object: "chat.completion.chunk", choices: [], usage });
+        res.write("data: [DONE]\n\n");
+        res.end();
+        return;
+      }
+
+      const text = summary ? summaryText : "收到";
+      send(chunk({ role: "assistant", content: "" }));
+      /* 分片发送，避免被当成非流式响应。 */
+      const step = 200;
+      for (let i = 0; i < text.length; i += step) {
+        send(chunk({ content: text.slice(i, i + step) }));
+      }
+      send(chunk({}, "stop"));
+      send({ id: "chatcmpl-mock", object: "chat.completion.chunk", choices: [], usage: { prompt_tokens: 100, completion_tokens: 100, total_tokens: 200 } });
+      res.write("data: [DONE]\n\n");
+      res.end();
+    });
+  });
+
+  return new Promise((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolve({
+        port,
+        baseUrl: `http://127.0.0.1:${port}`,
+        received,
+        close: () => new Promise((r) => server.close(() => r())),
+      });
+    });
+  });
+}

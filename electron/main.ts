@@ -494,6 +494,15 @@ app.whenReady().then(() => {
     runtime?.compactionInstructionsInfo() ?? { instructions: "", explicit: false, domains: [] },
   );
 
+  /**
+   * 最近一次压缩后重读的结果。
+   *
+   * 为什么必须有这个查询口：重读是**静默发生的**（fail-open，失败只打
+   * 日志）。没有可观测出口时，"重读没生效"和"重读跳过了所有文件"在
+   * 外部表现完全一样 —— 都只是"上下文里没有文件内容"。
+   */
+  ipcMain.handle("pi:compact:recall", () => runtime?.recallInfo() ?? null);
+
   ipcMain.handle("pi:trust", (_e, trust: TrustLevel) => {
     runtime?.setTrust(trust);
     settings = saveSettings(app.getPath("userData"), { ...settings, trust });
