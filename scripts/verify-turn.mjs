@@ -83,6 +83,7 @@ const historyMod = await load("src/input-history.ts");
 const pasteMod = await load("src/paste-image.ts");
 const planMod = await load("src/plan-steps.ts");
 const goalMod = await load("src/goal.ts");
+const approvalNote = await load("src/approval-note.ts");
 
 /* ── 构造最小 ChatBlock ── */
 const user = (id, text) => ({ id, kind: "user", text, at: 1000 });
@@ -1756,6 +1757,83 @@ check("样式表有 prefers-reduced-motion 覆盖", () => {
   assert.ok(/\.tp-spin[^{]*\{[^}]*animation: none/.test(css), "旋转指示器必须能被关掉");
 });
 
+/* ══════════════ 审批结果旁注：允许不留痕，拒绝合并成一行 ══════════════ */
+
+let seq = 0;
+const mkId = () => `n${++seq}`;
+const outcome = (allowed, scope = "once") =>
+  approvalNote.approvalOutcomeBlocks({ allowed, scope }, { tool: "bash", target: "git status" }, mkId, 2100);
+
+check("允许（仅本次）不产生任何块 —— 不许再往对话里推「已允许执行」", () => {
+  assert.equal(outcome(true, "once").length, 0);
+});
+
+check("允许（本会话）只留一行灰字（说明后续行为变了）", () => {
+  const made = outcome(true, "session");
+  assert.equal(made.length, 1);
+  assert.equal(made[0].kind, "notice");
+  assert.equal(made[0].quiet, true);
+  assert.equal(made[0].deny, undefined);
+  assert.match(made[0].text, /自动放行/);
+});
+
+check("拒绝留痕：带被拒命令，且标记成 quiet（一行灰字，不是卡片）", () => {
+  const made = outcome(false);
+  assert.equal(made.length, 1);
+  assert.equal(made[0].quiet, true);
+  assert.equal(made[0].deny.count, 1);
+  assert.match(made[0].text, /^已拒绝执行/);
+  assert.match(made[0].text, /bash git status/);
+});
+
+check("连续拒绝合并成一行 ×N，明细取最近一次", () => {
+  const merged = approvalNote.mergeDenyNotes([
+    ...outcome(false),
+    ...approvalNote.approvalOutcomeBlocks(
+      { allowed: false, scope: "once" }, { tool: "bash", target: "rm -rf build" }, mkId, 2200,
+    ),
+    ...approvalNote.approvalOutcomeBlocks(
+      { allowed: false, scope: "once" }, { tool: "read", target: "/etc/hosts" }, mkId, 2300,
+    ),
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].deny.count, 3);
+  assert.match(merged[0].text, /已拒绝执行 ×3/);
+  assert.match(merged[0].text, /read \/etc\/hosts/, "明细应是最近那条");
+});
+
+check("被别的旁注隔开时不合并（时间上不连续）", () => {
+  const merged = approvalNote.mergeDenyNotes([
+    ...outcome(false),
+    notice("x1", "多 Agent 协作完成：2/3 成功"),
+    ...outcome(false),
+  ]);
+  assert.equal(merged.length, 3, "中间隔着别的旁注就不该缝在一起");
+});
+
+check("超长目标截断成一行（旁注不能被换行撑成一块）", () => {
+  const long = "echo " + "a".repeat(400);
+  const [b] = approvalNote.approvalOutcomeBlocks(
+    { allowed: false, scope: "once" }, { tool: "bash", target: `line1\n${long}` }, mkId, 2400,
+  );
+  assert.ok(!b.text.includes("\n"), "不能带换行");
+  assert.ok(b.text.length < 140, `应截断，实际 ${b.text.length} 字`);
+});
+
+check("源码里不再存在「已允许执行」文案（允许不留痕是结构性的，不只是分支判断）", () => {
+  /* 只看字符串字面量：注释里保留这段历史是允许的（否则没人知道为什么删）。 */
+  const hits = [];
+  for (const dir of ["src", "electron"]) {
+    for (const f of fs.readdirSync(path.resolve(dir), { recursive: true })) {
+      const p = path.resolve(dir, String(f));
+      if (!/\.(ts|tsx)$/.test(p) || !fs.statSync(p).isFile()) continue;
+      if (/["'`]已允许执行/.test(fs.readFileSync(p, "utf8"))) hits.push(p);
+    }
+  }
+  assert.deepEqual(hits, []);
+});
+
+/* ── 收尾 ── */
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 项失败`);
 process.exit(fails === 0 ? 0 : 1);

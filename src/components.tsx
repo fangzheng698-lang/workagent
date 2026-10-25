@@ -1,6 +1,6 @@
 import {
   AlertTriangle, ArrowRight, Check, ChevronDown, ChevronUp, CircleDot, FileText,
-  FolderOpen, Inbox, Minimize2, RefreshCw, Search, ShieldAlert, SquareTerminal, Wrench,
+  FolderOpen, Inbox, Minimize2, RefreshCw, Search, ShieldAlert, ShieldX, SquareTerminal, Wrench,
   FileDiff,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -405,7 +405,18 @@ export function BlockView({ b, showThinking = true }: { b: ChatBlock; showThinki
       /**
        * 旁注块。多行内容（多 Agent 结果）必须保留换行 ——
        * 原先一律单行渲染，结果段落会被压成一长条，完全没法读。
+       *
+       * `quiet`（审批结果）渲染成**一行灰字**：允许/拒绝都是一次性动作，
+       * 画成卡片会在轮次尾部堆成一片，把答案顶走。拒绝带 ShieldX 图标，
+       * 让"这条是被拦下来的"在一个像素级差异上就能认出来。
        */
+      if (b.quiet) {
+        return (
+          <div className="compaction-note quiet">
+            {b.deny ? <ShieldX size={12} /> : <CircleDot size={12} />} <span>{b.text}</span>
+          </div>
+        );
+      }
       return (
         <div className={`compaction-note ${(b.text ?? "").includes("\n") ? "multiline" : ""}`}>
           <CircleDot size={13} /> <span>{b.text}</span>

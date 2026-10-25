@@ -239,6 +239,17 @@ const denyResult = await page.evaluate(async (probe) => {
     results,
     blockedTrace: trace.filter((r) => r.type === "blocked" && String(r.requested ?? "").includes(probe)).length,
     ranTool: okLines.some((l) => l.includes(probe)),
+    /**
+     * 审批结果只许以「一行灰字」留下：quiet 行有内容，
+     * 全宽卡片（.compaction-note:not(.quiet)）不因审批而出现。
+     */
+    quietNotes: [...document.querySelectorAll(".compaction-note.quiet")].map(
+      (n) => (n.innerText || "").replace(/\n/g, " ").trim(),
+    ),
+    cardedNotes: [...document.querySelectorAll(".compaction-note:not(.quiet)")].map(
+      (n) => (n.innerText || "").replace(/\n/g, " ").trim(),
+    ),
+    convText: (document.querySelector(".conversation")?.innerText || ""),
   };
 }, probeA);
 
@@ -256,6 +267,22 @@ check(
   "拒绝事件已落盘证据链",
   denyResult.blockedTrace > 0,
   `blocked trace ${denyResult.blockedTrace} 条`,
+);
+
+/**
+ * 2026-10-25：审批结果不再画成全宽蓝卡（一次任务连着放行几条就刷屏）。
+ * 拒绝留一行灰字且写明被拒的命令 —— 回溯时要知道"拒的是哪条"。
+ */
+const denyNotes = denyResult.quietNotes.filter((t) => t.includes("已拒绝执行"));
+check(
+  "拒绝只留一行灰字（quiet，不是全宽卡片）",
+  denyNotes.length === 1 && denyNotes[0].includes(probeA),
+  denyNotes.join(" | ") || "没有拒绝旁注",
+);
+check(
+  "审批结果没有回退成卡片（无新增全宽旁注）",
+  !denyResult.cardedNotes.some((t) => /已允许执行|已拒绝执行/.test(t)),
+  denyResult.cardedNotes.join(" | ") || "无卡片旁注",
 );
 
 /* ── 场景 B：允许本次 ── */
@@ -313,6 +340,27 @@ if (!cardB) {
     await page.waitForTimeout(2000);
   }
   check("允许后命令真的执行（出现已执行工具行）", executed, detail || "60s 内未见执行");
+
+  /**
+   * 允许**不留痕**：点完卡消失、命令执行，这是全部反馈。
+   * 曾经的实现会补一张「已允许执行（仅本次）」蓝卡 —— 连着放行几条就
+   * 在轮次尾部堆成一片（用户截图反馈）。这里用真实 DOM 守住它别再回来。
+   */
+  const afterAllow = await page.evaluate(() => {
+    const conv = document.querySelector(".conversation");
+    const text = conv?.innerText || "";
+    return {
+      allowText: (text.match(/已允许执行/g) || []).length,
+      quietLines: [...document.querySelectorAll(".compaction-note.quiet")].map(
+        (n) => (n.innerText || "").replace(/\n/g, " ").trim(),
+      ),
+    };
+  }).catch(() => ({ allowText: -1, quietLines: [] }));
+  check(
+    "允许后不在对话里留任何「已允许执行」痕迹",
+    afterAllow.allowText === 0,
+    `命中 ${afterAllow.allowText} 处；现有灰字：${afterAllow.quietLines.join(" | ") || "无"}`,
+  );
 }
 
 await app.close();
