@@ -102,6 +102,8 @@ import {
 import { filterSkillsByDomain } from "./cerebro/skill-domains.js";
 import { mergeSkillDomainIndex } from "./cerebro/skill-domain-index.js";
 import { memoryFileForDomain, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./cerebro/memory-domains.js";
+import { skillNameFromPath, findPruneCandidates, summarizeUsage } from "./cerebro/skill-usage.js";
+import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import {
   gateSecurityCall,
@@ -488,6 +490,15 @@ export class PiRuntime {
   private turnUserText = "";
   private turnToolCalls: Array<{ callId: string; tool: string; arg: string; ok: boolean }> = [];
   private turnAssistantText = "";
+  /**
+   * 本轮真实加载过的技能名（`read` 命中 SKILL.md）。
+   *
+   * 用途：门禁跑完后把这轮的结果打给它们（有效性 / 证伪信号）。
+   * 必须是"本轮"而不是全局 —— 跨轮累加会把上一轮的成功算给这一轮的技能。
+   */
+  private turnSkillHits: string[] = [];
+  /** 技能使用统计（懒建，工作区就绪后才有落点）。 */
+  private skillUsage: SkillUsageStore | null = null;
   /**
    * 本轮思考段的元数据（**不含原文**）。
    *
@@ -969,6 +980,14 @@ export class PiRuntime {
     // 结论存储跟着会话工作区走（"这个项目这一轮做得怎么样"才有意义）
     this.outcomes = new OutcomeStore(ws);
     /**
+     * 技能使用统计同样跟会话工作区走。
+     *
+     * 已知折中：技能库是跨会话的全局资产（`agent/skills/`），
+     * 按会话统计会让"零命中"更容易成立。所以淘汰判定默认要求
+     * 30 天未命中才建议删除，且从不自动删 —— 见 findPruneCandidates。
+     */
+    this.skillUsage = new SkillUsageStore(ws);
+    /**
      * 一次性诊断：确认自定义工具到底有没有进 active 集合。
      * 这段在排查"注册成功但 getActiveToolNames() 里没有"时加的，
      * 定位完可以删（但成本极低，留着当护栏）。
@@ -1104,6 +1123,30 @@ export class PiRuntime {
               const u = new URL(rawUrl);
               if (u.hostname) this.turnAudit.fetchHosts.push(u.hostname);
             } catch { /* 不是合法 URL，跳过 */ }
+          }
+        }
+        /**
+         * 技能命中采集：模型真的 `read` 了某个 SKILL.md 才算"用了这个技能"。
+         *
+         * ## 为什么必须是 read 而不是"出现在清单里"
+         *
+         * 技能清单**每轮都注入**（本域那 16 条），模型看到它不等于用它。
+         * 把"注入"当"使用"会让每个技能都是高频，淘汰信号彻底失效。
+         *
+         * 判据落在 `skillNameFromPath`：路径必须以 SKILL.md 结尾。
+         * 模型读 `skills/foo/scripts/build.py` 只是翻了附件，不是用技能。
+         *
+         * 这里用原始 args.path 而非 arg 摘要 —— 摘要是单行截断值，
+         * 长路径会被切掉，正好丢掉的可能是 `/SKILL.md` 后缀。
+         */
+        if (tool === "read") {
+          const rawPath = (e as { args?: { path?: unknown; file_path?: unknown } }).args;
+          const p = typeof rawPath?.path === "string" ? rawPath.path
+            : typeof rawPath?.file_path === "string" ? rawPath.file_path : "";
+          const skillName = skillNameFromPath(p);
+          if (skillName) {
+            this.turnSkillHits.push(skillName);
+            this.skillUsage?.recordHit(skillName, p, this.skillDomains);
           }
         }
         this.emit({ type: "tool-start", callId, tool, arg });
@@ -3622,6 +3665,33 @@ export class PiRuntime {
       toolCalls: this.turnToolCalls.length,
       aborted: this.turnAborted,
     });
+    /**
+     * 把本轮结果打给本轮加载过的技能（有效性 / 证伪信号）。
+     *
+     * ## 为什么在这里而不是在 tool 事件里
+     *
+     * 技能命中发生在干活之前（先读 SKILL.md 再动手），而"这一轮到底成没成"
+     * 只有门禁跑完才知道。两件事天生分开，所以必须"命中先记、结果后补"。
+     *
+     * `hadFailedTool` 用**工具级失败**而不是门禁 verdict：证伪信号关心的是
+     * "照着技能做了还是踩坑"，工具报错是最直接的证据（比如技能说要
+     * `cd web && npm run build`，模型漏了 cd 导致命令失败）。
+     */
+    if (this.turnSkillHits.length > 0) {
+      /**
+       * 门禁的取值是 `decision: pass | fail | skip`，不是 verdict ——
+       * `skip` 表示"这轮没有可验证的产出"（纯问答），既不算成功也不算失败，
+       * **不能**计入 passAfterHit（那会把闲聊算成技能的功劳）。
+       * 所以 skip 直接跳过打标，让这个技能的统计保持"未判定"。
+       */
+      if (gate.decision !== "skip") {
+        this.skillUsage?.labelTurnOutcome({
+          names: [...new Set(this.turnSkillHits)],
+          verdict: gate.decision,
+          hadFailedTool: this.turnToolCalls.some((c) => !c.ok),
+        });
+      }
+    }
     this.emitSkillHint(gate);
     this.emitBypassAudit();
   }
@@ -4053,9 +4123,75 @@ export class PiRuntime {
     }
   }
 
+  /**
+   * 技能使用统计 + 淘汰建议（设置页「技能」用它回答"哪些技能其实没用"）。
+   *
+   * ## 为什么给"建议"而不是直接删
+   *
+   * 技能文件属于用户（很多是从外部仓库克隆进来的）。自动删除等于把
+   * "系统认为没用"变成既成事实。这里只产出候选 + 理由，删除由人确认 ——
+   * 与记忆萃取的原则一致：系统负责发现，人负责处置。
+   *
+   * `existing` 取的是**当前域过滤之后**的技能名：给编码智能体看的
+   * 淘汰建议不该包含渗透域技能（它当然零命中，因为根本不可见）。
+   */
+  skillUsageInfo(): {
+    file: string;
+    summary: string;
+    usages: Array<{
+      name: string;
+      hits: number;
+      lastHitAt: string | null;
+      passAfterHit: number;
+      failAfterHit: number;
+      contradicted: number;
+    }>;
+    candidates: Array<{ name: string; hits: number; daysSinceHit: number | null; reason: string; action: string }>;
+    /** 当前可见技能总数（域过滤后）。 */
+    visible: number;
+  } {
+    const store = this.skillUsage;
+    const visibleNames = this.listSkills().map((s) => s.name);
+    /**
+     * 只统计"当前可见"的技能。
+     *
+     * 判重时同一技能可能出现两个名字：Pi 的 `skill.name`（frontmatter）
+     * 与命中采集时的目录名。所以 existing 同时收两者，避免"用过的技能
+     * 被列为从未命中"这种错判。
+     */
+    const dirNames = this.listSkills()
+      .map((s) => skillNameFromPath(s.file))
+      .filter((n): n is string => Boolean(n));
+    const existing = [...new Set([...visibleNames, ...dirNames])];
+    if (!store) {
+      return { file: "", summary: "技能统计未初始化（运行时未启动）", usages: [], candidates: [], visible: existing.length };
+    }
+    const usages = store.snapshot().map((u) => ({
+      name: u.name,
+      hits: u.hits,
+      lastHitAt: u.lastHitAt,
+      passAfterHit: u.passAfterHit,
+      failAfterHit: u.failAfterHit,
+      contradicted: u.contradicted,
+    }));
+    const candidates = findPruneCandidates(store.snapshot(), { existing }).map((c) => ({
+      name: c.name,
+      hits: c.hits,
+      daysSinceHit: c.daysSinceHit,
+      reason: c.reason,
+      action: c.action,
+    }));
+    return {
+      file: store.filePath,
+      summary: summarizeUsage(store.snapshot(), existing),
+      usages,
+      candidates,
+      visible: existing.length,
+    };
+  }
+
   /** 最近一次技能域过滤的真实结果（设置页「可用技能」用它解释为什么少了几个）。 */
-  skillFilterInfo(): {
-    total: number;
+  skillFilterInfo(): {    total: number;
     kept: number;
     dropped: string[];
     failOpen: boolean;
@@ -4614,10 +4750,12 @@ export class PiRuntime {
     // 开始新一轮记录（日记在 agent_end 时落盘）
     this.turnUserText = text;
     this.turnToolCalls = [];
+    this.turnSkillHits = [];
     this.turnAssistantText = "";
     this.turnAborted = false;
     this.turnAudit = { pathBlocked: 0, pathRewritten: 0, shellBlocked: 0, shellApproved: 0, fetchHosts: [] };
     this.outcomes?.nextTurn();
+    this.skillUsage?.nextTurn();
     await this.session.prompt(text);
   }
 

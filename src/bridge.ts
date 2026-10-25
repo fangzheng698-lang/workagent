@@ -254,7 +254,18 @@ export interface Settings {
   models?: CustomModel[];
   /** 安全中心配置（与 electron/cerebro/security-center.ts 的 SecurityConfig 镜像）。 */
   security?: SecurityConfigView;
-  ui: { navOpen: boolean; inspectorOpen: boolean; compact: boolean };
+  ui: {
+    navOpen: boolean;
+    inspectorOpen: boolean;
+    compact: boolean;
+    /**
+     * 对话展示密度：`flat` / `command-first` / `fully-folded`。
+     *
+     * 可选 —— 旧版本设置文件里没有这个字段，读到时按默认值处理
+     * （见 `density.ts` 的 `normalizeDensity`，它负责把脏值也归一）。
+     */
+    density?: "flat" | "command-first" | "fully-folded";
+  };
 }
 
 /** 安全规则（镜像 SecurityRule）。 */
@@ -514,6 +525,29 @@ export interface CerebroBridge {
   /** 切换当前智能体的技能域（空数组 = 不过滤）。 */
   setSkillDomains(domains: string[]):
     Promise<{ ok: boolean; skillDomains?: string[]; error?: string }>;
+  /** 技能使用统计与淘汰建议（只给建议，不删文件）。 */
+  skillUsage(): Promise<{
+    ok?: boolean;
+    file: string;
+    summary: string;
+    usages: Array<{
+      name: string;
+      hits: number;
+      lastHitAt: string | null;
+      passAfterHit: number;
+      failAfterHit: number;
+      contradicted: number;
+    }>;
+    candidates: Array<{
+      name: string;
+      hits: number;
+      daysSinceHit: number | null;
+      reason: string;
+      action: string;
+    }>;
+    visible: number;
+    error?: string;
+  }>;
   memory(): Promise<MemoryInfo>;
   /** 记忆分域迁移：默认只出计划（dryRun），确认后才落盘。 */
   memoryMigrate(payload?: { dryRun?: boolean }): Promise<{

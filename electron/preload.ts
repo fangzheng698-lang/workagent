@@ -60,6 +60,8 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 切换当前智能体的技能域（空数组 = 不过滤）。 */
   setSkillDomains: (domains: string[]) =>
     ipcRenderer.invoke("cerebro:skills:domains", domains),
+  /** 技能使用统计与淘汰建议（只给建议，不删文件）。 */
+  skillUsage: () => ipcRenderer.invoke("cerebro:skills:usage"),
 
   /** 长期记忆（租户级 MEMORY.md）。 */
   memory: () => ipcRenderer.invoke("cerebro:memory"),
