@@ -21,6 +21,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DEFAULT_SECURITY_CONFIG, type SecurityConfig, type SecurityRule, type UnmatchedDelete } from "./security-center.js";
+import { DEFAULT_EGRESS_POLICY, type EgressPolicy } from "./sandbox-policy.js";
 
 export type TrustLevel = "partial" | "full";
 
@@ -429,12 +430,26 @@ function normalizeSecurity(raw: unknown): SecurityConfig {
     if (typeof ab.totalCapMB === "number" && Number.isFinite(ab.totalCapMB)) base.autoBackup.totalCapMB = Math.max(0, ab.totalCapMB);
     if (typeof ab.fileCapMB === "number" && Number.isFinite(ab.fileCapMB)) base.autoBackup.fileCapMB = Math.max(0, ab.fileCapMB);
   }
-  /**
-   * 沙箱配置：每一项都要能解析出合法值，解析不出就用默认。
-   *
-   * mode 只认 off / docker —— 认不出的字符串一律回 off，绝不因为
-   * 拼错（"dockr"）就悄悄按"已隔离"对待。
-   */
+/** 出网策略清洗：缺省 = 默认拒绝（fail-closed 姿态，不因为配置缺失而放行）。 */
+function normalizeEgress(raw: unknown): EgressPolicy {
+  const base = structuredClone(DEFAULT_EGRESS_POLICY);
+  if (!raw || typeof raw !== "object") return base;
+  const e = raw as Partial<EgressPolicy>;
+  if (typeof e.enabled === "boolean") base.enabled = e.enabled;
+  // 只认 deny / allow，认不出的一律 deny —— 拼错不会变成"全放行"
+  base.default = e.default === "allow" ? "allow" : "deny";
+  base.rules = cleanRules(e.rules).filter(
+    (r) => r.action === "allow" || r.action === "deny",
+  );
+  return base;
+}
+
+/**
+ * 沙箱配置：每一项都要能解析出合法值，解析不出就用默认。
+ *
+ * mode 只认 off / docker —— 认不出的字符串一律回 off，绝不因为
+ * 拼错（"dockr"）就悄悄按"已隔离"对待。
+ */
   if (r.sandbox && typeof r.sandbox === "object") {
     const sb = r.sandbox as Partial<NonNullable<SecurityConfig["sandbox"]>>;
     const num = (v: unknown, min: number, dflt: number) =>
@@ -449,6 +464,7 @@ function normalizeSecurity(raw: unknown): SecurityConfig {
       pidsLimit: Math.floor(num(sb.pidsLimit, 16, 256)),
       timeoutSec: num(sb.timeoutSec, 1, 120),
       failClosed: sb.failClosed !== false,
+      egress: normalizeEgress(sb.egress),
     };
   }
   return base;

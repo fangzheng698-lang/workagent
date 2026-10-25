@@ -40,64 +40,34 @@
 
 import { spawn, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import {
+  startEgressProxy,
+  type EgressProxyHandle,
+} from "./egress-proxy.js";
+import { SANDBOX_WORKDIR, type SandboxConfig } from "./sandbox-policy.js";
 
-/** 沙箱执行模式。 */
-export type SandboxMode =
-  /** 关闭：命令直接在宿主执行（与旧行为一致，路径/规则/审批仍然生效）。 */
-  | "off"
-  /** Docker 容器执行：内核级隔离。不可用时按 failClosed 决定拒绝还是回落。 */
-  | "docker";
-
-export interface SandboxConfig {
-  mode: SandboxMode;
-  /** 容器镜像（需自带 shell；node:22-alpine 有 node/npm/sh，无 bash/git）。 */
-  image: string;
-  /** 容器内壳：镜像无 bash 时必须用 sh。 */
-  shell: "sh" | "bash";
-  /** 是否给容器网络。默认 false = --network none。 */
-  allowNetwork: boolean;
-  /** 内存上限（MB）。 */
-  memoryMB: number;
-  /** CPU 上限（核数，可为小数）。 */
-  cpus: number;
-  /** 进程数上限（防 fork 炸弹）。 */
-  pidsLimit: number;
-  /** 单次命令超时（秒）。 */
-  timeoutSec: number;
-  /**
-   * 沙箱不可用时的行为。
-   *
-   * true  = 拒绝执行（fail-closed，默认）——"以为有隔离其实没有"是最坏的安全态
-   * false = 回落宿主执行并**明确告知**（fail-open，只适合用户主动选择）
-   */
-  failClosed: boolean;
-}
-
-export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
-  mode: "off",
-  image: "node:22-alpine",
-  shell: "sh",
-  allowNetwork: false,
-  memoryMB: 1024,
-  cpus: 2,
-  pidsLimit: 256,
-  timeoutSec: 120,
-  failClosed: true,
-};
-
-/** 容器内的工作目录（与会话目录挂载点一致）。 */
-export const SANDBOX_WORKDIR = "/ws";
+/**
+ * 向后兼容再导出。
+ *
+ * 类型常量的**唯一定义**在 sandbox-policy.ts（叶子模块，用于切断
+ * security-center ↔ sandbox-exec ↔ egress-proxy 的循环依赖），
+ * 但这里再导出一份，让老引用点 `./sandbox-exec.js` 的调用方不用改。
+ * 少了这层再导出，共享文件里的旧 import 会取到 undefined。
+ */
+export { DEFAULT_SANDBOX_CONFIG, SANDBOX_WORKDIR, type SandboxConfig } from "./sandbox-policy.js";
 
 /**
  * 组装 docker 参数（纯函数，可单测 —— 这是安全契约最该被锁死的部分）。
  *
  * @param hostWorkspace 宿主机上的会话目录（只挂这一个）
+ * @param proxyUrl 容器用来访问宿主代理的地址（http://host.docker.internal:PORT）
  */
 export function buildDockerArgs(
   command: string,
   hostWorkspace: string,
   cfg: SandboxConfig,
   name = `cortex-sbx-${Date.now()}`,
+  proxyUrl?: string,
 ): string[] {
   const args = [
     "run", "--rm",
@@ -120,6 +90,30 @@ export function buildDockerArgs(
     "-w", SANDBOX_WORKDIR,
   ];
   if (!cfg.allowNetwork) args.push("--network", "none");
+  /**
+   * 出网代理：容器里的 127.0.0.1 是它自己，所以地址必须用
+   * Docker Desktop 提供的 host.docker.internal（实测可解析可连通）。
+   *
+   * 只设置小写 + 大写两套变量：不同工具读的大小写不一致
+   * （curl/git 读小写，部分 Go/Rust 程序读大写），少写一套就会出现
+   * "策略说拦了、某个工具却能出去"的假象。
+   */
+  if (proxyUrl) {
+    args.push(
+      "-e", `http_proxy=${proxyUrl}`,
+      "-e", `HTTP_PROXY=${proxyUrl}`,
+      "-e", `https_proxy=${proxyUrl}`,
+      "-e", `HTTPS_PROXY=${proxyUrl}`,
+      // 本机/容器内部地址不走代理，否则容器内互连也被自己拦
+      "-e", "no_proxy=localhost,127.0.0.1,host.docker.internal",
+      "-e", "NO_PROXY=localhost,127.0.0.1,host.docker.internal",
+      /**
+       * 单独暴露端口：容器里有些工具不认 http_proxy，但能自己拼代理地址
+       * （也让"代理到底在不在"这件事在容器内可查，便于排查与验证）。
+       */
+      "-e", `CORTEX_EGRESS_PROXY_PORT=${new URL(proxyUrl).port}`,
+    );
+  }
   args.push(cfg.image);
   // 用 printf 把命令原样交给容器内 shell：避免宿主 shell 二次解析
   args.push(cfg.shell === "bash" ? "bash" : "sh", "-c", command);
@@ -171,6 +165,8 @@ export interface SandboxRunResult {
   reason?: string;
   durationMs: number;
   truncated: boolean;
+  /** 本次执行内的出网裁决流水（如「拦截 evil.com:443｜域名命中拒绝规则」）。 */
+  egress?: string[];
 }
 
 const MAX_OUT = 60_000;
@@ -216,7 +212,7 @@ export function isInfraError(output: string): boolean {
  *   · 容器启动失败（如 uid 不存在）→ 如实返回 docker 原始 stderr，不吞
  * 绝不在沙箱不可用时"假装跑过了"。
  */
-export function runInSandbox(
+export async function runInSandbox(
   command: string,
   hostWorkspace: string,
   cfg: SandboxConfig,
@@ -224,21 +220,21 @@ export function runInSandbox(
   const started = Date.now();
 
   if (!hostWorkspace || !fs.existsSync(hostWorkspace)) {
-    return Promise.resolve({
+    return {
       ok: false, output: `会话工作区不存在：${hostWorkspace || "(空)"}`,
       exitCode: null, sandboxed: false, reason: "no-workspace",
       durationMs: Date.now() - started, truncated: false,
-    });
+    };
   }
 
   const probe = probeDocker();
   if (!probe.ok) {
-    return Promise.resolve({
+    return {
       ok: false,
       output: `Docker 不可用，未执行命令：${probe.error ?? "未知原因"}`,
       exitCode: null, sandboxed: false, reason: "docker-unavailable",
       durationMs: Date.now() - started, truncated: false,
-    });
+    };
   }
 
   /**
@@ -249,26 +245,66 @@ export function runInSandbox(
    * 这里提前判掉，把"缺镜像"变成一条明确、立即的结论。
    */
   if (!probeImage(cfg.image)) {
-    return Promise.resolve({
+    return {
       ok: false,
       output:
         `沙箱镜像 ${cfg.image} 不在本地，未执行命令。\n` +
         `请先拉取：docker pull ${cfg.image}（或在设置里换成已有镜像）。`,
       exitCode: null, sandboxed: false, reason: "image-missing",
       durationMs: Date.now() - started, truncated: false,
-    });
+    };
   }
 
   const name = `cortex-sbx-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
-  const args = buildDockerArgs(command, hostWorkspace, cfg, name);
   const timeoutMs = Math.max(1, cfg.timeoutSec) * 1000;
+
+  /**
+   * 出网策略：只有"给网 + 开启 egress"时才起代理。
+   * 网络断开（--network none）时不需要域名裁决，起了也是浪费。
+   */
+  const needEgress = cfg.allowNetwork && cfg.egress?.enabled === true;
+  let proxy: EgressProxyHandle | null = null;
+  const egressLog: string[] = [];
+  if (needEgress) {
+    try {
+      proxy = await startEgressProxy(cfg.egress, (d) => {
+        egressLog.push(`${d.action === "allow" ? "放行" : "拦截"} ${d.target}｜${d.reason}`);
+      });
+    } catch (e) {
+      /**
+       * 代理起不来 → 拒绝执行（fail-closed）。
+       * 否则命令会在"以为有域名管控"的情况下裸奔出网。
+       */
+      return {
+        ok: false,
+        output: `出网代理启动失败，未执行命令：${(e as Error).message}`,
+        exitCode: null, sandboxed: false, reason: "egress-proxy-failed",
+        durationMs: Date.now() - started, truncated: false,
+      };
+    }
+  }
+  const proxyUrl = proxy ? `http://host.docker.internal:${proxy.port}` : undefined;
+  const args = buildDockerArgs(command, hostWorkspace, cfg, name, proxyUrl);
+
+  /** 收尾：容器结束必须先关代理，避免端口与 socket 泄漏。 */
+  const finish = (r: SandboxRunResult): SandboxRunResult => {
+    if (proxy) void proxy.close();
+    if (needEgress) {
+      r.egress = egressLog;
+      // 输出里附上裁决流水，让"为什么连不上"有据可查
+      if (egressLog.length > 0) {
+        r.output = `${r.output}\n\n[出网裁决] ${egressLog.join("；")}`.trim();
+      }
+    }
+    return r;
+  };
 
   return new Promise<SandboxRunResult>((resolve) => {
     let settled = false;
     const done = (r: SandboxRunResult) => {
       if (settled) return;
       settled = true;
-      resolve(r);
+      resolve(finish(r));
     };
 
     let child: ReturnType<typeof spawn>;
@@ -315,6 +351,7 @@ export function runInSandbox(
 
     /** 超时结论（幂等：done 本身也会去重）。 */
     const finishTimeout = (body: string) => {
+      if (proxy) void proxy.close();
       const truncated = body.length > MAX_OUT;
       done({
         ok: false,
@@ -338,6 +375,7 @@ export function runInSandbox(
       clearTimeout(timer);
       // 超时流程自己给结论，这里只负责收集输出，不再重复 resolve
       if (timingOut) return;
+      // 超时路径由 finishTimeout 收尾，但代理必须在这里也关掉（两条路径都要清）
       const all = out + err;
       const truncated = all.length > MAX_OUT;
       const body = truncated ? all.slice(0, MAX_OUT) : all;

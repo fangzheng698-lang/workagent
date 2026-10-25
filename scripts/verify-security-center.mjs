@@ -246,6 +246,20 @@ check("域名后缀匹配：deny evil.com 覆盖 api.evil.com，不误伤 evil.c
   assert.equal(matchNetworkRule("https://api.evil.com/x", rules)?.rule.id, "n1");
   assert.equal(matchNetworkRule("https://evil.company.com/x", rules), null);
 });
+check("★ deny 优先：宽泛 allow 在前也不遮蔽后面的 deny", () => {
+  // 后缀匹配下 allow example.com 会先命中 evil.example.com，
+  // 若按顺序取第一条，这个 deny 就永远不生效（verify-egress 实测抓到）
+  const rules = [
+    { id: "broad-allow", action: "allow", pattern: "example.com" },
+    { id: "specific-deny", action: "deny", pattern: "evil.example.com" },
+  ];
+  const hit = matchNetworkRule("https://evil.example.com/x", rules);
+  assert.equal(hit?.action, "deny", `实际 ${hit?.action}（rule=${hit?.rule.id}）`);
+  assert.equal(hit?.rule.id, "specific-deny");
+  // 非目标子域仍按 allow 走
+  assert.equal(matchNetworkRule("https://ok.example.com/x", rules)?.action, "allow");
+});
+
 await checkAsync("网络 deny 规则拦截 fetch", async () => {
   const r = await gateSecurityCall(
     { tool: "fetch", input: { url: "https://tracker.example.com/pixel" }, trust: "full" },

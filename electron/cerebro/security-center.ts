@@ -27,7 +27,7 @@
  */
 
 import * as os from "node:os";
-import { DEFAULT_SANDBOX_CONFIG, type SandboxConfig } from "./sandbox-exec.js";
+import { DEFAULT_SANDBOX_CONFIG, type SandboxConfig } from "./sandbox-policy.js";
 
 /* ─────────────────────────── 配置类型 ─────────────────────────── */
 
@@ -361,14 +361,31 @@ export function matchNetworkRule(
   } catch {
     return null;
   }
+
+  const hits: Array<{ action: RuleAction; rule: SecurityRule }> = [];
   for (const rule of rules) {
     const pattern = rule.pattern.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/\/.*$/, "");
     if (pattern === "") continue;
     if (host === pattern || host.endsWith(`.${pattern}`)) {
-      return { action: rule.action, rule };
+      hits.push({ action: rule.action, rule });
     }
   }
-  return null;
+  if (hits.length === 0) return null;
+
+  /**
+   * ★ deny 优先，与规则顺序无关。
+   *
+   * 后缀匹配下"宽泛 allow 在前"会把后面的 deny**永久遮蔽**：
+   * `[allow example.com, deny evil.example.com]` 访问 evil.example.com 时，
+   * 第一条就命中并返回 allow，那个 deny 永远不触发。用户以为加了拦截，
+   * 实际一点用没有（verify-egress 实测抓到）。
+   *
+   * 安全侧的优先级必须是"更严格的说了算" —— 宁可误拦，不可漏拦。
+   * 多台命中时：有 deny 取 deny；否则取 allow；再否则取 ask（要确认）。
+   */
+  const deny = hits.find((h) => h.action === "deny");
+  if (deny) return deny;
+  return hits.find((h) => h.action === "allow") ?? hits[0];
 }
 
 /* ─────────────────── 敏感保护 & 注入防护（内容级） ─────────────────── */

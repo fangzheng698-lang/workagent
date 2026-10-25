@@ -23,7 +23,16 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const mod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-exec.js")).href);
-const { buildDockerArgs, runInSandbox, probeDocker, probeImage, DEFAULT_SANDBOX_CONFIG, describeIsolation, isInfraError, SANDBOX_WORKDIR } = mod;
+const { buildDockerArgs, runInSandbox, probeDocker, probeImage, describeIsolation, isInfraError } = mod;
+/**
+ * 类型与常量在 sandbox-policy.ts（叶子模块），不在 sandbox-exec.ts。
+ *
+ * 渠道注意：脚本若从 sandbox-exec 取 DEFAULT_SANDBOX_CONFIG 会拿到
+ * undefined，症状是所有参数契约用例一起报 Cannot read 'pidsLimit'
+ * （重构后实测抓到）。
+ */
+const polMod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-policy.js")).href);
+const { DEFAULT_SANDBOX_CONFIG, SANDBOX_WORKDIR } = polMod;
 
 let fails = 0;
 const check = (label, fn) => {
