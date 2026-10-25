@@ -1087,3 +1087,98 @@ test("通用层剔除：未被任何域认领的条目全部保留", async () =>
   assert.deepEqual(r.kept, ["a", "b"]);
   assert.equal(r.claimedCount, 0);
 });
+
+/* ── 16. 技能使用信号（electron/cerebro/skill-usage.ts） ──
+ *
+ * 守的是"淘汰机制有可信依据"：命中必须是真实 read 了 SKILL.md，
+ * 不能把"注入清单"或"读了附件"当使用。
+ */
+const {
+  skillNameFromPath,
+  accumulateUsage,
+  findPruneCandidates,
+  summarizeUsage,
+} = await import("../dist-electron/cerebro/skill-usage.js");
+
+test("命中判定：只有 read SKILL.md 才算使用技能", () => {
+  assert.equal(skillNameFromPath("/x/agent/skills/pentest-report/SKILL.md"), "pentest-report");
+  assert.equal(skillNameFromPath("/x/.agents/skills/ab-test-setup/SKILL.md"), "ab-test-setup");
+  // 反例一：读技能里的附件不算用技能
+  assert.equal(skillNameFromPath("/x/skills/foo/scripts/build.py"), null);
+  // 反例二：普通文件
+  assert.equal(skillNameFromPath("/Users/qz/Desktop/notes.md"), null);
+  // 反例三：路径里有 skills 但不是 SKILL.md 结构
+  assert.equal(skillNameFromPath("/x/skills/SKILL.md"), null);
+  assert.equal(skillNameFromPath(""), null);
+});
+
+test("命中判定：Windows 反斜杠路径同样能解析", () => {
+  assert.equal(skillNameFromPath("C:\\agent\\skills\\ctf-pwn\\SKILL.md"), "ctf-pwn");
+});
+
+test("累计统计：命中次数与最后时间递增", () => {
+  const a = accumulateUsage(undefined, "x", "2026-10-01T00:00:00Z");
+  assert.equal(a.hits, 1);
+  assert.equal(a.lastHitAt, "2026-10-01T00:00:00Z");
+  const b = accumulateUsage(a, "x", "2026-10-02T00:00:00Z");
+  assert.equal(b.hits, 2);
+  assert.equal(b.lastHitAt, "2026-10-02T00:00:00Z");
+});
+
+test("淘汰建议：零命中直接建议删除（死重）", () => {
+  const c = findPruneCandidates([], { existing: ["never-used"] });
+  assert.equal(c.length, 1);
+  assert.equal(c[0].action, "delete");
+  assert.match(c[0].reason, /从未被真实加载/);
+});
+
+test("淘汰建议：高命中但门禁失败占多数 → 建议改写而非删除", () => {
+  const c = findPruneCandidates(
+    [{ name: "wrong-way", hits: 5, lastHitAt: new Date().toISOString(), passAfterHit: 1, failAfterHit: 4, contradicted: 0 }],
+    { existing: ["wrong-way"], minHitsForVerdict: 3 },
+  );
+  assert.equal(c[0].action, "rewrite");
+  assert.match(c[0].reason, /写错了方向/);
+});
+
+test("淘汰建议：命中后仍踩反模式 → 建议复查反模式", () => {
+  const c = findPruneCandidates(
+    [{ name: "toothless", hits: 4, lastHitAt: new Date().toISOString(), passAfterHit: 4, failAfterHit: 0, contradicted: 3 }],
+    { existing: ["toothless"], minHitsForVerdict: 3 },
+  );
+  assert.equal(c[0].action, "review");
+  assert.match(c[0].reason, /反模式/);
+});
+
+test("淘汰建议：样本太少不下结论（命中 1 次失败不算技能错）", () => {
+  const c = findPruneCandidates(
+    [{ name: "new-skill", hits: 1, lastHitAt: new Date().toISOString(), passAfterHit: 0, failAfterHit: 1, contradicted: 1 }],
+    { existing: ["new-skill"], minHitsForVerdict: 3 },
+  );
+  assert.equal(c.length, 0, "刚建的技能不该被立刻判死");
+});
+
+test("淘汰建议：长期未命中按天数判死，未到期不报", () => {
+  const now = Date.parse("2026-10-25T00:00:00Z");
+  const old = findPruneCandidates(
+    [{ name: "stale", hits: 2, lastHitAt: "2026-08-01T00:00:00Z", passAfterHit: 2, failAfterHit: 0, contradicted: 0 }],
+    { existing: ["stale"], staleDays: 30, now },
+  );
+  assert.equal(old[0].action, "delete");
+  assert.ok(old[0].daysSinceHit >= 30);
+
+  const fresh = findPruneCandidates(
+    [{ name: "fresh", hits: 2, lastHitAt: "2026-10-24T00:00:00Z", passAfterHit: 2, failAfterHit: 0, contradicted: 0 }],
+    { existing: ["fresh"], staleDays: 30, now },
+  );
+  assert.equal(fresh.length, 0);
+});
+
+test("统计摘要：能说出有多少技能从未命中", () => {
+  const s = summarizeUsage(
+    [{ name: "a", hits: 3, lastHitAt: null, passAfterHit: 2, failAfterHit: 1, contradicted: 0 }],
+    ["a", "b", "c"],
+  );
+  assert.match(s, /有命中 1 个/);
+  assert.match(s, /从未命中 2 个/);
+});

@@ -901,6 +901,22 @@ app.whenReady().then(() => {
     }
   });
 
+  /**
+   * 技能使用统计与淘汰建议（只给建议，不删文件）。
+   *
+   * 设置页用它回答"我这一堆技能里哪些其实从没用过" —— 这是技能库
+   * 能自我瘦身的唯一依据，没有它技能只会单调增长。
+   */
+  ipcMain.handle("cerebro:skills:usage", () => {
+    try {
+      return { ok: true as const, ...(runtime?.skillUsageInfo() ?? {
+        file: "", summary: "运行时未启动", usages: [], candidates: [], visible: 0,
+      }) };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
   ipcMain.handle("pi:persona", (_e, persona: string) => {
     runtime?.setPersona(persona);
     return { ok: true as const };
