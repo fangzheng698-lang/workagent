@@ -525,10 +525,11 @@ export interface CerebroBridge {
   /** 切换当前智能体的技能域（空数组 = 不过滤）。 */
   setSkillDomains(domains: string[]):
     Promise<{ ok: boolean; skillDomains?: string[]; error?: string }>;
-  /** 技能使用统计与淘汰建议（只给建议，不删文件）。 */
+  /** 技能使用统计与淘汰建议（**跨会话聚合**，只给建议不删文件）。 */
   skillUsage(): Promise<{
     ok?: boolean;
     file: string;
+    globalFile: string;
     summary: string;
     usages: Array<{
       name: string;
@@ -546,6 +547,8 @@ export interface CerebroBridge {
       action: string;
     }>;
     visible: number;
+    sessionsScanned: number;
+    truncated: boolean;
     error?: string;
   }>;
   memory(): Promise<MemoryInfo>;

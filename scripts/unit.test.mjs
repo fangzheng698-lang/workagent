@@ -1182,3 +1182,99 @@ test("统计摘要：能说出有多少技能从未命中", () => {
   assert.match(s, /有命中 1 个/);
   assert.match(s, /从未命中 2 个/);
 });
+
+/* ── 17. 跨会话聚合（skill-usage.aggregateHitRecords） ──
+ *
+ * 这一组守的是"淘汰建议不能因会话边界而错"：
+ * 不聚合 → 新会话里一切都是零命中 → 会删掉天天在用的技能。
+ */
+const { aggregateHitRecords } = await import("../dist-electron/cerebro/skill-usage.js");
+
+test("跨会话聚合：多会话命中累加（单会话看不出来）", () => {
+  const recs = [
+    { name: "x", at: "2026-10-01T00:00:00Z" },
+    { name: "x", at: "2026-10-02T00:00:00Z" },
+    { name: "x", at: "2026-10-03T00:00:00Z" },
+  ];
+  const u = aggregateHitRecords(recs);
+  assert.equal(u.length, 1);
+  assert.equal(u[0].hits, 3);
+  assert.equal(u[0].lastHitAt, "2026-10-03T00:00:00Z");
+});
+
+test("跨会话聚合：lastHitAt 取最晚而非遍历到的最后一条（readdir 顺序不可靠）", () => {
+  const recs = [
+    { name: "x", at: "2026-10-20T00:00:00Z" },
+    { name: "x", at: "2026-10-01T00:00:00Z" }, // 更旧，但遍历在后
+  ];
+  const u = aggregateHitRecords(recs);
+  assert.equal(u[0].lastHitAt, "2026-10-20T00:00:00Z",
+    "取错会让刚用过的技能被判成 30 天未使用");
+});
+
+test("跨会话聚合：frontmatter 名归一到目录名（否则天天在用的技能被算零命中）", () => {
+  const recs = [{ name: "prd-writing", at: "2026-10-01T00:00:00Z" }];
+  const u = aggregateHitRecords(recs, { "Agent PRD撰写辅助Skill": "prd-writing" });
+  assert.equal(u[0].name, "prd-writing");
+
+  // 反向：统计里是 frontmatter 名时也要并到目录名
+  const u2 = aggregateHitRecords(
+    [{ name: "Agent PRD撰写辅助Skill", at: "2026-10-01T00:00:00Z" }],
+    { "Agent PRD撰写辅助Skill": "prd-writing" },
+  );
+  assert.equal(u2[0].name, "prd-writing");
+});
+
+test("跨会话聚合：两个名字的命中并到同一技能，不拆成两条", () => {
+  const aliases = { "Agent PRD撰写辅助Skill": "prd-writing" };
+  const u = aggregateHitRecords(
+    [
+      { name: "prd-writing", at: "2026-10-01T00:00:00Z" },
+      { name: "Agent PRD撰写辅助Skill", at: "2026-10-05T00:00:00Z" },
+    ],
+    aliases,
+  );
+  assert.equal(u.length, 1);
+  assert.equal(u[0].hits, 2);
+  assert.equal(u[0].lastHitAt, "2026-10-05T00:00:00Z");
+});
+
+test("跨会话聚合：脏记录被跳过，不影响其余统计", () => {
+  const u = aggregateHitRecords([
+    { name: "", at: "2026-10-01T00:00:00Z" },
+    { name: "ok", at: "2026-10-01T00:00:00Z" },
+  ]);
+  assert.equal(u.length, 1);
+  assert.equal(u[0].name, "ok");
+});
+
+test("跨会话聚合：能从会话路径正确定位 _conversations（层数错过一次）", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const { SkillUsageStore } = await import("../dist-electron/cerebro/skill-usage-store.js");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aggpath-"));
+  try {
+    const tenant = path.join(tmp, "tenant-x");
+    const convRoot = path.join(tenant, "_conversations");
+    // 造两个会话，各自有命中文件
+    for (const [conv, names] of [["c1", ["alpha"]], ["c2", ["alpha", "beta"]]]) {
+      const dir = path.join(convRoot, conv, ".cerebro");
+      fs.mkdirSync(dir, { recursive: true });
+      const lines = names.map((n) => JSON.stringify({ at: "2026-10-20T00:00:00Z", turn: 1, name: n, path: "", domains: [] }));
+      fs.writeFileSync(path.join(dir, "skill-usage.jsonl"), `${lines.join("\n")}\n`);
+    }
+    // 无命中文件的会话不应被计数
+    fs.mkdirSync(path.join(convRoot, "c3", ".cerebro"), { recursive: true });
+
+    const store = new SkillUsageStore(path.join(convRoot, "c1"));
+    const agg = store.aggregate();
+    assert.equal(agg.sessionsScanned, 2, "只应有命中文件的会话被计入");
+    const alpha = agg.usages.find((u) => u.name === "alpha");
+    assert.equal(alpha.hits, 2, "同一技能跨两个会话应累加");
+    assert.ok(agg.usages.some((u) => u.name === "beta"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

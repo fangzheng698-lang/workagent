@@ -980,13 +980,36 @@ export class PiRuntime {
     // 结论存储跟着会话工作区走（"这个项目这一轮做得怎么样"才有意义）
     this.outcomes = new OutcomeStore(ws);
     /**
-     * 技能使用统计同样跟会话工作区走。
+     * 技能使用统计：**写本会话、读跨会话**。
      *
-     * 已知折中：技能库是跨会话的全局资产（`agent/skills/`），
-     * 按会话统计会让"零命中"更容易成立。所以淘汰判定默认要求
-     * 30 天未命中才建议删除，且从不自动删 —— 见 findPruneCandidates。
+     * 传 userDataDir 是为了拿到全局汇总文件的落点 —— 技能库是全局资产
+     * （`agent/skills/` 跨租户共享），按单会话统计会让"零命中"必然成立，
+     * 淘汰建议基本是错的。详见 SkillUsageStore 的注释。
+     *
+     * 未传 userDataDir（单测环境）时自动退化为单会话统计，不报错。
      */
-    this.skillUsage = new SkillUsageStore(ws);
+    this.skillUsage = new SkillUsageStore(ws, this.opts.userDataDir);
+    /**
+     * 启动时把跨会话聚合结果落一份到全局汇总文件。
+     *
+     * ## 为什么必须做这件事
+     *
+     * 会话目录会被删除（用户清理、导出后搬走）。一旦目录没了，
+     * 它的命中历史随之消失 —— 一个用过 20 次的技能突然变成"从未命中"，
+     * 然后被建议删除。
+     *
+     * 全局汇总在这里**只写不读**（读取在 aggregate 里），作用是"存档"：
+     * 让历史能活过会话删除。放在启动而非每轮，是因为它是低频、可延迟的
+     * 维护动作，塞进对话链路只会增加延迟。
+     *
+     * fail-open：写失败不影响启动（aggregate 仍有会话数据可用）。
+     */
+    try {
+      const boot = this.skillUsage.aggregate();
+      this.skillUsage.persistGlobalAggregate(boot.usages);
+    } catch (e) {
+      console.warn(`[cerebro] 技能统计全局汇总失败（fail-open）：${(e as Error).message}`);
+    }
     /**
      * 一次性诊断：确认自定义工具到底有没有进 active 集合。
      * 这段在排查"注册成功但 getActiveToolNames() 里没有"时加的，
@@ -4137,6 +4160,7 @@ export class PiRuntime {
    */
   skillUsageInfo(): {
     file: string;
+    globalFile: string;
     summary: string;
     usages: Array<{
       name: string;
@@ -4149,24 +4173,49 @@ export class PiRuntime {
     candidates: Array<{ name: string; hits: number; daysSinceHit: number | null; reason: string; action: string }>;
     /** 当前可见技能总数（域过滤后）。 */
     visible: number;
+    /** 参与聚合的会话数（有命中文件的）。 */
+    sessionsScanned: number;
+    /** 聚合是否被上限截断（true 时统计不完整，不应据此删除）。 */
+    truncated: boolean;
   } {
     const store = this.skillUsage;
-    const visibleNames = this.listSkills().map((s) => s.name);
     /**
-     * 只统计"当前可见"的技能。
+     * 名字归一：frontmatter 名 → 目录名。
      *
-     * 判重时同一技能可能出现两个名字：Pi 的 `skill.name`（frontmatter）
-     * 与命中采集时的目录名。所以 existing 同时收两者，避免"用过的技能
-     * 被列为从未命中"这种错判。
+     * Pi 的 `skill.name` 来自 frontmatter（如「Agent PRD撰写辅助Skill」），
+     * 而命中采集记的是目录名（`prd-writing`）。不归一的后果是
+     * "统计里叫 A、清单里叫 B" → 该技能被判零命中 → 建议删除一个天天
+     * 在用的技能。这是跨会话聚合最容易踩的坑，所以映射在这里显式建。
      */
-    const dirNames = this.listSkills()
-      .map((s) => skillNameFromPath(s.file))
-      .filter((n): n is string => Boolean(n));
-    const existing = [...new Set([...visibleNames, ...dirNames])];
-    if (!store) {
-      return { file: "", summary: "技能统计未初始化（运行时未启动）", usages: [], candidates: [], visible: existing.length };
+    const skills = this.listSkills();
+    const aliases: Record<string, string> = {};
+    const dirNames: string[] = [];
+    for (const s of skills) {
+      const dir = skillNameFromPath(s.file);
+      if (dir) {
+        dirNames.push(dir);
+        if (s.name && s.name !== dir) aliases[s.name] = dir;
+      }
     }
-    const usages = store.snapshot().map((u) => ({
+    // existing 用目录名为主键（稳定、不随作者改文案而变）
+    const existing = dirNames.length > 0 ? [...new Set(dirNames)] : skills.map((s) => s.name);
+
+    if (!store) {
+      return {
+        file: "", globalFile: "", summary: "技能统计未初始化（运行时未启动）",
+        usages: [], candidates: [], visible: existing.length,
+        sessionsScanned: 0, truncated: false,
+      };
+    }
+
+    /**
+     * 用**跨会话聚合**而不是本会话快照。
+     *
+     * 这是本方法的核心：淘汰建议看全局，否则"30 天未使用"在任何新会话里
+     * 都必然成立，淘汰结论基本是错的。
+     */
+    const agg = store.aggregate(aliases);
+    const usages = agg.usages.map((u) => ({
       name: u.name,
       hits: u.hits,
       lastHitAt: u.lastHitAt,
@@ -4174,7 +4223,7 @@ export class PiRuntime {
       failAfterHit: u.failAfterHit,
       contradicted: u.contradicted,
     }));
-    const candidates = findPruneCandidates(store.snapshot(), { existing }).map((c) => ({
+    const candidates = findPruneCandidates(agg.usages, { existing }).map((c) => ({
       name: c.name,
       hits: c.hits,
       daysSinceHit: c.daysSinceHit,
@@ -4183,10 +4232,15 @@ export class PiRuntime {
     }));
     return {
       file: store.filePath,
-      summary: summarizeUsage(store.snapshot(), existing),
+      globalFile: store.globalFilePath,
+      summary:
+        `${summarizeUsage(agg.usages, existing)}；聚合 ${agg.sessionsScanned} 个会话` +
+        (agg.truncated ? "（已截断，统计不完整）" : ""),
       usages,
       candidates,
       visible: existing.length,
+      sessionsScanned: agg.sessionsScanned,
+      truncated: agg.truncated,
     };
   }
 
