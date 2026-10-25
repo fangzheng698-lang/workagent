@@ -74,6 +74,9 @@ const density = await load("src/density.ts");
 const compaction = await load("src/compaction.ts");
 const search = await load("src/search.ts");
 const win = await load("src/window.ts");
+const queueMod = await load("src/queue.ts");
+const draftMod = await load("src/draft.ts");
+const fileCand = await load("src/file-candidates.ts");
 
 /* ── 构造最小 ChatBlock ── */
 const user = (id, text) => ({ id, kind: "user", text, at: 1000 });
@@ -740,7 +743,193 @@ check("窗口默认值与步长都是正数且步长小于默认值", () => {
   assert.ok(win.WINDOW_STEP_TURNS > 0);
 });
 
-/* ══════════════ ⑨ 源码级不变量（防止实现被改回去） ══════════════ */
+/* ══════════════ ⑨ 回答队列 ══════════════ */
+
+check("空闲时入队成功", () => {
+  const r = queueMod.enqueue([], "看下 X", "q1", 1000);
+  assert.equal(r.ok, true);
+  assert.equal(r.queue.length, 1);
+  assert.equal(r.queue[0].text, "看下 X");
+});
+
+check("空消息不入队，且不报错（回车按空不该弹提示）", () => {
+  const r = queueMod.enqueue([], "   ", "q1", 1000);
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "", "空消息的理由为空 → 调用方静默忽略");
+});
+
+check("★ 队列有上限，超了明确告知（不静默丢弃）", () => {
+  let q = [];
+  for (let i = 0; i < queueMod.MAX_QUEUE; i += 1) {
+    q = queueMod.enqueue(q, `m${i}`, `q${i}`, 1000).queue;
+  }
+  assert.equal(q.length, queueMod.MAX_QUEUE);
+  const r = queueMod.enqueue(q, "溢出", "qx", 1000);
+  assert.equal(r.ok, false);
+  assert.ok(/最多排队/.test(r.reason), r.reason);
+});
+
+check("★ 自动发送的判据：流式中不发", () => {
+  assert.equal(queueMod.shouldAutoSend({ streaming: true, queueLength: 2, aborted: false }), false);
+});
+
+check("★ 自动发送的判据：空队列不发", () => {
+  assert.equal(queueMod.shouldAutoSend({ streaming: false, queueLength: 0, aborted: false }), false);
+});
+
+check("★ 用户中止后不自动发（否则中止就白按了）", () => {
+  assert.equal(
+    queueMod.shouldAutoSend({ streaming: false, queueLength: 2, aborted: true }),
+    false,
+    "中止的意思是停下来，不能立刻自动发下一条",
+  );
+});
+
+check("空闲 + 有货 + 非中止 → 自动发送", () => {
+  assert.equal(queueMod.shouldAutoSend({ streaming: false, queueLength: 1, aborted: false }), true);
+});
+
+check("★ takeNext 一次只取一条（不合并成一轮）", () => {
+  const q = [
+    { id: "a", text: "一", queuedAt: 1 },
+    { id: "b", text: "二", queuedAt: 2 },
+  ];
+  const { next, rest } = queueMod.takeNext(q);
+  assert.equal(next.text, "一");
+  assert.equal(rest.length, 1);
+  assert.equal(rest[0].text, "二");
+});
+
+check("takeNext 空队列返回 null", () => {
+  const { next, rest } = queueMod.takeNext([]);
+  assert.equal(next, null);
+  assert.equal(rest.length, 0);
+});
+
+check("撤销单条按 id，其余保持顺序", () => {
+  const q = [
+    { id: "a", text: "一", queuedAt: 1 },
+    { id: "b", text: "二", queuedAt: 2 },
+    { id: "c", text: "三", queuedAt: 3 },
+  ];
+  const r = queueMod.dequeue(q, "b");
+  assert.deepEqual(r.map((m) => m.id), ["a", "c"]);
+  assert.equal(q.length, 3, "不能原地改");
+});
+
+check("排队时长文案分档", () => {
+  assert.equal(queueMod.queueAgeLabel(1000, 2000), "刚排队");
+  assert.ok(/排队 30s/.test(queueMod.queueAgeLabel(0, 30_000)));
+  assert.ok(/1 分钟/.test(queueMod.queueAgeLabel(0, 70_000)));
+});
+
+/* ══════════════ ⑩ 草稿持久化 ══════════════ */
+
+check("★ 只有「已发出」才清草稿", () => {
+  assert.equal(draftMod.shouldClearDraft("sent"), true);
+  assert.equal(draftMod.shouldClearDraft("switched"), false, "切会话不能清（各存各的）");
+  assert.equal(draftMod.shouldClearDraft("failed"), false, "发送失败必须留");
+  assert.equal(draftMod.shouldClearDraft("typing"), false);
+});
+
+check("★ 发送失败后恢复草稿（用户打的字不能丢）", () => {
+  assert.equal(draftMod.restoreAfterFailure("复杂提示词", ""), "复杂提示词");
+});
+
+check("★ 失败恢复不覆盖用户正在写的新内容", () => {
+  assert.equal(
+    draftMod.restoreAfterFailure("旧草稿", "我正在写新的"),
+    "我正在写新的",
+    "覆盖等于删掉他刚打的字",
+  );
+});
+
+check("纯空白草稿不值得恢复（否则输入框看起来有内容）", () => {
+  assert.equal(draftMod.isRestorableDraft("   \n "), false);
+  assert.equal(draftMod.isRestorableDraft("有字"), true);
+});
+
+check("草稿长度有上限（防误粘贴超大文本撑爆存储）", () => {
+  assert.ok(draftMod.MAX_DRAFT_CHARS > 1000);
+});
+
+/* ══════════════ ⑪ @ 文件候选排序 ══════════════ */
+
+const tree = [
+  "src/components/AppShell/index.tsx",
+  "src/app.ts",
+  "src/AppRouter.tsx",
+  "src/pages/ChatPage.tsx",
+  "src/components/MyChatBox.tsx",
+  "README.md",
+];
+
+check("★ 文件名命中排在路径命中之前", () => {
+  const r = fileCand.rankFileCandidates(tree, "app");
+  assert.equal(r[0].path, "src/app.ts", `实际第一是 ${r[0].path}`);
+  /* AppShell 是路径里含 app，应该排后面 */
+  const shell = r.findIndex((x) => x.path.includes("AppShell"));
+  assert.ok(shell > 0, "AppShell 不该排第一");
+});
+
+check("★ 前缀命中排在中间命中之前", () => {
+  const r = fileCand.rankFileCandidates(tree, "chat");
+  assert.equal(r[0].path, "src/pages/ChatPage.tsx", `实际第一是 ${r[0].path}`);
+  const mid = r.findIndex((x) => x.base === "MyChatBox.tsx");
+  assert.ok(mid > 0, "MyChat 是中间命中，应排在 ChatPage 后面");
+});
+
+check("★ 同类命中时短路径优先（主文件更可能被找）", () => {
+  const r = fileCand.rankFileCandidates(
+    ["src/a/b/c/App.tsx", "src/App.tsx"],
+    "app",
+  );
+  assert.equal(r[0].path, "src/App.tsx");
+});
+
+check("不匹配的完全排除", () => {
+  const r = fileCand.rankFileCandidates(tree, "zzzz");
+  assert.equal(r.length, 0);
+});
+
+check("空查询返回全部（按路径长度升序）", () => {
+  const r = fileCand.rankFileCandidates(tree, "");
+  assert.equal(r.length, tree.length);
+  assert.equal(r[0].path, "README.md", "最短路径在最前");
+});
+
+check("大小写不敏感但输出保留原样", () => {
+  const r = fileCand.rankFileCandidates(["src/ChatPage.tsx"], "chatpage");
+  assert.equal(r.length, 1);
+  assert.equal(r[0].path, "src/ChatPage.tsx", "不能返回小写化路径");
+});
+
+check("结果稳定：同样输入顺序一致", () => {
+  const a = fileCand.rankFileCandidates(tree, "a").map((x) => x.path);
+  const b = fileCand.rankFileCandidates(tree, "a").map((x) => x.path);
+  assert.deepEqual(a, b);
+});
+
+check("limit 生效且能算出被截掉多少", () => {
+  const many = Array.from({ length: 100 }, (_, i) => `src/f${i}.ts`);
+  const r = fileCand.rankFileCandidates(many, "f", 10);
+  assert.equal(r.length, 10);
+  assert.equal(fileCand.hiddenCandidateCount(many, "f", 10), 90);
+});
+
+check("basename 提取兼容 / 与 \\\\", () => {
+  assert.equal(fileCand.baseName("src/a/b.ts"), "b.ts");
+  assert.equal(fileCand.baseName("src\\\\a\\\\b.ts"), "b.ts");
+  assert.equal(fileCand.baseName("no-slash.ts"), "no-slash.ts");
+});
+
+check("命中类别标注正确（供 UI 决定是否补目录提示）", () => {
+  const r = fileCand.rankFileCandidates(tree, "chatpage");
+  assert.equal(r[0].hitIn, "base");
+  assert.equal(r[0].base, "ChatPage.tsx");
+});
+
+/* ══════════════ ⑫ 源码级不变量（防止实现被改回去） ══════════════ */
 
 const chatSrc = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf8");
 const followerSrc = fs.readFileSync(path.resolve("src/useScrollFollower.ts"), "utf8");
@@ -768,7 +957,50 @@ check("ChatPage 有 aria-live:log（屏幕阅读器播报新消息）", () => {
   assert.ok(/aria-live="polite"/.test(chatSrc));
 });
 
-check("★ ChatPage 不在渲染期预取 entryId（会无限重渲染白屏）", () => {
+check("★ 清空输入发生在「运行时就绪检查」之后（否则失败就丢字）", () => {
+  /**
+   * 守住一个真实缺陷：`send()` 原来第一行就 `setPrompt("")`，
+   * 然后才检查 `rt.conn !== "ready"`。运行时没就绪时，用户写的
+   * 一整段提示词被清空，只剩一句"运行时未就绪"。
+   *
+   * ## 判据为什么要剥掉注释
+   *
+   * 实现里那段注释**引用了**旧代码（"原来这里一进来就 `setPrompt("")`"），
+   * 直接 indexOf 会先命中注释里的字符串，得出错误结论。
+   * 所以比对前先把注释剥掉，只在真代码上找。
+   */
+  const sendStart = chatSrc.indexOf("const send = async");
+  assert.ok(sendStart > 0, "找不到 send");
+  const raw = chatSrc.slice(sendStart, sendStart + 1800);
+  /* 剥掉块注释与行注释，只留代码 */
+  const body = raw
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+
+  const checkIdx = body.indexOf('rt.conn !== "ready"');
+  const clearIdx = body.indexOf('setPrompt("")');
+  assert.ok(checkIdx > 0, "send 里应有就绪检查");
+  assert.ok(clearIdx > 0, "send 里应有清空输入");
+  assert.ok(
+    checkIdx < clearIdx,
+    `就绪检查(${checkIdx}) 必须在清空输入(${clearIdx}) 之前`,
+  );
+});
+
+check("★ 流式中走排队分支，不直接拒绝也不打断", () => {
+  const sendStart = chatSrc.indexOf("const send = async");
+  const body = chatSrc.slice(sendStart, sendStart + 1800);
+  assert.ok(/if \(rt\.streaming\)/.test(body), "send 里应有流式分支");
+  assert.ok(/enqueue\(/.test(body), "流式分支应调用 enqueue");
+  /* 不能是「提示一下然后丢掉」 */
+  assert.ok(!/notify\("上一轮还在执行"\)/.test(body), "不该只提示后丢弃");
+});
+
+check("★ 自动发送受 shouldAutoSend 控制（中止后不发）", () => {
+  assert.ok(/shouldAutoSend\(/.test(chatSrc), "必须用统一判据，不能自己拼条件");
+});
+
+check("ChatPage 不在渲染期预取 entryId（会无限重渲染白屏）", () => {
   /**
    * 这条守住一个真实事故：`entryIdOf` 曾经在回调里调 `ensureEntryId`，
    * 而它内部 `setState`。切页回来重挂载时立刻无限循环，

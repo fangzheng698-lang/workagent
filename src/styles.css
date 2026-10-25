@@ -298,6 +298,62 @@ code { font-family: var(--mono); }
   50% { box-shadow: 0 0 0 3px #d94a4126; }
 }
 
+/**
+ * 排队键：流式中主位是停止键，这个是旁边的次要入口。
+ *
+ * 刻意做小（28px vs 34px）且用描边而非实心：它是"备用出口"，
+ * 不该比主操作更醒目。用户点停止是主流意图，点排队是补充意图。
+ */
+.queue-button {
+  width: 28px; height: 28px; flex-shrink: 0;
+  display: grid; place-items: center;
+  border: 1px solid #dbe5f4; border-radius: 9px;
+  background: #fff; color: #6b86b8; cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.queue-button:hover { color: #3f6bb5; border-color: #c1d4ef; background: #f6f9fe; }
+.queue-button:focus-visible { outline: 2px solid #b9d1ff; outline-offset: 1px; }
+
+/**
+ * 排队面板。
+ *
+ * 在输入框**上方**：它表达"这些已经交出去了，正在等"，所以位置在
+ * 输入区之上，而不是混进输入区。视觉上比输入框轻（淡背景 + 小字），
+ * 因为它不是用户此刻要操作的东西。
+ */
+.queue-panel {
+  margin: 0 0 6px; padding: 7px 10px;
+  background: #f7f9fd; border: 1px solid #e6ecf6; border-radius: 9px;
+}
+.qp-head {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 10.5px; color: #7d8ba4; line-height: 1.6;
+}
+.qp-head svg { color: #93a1b8; flex-shrink: 0; }
+.qp-head b { font-weight: 500; color: #5d7ba8; }
+.qp-max { color: #b0bacb; }
+.qp-list { list-style: none; margin: 5px 0 0; padding: 0; display: grid; gap: 3px; }
+.qp-list li {
+  display: flex; align-items: center; gap: 7px;
+  padding: 2px 2px 2px 0; border-radius: 6px;
+}
+.qp-list li:hover { background: #eef3fb; }
+.qp-age {
+  flex-shrink: 0; font-size: 9.5px; color: #a3adc0;
+  min-width: 54px;
+}
+.qp-text {
+  flex: 1; min-width: 0; font-size: 11px; color: #54617a;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.qp-del {
+  flex-shrink: 0; width: 18px; height: 18px;
+  display: grid; place-items: center;
+  border: 0; border-radius: 5px; background: transparent;
+  color: #b0bacb; cursor: pointer;
+}
+.qp-del:hover { background: #e3ebf7; color: #4d6fa8; }
+
 /* 信任级别弹层 */
 .trust-pop {
   position: absolute; right: 0; bottom: 58px; width: 306px; z-index: 12;
