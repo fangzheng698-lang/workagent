@@ -109,6 +109,12 @@ import {
   type TraceRecord,
 } from "./pi-runtime.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
+import {
+  listSecurityAudit,
+  clearSecurityAudit,
+  exportSecurityAudit,
+} from "./cerebro/security-audit.js";
+import { backupRoot } from "./cerebro/auto-backup.js";
 
 /**
  * 是否加载开发服务器。
@@ -317,8 +323,25 @@ app.whenReady().then(() => {
     settings = saveSettings(app.getPath("userData"), { ...settings, ...patch });
     if (patch.tenantId) identity.tenantId = patch.tenantId;
     if (patch.conversationId) identity.conversationId = patch.conversationId;
+    // 安全中心配置热更：保存即生效，不等重启（与 setTrust 同一条理）
+    if (patch.security && runtime) runtime.setSecurityConfig(settings.security ?? patch.security);
     return settings;
   });
+
+  /* ─────────── 安全中心：审计与备份目录 ─────────── */
+
+  ipcMain.handle("cerebro:security-audit:list", (_e, limit?: number) =>
+    listSecurityAudit(app.getPath("userData"), limit ?? 50));
+  ipcMain.handle("cerebro:security-audit:clear", () => clearSecurityAudit(app.getPath("userData")));
+  ipcMain.handle("cerebro:security-audit:export", () => exportSecurityAudit(app.getPath("userData")));
+  ipcMain.handle("cerebro:backup:dir", () => {
+    const dir = backupRoot(app.getPath("userData"), settings.tenantId);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch { /* 打开时不存在也能由 shell:open-path 处理 */ }
+    return dir;
+  });
+
 
   /**
    * 启动 Pi Runtime。
@@ -346,6 +369,9 @@ app.whenReady().then(() => {
             gateway: settings.gateway,
             memoryEnabled: settings.memoryEnabled !== false,
             memoryAutoExtract: settings.memoryAutoExtract === true,
+            // 安全中心：配置 + 审计/备份落盘根
+            security: settings.security,
+            userDataDir: app.getPath("userData"),
           },
           push,
         );

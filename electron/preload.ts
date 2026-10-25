@@ -23,6 +23,12 @@ contextBridge.exposeInMainWorld("cerebro", {
   settings: () => ipcRenderer.invoke("cerebro:settings"),
   saveSettings: (patch: Record<string, unknown>) => ipcRenderer.invoke("cerebro:settings:save", patch),
 
+  /* ── 安全中心：审计记录与备份目录 ── */
+  securityAuditList: (limit?: number) => ipcRenderer.invoke("cerebro:security-audit:list", limit),
+  securityAuditClear: () => ipcRenderer.invoke("cerebro:security-audit:clear"),
+  securityAuditExport: () => ipcRenderer.invoke("cerebro:security-audit:export"),
+  backupDir: () => ipcRenderer.invoke("cerebro:backup:dir"),
+
   /** 启动 Pi Runtime。失败返回原始错误，不降级成"演示模式"。 */
   start: (opts: { tenantId?: string; conversationId?: string; trust?: "partial" | "full"; cwd?: string }) =>
     ipcRenderer.invoke("pi:start", opts),
