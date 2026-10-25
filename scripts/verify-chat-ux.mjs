@@ -109,11 +109,24 @@ const css = fs.readFileSync(path.resolve("src/styles.css"), "utf-8");
 check("停止态有独立视觉（.send-button.stop）", /\.send-button\.stop\s*\{/.test(css));
 check("停止态用红色（区别于蓝色发送键）", /\.send-button\.stop\s*\{[^}]*linear-gradient\(135deg,\s*#f0685f/.test(css));
 
-/** 三个滚动 effect 必须在位：挂载回底 / 会话切换回底 / 内容跟随 */
-check("有「组件挂载回底」effect", /useEffect\(\(\) => \{\s*stickBottomRef\.current = true;/.test(chatSrc));
-check("有「会话切换回底」effect", /lastConvRef/.test(chatSrc));
-check("跟随底部基于用户是否手动上翻（非 160px 阈值）", /stickBottomRef/.test(chatSrc) && /onScroll=\{onScroll\}/.test(chatSrc));
-check("滚动容器绑定了 onScroll", /className="conversation"[^>]*onScroll/.test(chatSrc));
+/**
+ * 滚动必须在位：挂载回底 / 会话切换回底 / 内容跟随。
+ *
+ * ⚠️ 断言从 ChatPage 内部搬到了 `src/useScrollFollower.ts` —— 引擎抽出去
+ * 了。这里断言的是**契约**（这三件事必须有人做），不是某个变量名仍存在
+ * 于某个文件里：钉死旧位置会逼着实现不许重构，那是保护过时实现。
+ */
+const followSrc = fs.readFileSync(path.resolve("src/useScrollFollower.ts"), "utf-8");
+const intentSrc = fs.readFileSync(path.resolve("src/scroll-intent.ts"), "utf-8");
+
+check("有「组件挂载回底」effect（ResizeObserver + MutationObserver 跟随）", 
+  /new ResizeObserver/.test(followSrc) && /new MutationObserver/.test(followSrc));
+check("有「会话切换回底」effect", /lastConvRef/.test(followSrc) || /resetKey/.test(followSrc));
+check("跟随底部基于用户手势意图（非 streaming 期间放弃判定）",
+  /lastGestureAt/.test(followSrc) && !/if \(rt\.streaming\) return;/.test(chatSrc));
+check("滚动容器绑定了 onScroll", /className="conversation"[\s\S]{0,200}?onScroll=/.test(chatSrc));
+check("手势事件清单不含 scroll（scroll 无法区分用户与内容增高）",
+  /GESTURE_EVENTS/.test(intentSrc) && !/GESTURE_EVENTS\s*=\s*\[[^\]]*"scroll"/.test(intentSrc));
 
 await app.close();
 console.log(fails === 0 ? "\n对话交互门禁通过" : `\n${fails} 项失败`);

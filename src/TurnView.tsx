@@ -1,0 +1,366 @@
+/**
+ * 一轮对话的渲染：用户消息 + 过程折叠体 + 答案 + 附注。
+ *
+ * ## 形态
+ *
+ * ```
+ * ┌ 你：帮我看看这个仓库的构建为什么失败
+ * │
+ * ├ ▸ 已完成 · 23s · 12 个工具          ← 折叠体 header（一轮一个）
+ * │   ├ 思考过程 · 18 行
+ * │   ├ 已读取 package.json
+ * │   ├ 已执行 npm run build            ← 失败时这行带红点
+ * │   └ …
+ * │
+ * └ 找到原因了：vite 的 safe-delete shim 拦了清 dist…
+ * ```
+ *
+ * 折叠一次，就只剩问题 + 答案。想看过程再展开一次。这是本文件存在的全部理由。
+ *
+ * ## 折叠体 header 只说三件事
+ *
+ * 状态、时长、工具数。
+ *
+ * **不回显当前命令**（pi-desktop 的 ADR 明确否掉了这条）：一条 shell 命令
+ * 可以任意长，塞进 header 会把时长和计数挤出可视区，用户反而看不到"跑了多久"。
+ * 想知道在执行什么，展开看那一行就有了。
+ *
+ * ## 状态优先级：失败 > 停止 > 运行中 > 已完成
+ *
+ * 失败优先于停止 —— 因为"没产出答案却显示正常"是最坏的误导。
+ */
+import { useEffect, useRef } from "react";
+import {
+  AlertTriangle, Check, ChevronDown, ChevronUp, RefreshCw, Square,
+} from "lucide-react";
+import type { ChatBlock } from "./usePiRuntime";
+import { BlockView, fmtDuration } from "./components";
+import { MessageBody } from "./Markdown";
+import { groupEditBlocks, shortFile } from "./edit-group";
+import {
+  disclosureKey,
+  resolveOpen,
+  setChoice,
+  setReading,
+  type DisclosureState,
+} from "./disclosure-choice";
+import {
+  isLiveThinking,
+  turnStartsOpen,
+  visibleStepCount,
+  type TurnGroup,
+} from "./turn-group";
+
+export type TurnPhase = "failed" | "stopped" | "running" | "completed";
+
+/**
+ * 判定一轮的状态。
+ *
+ * ## 为什么"工具失败"不等于"这一轮失败"
+ *
+ * 这是最容易误判的一处，E2E 立刻抓到了：
+ *
+ * 工具失败是**过程**的一部分。模型跑一条命令、发现报错、换一条路、
+ * 然后给出正确结论 —— 这是正常的排查流程，甚至是最有价值的那种。
+ * 把这种轮次标成"失败"，等于惩罚它做对了事。
+ *
+ * 那什么叫真失败？**没有产出答案**。用户发一个问题，最后没得到回答，
+ * 无论中途工具成没成，这一轮对用户来说就是失败的。
+ *
+ * 所以判据是"有答案 + 有失败迹象"这个组合：
+ *   · 有答案 + 有工具失败 → completed（过程中的尝试，不影响结论）
+ *   · 无答案 + 有工具失败 → failed
+ *   · 无答案 + 无失败迹象 → completed（纯工具轮次本来就不产出文本）
+ *
+ * @param live 这一轮仍在执行（最后一个 turn 且 streaming）
+ * @param aborted 用户主动中止过
+ */
+export function turnPhase(turn: TurnGroup, live: boolean, aborted: boolean): TurnPhase {
+  if (live) return "running";
+  const hasFailure = turn.body.some(
+    (b) => b.kind === "error"
+      || (b.kind === "tool" && (b.call?.phase === "error" || Boolean(b.call?.blocked))),
+  );
+  /** 真失败 = 没答案。有答案的轮次不因为中途报错而算失败。 */
+  if (hasFailure && !turn.answer) return "failed";
+  if (aborted && !turn.answer) return "stopped";
+  return "completed";
+}
+
+/** header 的状态文案。 */
+function phaseLabel(phase: TurnPhase, thinking: boolean): string {
+  switch (phase) {
+    case "failed": return "这一轮有失败";
+    case "stopped": return "已中止";
+    case "running": return thinking ? "正在思考" : "正在处理";
+    default: return "已完成";
+  }
+}
+
+/**
+ * 阅读保护：**内容区**里有焦点或选区 → 自动关闭必须让路。
+ *
+ * ## 为什么只看 body，不看 header
+ *
+ * 这是这套模型最容易写错的一处，我第一次就踩了：
+ *
+ * 点击 header 会让 `<button>` 获得焦点。如果把 header 也算进"正在阅读"，
+ * 那么**用户点 header 想收起**时，pointerdown 先把 reading 置 true，
+ * 同一次点击里 `resolveOpen` 因为 reading 直接返回 true —— 按钮点了
+ * 没反应。表现就是"折叠体打不开也关不掉"。
+ *
+ * 所以判定范围严格限定在内容区（body）：
+ *   · 焦点在 header 上 → **不算**在阅读内容，因为用户正要切换它
+ *   · 焦点在 body 里（比如点进一段推理文本、tab 到一个工具行）→ 算
+ *   · 选区跨在 body 内部 → 算
+ *
+ * ## 关键设计：全页共用一组监听
+ *
+ * 每行挂一对 focusin/selectionchange 会在长对话里变成几百个监听器，
+ * 而且新挂的层可能错过"事件已经发生过"的时刻。
+ */
+const readingSyncs = new Set<() => void>();
+let hubInstalled = false;
+
+function installReadingHub() {
+  if (hubInstalled || typeof document === "undefined") return;
+  hubInstalled = true;
+  const syncAll = () => {
+    for (const sync of [...readingSyncs]) sync();
+  };
+  document.addEventListener("focusin", syncAll);
+  document.addEventListener("selectionchange", syncAll);
+  window.addEventListener("pointerup", syncAll);
+}
+
+/** 内容区里是否有焦点或非折叠选区。 */
+function ownsReading(body: HTMLElement | null): boolean {
+  if (!body) return false;
+  const active = document.activeElement;
+  if (active && body.contains(active)) return true;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) return false;
+  return body.contains(sel.anchorNode) || body.contains(sel.focusNode);
+}
+
+/**
+ * 一层的折叠状态。
+ *
+ * 三层信息分开存放（见 `disclosure-choice.ts` 的说明）：
+ * 显式选择持久、阅读保护是 DOM 派生、自动默认每次渲染现算。
+ *
+ * @param identity 稳定标识，跨重渲染不变（用 turnId / 块 id，不用数组下标）
+ */
+export function useDisclosure(
+  identity: string,
+  automaticOpen: boolean,
+  state: DisclosureState,
+  onStateChange: (updater: (prev: DisclosureState) => DisclosureState) => void,
+) {
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    installReadingHub();
+    const sync = () => {
+      const reading = ownsReading(bodyRef.current);
+      onStateChange((prev) => setReading(prev, identity, reading));
+    };
+    readingSyncs.add(sync);
+    sync();
+    return () => {
+      readingSyncs.delete(sync);
+    };
+  }, [identity, onStateChange]);
+
+  /**
+   * 自动关闭的时刻还要复查一次 DOM。
+   *
+   * 阅读者可能不是通过指针/焦点进来的（浏览器查找、恢复的选区），
+   * 那些情况下上面的监听不会触发，所以这里自己再判一次。
+   */
+  const prevAuto = useRef(automaticOpen);
+  useEffect(() => {
+    if (prevAuto.current && !automaticOpen && ownsReading(bodyRef.current)) {
+      onStateChange((prev) => setReading(prev, identity, true));
+    }
+    prevAuto.current = automaticOpen;
+  }, [automaticOpen, identity, onStateChange]);
+
+  const open = resolveOpen(identity, automaticOpen, state);
+
+  const toggle = () => {
+    const next = !open;
+    /**
+     * 手动切换要**同时清掉阅读保护**。
+     *
+     * 否则会出现这种死角：用户在内容里选了段文字 → reading=true →
+     * 点 header 想收起 → reading 仍然 true → 收不起来。
+     * 用户的明确操作优先于任何隐式保护。
+     */
+    onStateChange((prev) => {
+      const cleared = setReading(prev, identity, false);
+      return setChoice(cleared, identity, next);
+    });
+  };
+
+  return { open, toggle, bodyRef };
+}
+
+/**
+ * 一轮的完整渲染。
+ */
+export function TurnView({
+  turn,
+  live,
+  aborted,
+  showThinking,
+  disclosure,
+  onDisclosureChange,
+}: {
+  turn: TurnGroup;
+  live: boolean;
+  aborted: boolean;
+  showThinking: boolean;
+  disclosure: DisclosureState;
+  onDisclosureChange: (updater: (prev: DisclosureState) => DisclosureState) => void;
+}) {
+  const phase = turnPhase(turn, live, aborted);
+  /** 本轮仍在思考（最后一段推理还在流）。 */
+  const thinkingNow = live && isLiveThinking(turn.body[turn.body.length - 1] ?? ({} as ChatBlock));
+
+  const steps = visibleStepCount(turn.body, { showThinking, live });
+  const automaticOpen = turnStartsOpen(steps, { live });
+  const id = disclosureKey("turn", turn.turnId);
+  const d = useDisclosure(id, automaticOpen, disclosure, onDisclosureChange);
+
+  const tools = turn.body.filter((b) => b.kind === "tool").length;
+  const elapsed = turnElapsed(turn, live);
+
+  return (
+    <div className="turn" data-turn-id={turn.turnId}>
+      {/* 用户消息：右对齐带底色，不做 markdown 解释 —— 他敲什么就该看到什么 */}
+      <div className="message user">
+        <div className="message-content">{turn.user.text}</div>
+      </div>
+
+      {steps > 0 ? (
+        <section className={`turn-process ${phase}${d.open ? " open" : ""}`}>
+          <button
+            className="turn-process-head"
+            aria-expanded={d.open}
+            aria-controls={`tp-body-${turn.turnId}`}
+            onClick={d.toggle}
+          >
+            <span className="tp-icon" aria-hidden>
+              {phase === "failed" ? <AlertTriangle size={13} />
+                : phase === "stopped" ? <Square size={11} />
+                  : phase === "running" ? <RefreshCw size={12} className="tp-spin" />
+                    : <Check size={13} />}
+            </span>
+            <span className="tp-label">{phaseLabel(phase, thinkingNow)}</span>
+            {elapsed ? <><span className="tp-sep">·</span><span className="tp-meta">{elapsed}</span></> : null}
+            {tools > 0 ? <><span className="tp-sep">·</span><span className="tp-meta">{tools} 个工具</span></> : null}
+            <span className="tp-caret" aria-hidden>
+              {d.open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </span>
+          </button>
+
+          <div ref={d.bodyRef} className="turn-process-body" hidden={!d.open}>
+            {/*
+              过程内仍做一次"连续 edit 聚合"：一轮里连改同一批文件时，
+              散成 10 行会让人看不出这是一次批量修改。
+              分组纯函数在 `edit-group.ts`，门禁 verify:editgroup 验它。
+            */}
+            {groupEditBlocks(turn.body).map((item) =>
+              "group" in item ? (
+                <div className="tp-row" key={item.key}>
+                  <EditGroupCard group={item.group} />
+                </div>
+              ) : (
+                <div
+                  className={`tp-row${item.block.kind === "thinking" && isLiveThinking(item.block) ? " tp-row-live" : ""}`}
+                  key={item.key}
+                >
+                  <BlockView b={item.block} showThinking={showThinking} />
+                </div>
+              ),
+            )}
+          </div>
+        </section>
+      ) : null}
+
+      {/* 答案永远在折叠体外面：它是这一轮产出的东西，不是过程的一部分 */}
+      {turn.answer ? (
+        <div className="message assistant">
+          <div className="message-content plain">
+            <MessageBody text={turn.answer.text ?? ""} rich />
+          </div>
+        </div>
+      ) : null}
+
+      {/* 告警/旁注永不被折叠：藏起来等于让问题静默 */}
+      {turn.attached.map((b) => <BlockView b={b} key={b.id} />)}
+    </div>
+  );
+}
+
+/**
+ * 这一轮的耗时。
+ *
+ * 只用块上真实记录的时间戳。历史回填的块可能没有可靠的 at（
+ * 都是 hydrate 时刻的时间），所以差值异常大时宁可不显示 —— 显示"3 天前
+ * 到今天"比不显示更糟。
+ */
+function turnElapsed(turn: TurnGroup, live: boolean): string {
+  const ats = [turn.user.at, ...turn.body.map((b) => b.at), turn.answer?.at ?? 0]
+    .filter((n) => typeof n === "number" && n > 0);
+  if (ats.length < 2) return "";
+  const start = Math.min(...ats);
+  const end = live ? Date.now() : Math.max(...ats);
+  const ms = end - start;
+  if (ms <= 0 || ms > 6 * 3600_000) return "";
+  return fmtDuration(ms);
+}
+
+/** 供门禁静态断言：折叠体 header 只允许这三项元数据。 */
+export const TURN_HEADER_CONTRACT = {
+  shows: ["status", "duration", "toolCount"],
+  /** 明确禁止：回显当前命令（会把元数据挤出可视区）。 */
+  forbidden: ["command", "arg"],
+} as const;
+
+/**
+ * 编辑组卡片：标题 + 组内单行 + 实时状态。
+ *
+ * 视觉上比单行重一点（浅底、圆角），但**远轻于工具卡片** ——
+ * 它聚合的是 2~N 行，摊薄后每行成本更低。只在过程折叠体内渲染：
+ * 它描述的是"这一轮改了哪批文件"，属于过程，不是答案。
+ */
+function EditGroupCard({ group }: { group: ChatBlock[] }) {
+  const calls = group.map((b) => b.call!).filter(Boolean);
+  const files = new Set(calls.map((c) => shortFile(c.arg)));
+  const running = calls.some((c) => c.phase === "running");
+  const failed = calls.some((c) => c.phase === "error" || c.blocked);
+  const added = calls.reduce((n, c) => n + (c.diffStat?.added ?? 0), 0);
+  const removed = calls.reduce((n, c) => n + (c.diffStat?.removed ?? 0), 0);
+
+  return (
+    <div className={`edit-group ${running ? "live" : ""} ${failed ? "bad" : ""}`}>
+      <div className="edit-group-head">
+        <span className={`edit-group-ic ${running ? "live" : failed ? "bad" : ""}`}>
+          {running ? <RefreshCw size={12} className="tp-spin" /> : <Check size={12} />}
+        </span>
+        <b>{running ? "正在编辑文件" : `已修改 ${files.size} 个文件 · ${calls.length} 处`}</b>
+        {(added > 0 || removed > 0) && (
+          <span className="tool-line-diff">
+            {added > 0 && <em className="add">+{added}</em>}
+            {removed > 0 && <em className="del">−{removed}</em>}
+          </span>
+        )}
+      </div>
+      <div className="edit-group-rows">
+        {group.map((b) => <BlockView key={b.id} b={b} />)}
+      </div>
+    </div>
+  );
+}

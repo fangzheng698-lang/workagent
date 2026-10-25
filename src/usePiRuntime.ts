@@ -110,6 +110,23 @@ export function usePiRuntime() {
   /** 用户主动中止过本轮（用于显示"已中止"与续跑提示）。 */
   const [aborted, setAborted] = useState(false);
   /**
+   * 是否展示模型的推理正文。
+   *
+   * ## 为什么这是个开关而不是永远显示
+   *
+   * 推理内容是模型的草稿：有时很有用（看它怎么想的），有时纯噪音
+   * （简单任务也想一大段）。用户该能选。
+   *
+   * ## 关掉时不是"不存"，是"不渲染已完成的行"
+   *
+   * 存储保留，重开即恢复 —— 否则用户关一次就永久丢掉历史推理。
+   * 但**流式中的推理仍显示一个"思考中"指示器**：那是"它在动"的唯一
+   * 信号，全关掉会让长任务看起来像卡死。
+   *
+   * 默认开：桌面版的价值之一就是过程可见，默认藏起来等于把能力藏了。
+   */
+  const [showThinking, setShowThinking] = useState(true);
+  /**
    * 最近一次完成自评结论。
    *
    * 只在 verdict !== "pass" 时值得展示 —— pass 是常态，每次都弹一条
@@ -1144,6 +1161,7 @@ export function usePiRuntime() {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
     start, send, abort, aborted, selfReview, gate, bypass, compact, setTrust, setTools, applyPreset, saveSettings,
+    showThinking, setShowThinking,
     switchConversation, newConversation, readFile, refresh, hydrateHistory,
     filetree, skills, chooseFiles, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,

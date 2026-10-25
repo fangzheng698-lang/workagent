@@ -347,7 +347,87 @@ code { font-family: var(--mono); }
 .suggest-icon.gray { background: #f0f3f8; color: #8492a8; }
 
 /* ══════════════ 对话：会话页 ══════════════ */
-.chat-page.conversation-page { padding: 18px 14px 0; }
+.chat-page.conversation-page { padding: 18px 14px 0; position: relative; }
+
+/* ── 一轮对话：用户消息 + 过程折叠体 + 答案 ── */
+.turn { display: flex; flex-direction: column; gap: 10px; }
+
+/**
+ * 过程折叠体。
+ *
+ * 视觉上刻意**轻于答案**：左侧一条细线 + 小字号。它承载的是"它做了什么"，
+ * 用户读完一次通常就折起来，不该占主视觉重量。
+ */
+.turn-process {
+  border-left: 2px solid #e2e9f5; margin-left: 2px; padding-left: 0;
+}
+.turn-process.running { border-left-color: #b5ccf7; }
+.turn-process.failed { border-left-color: #f0c2c2; }
+.turn-process.stopped { border-left-color: #e8d3a8; }
+
+.turn-process-head {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  border: 0; background: transparent; padding: 4px 6px; margin-left: 2px;
+  border-radius: 6px; cursor: pointer; font-size: 11px; color: #7a89a3;
+  text-align: left; line-height: 1.4;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+/* hover 只加深文字和极淡底色，不做整行高亮 —— 那会让每行都像按钮 */
+.turn-process-head:hover { background: #f4f8fe; color: #4d6fa8; }
+.turn-process-head:focus-visible { outline: 2px solid #b9d1ff; outline-offset: 1px; }
+
+.tp-icon { display: grid; place-items: center; flex-shrink: 0; color: #93a3bd; }
+.turn-process.running .tp-icon { color: var(--blue); }
+.turn-process.failed .tp-icon { color: var(--red); }
+.turn-process.stopped .tp-icon { color: var(--amber); }
+.turn-process.completed .tp-icon { color: var(--green); }
+
+.tp-label { flex-shrink: 0; font-weight: 500; }
+.turn-process.running .tp-label { color: #5b7fc4; }
+.turn-process.failed .tp-label { color: #b8555c; }
+.tp-sep { color: #c6d0e0; flex-shrink: 0; }
+.tp-meta { flex-shrink: 0; color: #9aa6bc; font-variant-numeric: tabular-nums; }
+/* caret 紧跟在元数据后面，不推到行尾 —— 行尾的箭头会和内容脱节 */
+.tp-caret { flex-shrink: 0; color: #b3bfd2; display: grid; place-items: center; }
+
+/**
+ * 旋转指示器。用 CSS 而不是 lucide 的 spin class，因为这里要能
+ * 在 prefers-reduced-motion 下关掉（见文件末尾的媒体查询）。
+ */
+.tp-spin { animation: tp-rotate 1.4s linear infinite; }
+@keyframes tp-rotate { to { transform: rotate(360deg); } }
+
+.turn-process-body {
+  display: flex; flex-direction: column; gap: 6px;
+  padding: 4px 0 2px 10px;
+}
+/* hidden 属性默认是 display:none，但 flex 容器会覆盖它 —— 显式压回来 */
+.turn-process-body[hidden] { display: none; }
+
+.tp-row { min-width: 0; }
+/* 流式中的推理：底部渐隐，暗示还在长 */
+.tp-row-live :where(.process-body) {
+  mask-image: linear-gradient(180deg, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(180deg, #000 82%, transparent 100%);
+}
+
+/**
+ * 「回到最新」。
+ *
+ * 只在用户上翻后出现。悬浮在输入框上方居中 —— 那是视线自然回落的位置，
+ * 不用去找。
+ */
+.jump-latest {
+  position: absolute; left: 50%; transform: translateX(-50%);
+  bottom: 128px; z-index: 20;
+  width: 30px; height: 30px; border-radius: 50%;
+  display: grid; place-items: center;
+  background: #fff; color: #5b7fc4; cursor: pointer;
+  border: 1px solid #dbe5f4; box-shadow: 0 4px 14px #284a8022;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.jump-latest:hover { transform: translateX(-50%) translateY(-1px); box-shadow: 0 6px 18px #284a8030; }
+
 .conversation {
   /* 撑满聊天区：不再居中限宽 —— 用户明确要求内容占满，旁边不留白。
      左右留 8px 只是防止卡片贴边，不是"留白"。 */
@@ -2051,3 +2131,40 @@ body { min-width: 0; min-height: 560px; }
 .dryrun-row.write .dryrun-kind { background: #fdf7ea; color: #9a6a1b; }
 .dryrun-row.network .dryrun-kind { background: #eef4ff; color: #2f5fd0; }
 .dryrun-row.spawn .dryrun-kind { background: #fdf0ef; color: #b4413c; }
+
+/* ══════════════ 无障碍：减少动态效果 ══════════════ */
+/**
+ * 系统开了「减少动态效果」时，所有装饰性动画停止。
+ *
+ * ## 为什么必须显式写
+ *
+ * 旋转图标、脉冲提示在部分用户那里会诱发不适（前庭功能障碍）。系统级
+ * 开关是他们的唯一手段 —— 应用不响应，等于剥夺了这个权利。
+ *
+ * ## 不能靠"关掉动画"了事
+ *
+ * 状态必须仍然可读：旋转图标停下后，旁边的文字（"正在执行"/"正在思考"）
+ * 仍是完整的信息载体。所以这里只停动画，不隐藏任何元素。
+ *
+ * 参考 pi-desktop ADR 0149：running 状态用**静态可读文字 + 小标记**表达，
+ * 而不是把动效当唯一信号。
+ */
+@media (prefers-reduced-motion: reduce) {
+  .tp-spin,
+  .spin,
+  .streaming-line svg,
+  .retry-line svg,
+  .agent-worker-dot svg,
+  .agent-run-ic svg,
+  .edit-group-ic svg {
+    animation: none !important;
+  }
+  /* 过渡也一并关掉：折叠展开的动效同样属于装饰 */
+  .turn-process-head,
+  .jump-latest,
+  .process-head,
+  .tool-line-head {
+    transition: none !important;
+  }
+  .jump-latest:hover { transform: translateX(-50%); }
+}
