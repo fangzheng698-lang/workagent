@@ -1421,7 +1421,22 @@ test("记忆预算：未超预算时，渲染结果与改造前逐字节一致�
   if (gg?.length) newSecs.push(`${newSecs.length ? "【通用】\n" : ""}${gg.map((x) => `- ${x}`).join("\n")}`);
   const NEW = newSecs.join("\n\n");
 
+  /**
+   * 这条断言用的是 `f.text`（纯事实），不含时间标注 —— 因为标注放在
+   * `MemoryFact.freshness` 而不是拼进 text。这本身就是设计约束的验证：
+   * 若哪天有人图省事把标注拼进 text，这条会立刻红。
+   */
   assert.equal(NEW, OLD, "未超预算时注入内容必须与改造前逐字节一致");
+});
+
+test("记忆预算：时间标注不参与预算字节数（否则标注会挤掉真实内容）", async () => {
+  const { applyMemoryBudget } = await import("../dist-electron/cerebro/memory-budget.js");
+  const withNote = [{ text: "同一事实", domain: "general", freshness: "（40 天前记录，可能已过时，使用前建议核实）" }];
+  const withoutNote = [{ text: "同一事实", domain: "general" }];
+  const a = applyMemoryBudget(withNote, 10_000);
+  const b = applyMemoryBudget(withoutNote, 10_000);
+  assert.equal(a.usedBytes, b.usedBytes, "标注不能计入预算占用");
+  assert.ok(a.kept[0].freshness, "但标注本身要保留，渲染时才拼上去");
 });
 
 /* ── 19. 压缩指令模板（electron/cerebro/compaction-instructions.ts） ──
@@ -1653,4 +1668,162 @@ test("重读计划：本机真实规模下不会把所有文件都读进来（33
   assert.ok(r.skipped.some((s) => s.path.includes("gen_sec_plan.py")));
   // 1.5KB 的 MEMORY.md 又小又 modified，必须被选中
   assert.ok(r.picked.some((f) => f.path.includes("MEMORY.md")));
+});
+
+/* ── 21. 记忆新鲜度（electron/cerebro/memory-freshness.ts） ──
+ *
+ * 守的是「时间不能污染事实文本」，以及三条判断：
+ *   · 指纹按归一化算（标点/空白不同仍是同一条）
+ *   · 新鲜度按 firstAt 判（按 lastAt 会永远新鲜，等于没做）
+ *   · 未知时间不标注（编不出时间就沉默，不假装知道）
+ */
+const {
+  factFingerprint,
+  syncMeta,
+  readMeta,
+  writeMeta,
+  freshnessOf,
+  freshnessNote,
+  stripFreshnessNote,
+  emptyMeta,
+  FRESH_DAYS,
+  STALE_DAYS,
+} = await import("../dist-electron/cerebro/memory-freshness.js");
+
+test("新鲜度指纹：标点/空白/大小写差异视为同一条", () => {
+  const a = factFingerprint("pandoc 生成 docx 需 A4 reference.docx。");
+  const b = factFingerprint("pandoc生成docx需A4 reference.docx");
+  assert.equal(a, b, "同一条事实不能因标点差异被当成两条");
+  assert.ok(a.length === 16, "指纹长度固定 16，便于放进 JSON 键");
+});
+
+test("新鲜度指纹：内容不同则指纹不同", () => {
+  assert.notEqual(factFingerprint("事实甲"), factFingerprint("事实乙"));
+});
+
+test("新鲜度指纹：空/空白返回空串（不生成幽灵条目）", () => {
+  for (const bad of ["", "   ", "\n", null, undefined]) {
+    assert.equal(factFingerprint(bad), "");
+  }
+});
+
+test("index 同步：已存在条目保留 firstAt 只刷新 lastAt", () => {
+  const t1 = "2026-09-01T00:00:00Z";
+  const t2 = "2026-10-25T00:00:00Z";
+  const first = syncMeta(emptyMeta(), ["事实甲"], t1).meta;
+  const second = syncMeta(first, ["事实甲"], t2).meta;
+  const key = factFingerprint("事实甲");
+  assert.equal(second.facts[key].firstAt, t1, "firstAt 是新鲜度判据，绝不能被刷新");
+  assert.equal(second.facts[key].lastAt, t2);
+});
+
+test("index 同步：新条目记 added，已有条目记 touched", () => {
+  const r1 = syncMeta(emptyMeta(), ["a", "b"], "2026-10-01T00:00:00Z");
+  assert.equal(r1.added, 2);
+  const r2 = syncMeta(r1.meta, ["a", "c"], "2026-10-02T00:00:00Z");
+  assert.equal(r2.added, 1, "c 是新条目");
+  assert.equal(r2.touched, 1, "a 是确认");
+});
+
+test("index 同步：已消失的条目保留（删了又加回来时不该变成崭新）", () => {
+  const r1 = syncMeta(emptyMeta(), ["a", "b"], "2026-09-01T00:00:00Z").meta;
+  const r2 = syncMeta(r1, ["a"], "2026-10-01T00:00:00Z").meta;
+  assert.ok(r2.facts[factFingerprint("b")], "b 虽然当前不在，历史仍应保留");
+  assert.equal(r2.facts[factFingerprint("b")].firstAt, "2026-09-01T00:00:00Z");
+});
+
+test("新鲜度判定：按 firstAt 而非 lastAt（否则永远新鲜 = 没做）", () => {
+  const now = new Date("2026-10-25T00:00:00Z");
+  // 三周前首次出现，但昨天刚被"确认"过一次
+  const meta = { firstAt: "2026-10-04T00:00:00Z", lastAt: "2026-10-24T00:00:00Z" };
+  const r = freshnessOf(meta, now);
+  assert.equal(r.level, "aging", "按 lastAt 会判成 fresh，那就失去了意义");
+  assert.equal(r.days, 21);
+});
+
+test("新鲜度判定：分档边界", () => {
+  const now = new Date("2026-10-25T00:00:00Z");
+  const at = (days) =>
+    freshnessOf({ firstAt: new Date(now.getTime() - days * 86400000).toISOString(), lastAt: "" }, now);
+  assert.equal(at(FRESH_DAYS - 1).level, "fresh");
+  assert.equal(at(FRESH_DAYS).level, "aging");
+  assert.equal(at(STALE_DAYS - 1).level, "aging");
+  assert.equal(at(STALE_DAYS).level, "stale");
+});
+
+test("新鲜度判定：无记录/坏时间 → unknown（不猜）", () => {
+  const now = new Date("2026-10-25T00:00:00Z");
+  for (const bad of [undefined, {}, { firstAt: "not-a-date" }, { firstAt: "" }]) {
+    const r = freshnessOf(bad, now);
+    assert.equal(r.level, "unknown");
+    assert.equal(r.days, null);
+  }
+});
+
+test("注入标注：7 天内不标（否则全是噪音，稀释真正过期的）", () => {
+  const now = new Date("2026-10-25T00:00:00Z");
+  const note = freshnessNote({ firstAt: "2026-10-24T00:00:00Z", lastAt: "" }, now);
+  assert.equal(note, "", "近期事实标注时间只会占预算、稀释注意力");
+});
+
+test("注入标注：>=30 天明确要求核实", () => {
+  const now = new Date("2026-10-25T00:00:00Z");
+  const note = freshnessNote({ firstAt: "2026-08-01T00:00:00Z", lastAt: "" }, now);
+  assert.match(note, /记录/);
+  assert.match(note, /可能已过时/);
+  assert.match(note, /核实/, "过期条目必须要求核实，而不只是提一句时间");
+});
+
+test("注入标注：未知时间保持沉默（不编时间）", () => {
+  assert.equal(freshnessNote(undefined), "");
+  assert.equal(freshnessNote({ firstAt: "bad", lastAt: "" }), "");
+});
+
+test("注入标注可剥离（保证既有去重/认领逻辑不受影响）", () => {
+  const now = new Date("2026-10-25T00:00:00Z");
+  const base = "pandoc 生成 docx 需 A4 reference.docx";
+  const note = freshnessNote({ firstAt: "2026-08-01T00:00:00Z", lastAt: "" }, now);
+  assert.equal(stripFreshnessNote(`${base}${note}`), base);
+  assert.equal(stripFreshnessNote(base), base, "无标注时原样返回");
+});
+
+test("index 落盘：损坏的 JSON 读成空索引（fail-open，不让记忆不可用）", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "freshness-"));
+  try {
+    const p = path.join(dir, ".meta.json");
+    fs.writeFileSync(p, "{ 这不是合法 JSON");
+    const m = readMeta(p);
+    assert.deepEqual(m.facts, {});
+    assert.equal(m.version, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("index 落盘：坏时间条目被丢弃，不往下游传 Invalid Date", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "freshness2-"));
+  try {
+    const p = path.join(dir, ".meta.json");
+    fs.writeFileSync(
+      p,
+      JSON.stringify({ version: 1, facts: { good: { firstAt: "2026-10-01T00:00:00Z" }, bad: { firstAt: "xxx" } } }),
+    );
+    const m = readMeta(p);
+    assert.ok(m.facts.good);
+    assert.ok(!m.facts.bad, "非法时间必须丢弃");
+    // lastAt 缺失时回落 firstAt，不留空
+    assert.equal(m.facts.good.lastAt, "2026-10-01T00:00:00Z");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("index 落盘：目录不存在时写失败返回 false 而不抛", () => {
+  assert.equal(writeMeta("/nonexistent-root-xyz/deep/.meta.json", emptyMeta()), false);
 });

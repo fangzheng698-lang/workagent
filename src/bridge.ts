@@ -366,6 +366,11 @@ export interface MemoryInfo {
    * 否则用户只会觉得"我的记忆丢了"。可选：老后端不返回。
    */
   budget?: { limitBytes: number; usedBytes: number; total: number; kept: number; truncated: boolean };
+  /**
+   * 新鲜度分布。过期事实与新鲜事实在文本上一模一样，只有时间能区分 ——
+   * 界面不显示这个数，用户就不会去清理过期条目。可选：老后端不返回。
+   */
+  freshness?: { fresh: number; aging: number; stale: number; unknown: number; metaPath: string };
 }
 
 /** 用户自定义的模型条目（OpenAI 兼容端点）。 */

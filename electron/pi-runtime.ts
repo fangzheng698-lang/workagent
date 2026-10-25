@@ -116,6 +116,17 @@ import {
   DEFAULT_RECALL_OPTIONS,
   type RecallOptions,
 } from "./cerebro/recall-plan.js";
+import {
+  factFingerprint,
+  freshnessNote,
+  freshnessOf,
+  readMeta,
+  syncMeta,
+  writeMeta,
+  emptyMeta,
+  META_FILENAME,
+  type MemoryMetaFile,
+} from "./cerebro/memory-freshness.js";
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import {
@@ -3316,6 +3327,17 @@ export class PiRuntime {
     const facts: MemoryFact[] = [];
     const ownBullets: string[] = [];
     /**
+     * 时间元数据索引（旁挂，不进事实文件）。
+     *
+     * 读不到就是空索引 → 全部显示"时间未知"，这是**诚实降级**：
+     * 编不出时间就保持沉默，不假装知道。详见 memory-freshness.ts。
+     */
+    const meta = this.memoryMeta();
+    /** 给一条事实算出注入用标注（空串 = 不标）。 */
+    const note = (text: string): string =>
+      freshnessNote(meta.facts[factFingerprint(text)]);
+
+    /**
      * 多域智能体（如 `["pentest","ctf"]`）会读到多个域文件。
      * 每个域的事实打上域标签，渲染时仍分段（不互相混淆），
      * 但预算在**全局**统一计算 —— 否则域越多注入越大。
@@ -3326,7 +3348,7 @@ export class PiRuntime {
       if (!text.trim()) continue;
       const bullets = splitBullets(text).bullets;
       ownBullets.push(...bullets);
-      for (const b of bullets) facts.push({ text: b, domain: d });
+      for (const b of bullets) facts.push({ text: b, domain: d, freshness: note(b) });
     }
 
     /**
@@ -3358,9 +3380,77 @@ export class PiRuntime {
           `[cerebro] 通用记忆剔除 ${claimedCount} 条已归属域文件的条目（剩余 ${kept.length} 条通用事实）`,
         );
       }
-      for (const b of kept) facts.push({ text: b, domain: "general" });
+      for (const b of kept) facts.push({ text: b, domain: "general", freshness: note(b) });
     }
     return facts;
+  }
+
+  /** 时间元数据索引文件路径（`memory/.meta.json`）。 */
+  private memoryMetaPath(): string {
+    if (!this.opts.tenantId) return "";
+    return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", META_FILENAME);
+  }
+
+  /** 读取时间元数据（读不到返回空索引，绝不抛）。 */
+  private memoryMeta(): MemoryMetaFile {
+    const p = this.memoryMetaPath();
+    return p ? readMeta(p) : emptyMeta();
+  }
+
+  /**
+   * 把一条事实记入时间索引（**仅在它被真正写入时调用**）。
+   *
+   * ## 为什么不批量同步"当前全部事实"
+   *
+   * 首次接入时索引是空的，若把现有 8 条一起同步，它们会被标成"此刻写入"
+   * —— 而它们可能是几周前写的。那就等于给历史事实编了个假时间，
+   * 比不标更糟：模型会对一条过期断言产生"这是新的"的错觉。
+   *
+   * 所以只在此刻**确实被写入**的事实上打时间。历史事实保持"时间未知"
+   * （不标注），直到它们下次被 UPDATE 命中 —— 那时它有了准确的
+   * "这条断言从现在起成立"。语义上这也更对：UPDATE 意味着内容变了，
+   * 原来的时间戳本来就不该继续代表新内容。
+   */
+  private stampFactFreshness(text: string): void {
+    const p = this.memoryMetaPath();
+    if (!p || !String(text ?? "").trim()) return;
+    try {
+      const prev = readMeta(p);
+      const key = factFingerprint(text);
+      if (!key) return;
+      const now = new Date().toISOString();
+      /**
+       * 已有记录：只刷新 lastAt（"再次确认"），firstAt 保持不变 ——
+       * firstAt 才是新鲜度判据，见 freshnessOf 的注释。
+       * 新记录：firstAt = lastAt = now。
+       */
+      const cur = prev.facts[key];
+      prev.facts[key] = { firstAt: cur?.firstAt ?? now, lastAt: now };
+      writeMeta(p, prev);
+    } catch (e) {
+      /* 时间戳是增益，写不进去不能让记忆写入失败 */
+      console.warn(`[cerebro] 记忆时间索引更新失败（fail-open）：${(e as Error).message}`);
+    }
+  }
+
+  /** 把一组事实批量打时间（一次写入，避免逐条多次落盘）。 */
+  private stampFactsFreshness(texts: string[]): void {
+    const p = this.memoryMetaPath();
+    if (!p) return;
+    const list = (texts ?? []).map((t) => String(t ?? "").trim()).filter(Boolean);
+    if (list.length === 0) return;
+    try {
+      const meta = readMeta(p);
+      const { meta: next, added, touched } = syncMeta(meta, list);
+      if (added === 0 && touched === 0) return;
+      writeMeta(p, next);
+      this.appendTrace({
+        type: "compaction",
+        message: `记忆时间索引：新增 ${added} 条、确认 ${touched} 条`,
+      });
+    } catch (e) {
+      console.warn(`[cerebro] 记忆时间索引批量更新失败（fail-open）：${(e as Error).message}`);
+    }
   }
 
   /**
@@ -3387,9 +3477,14 @@ export class PiRuntime {
 
     const byDomain = new Map<string, string[]>();
     for (const f of budget.kept) {
+      /**
+       * 渲染时才拼时间标注：预算按纯事实算（见 MemoryFact.freshness 注释），
+       * 标注只是给模型看的元信息，不占预算、不参与去重。
+       */
+      const line = f.freshness ? `${f.text}${f.freshness}` : f.text;
       const arr = byDomain.get(f.domain);
-      if (arr) arr.push(f.text);
-      else byDomain.set(f.domain, [f.text]);
+      if (arr) arr.push(line);
+      else byDomain.set(f.domain, [line]);
     }
     const sections: string[] = [];
     for (const d of this.memoryDomains) {
@@ -3405,7 +3500,7 @@ export class PiRuntime {
     }
     // 兜底：预算保留的域不在 memoryDomains 里（理论上不会），也要渲染出来
     if (sections.length === 0) {
-      sections.push(budget.kept.map((f) => `- ${f.text}`).join("\n"));
+      sections.push(budget.kept.map((f) => `- ${f.freshness ? `${f.text}${f.freshness}` : f.text}`).join("\n"));
     }
 
     const body = sections.join("\n\n");
@@ -3497,6 +3592,14 @@ export class PiRuntime {
      * 否则用户只会觉得"我的记忆丢了"。
      */
     budget: { limitBytes: number; usedBytes: number; total: number; kept: number; truncated: boolean };
+    /**
+     * 新鲜度分布：多少条已过期、多少条时间未知。
+     *
+     * 为什么必须暴露：过期事实是**静默风险** —— 它们看起来和新鲜事实
+     * 一模一样，只有对照时间才知道。界面上不给这个数，用户永远不会
+     * 去清理，过期条目就会一直生效。
+     */
+    freshness: { fresh: number; aging: number; stale: number; unknown: number; metaPath: string };
   } {
     /**
      * `path/content` 保持**写入落点**的语义（主域文件），
@@ -3566,6 +3669,20 @@ export class PiRuntime {
           kept: r.kept.length,
           truncated: r.truncated,
         };
+      })(),
+      /**
+       * 新鲜度分布：按注入时的同一批事实统计，避免"界面说 3 条过期、
+       * 实际注入里一条都没标"这类不一致。
+       */
+      freshness: (() => {
+        const facts = this.collectMemoryFacts();
+        const meta = this.memoryMeta();
+        const out = { fresh: 0, aging: 0, stale: 0, unknown: 0, metaPath: this.memoryMetaPath() };
+        for (const f of facts) {
+          const { level } = freshnessOf(meta.facts[factFingerprint(f.text)]);
+          out[level] += 1;
+        }
+        return out;
       })(),
     };
   }
@@ -3641,11 +3758,32 @@ export class PiRuntime {
   saveMemory(content: string, enabled: boolean): { ok: true; path: string } | { ok: false; error: string } {
     const p = this.primaryMemoryPath();
     if (!p) return { ok: false, error: "租户未配置，记忆文件无处安放（fail-closed）" };
+    /**
+     * 先取旧内容做差分 —— 手动保存时无法知道"哪条是新写的"，
+     * 只能对比。不打时间的话，用户手加的事实永远是"时间未知"，
+     * 而那恰恰是最新鲜的。
+     */
+    const before = new Set(splitBullets(this.readFileSafe(p)).bullets.map((b) => factFingerprint(b)));
     try {
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, content);
     } catch (e) {
       return { ok: false, error: `记忆写入失败：${(e as Error).message}` };
+    }
+    /**
+     * 只给**新增或内容变化**的事实打时间。
+     *
+     * 未变化的条目保持原 firstAt —— 它们没有被重新断言，只是被一起
+     * 保存了一次。若连它们也刷新，用户每次点保存都会让整个记忆
+     * 变成"刚刚写入"，新鲜度信号立刻失去意义。
+     */
+    try {
+      const changed = splitBullets(content)
+        .bullets.map((b) => b.trim())
+        .filter((b) => b && !before.has(factFingerprint(b)));
+      if (changed.length > 0) this.stampFactsFreshness(changed);
+    } catch {
+      /* 时间戳是增益，失败不影响保存结果 */
     }
     this.opts = { ...this.opts, memoryEnabled: enabled };
     return { ok: true, path: p };
@@ -3846,6 +3984,28 @@ export class PiRuntime {
       console.warn(`[memory-extract] 写入失败，跳过：${(e as Error).message}`);
       return empty;
     }
+
+    /**
+     * 给真正落盘的事实打时间。
+     *
+     * ## 只打 ADD / UPDATE 的，不打 DELETE
+     *
+     * DELETE 的事实已经不在文件里了，给它打时间只会让索引膨胀且无意义
+     * （索引本来就保留已消失的指纹，那是为了"用户删了又加回来"的场景，
+     * 与 DELETE 操作本身无关）。
+     *
+     * ## 为什么 UPDATE 也算"新时间"
+     *
+     * UPDATE 意味着内容变了。原来那条断言的时间戳代表的是旧内容，
+     * 继续沿用它会让模型以为"这条我早就知道且一直成立"，而实际是
+     * 刚刚被修正过。所以 UPDATE 重置 firstAt —— 见 stampFactFreshness。
+     *
+     * 写入失败不影响主流程（fail-open）：萃取已经落盘了，时间戳只是增益。
+     */
+    const stamped = [...sem.applied, ...usr.applied]
+      .filter((op) => op.op === "ADD" || op.op === "UPDATE")
+      .map((op) => op.text);
+    if (stamped.length > 0) this.stampFactsFreshness(stamped);
 
     this.lastExtractedTurn = this.turnCount;
     this.lastExtractAt = Date.now();
