@@ -28,6 +28,12 @@ import {
 import {
   isRestorableDraft, loadDraft, loadDraftFiles, saveDraft, saveDraftFiles,
 } from "../draft";
+import {
+  EMPTY_CURSOR, atFirstLineStart, atLastLineEnd, goNewer, goOlder,
+  pushHistory, resetCursor, type HistoryCursor,
+} from "../input-history";
+import { classifyPaste, pastedImageName } from "../paste-image";
+import { extractPlan, looksLikePlan, planSummary, toggleStep, type PlanStep } from "../plan-steps";
 import { useScrollFollower } from "../useScrollFollower";
 import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
 import type { Runtime } from "../usePiRuntime";
@@ -220,6 +226,85 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
    * 流式期间允许排队，而不是把发送键变成"只能停止"。详见 `queue.ts`。
    */
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
+
+  /**
+   * 输入历史（↑/↓ 调出）。
+   *
+   * 用 ref 存内容而不是 state：历史本身不需要触发重渲染，只有
+   * "当前浏览到哪一条"需要（`historyCursor`）。放 state 会让每次
+   * 发送都多一次渲染。
+   *
+   * 存 sessionStorage 而不是 localStorage：输入历史属于"这次工作"
+   * 的临时东西，下次打开还留着满屏旧提示词反而干扰。
+   */
+  const historyRef = useRef<string[]>([]);
+  const [historyCursor, setHistoryCursor] = useState<HistoryCursor>(EMPTY_CURSOR);
+
+  /* 首次挂载时从 sessionStorage 恢复 */
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem("cortex.inputHistory");
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) historyRef.current = arr.filter((x) => typeof x === "string");
+      }
+    } catch {
+      /* 读不出来就当没有，不影响输入 */
+    }
+  }, []);
+
+  /** 记一条历史并落盘。 */
+  const rememberInput = (text: string) => {
+    const next = pushHistory(historyRef.current, text);
+    if (next === historyRef.current) return;
+    historyRef.current = next;
+    try {
+      sessionStorage.setItem("cortex.inputHistory", JSON.stringify(next));
+    } catch {
+      /* 配额满就只在内存里留，不影响输入 */
+    }
+  };
+
+  /**
+   * 计划清单（plan 模式的输出变成可勾选步骤）。
+   *
+   * ## 为什么从最后一条 assistant 正文里提取，而不是单独存一份
+   *
+   * 计划就是模型那次回复的内容，没有独立的"计划数据"来源。单独存一份
+   * 会立刻面临"正文改了清单不同步"的问题。直接从正文提取，永远一致。
+   *
+   * ## 只在本轮刚跑完时提取一次
+   *
+   * 提取是纯字符串扫描，每帧跑一遍浪费。依赖 `rt.streaming` 和
+   * 块数量：流式结束后块数稳定，那时算一次就够。
+   */
+  const planInfo = useMemo(() => {
+    /* 只在计划模式下给清单 —— 普通对话里的列表不是"计划" */
+    if (mode !== "plan") return null;
+    const lastAsst = [...rt.blocks].reverse().find((b) => b.kind === "assistant" && b.text?.trim());
+    if (!lastAsst?.text || !looksLikePlan(lastAsst.text)) return null;
+    return { blockId: lastAsst.id, plan: extractPlan(lastAsst.text) };
+  }, [mode, rt.blocks]);
+
+  /**
+   * 用户手动勾选覆盖推断。
+   *
+   * 以 blockId 为界：换了新的计划回复就重置 —— 否则上一份计划的勾选
+   * 状态会串到新计划上（步骤文本都不一样了）。
+   */
+  const [stepsOverride, setStepsOverride] = useState<{ blockId: string; steps: PlanStep[] } | null>(null);
+
+  const planSteps: PlanStep[] = useMemo(() => {
+    if (!planInfo) return [];
+    if (stepsOverride?.blockId === planInfo.blockId) return stepsOverride.steps;
+    return planInfo.plan.steps;
+  }, [planInfo, stepsOverride]);
+
+  const togglePlanStep = (key: string) => {
+    if (!planInfo) return;
+    const next = toggleStep(planSteps, key);
+    setStepsOverride({ blockId: planInfo.blockId, steps: next });
+  };
 
   /**
    * 消息级操作。
@@ -446,6 +531,14 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     setPrompt("");
     saveDraft(activeConvId, "");
     /**
+     * 记输入历史 + 重置浏览游标。
+     *
+     * 重置是必须的：如果不归零，下次按 ↑ 会从"上次浏览到的那条"
+     * 继续往上跳，而不是从最新开始 —— 用户会觉得漏了一条。
+     */
+    rememberInput(clean);
+    setHistoryCursor(resetCursor());
+    /**
      * 附件处理：把路径附在消息末尾，用明确的分隔标出。
      *
      * 不把它塞进系统提示、也不假装"模型已经读过文件"——
@@ -572,6 +665,43 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     >
       {composer3.pop}
       {/*
+        计划清单（plan 模式）。
+
+        ## 为什么钉在输入框上方而不是塞进对话流
+
+        对话流是"发生过什么"的记录，只往下长。计划是"要去哪"的导航，
+        需要**一直在视野里**。混进对话流的话，跑到第 5 步时计划已经
+        被顶上去十几屏，用户又得往上翻 —— 那正是它想解决的问题。
+
+        ## 为什么默认展开
+
+        它就是用来"一眼看到进度"的。收起来的清单等于没有。
+      */}
+      {planSteps.length > 0 ? (
+        <div className="plan-dock" aria-label="计划清单">
+          <div className="pd-head">
+            <ListChecks size={12} />
+            <b>计划</b>
+            <span className="pd-prog">{planSummary(planSteps).label}</span>
+          </div>
+          <ol className="pd-list">
+            {planSteps.map((s) => (
+              <li key={s.key}>
+                <label className={s.done ? "done" : ""}>
+                  <input
+                    type="checkbox"
+                    checked={s.done}
+                    onChange={() => togglePlanStep(s.key)}
+                    aria-label={s.text}
+                  />
+                  <span className="pd-text">{s.text}</span>
+                </label>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ) : null}
+      {/*
         队列面板。
         放在输入框**上方**：它表达的是"这些已经交出去了，正在等"，
         所以要在输入区之上而不是混进输入区。每条可单独撤销 ——
@@ -631,14 +761,120 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
               return;
             }
 
+            /**
+             * ↑ / ↓ 调输入历史。
+             *
+             * ## 只在光标处于边界时响应（这条最关键）
+             *
+             * 多行输入里，光标在中间按 ↑ 应该是**移动光标**。只有已经在
+             * 第一行行首（↑ 无处可去）时，才解释成"取上一条"。
+             * 不守这条的话，用户想上下移动光标会突然变成换掉整段内容，
+             * 他会以为输入框坏了。
+             *
+             * 同理 ↓ 只在最后一行行尾。候选弹层优先（上面已 return）——
+             * 那里 ↑↓ 是用来选候选的，不能同时取历史。
+             */
+            const ta = e.currentTarget;
+            if (e.key === "ArrowUp" && !e.shiftKey && !e.altKey && !e.metaKey) {
+              if (atFirstLineStart(prompt, ta.selectionStart ?? 0)) {
+                const r = goOlder(historyRef.current, historyCursor, prompt);
+                if (r) {
+                  e.preventDefault();
+                  setHistoryCursor(r.cursor);
+                  setPrompt(r.text);
+                  window.setTimeout(() => {
+                    ta.setSelectionRange(r.text.length, r.text.length);
+                  }, 0);
+                  return;
+                }
+              }
+            }
+            if (e.key === "ArrowDown" && !e.shiftKey && !e.altKey && !e.metaKey) {
+              if (historyCursor.pos >= 0 && atLastLineEnd(prompt, ta.selectionStart ?? 0)) {
+                const r = goNewer(historyRef.current, historyCursor);
+                if (r) {
+                  e.preventDefault();
+                  setHistoryCursor(r.cursor);
+                  setPrompt(r.text);
+                  window.setTimeout(() => {
+                    ta.setSelectionRange(r.text.length, r.text.length);
+                  }, 0);
+                  return;
+                }
+              }
+            }
+
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               void send();
             }
           }}
           onPaste={(e) => {
-            const paths = Array.from(e.clipboardData.files).map(filePathOf).filter(Boolean);
-            if (paths.length) { e.preventDefault(); setAttachments((p) => [...new Set([...p, ...paths])]); }
+            /**
+             * ## 粘贴：图片必须先落盘
+             *
+             * `filePathOf` 只读 `file.path`。从磁盘拖进来的文件有 path，
+             * 但**截图粘贴的图片没有** —— 剪贴板里的图只是 Blob，从没
+             * 落过盘。原来的写法把它 filter 掉了：用户粘了张截图，
+             * 输入框毫无反应（静默失败，最容易让人以为程序坏了）。
+             *
+             * 现在：有 path 的直接当文件；没有 path 但是图片的，交给
+             * 主进程写到会话目录，拿回真实路径再作附件。模型工具只认
+             * 路径，落盘是必须的一步 —— 也顺带让 read 能读、路径守卫生效。
+             */
+            const files = Array.from(e.clipboardData.files ?? []);
+            if (!files.length) return;
+
+            const planned = files.map((f) => {
+              const path = filePathOf(f);
+              return {
+                file: f,
+                path,
+                kind: classifyPaste({ mime: f.type, hasPath: Boolean(path), size: f.size }),
+              };
+            });
+
+            const withPath = planned.filter((p) => p.path).map((p) => p.path);
+            const toSave = planned.filter((p) => p.kind.kind === "image");
+            const rejects = planned
+              .map((p) => (p.kind.kind === "reject" ? p.kind.reason : ""))
+              .filter(Boolean);
+
+            if (!withPath.length && !toSave.length) {
+              /* 没有可附加的东西：交给浏览器默认行为处理纯文本粘贴 */
+              if (rejects.length) {
+                e.preventDefault();
+                notify(rejects[0]);
+              }
+              return;
+            }
+
+            e.preventDefault();
+            if (withPath.length) {
+              setAttachments((p) => [...new Set([...p, ...withPath])]);
+            }
+
+            /* 逐个落盘（index 用来区分同一毫秒内的多张） */
+            void (async () => {
+              const saved: string[] = [];
+              for (let i = 0; i < toSave.length; i += 1) {
+                const item = toSave[i];
+                if (item.kind.kind !== "image") continue;
+                try {
+                  const buf = new Uint8Array(await item.file.arrayBuffer());
+                  const r = await rt.savePastedImage(
+                    pastedImageName(Date.now(), item.kind.ext, i),
+                    buf,
+                  );
+                  if (r.ok && r.path) saved.push(r.path);
+                  else if (r.error) rejects.push(r.error);
+                } catch (err) {
+                  rejects.push(`保存图片失败：${err instanceof Error ? err.message : String(err)}`);
+                }
+              }
+              if (saved.length) setAttachments((p) => [...new Set([...p, ...saved])]);
+              if (rejects.length) notify(rejects.join("；"));
+            })();
           }}
           placeholder={isHome ? "告诉我你想做什么…　@ 引用文件　/ 使用技能　! 执行 shell" : "继续对话…（Enter 发送，Shift+Enter 换行）"}
           rows={isHome ? 3 : 2}

@@ -741,6 +741,76 @@ app.whenReady().then(() => {
   });
 
   /**
+   * 把粘贴的图片写进 userData 下的 paste 目录，返回真实路径。
+   *
+   * ## 为什么必须走主进程落盘
+   *
+   * 渲染进程里从剪贴板拿到的图片只是一个 Blob，**没有文件路径**。
+   * 而模型工具（read）只认路径，路径守卫也按路径判断 —— 不落盘的话
+   * 这张图对模型等于不存在。
+   *
+   * 不写进会话工作目录：那是用户的项目，不该被我们的临时截图污染。
+   * 写进 userData 既隔离又便于统一清理。
+   *
+   * ## 为什么要校验文件名
+   *
+   * `name` 来自渲染进程。虽然是我们自己生成的（`paste-<时间戳>.<ext>`），
+   * 但 IPC 边界不能信任任何输入 —— 一个 `../../` 就能写到目录外。
+   * 只接受"纯文件名 + 白名单扩展名"，其余一律拒绝。
+   */
+  ipcMain.handle(
+    "cerebro:save-pasted-image",
+    async (_e, name: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; error?: string }> => {
+      try {
+        if (typeof name !== "string" || !name) {
+          return { ok: false, error: "文件名无效" };
+        }
+        /**
+         * 只接受 `paste-数字[-数字].扩展名`。
+         *
+         * 用白名单正则而不是"剔除 .."，因为剔除类的写法总有漏（`..`、
+         * 编码、绝对路径、盘符）。只允许我们自己生成的形态最省心。
+         */
+        if (!/^paste-\d+(-\d+)?\.(png|jpe?g|gif|webp|bmp)$/i.test(name)) {
+          return { ok: false, error: `文件名不合法：${name}` };
+        }
+        if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) {
+          return { ok: false, error: "图片内容为空" };
+        }
+        /**
+         * 上限 8MB（与前端 5MB 有意不同）。
+         *
+         * 前端拦的是"用户体验上的合理上限"，这里是**最后一道**防线：
+         * 渲染进程被绕过时（比如开发者工具里手调 IPC），不能让它往
+         * 磁盘写任意大文件。
+         */
+        if (bytes.byteLength > 8 * 1024 * 1024) {
+          return { ok: false, error: "图片超过 8MB" };
+        }
+
+        const dir = path.join(app.getPath("userData"), "paste");
+        await fs.promises.mkdir(dir, { recursive: true });
+        const full = path.join(dir, name);
+        /**
+         * 再校验一次最终路径确实在目录内。
+         *
+         * 正则已经挡住了 `..`，但多一道是廉价的 —— 万一以后有人放宽
+         * 了正则，这一道还能兜住。
+         */
+        const resolved = path.resolve(full);
+        if (!resolved.startsWith(path.resolve(dir) + path.sep)) {
+          return { ok: false, error: "目标路径越界" };
+        }
+
+        await fs.promises.writeFile(resolved, Buffer.from(bytes));
+        return { ok: true, path: resolved };
+      } catch (err) {
+        return { ok: false, error: `保存图片失败：${err instanceof Error ? err.message : String(err)}` };
+      }
+    },
+  );
+
+  /**
    * 回传审批决定。
    *
    * 返回 false 表示该 id 已失效（超时、或用户重复点击）——

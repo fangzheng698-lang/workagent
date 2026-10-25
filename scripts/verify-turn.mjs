@@ -79,6 +79,9 @@ const draftMod = await load("src/draft.ts");
 const fileCand = await load("src/file-candidates.ts");
 const diffParse = await load("src/diff-parse.ts");
 const mdSafety = await load("src/markdown-safety.ts");
+const historyMod = await load("src/input-history.ts");
+const pasteMod = await load("src/paste-image.ts");
+const planMod = await load("src/plan-steps.ts");
 
 /* ── 构造最小 ChatBlock ── */
 const user = (id, text) => ({ id, kind: "user", text, at: 1000 });
@@ -1107,7 +1110,252 @@ check("能识别含有原始 HTML 的文本（评估需求真伪用）", () => {
   assert.equal(mdSafety.containsRawHtml("纯文本，没有标签"), false);
 });
 
-/* ══════════════ ⑭ 源码级不变量（防止实现被改回去） ══════════════ */
+/* ══════════════ ⑭ 输入历史 ══════════════ */
+
+check("记历史：最新的在前", () => {
+  const h = historyMod.pushHistory([], "第一条");
+  assert.deepEqual(h, ["第一条"]);
+});
+
+check("★ 相邻重复不记（连续重试同一句）", () => {
+  const h = historyMod.pushHistory(["同一句"], "同一句");
+  assert.equal(h.length, 1, "不该多出一条");
+});
+
+check("★ 非相邻的相同内容要记（隔了几条又是它，语境不同）", () => {
+  /* 最新是 b，a 在更早 —— 不相邻，所以 a 应该被重新记到最前 */
+  const h = historyMod.pushHistory(["b", "a"], "a");
+  assert.deepEqual(h, ["a", "b", "a"], `实际 ${JSON.stringify(h)}`);
+});
+
+check("空内容不记", () => {
+  assert.deepEqual(historyMod.pushHistory(["a"], "   "), ["a"]);
+});
+
+check("历史有上限", () => {
+  let h = [];
+  for (let i = 0; i < historyMod.MAX_HISTORY + 10; i += 1) h = historyMod.pushHistory(h, `m${i}`);
+  assert.equal(h.length, historyMod.MAX_HISTORY);
+});
+
+check("★ ↑ 第一次按下时保存草稿", () => {
+  const r = historyMod.goOlder(["上一条"], historyMod.EMPTY_CURSOR, "我正在写的");
+  assert.equal(r.text, "上一条");
+  assert.equal(r.cursor.draft, "我正在写的", "草稿必须存下来");
+});
+
+check("★ 继续按 ↑ 不覆盖草稿（否则自己写的就没了）", () => {
+  const a = historyMod.goOlder(["二", "一"], historyMod.EMPTY_CURSOR, "我的草稿");
+  const b = historyMod.goOlder(["二", "一"], a.cursor, "二的内容");
+  assert.equal(b.text, "一");
+  assert.equal(b.cursor.draft, "我的草稿", `draft=${b.cursor.draft}`);
+});
+
+check("★ ↓ 回到开头时把草稿还回来", () => {
+  const a = historyMod.goOlder(["上一条"], historyMod.EMPTY_CURSOR, "我的草稿");
+  const b = historyMod.goNewer(["上一条"], a.cursor);
+  assert.equal(b.text, "我的草稿");
+  assert.equal(b.cursor.pos, -1);
+});
+
+check("没有更早历史时返回 null（保持原样）", () => {
+  assert.equal(historyMod.goOlder([], historyMod.EMPTY_CURSOR, "x"), null);
+  const r = historyMod.goOlder(["only"], historyMod.EMPTY_CURSOR, "");
+  assert.equal(historyMod.goOlder(["only"], r.cursor, ""), null);
+});
+
+check("没在浏览时按 ↓ 返回 null（不该吞掉正常的下移光标）", () => {
+  assert.equal(historyMod.goNewer(["a"], historyMod.EMPTY_CURSOR), null);
+});
+
+check("★ 光标在第一行行首才允许 ↑ 取历史", () => {
+  assert.equal(historyMod.atFirstLineStart("单行", 0), true);
+  assert.equal(historyMod.atFirstLineStart("多行\n第二行", 0), true, "第一行行首可以");
+  assert.equal(historyMod.atFirstLineStart("多行\n第二行", 8), false, "在第二行，↑ 该移光标");
+  assert.equal(historyMod.atFirstLineStart("abc", 2), false, "行中不该触发");
+});
+
+check("★ 光标在最后一行行尾才允许 ↓", () => {
+  assert.equal(historyMod.atLastLineEnd("单行", 2), true);
+  assert.equal(historyMod.atLastLineEnd("第一行\n第二行", 3), false, "在中间行不该触发");
+  assert.equal(historyMod.atLastLineEnd("第一行\n第二行", 8), true);
+});
+
+check("发送后游标归零（否则下次 ↑ 会漏掉最新一条）", () => {
+  assert.equal(historyMod.resetCursor().pos, -1);
+});
+
+/* ══════════════ ⑮ 粘贴图片 ══════════════ */
+
+check("★ 有 path 的当普通文件（最省事，不用落盘）", () => {
+  const r = pasteMod.classifyPaste({ mime: "image/png", hasPath: true, size: 100 });
+  assert.equal(r.kind, "file");
+});
+
+check("★ 截图（无 path + 图片 MIME）要走落盘", () => {
+  const r = pasteMod.classifyPaste({ mime: "image/png", hasPath: false, size: 100 });
+  assert.equal(r.kind, "image");
+  assert.equal(r.ext, "png");
+});
+
+check("★ 这一条是关键：截图原来会被静默丢弃", () => {
+  /**
+   * `filePathOf` 只读 `file.path`，截图没有 path → 返回空串 →
+   * `filter(Boolean)` 丢掉 → 用户粘了图什么都没发生。
+   * 现在它必须被判成 image 而不是被丢。
+   */
+  const r = pasteMod.classifyPaste({ mime: "image/png", hasPath: false, size: 2048 });
+  assert.notEqual(r.kind, "text", "截图不能被当成纯文本");
+});
+
+check("常见图片格式都认", () => {
+  for (const [mime, ext] of [
+    ["image/png", "png"], ["image/jpeg", "jpg"], ["image/gif", "gif"],
+    ["image/webp", "webp"], ["image/bmp", "bmp"],
+  ]) {
+    const r = pasteMod.classifyPaste({ mime, hasPath: false, size: 100 });
+    assert.equal(r.kind, "image", mime);
+    assert.equal(r.ext, ext, mime);
+  }
+});
+
+check("★ 超限图片明确拒绝并说清原因（不静默失败）", () => {
+  const r = pasteMod.classifyPaste({
+    mime: "image/png", hasPath: false, size: pasteMod.MAX_IMAGE_BYTES + 1,
+  });
+  assert.equal(r.kind, "reject");
+  assert.ok(/上限/.test(r.reason), r.reason);
+});
+
+check("空图片拒绝（可能没真读到内容）", () => {
+  const r = pasteMod.classifyPaste({ mime: "image/png", hasPath: false, size: 0 });
+  assert.equal(r.kind, "reject");
+});
+
+check("不认识的图片类型明确说不支持", () => {
+  const r = pasteMod.classifyPaste({ mime: "image/tiff", hasPath: false, size: 100 });
+  assert.equal(r.kind, "reject");
+  assert.ok(/不支持/.test(r.reason), r.reason);
+});
+
+check("纯文本不拦（交给浏览器默认行为）", () => {
+  const r = pasteMod.classifyPaste({ mime: "text/plain", hasPath: false, size: 10 });
+  assert.equal(r.kind, "text");
+});
+
+check("多个粘贴项：接受的与拒绝的分开汇总", () => {
+  const r = pasteMod.summarizePaste([
+    { mime: "image/png", hasPath: false, size: 100 },
+    { mime: "image/png", hasPath: false, size: pasteMod.MAX_IMAGE_BYTES + 1 },
+  ]);
+  assert.equal(r.accepted.length, 1);
+  assert.equal(r.rejects.length, 1);
+});
+
+check("临时文件名带时间戳、无空格无中文（要进 shell 和工具参数）", () => {
+  const n = pasteMod.pastedImageName(1792938000000, "png");
+  assert.equal(n, "paste-1792938000000.png");
+  assert.ok(!/[\s\u4e00-\u9fa5]/.test(n), n);
+});
+
+check("同毫秒多张用 index 区分", () => {
+  const a = pasteMod.pastedImageName(1000, "png", 0);
+  const b = pasteMod.pastedImageName(1000, "png", 1);
+  assert.notEqual(a, b);
+});
+
+check("只有图片路径才尝试缩略图", () => {
+  assert.equal(pasteMod.isPreviewableImage("/tmp/paste-1.png"), true);
+  assert.equal(pasteMod.isPreviewableImage("/tmp/a.md"), false);
+  assert.equal(pasteMod.isPreviewableImage("relative.png"), false, "没目录的不当本地图");
+});
+
+/* ══════════════ ⑯ 计划清单 ══════════════ */
+
+check("★ 认得有序列表", () => {
+  const r = planMod.extractPlan("1. 读取配置\n2. 修改代码\n3. 跑测试");
+  assert.equal(r.steps.length, 3);
+  assert.equal(r.steps[0].text, "读取配置");
+  assert.equal(r.confident, true);
+});
+
+check("★ 认得无序列表", () => {
+  const r = planMod.extractPlan("- 读文件\n- 改文件");
+  assert.equal(r.steps.length, 2);
+});
+
+check("★ 认得已勾选状态", () => {
+  const r = planMod.extractPlan("- [x] 已完成的事\n- [ ] 待办的事");
+  assert.equal(r.steps[0].done, true);
+  assert.equal(r.steps[1].done, false);
+});
+
+check("★ 认得标题式步骤（第 N 步 / Step N）", () => {
+  const r = planMod.extractPlan("## 第 1 步：读配置\n### 2. 改代码");
+  assert.equal(r.steps.length, 2);
+  assert.equal(r.steps[0].text, "第 1 步：读配置");
+});
+
+check("★ 普通章节标题不算步骤（噪音）", () => {
+  const r = planMod.extractPlan("## 概览\n## 风险\n正文一段话");
+  assert.equal(r.steps.length, 0, "章节名不是步骤");
+});
+
+check("★ 代码块里的列表不算步骤", () => {
+  const r = planMod.extractPlan("计划：\n```sql\n1. select a\n2. select b\n```\n1. 真的步骤\n2. 第二步");
+  assert.equal(r.steps.length, 2, `steps=${r.steps.length}`);
+});
+
+check("小数不被当步骤（3.14）", () => {
+  assert.equal(planMod.matchStep("3.14 是圆周率"), null);
+});
+
+check("★ 只有 1 步不算可信计划（否则出现只有一格的面板）", () => {
+  const r = planMod.extractPlan("1. 只有一步");
+  assert.equal(r.confident, false);
+});
+
+check("剥掉粗体与行内代码标记", () => {
+  const r = planMod.extractPlan("1. **读取** `config.ts`\n2. 修改");
+  assert.equal(r.steps[0].text, "读取 config.ts");
+});
+
+check("步骤有稳定 key（文本改了也不串）", () => {
+  const r = planMod.extractPlan("1. a\n2. b");
+  assert.deepEqual(r.steps.map((s) => s.key), ["s0", "s1"]);
+});
+
+check("步骤数有上限", () => {
+  const md = Array.from({ length: 40 }, (_, i) => `${i + 1}. 步骤 ${i}`).join("\n");
+  assert.equal(planMod.extractPlan(md).steps.length, planMod.MAX_PLAN_STEPS);
+});
+
+check("★ 手动勾选能覆盖推断结果", () => {
+  const steps = planMod.extractPlan("1. a\n2. b").steps;
+  const t = planMod.toggleStep(steps, "s0");
+  assert.equal(t[0].done, true);
+  assert.equal(t[1].done, false);
+  /* 再点一次取消 */
+  assert.equal(planMod.toggleStep(t, "s0")[0].done, false);
+});
+
+check("进度摘要正确", () => {
+  const steps = [
+    { text: "a", done: true, key: "s0" },
+    { text: "b", done: false, key: "s1" },
+  ];
+  const s = planMod.planSummary(steps);
+  assert.equal(s.done, 1);
+  assert.equal(s.total, 2);
+  assert.equal(s.label, "1/2 完成");
+});
+
+check("looksLikePlan 与 extractPlan.confident 一致", () => {
+  assert.equal(planMod.looksLikePlan("1. a\n2. b"), true);
+  assert.equal(planMod.looksLikePlan("就是一句话"), false);
+});
+
+/* ══════════════ ⑰ 源码级不变量（防止实现被改回去） ══════════════ */
 
 const chatSrc = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf8");
 const followerSrc = fs.readFileSync(path.resolve("src/useScrollFollower.ts"), "utf8");
@@ -1133,6 +1381,62 @@ check("滚动引擎挂的是手势事件，不是 scroll", () => {
 check("ChatPage 有 aria-live:log（屏幕阅读器播报新消息）", () => {
   assert.ok(/role="log"/.test(chatSrc));
   assert.ok(/aria-live="polite"/.test(chatSrc));
+});
+
+/* ══════════ 三块新能力的接线断言 ══════════ */
+
+check("★ 粘贴走 classifyPaste（不再只读 file.path 就丢掉）", () => {
+  /**
+   * 守住真实缺陷：原来 `files.map(filePathOf).filter(Boolean)`。
+   * 截图没有 path → 返回空串 → 被 filter 掉 → 用户粘了图毫无反应。
+   */
+  const idx = chatSrc.indexOf("onPaste={");
+  assert.ok(idx > 0, "找不到 onPaste");
+  const body = chatSrc.slice(idx, idx + 2600)
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+  assert.ok(/classifyPaste\(/.test(body), "必须用 classifyPaste 分类");
+  assert.ok(/savePastedImage\(/.test(body), "截图必须落盘拿真实路径");
+  assert.ok(
+    !/files\.map\(filePathOf\)\.filter\(Boolean\)/.test(body),
+    "旧的「只认 path」写法不能回来",
+  );
+});
+
+check("★ ↑/↓ 取历史前先判光标位置（不能吞掉正常光标移动）", () => {
+  assert.ok(/atFirstLineStart\(/.test(chatSrc), "↑ 必须判第一行行首");
+  assert.ok(/atLastLineEnd\(/.test(chatSrc), "↓ 必须判最后一行行尾");
+});
+
+check("★ 发送后重置历史游标（否则下次 ↑ 漏最新一条）", () => {
+  const idx = chatSrc.indexOf("确认能发 → 现在才清输入与草稿");
+  assert.ok(idx > 0);
+  const body = chatSrc.slice(idx, idx + 400);
+  assert.ok(/resetCursor\(/.test(body), "发送后必须重置游标");
+  assert.ok(/rememberInput\(/.test(body), "发送后必须记历史");
+});
+
+check("★ 计划清单只在 plan 模式下出现", () => {
+  const idx = chatSrc.indexOf("const planInfo");
+  assert.ok(idx > 0, "找不到 planInfo");
+  const body = chatSrc.slice(idx, idx + 600)
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+  assert.ok(/mode !== "plan"/.test(body), "别的模式不该给计划清单");
+});
+
+check("★ 手动勾选以 blockId 为界（新计划不能串旧勾选）", () => {
+  assert.ok(/stepsOverride\?\.blockId === planInfo\.blockId/.test(chatSrc),
+    "必须用 blockId 比对，否则换了计划勾选状态会串");
+});
+
+check("★ 图片落盘必须校验文件名（IPC 边界不能信任输入）", () => {
+  const mainSrc = fs.readFileSync(path.resolve("electron/main.ts"), "utf8");
+  const idx = mainSrc.indexOf("cerebro:save-pasted-image");
+  assert.ok(idx > 0, "找不到 save-pasted-image handler");
+  const body = mainSrc.slice(idx, idx + 2400);
+  assert.ok(/\^paste-/.test(body), "必须白名单校验文件名");
+  assert.ok(/\.\.|resolve\(/.test(body), "必须有路径越界兜底");
 });
 
 /* ══════════ Markdown 安全的守门断言 ══════════ */

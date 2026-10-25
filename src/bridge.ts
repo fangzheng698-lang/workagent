@@ -605,6 +605,14 @@ export interface CerebroBridge {
     Promise<{ ok: boolean; file?: string; error?: string }>;
   shell(command: string): Promise<ShellResult>;
   chooseFiles(): Promise<string[]>;
+  /**
+   * 把粘贴的图片写到会话目录，返回真实路径。
+   *
+   * 为什么必须落盘：模型工具只认路径（read 需要路径，路径守卫也按路径
+   * 判断）。截图在剪贴板里只是 Blob，从来没有路径 —— 不落盘的话
+   * 这张图对模型等于不存在。
+   */
+  savePastedImage(name: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; error?: string }>;
   approve(id: string, decision: "allow" | "always" | "deny"): Promise<{ ok: boolean }>;
   pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string }>>;
 

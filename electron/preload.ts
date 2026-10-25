@@ -105,6 +105,8 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   /** 选文件（附件）。 */
   chooseFiles: () => ipcRenderer.invoke("cerebro:choose-files"),
+  savePastedImage: (name: string, bytes: Uint8Array) =>
+    ipcRenderer.invoke("cerebro:save-pasted-image", name, bytes),
 
   /** 回传审批决定（allow / always / deny）。 */
   approve: (id: string, decision: "allow" | "always" | "deny") =>

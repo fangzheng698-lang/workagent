@@ -1099,6 +1099,20 @@ export function usePiRuntime() {
     return b.chooseFiles();
   }, []);
 
+  /**
+   * 保存粘贴的图片到本地，返回真实路径。
+   *
+   * 没有 bridge（浏览器预览）时返回明确错误，而不是静默成功 ——
+   * 静默成功会让用户以为图附加上了，实际发出去什么都没有。
+   */
+  const savePastedImage = useCallback(async (name: string, bytes: Uint8Array) => {
+    const b = bridge();
+    if (!b) {
+      return { ok: false, error: "浏览器预览里无法保存图片，请在 Cortex 窗口内粘贴" };
+    }
+    return b.savePastedImage(name, bytes);
+  }, []);
+
   /** 历史条数（App 用来判断"要不要跳过欢迎页"）。 */
   const historyCount = useCallback(async () => {
     const b = bridge();
@@ -1354,7 +1368,7 @@ export function usePiRuntime() {
     density, setDensity,
     copyText, regenerateTurn, branchFromTurn, resolveEntryId,
     switchConversation, newConversation, readFile, refresh, hydrateHistory,
-    filetree, skills, chooseFiles, runShell, pushShellResult,
+    filetree, skills, chooseFiles, savePastedImage, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
     auditInstall, installMcp, uninstallMcp, probeMcp, dryRunMcp,
