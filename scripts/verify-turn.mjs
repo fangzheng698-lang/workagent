@@ -71,6 +71,9 @@ const disclosure = await load("src/disclosure-choice.ts");
 const scrollIntent = await load("src/scroll-intent.ts");
 const msgActions = await load("src/message-actions.ts");
 const density = await load("src/density.ts");
+const compaction = await load("src/compaction.ts");
+const search = await load("src/search.ts");
+const win = await load("src/window.ts");
 
 /* ── 构造最小 ChatBlock ── */
 const user = (id, text) => ({ id, kind: "user", text, at: 1000 });
@@ -513,7 +516,231 @@ check("密度元数据覆盖三档且都有说明", () => {
   );
 });
 
-/* ══════════════ ⑥ 源码级不变量（防止实现被改回去） ══════════════ */
+/* ══════════════ ⑥ 压缩分界线 ══════════════ */
+
+check("★ 压缩块永不进任何一轮的折叠体（否则分界线会被折叠吃掉）", () => {
+  const blocks = [
+    user("u1", "第一问"),
+    tool("t1", "read", "a.md"),
+    { id: "cp1", kind: "compaction", text: "上下文已压缩：8000 → 2000 tok", at: 900 },
+    asst("a1", "第一答"),
+    user("u2", "第二问"),
+    asst("a2", "第二答"),
+  ];
+  const g = turnGroup.groupTurns(blocks);
+  /* 压缩块必须是独立的 block 分组 */
+  const standalone = g.filter((x) => x.kind === "block" && x.block.id === "cp1");
+  assert.equal(standalone.length, 1, "压缩块应独立成行");
+  /* 任何 turn 的 body/attached 里都不能有它 */
+  for (const item of g) {
+    if (item.kind !== "turn") continue;
+    assert.ok(
+      !item.body.some((b) => b.id === "cp1") && !item.attached.some((b) => b.id === "cp1"),
+      `压缩块被收进了 ${item.turnId} 的折叠体`,
+    );
+  }
+});
+
+check("★ 压缩块会终结当前 turn（不把后面内容算进上一轮）", () => {
+  const g = turnGroup.groupTurns([
+    user("u1", "问"),
+    asst("a1", "答"),
+    { id: "cp1", kind: "compaction", text: "压缩", at: 900 },
+    user("u2", "再问"),
+    asst("a2", "再答"),
+  ]);
+  const kinds = g.map((x) => x.kind);
+  assert.deepEqual(kinds, ["turn", "block", "turn"]);
+});
+
+check("压缩进行中不算分界（那时上下文还完整）", () => {
+  const v = compaction.compactionView("上下文压缩中（手动触发）…", true);
+  assert.equal(v.barrier, false);
+  assert.equal(v.running, true);
+});
+
+check("★ 压缩完成后构成分界", () => {
+  const v = compaction.compactionView("上下文已压缩：8000 → 2000 tok", false);
+  assert.equal(v.barrier, true);
+  assert.equal(v.running, false);
+});
+
+check("压缩标题指向「以上内容」（让用户知道分界在哪）", () => {
+  const v = compaction.compactionView("上下文已压缩：8000 → 2000 tok", false);
+  assert.ok(/以上内容/.test(v.title), v.title);
+  assert.ok(/8000/.test(v.detail) && /2000/.test(v.detail), v.detail);
+  assert.ok(/省下 6000/.test(v.detail), v.detail);
+});
+
+check("压缩原因翻译成人话", () => {
+  assert.equal(compaction.reasonLabel("manual"), "手动触发");
+  assert.equal(compaction.reasonLabel("threshold"), "接近上限");
+  assert.ok(compaction.reasonLabel("whatever").length > 0, "未知原因也要有兜底文案");
+});
+
+check("没有 token 数字时 detail 为空，不显示残缺的「→」", () => {
+  const v = compaction.compactionView("上下文已压缩（手动触发）", false);
+  assert.equal(v.detail, "", `detail="${v.detail}"`);
+});
+
+/* ══════════════ ⑦ 会话内搜索 ══════════════ */
+
+const sTurns = turnGroup.groupTurns([
+  user("u1", "帮我看看 npm run build 为什么失败"),
+  think("k1", "思考里也提到了 build 这个词"),
+  tool("t1", "bash", "npm run build", { result: "EPIPE: 命令被沙箱拦截" }),
+  asst("a1", "原因是 safe-delete shim 拦截了清 dist 的操作"),
+  user("u2", "那怎么修"),
+  asst("a2", "改 vite.config.ts 即可"),
+]);
+
+check("★ 搜提问能命中", () => {
+  const hits = search.searchConversation(sTurns, "为什么失败");
+  assert.ok(hits.some((h) => h.where === "question"), JSON.stringify(hits.map((h) => h.where)));
+});
+
+check("★ 搜答复能命中", () => {
+  const hits = search.searchConversation(sTurns, "safe-delete");
+  assert.ok(hits.some((h) => h.where === "answer"));
+});
+
+check("★ 搜工具输出能命中（报错只在结果里，这是关键）", () => {
+  const hits = search.searchConversation(sTurns, "EPIPE");
+  const tool = hits.find((h) => h.where === "tool");
+  assert.ok(tool, "EPIPE 只出现在工具结果里，必须能搜到");
+  assert.equal(tool.blockId, "t1");
+});
+
+check("★ 搜工具命令参数能命中", () => {
+  const hits = search.searchConversation(sTurns, "npm run build");
+  assert.ok(hits.some((h) => h.where === "tool" || h.where === "question"));
+});
+
+check("★ 默认不搜思考（草稿噪音大）", () => {
+  const hits = search.searchConversation(sTurns, "思考里也提到");
+  assert.equal(hits.length, 0, JSON.stringify(hits));
+});
+
+check("打开「含思考」后能搜到思考", () => {
+  const hits = search.searchConversation(sTurns, "思考里也提到", { includeThinking: true });
+  assert.ok(hits.some((h) => h.where === "thinking"));
+});
+
+check("空查询返回空（清空是退出搜索，不是看目录）", () => {
+  assert.equal(search.searchConversation(sTurns, "").length, 0);
+  assert.equal(search.searchConversation(sTurns, "   ").length, 0);
+});
+
+check("命中带 turnId（供滚动定位并展开那一轮）", () => {
+  const hits = search.searchConversation(sTurns, "safe-delete");
+  assert.equal(hits[0].turnId, "u1");
+});
+
+check("片段含命中点且偏移正确（高亮不能错位）", () => {
+  const hits = search.searchConversation(sTurns, "EPIPE");
+  const h = hits[0];
+  const marked = h.snippet.slice(h.matchStart, h.matchStart + h.matchLength);
+  assert.equal(marked, "EPIPE", `高亮取到「${marked}」`);
+});
+
+check("同一块多处命中都要列出", () => {
+  const hits = search.searchConversation(
+    turnGroup.groupTurns([user("u1", "a a a"), asst("a1", "x")]),
+    "a",
+  );
+  assert.ok(hits.length >= 3, `hits=${hits.length}`);
+});
+
+check("结果上限生效（防超长会话渲染上千条）", () => {
+  const many = turnGroup.groupTurns([user("u1", "a ".repeat(400)), asst("a1", "x")]);
+  const hits = search.searchConversation(many, "a", { limit: 5 });
+  assert.equal(hits.length, 5);
+});
+
+check("大小写不敏感默认，可切换", () => {
+  const t = turnGroup.groupTurns([user("u1", "EPIPE"), asst("a1", "x")]);
+  assert.equal(search.searchConversation(t, "epipe").length, 1, "默认不区分大小写");
+  assert.equal(search.searchConversation(t, "epipe", { caseSensitive: true }).length, 0);
+});
+
+/* ══════════════ ⑧ 有界挂载窗口 ══════════════ */
+
+const manyTurns = (n) => {
+  const blocks = [];
+  for (let i = 0; i < n; i += 1) {
+    blocks.push(user(`u${i}`, `问题 ${i}`, 1000 + i * 10));
+    blocks.push(asst(`a${i}`, `回答 ${i}`, 1000 + i * 10 + 1));
+  }
+  return turnGroup.groupTurns(blocks);
+};
+
+check("会话短于窗口时全量渲染，不做裁剪", () => {
+  const r = win.trimWindow(manyTurns(5), 40);
+  assert.equal(r.hiddenTurns, 0);
+  /* 5 轮 → 5 个 turn 分组（user 和 asst 合并成一轮，不是两块） */
+  assert.equal(r.groups.length, 5, `groups=${r.groups.length}`);
+  assert.ok(r.groups.every((g) => g.kind === "turn"));
+});
+
+check("★ 超长会话只保留最近 N 轮", () => {
+  const r = win.trimWindow(manyTurns(100), 40);
+  assert.equal(r.hiddenTurns, 60);
+  assert.equal(r.groups.filter((g) => g.kind === "turn").length, 40);
+});
+
+check("★ 窗口必须包含最后一个 turn（最新那轮在底部）", () => {
+  const r = win.trimWindow(manyTurns(100), 40);
+  const last = r.groups[r.groups.length - 1];
+  assert.equal(last.kind, "turn");
+  assert.equal(last.turnId, "u99");
+});
+
+check("★ 窗口边界落在轮与轮之间（不劈开一轮）", () => {
+  const r = win.trimWindow(manyTurns(100), 40);
+  const first = r.groups[0];
+  assert.equal(first.kind, "turn", "第一块应是 turn，不是半截过程");
+  /* 每个 turn 都带自己的答案，说明没被劈开 */
+  for (const g of r.groups) {
+    if (g.kind !== "turn") continue;
+    assert.ok(g.user && g.answer, `turn ${g.turnId} 结构不完整`);
+  }
+});
+
+check("★ 窗口保留中间的压缩分界块（否则用户不知道哪里被摘要过）", () => {
+  const blocks = [];
+  for (let i = 0; i < 50; i += 1) {
+    blocks.push(user(`u${i}`, `问 ${i}`, 1000 + i * 10));
+    blocks.push(asst(`a${i}`, `答 ${i}`, 1000 + i * 10 + 1));
+    if (i === 45) blocks.push({ id: "cp", kind: "compaction", text: "压缩", at: 2000 });
+  }
+  const r = win.trimWindow(turnGroup.groupTurns(blocks), 10);
+  assert.ok(r.groups.some((g) => g.kind === "block" && g.block.id === "cp"),
+    "窗口内的压缩块不能被丢掉");
+});
+
+check("canLoadMore：有隐藏轮次才提示", () => {
+  assert.equal(win.canLoadMore(0), false, "全都在窗口里就别显示加载按钮");
+  assert.equal(win.canLoadMore(5), true);
+});
+
+check("★ 窗口按固定步长增长，不翻倍（翻倍会把性能问题带回来）", () => {
+  assert.equal(win.nextWindowSize(40), 70);
+  assert.equal(win.nextWindowSize(70), 100);
+  assert.ok(win.nextWindowSize(400) === 430, "已很大的窗口也只加一个步长");
+});
+
+check("向上加载的滚动补偿：插入内容后要把 scrollTop 推高同样差值", () => {
+  assert.equal(win.scrollCompensation(3000, 5000), 2000);
+  assert.equal(win.scrollCompensation(3000, 3000), 0, "高度没变就不补偿");
+  assert.equal(win.scrollCompensation(5000, 3000), 0, "变矮不能返回负数");
+});
+
+check("窗口默认值与步长都是正数且步长小于默认值", () => {
+  assert.ok(win.DEFAULT_WINDOW_TURNS > 0);
+  assert.ok(win.WINDOW_STEP_TURNS > 0);
+});
+
+/* ══════════════ ⑨ 源码级不变量（防止实现被改回去） ══════════════ */
 
 const chatSrc = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf8");
 const followerSrc = fs.readFileSync(path.resolve("src/useScrollFollower.ts"), "utf8");

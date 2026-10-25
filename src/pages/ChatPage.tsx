@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowDown, Clock3, FolderOpen, GitBranch, ListChecks, Network,
   RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Wrench, ChevronDown,
-  ChevronUp, Bot, Paperclip, Square,
+  ChevronUp, Bot, Paperclip, Square, Search, X,
 } from "lucide-react";
 import { CAPABILITY_LIST } from "../data";
 import { BlockView, EmptyState, ringStyle } from "../components";
@@ -14,9 +14,13 @@ import { ModelPicker } from "../ModelPicker";
 import { PlusMenu } from "../PlusMenu";
 import { BackgroundTasks } from "../BackgroundTasks";
 import { groupTurns } from "../turn-group";
-import { emptyDisclosureState, type DisclosureState } from "../disclosure-choice";
+import { disclosureKey, emptyDisclosureState, setReading, type DisclosureState } from "../disclosure-choice";
 import { TurnView, type TurnActions } from "../TurnView";
 import { laterTurnCount, regeneratePlan } from "../message-actions";
+import { HIT_WHERE_LABEL, searchConversation, type SearchHit } from "../search";
+import {
+  DEFAULT_WINDOW_TURNS, canLoadMore, nextWindowSize, trimWindow,
+} from "../window";
 import { useScrollFollower } from "../useScrollFollower";
 import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
 import type { Runtime } from "../usePiRuntime";
@@ -210,11 +214,82 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
   }, [activeConvId]);
 
   /**
+   * 会话内搜索。
+   *
+   * ## 为什么是本地匹配而不是问模型
+   *
+   * "我刚才说到哪了"本质是在已有文本里定位。交给模型要走一次网络、
+   * 花 token，还可能编造一段不存在的内容。本地匹配确定、即时、免费。
+   *
+   * ## 为什么不改折叠状态
+   *
+   * 跳转到命中处时会展开目标轮次（`revealFor`），但那是**瞬时**的
+   * （见 `disclosure-choice.ts` 的三分模型）—— 用户原来的展开/收起
+   * 选择不会被搜索污染。这是很容易做错的地方：一旦把"搜索展开"写成
+   * 显式选择，用户搜完就发现自己的折叠偏好全变了。
+   */
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIncludeThinking, setSearchIncludeThinking] = useState(false);
+
+  const searchGroups = useMemo(() => groupTurns(rt.blocks), [rt.blocks]);
+  const searchHits = useMemo(
+    () => searchConversation(searchGroups, searchQuery, { includeThinking: searchIncludeThinking }),
+    [searchGroups, searchQuery, searchIncludeThinking],
+  );
+
+  /** ⌘F / Ctrl+F 打开会话内搜索（不是浏览器查找）。 */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setSearchOpen(true);
+      } else if (e.key === "Escape" && searchOpen) {
+        setSearchOpen(false);
+        setSearchQuery("");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [searchOpen]);
+
+  /** 跳到某个命中：滚动到对应块，并瞬时展开它所在的轮次。 */
+  const jumpToHit = (hit: SearchHit) => {
+    const el = document.querySelector(`[data-block-id="${hit.blockId}"]`)
+      ?? (hit.turnId ? document.querySelector(`[data-turn-id="${hit.turnId}"]`) : null);
+    if (!el) {
+      notify("这条内容还在渲染中，稍后再试");
+      return;
+    }
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    /* 瞬时展开（reading 保护），不写 choice */
+    if (hit.turnId) {
+      const key = disclosureKey("turn", hit.turnId);
+      setDisclosure((prev) => setReading(prev, key, true));
+      window.setTimeout(() => {
+        setDisclosure((prev) => setReading(prev, key, false));
+      }, 2600);
+    }
+  };
+
+
+  /**
+   * 有界挂载窗口：渲染最近多少轮。
+   *
+   * 切会话时重置 —— 否则上个会话点了三次"加载更早"，
+   * 新会话一打开就是 130 轮全量挂载，正好违背这个机制的目的。
+   */
+  const [windowTurns, setWindowTurns] = useState(DEFAULT_WINDOW_TURNS);
+  useEffect(() => {
+    setWindowTurns(DEFAULT_WINDOW_TURNS);
+  }, [activeConvId]);
+
+  /**
    * 「重新生成会丢掉后面几轮」的确认。
    *
    * 用二段式而不是 `window.confirm`：原生弹窗在 Electron 里样式割裂，
    * 且会阻塞渲染进程。二段式把"确认"做成按钮自身的状态变化，
-   * 不打断滚动、不弹窗，用户还能反悔（再点一次以外的地方就复位）。
+   * 不打断滚动、不弹窗，用户还能反悔。
    */
   const [pendingRegen, setPendingRegen] = useState<{ key: string; discarded: number } | null>(null);
 
@@ -555,6 +630,76 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
 
   return (
     <div className="chat-page conversation-page">
+      {/*
+        会话内搜索面板。⌘F 打开。
+
+        放在对话区**上方**而不是悬浮在中间：结果列表要高，悬浮会盖住
+        正在看的消息，而用户搜索时恰恰需要一边看结果一边看上下文。
+      */}
+      {searchOpen ? (
+        <div className="chat-search">
+          <div className="cs-bar">
+            <Search size={13} />
+            <input
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="在这个会话里找一句话、一条命令、一段报错…"
+              aria-label="会话内搜索"
+            />
+            {searchQuery.trim() ? (
+              <span className="cs-count">
+                {searchHits.length >= 50 ? "50+" : searchHits.length} 处
+              </span>
+            ) : null}
+            <label className="cs-opt" title="思考正文是草稿，默认不搜（噪音大）">
+              <input
+                type="checkbox"
+                checked={searchIncludeThinking}
+                onChange={(e) => setSearchIncludeThinking(e.target.checked)}
+              />
+              含思考
+            </label>
+            <button
+              className="cs-close"
+              aria-label="关闭搜索"
+              onClick={() => { setSearchOpen(false); setSearchQuery(""); }}
+            >
+              <X size={13} />
+            </button>
+          </div>
+
+          {searchQuery.trim() ? (
+            searchHits.length === 0 ? (
+              <div className="cs-empty">没找到。试试更短的关键词{searchIncludeThinking ? "" : "，或打开「含思考」"}。</div>
+            ) : (
+              <ul className="cs-hits">
+                {searchHits.map((h) => (
+                  <li key={h.key}>
+                    <button onClick={() => jumpToHit(h)} title="跳到这处">
+                      <span className={`cs-where ${h.where}`}>{HIT_WHERE_LABEL[h.where]}</span>
+                      <span className="cs-snippet">
+                        {h.snippet.slice(0, h.matchStart)}
+                        <mark>{h.snippet.slice(h.matchStart, h.matchStart + h.matchLength)}</mark>
+                        {h.snippet.slice(h.matchStart + h.matchLength)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )
+          ) : null}
+        </div>
+      ) : (
+        <button
+          className="chat-search-toggle"
+          title="在这个会话里搜索（⌘F）"
+          aria-label="搜索这个会话"
+          onClick={() => setSearchOpen(true)}
+        >
+          <Search size={13} />
+        </button>
+      )}
       <div
         className="conversation"
         ref={follower.scrollRef}
@@ -576,37 +721,64 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
           分组逻辑在 `turn-group.ts`（纯函数，门禁可直接 import 验证）。
         */}
         {(() => {
-          const groups = groupTurns(rt.blocks);
+          const all = groupTurns(rt.blocks);
+          /**
+           * 有界挂载：只渲染最近 `windowTurns` 轮。
+           *
+           * 真实会话能到几百轮，全量挂载会产生上万节点（首屏 5s+、
+           * 流式追加卡顿、贴底计算越用越飘）。但不能直接截断 ——
+           * 历史是记录不是缓存，所以做成"默认最近 N 轮 + 往上滚再加载"。
+           * 见 `window.ts`。
+           */
+          const { groups, hiddenTurns } = trimWindow(all, windowTurns);
           const lastIdx = groups.length - 1;
           /** 只数 turn，`block` 不参与"第几轮"。 */
           const turnTotal = groups.filter((g) => g.kind === "turn").length;
           let turnSeen = -1;
-          return groups.map((g, i) => {
-            if (g.kind === "block") {
-              return <BlockView key={g.key} b={g.block} />;
-            }
-            turnSeen += 1;
-            /**
-             * 只有**最后一个** turn 可能是活着的那一个。
-             *
-             * 判据不用"块上有没有 done 标记"：多 Agent 进度块、压缩块
-             * 都没有 done，那种判法会让历史 turn 一直显示成"正在处理"。
-             */
-            const isLast = i === lastIdx;
-            return (
-              <TurnView
-                key={g.key}
-                turn={g}
-                live={isLast && rt.streaming}
-                aborted={isLast && rt.aborted}
-                showThinking={rt.showThinking}
-                disclosure={disclosure}
-                onDisclosureChange={setDisclosure}
-                actions={turnActions(turnSeen, turnTotal)}
-                density={rt.density}
-              />
-            );
-          });
+          return (
+            <>
+              {canLoadMore(hiddenTurns) ? (
+                <button
+                  className="load-earlier"
+                  onClick={() => setWindowTurns((n) => nextWindowSize(n))}
+                >
+                  还有 {hiddenTurns} 轮更早的对话 · 加载
+                </button>
+              ) : null}
+              {groups.map((g, i) => {
+                if (g.kind === "block") {
+                  /* data-block-id 供会话内搜索定位到具体块 */
+                  return (
+                    <div key={g.key} data-block-id={g.block.id}>
+                      <BlockView b={g.block} />
+                    </div>
+                  );
+                }
+                turnSeen += 1;
+                /**
+                 * 只有**最后一个** turn 可能是活着的那一个。
+                 *
+                 * 判据不用"块上有没有 done 标记"：多 Agent 进度块、
+                 * 压缩块都没有 done，那种判法会让历史 turn 一直显示成
+                 * "正在处理"。
+                 */
+                const isLast = i === lastIdx;
+                return (
+                  <TurnView
+                    key={g.key}
+                    turn={g}
+                    live={isLast && rt.streaming}
+                    aborted={isLast && rt.aborted}
+                    showThinking={rt.showThinking}
+                    disclosure={disclosure}
+                    onDisclosureChange={setDisclosure}
+                    actions={turnActions(turnSeen, turnTotal)}
+                    density={rt.density}
+                  />
+                );
+              })}
+            </>
+          );
         })()}
         {rt.approvals.map((a) => (
           <ApprovalCard

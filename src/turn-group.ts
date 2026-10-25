@@ -28,12 +28,15 @@ import type { ChatBlock } from "./usePiRuntime";
 /**
  * 过程类块：turn 里"它做了什么"，进折叠体。
  *
- * `compaction` 也算过程：压缩是运行时的自我维护动作，不是模型对用户说的话。
+ * ⚠️ `compaction` **故意不在这里**。
+ *
+ * 它曾经在里面，结果是压缩分界线被收进某一轮的折叠体 —— 用户折起那轮，
+ * "上下文从哪开始被摘要了"这条线索也跟着消失。压缩不属于任何一轮的过程，
+ * 它是会话级的语义分界，见 `groupTurns` 里的显式处理。
  */
 const PROCESS_KINDS = new Set([
   "thinking",
   "tool",
-  "compaction",
   "agent-run",
 ]);
 
@@ -83,6 +86,7 @@ export function isLiveThinking(b: ChatBlock): boolean {
  * 规则简单且确定：
  *   · `user` 块**开启**一个 turn
  *   · 第一个 user 之前出现的块（历史残片）保持独立，不硬塞给谁
+ *   · `compaction` 永远独立成行 —— 它是语义分界线，不能被任何一轮的折叠吃掉
  *   · turn 内的块按"是否过程 / 是否告警 / 是否答案"归档
  */
 export function groupTurns(blocks: ChatBlock[]): TurnOrBlock[] {
@@ -96,6 +100,24 @@ export function groupTurns(blocks: ChatBlock[]): TurnOrBlock[] {
   };
 
   for (const b of blocks) {
+    /**
+     * 压缩块**必须先于** turn 归属处理，且会终结当前 turn。
+     *
+     * ## 为什么它不能留在某一轮的 body 里（这是修掉的一个真缺陷）
+     *
+     * 原来 `compaction` 在 `PROCESS_KINDS` 里，于是被收进当时那一轮的
+     * 折叠体。后果：用户把那一轮折起来，分界线也跟着消失 —— 而分界线
+     * 恰恰是"往下读的时候要知道从哪开始模型记不清了"的唯一提示。
+     *
+     * 语义上它也不属于任何一轮：压缩发生在轮与轮之间，是运行时对
+     * 整个会话的维护动作。所以这里先 flush 掉当前 turn，再把它作为
+     * 独立的 `block` 分组放进序列，位置就是它在原始块序里的位置。
+     */
+    if (b.kind === "compaction") {
+      flush();
+      out.push({ kind: "block", key: b.id, block: b });
+      continue;
+    }
     if (b.kind === "user") {
       flush();
       current = { user: b, rest: [] };

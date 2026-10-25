@@ -469,6 +469,97 @@ code { font-family: var(--mono); }
 }
 .jump-latest:hover { transform: translateX(-50%) translateY(-1px); box-shadow: 0 6px 18px #284a8030; }
 
+/**
+ * 会话内搜索。
+ *
+ * 面板在对话区**上方**（不是悬浮）：结果列表要占高度，悬浮会盖住
+ * 正在看的消息 —— 而搜索时恰恰需要一边看结果一边看上下文。
+ */
+.chat-search-toggle {
+  position: absolute; top: 10px; right: 14px; z-index: 6;
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 26px; height: 26px; border-radius: 7px;
+  border: 1px solid #e2e9f4; background: #ffffffd9; color: #93a1b8;
+  cursor: pointer; transition: color 0.12s ease, border-color 0.12s ease;
+}
+.chat-search-toggle:hover { color: #4d6fa8; border-color: #c9d8ee; }
+
+.chat-search {
+  border: 1px solid #e2e9f4; border-radius: 11px; background: #fff;
+  box-shadow: 0 2px 10px #284a800f; overflow: hidden;
+  margin-bottom: 2px;
+}
+.cs-bar {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; color: #94a2b8;
+}
+.cs-bar input:not([type="checkbox"]) {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
+  font-size: 12px; color: var(--ink); font-family: inherit;
+}
+.cs-bar input::placeholder { color: #b3bdcd; }
+.cs-count {
+  flex-shrink: 0; font-size: 10.5px; color: #8fa0b8;
+  padding: 1px 6px; border-radius: 999px; background: #f3f6fb;
+}
+.cs-opt {
+  flex-shrink: 0; display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10.5px; color: #8fa0b8; cursor: pointer; user-select: none;
+}
+.cs-opt input { margin: 0; cursor: pointer; }
+.cs-close {
+  flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border: 0; border-radius: 6px;
+  background: transparent; color: #9aa6bc; cursor: pointer;
+}
+.cs-close:hover { background: #f2f6fd; color: #4d6fa8; }
+.cs-empty {
+  padding: 12px 12px 14px; font-size: 11.5px; color: #96a3b8; line-height: 1.7;
+}
+.cs-hits {
+  list-style: none; margin: 0; padding: 0 6px 6px; max-height: 232px; overflow-y: auto;
+  border-top: 1px solid #f1f5fb;
+}
+.cs-hits li button {
+  display: flex; align-items: flex-start; gap: 7px; width: 100%; text-align: left;
+  border: 0; background: transparent; cursor: pointer;
+  padding: 6px 7px; border-radius: 7px; font-family: inherit;
+}
+.cs-hits li button:hover { background: #f6f9fe; }
+.cs-where {
+  flex-shrink: 0; font-size: 9.5px; line-height: 1.7;
+  padding: 0 5px; border-radius: 4px; margin-top: 1px;
+  background: #f1f4f9; color: #8b98ad;
+}
+/* 类别色只用来"扫一眼分得清"，不喧哗 */
+.cs-where.question { background: #e8f0fe; color: #3f6bb5; }
+.cs-where.answer { background: #e9f6ee; color: #2f7d4f; }
+.cs-where.tool { background: #fdf2e6; color: #96652a; }
+.cs-snippet {
+  flex: 1; min-width: 0; font-size: 11px; color: #54617a; line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.cs-snippet mark {
+  background: #fff2c4; color: inherit; border-radius: 2px; padding: 0 1px;
+}
+
+/**
+ * 「加载更早的对话」。
+ *
+ * 放在列表顶部、整行居中：它标记的是"这里有边界"，位置本身就是信息。
+ * 做成小按钮贴边会让人以为是某个功能入口，而不是一段被隐藏的历史。
+ */
+.load-earlier {
+  align-self: center; margin: 4px 0 8px;
+  padding: 5px 14px; border-radius: 999px;
+  border: 1px solid #e2e9f4; background: #fff;
+  font-size: 10.5px; color: #7d8ba4; cursor: pointer;
+  font-family: inherit; line-height: 1.7;
+  transition: color 0.12s ease, border-color 0.12s ease;
+}
+.load-earlier:hover { color: #4d6fa8; border-color: #c9d8ee; }
+.load-earlier:focus-visible { outline: 2px solid #b9d1ff; outline-offset: 1px; }
+
 .conversation {
   /* 撑满聊天区：不再居中限宽 —— 用户明确要求内容占满，旁边不留白。
      左右留 8px 只是防止卡片贴边，不是"留白"。 */
@@ -940,6 +1031,14 @@ td b { color: #405372; font-weight: 600; }
 .tool-result.error pre { color: #c96a70; }
 
 /* 压缩 / 错误 / 流式 */
+/**
+ * 旁注块（notice）。
+ *
+ * 注意：这个类**曾经也被上下文压缩块复用**，那是个语义错误 ——
+ * 旁注是"顺便提一句"，压缩是"上下文从此变了"。两者长得一样，
+ * 用户就分不出"这里有个提醒"和"这里分界了"。压缩块已改用
+ * `.compaction-divider`（见下）。
+ */
 .compaction-note {
   display: flex; align-items: center; gap: 7px; padding: 8px 13px;
   background: #eef4ff; border: 1px solid #dbe7ff; border-radius: 10px;
@@ -949,6 +1048,41 @@ td b { color: #405372; font-weight: 600; }
 .compaction-note.multiline { align-items: flex-start; line-height: 1.75; }
 .compaction-note.multiline svg { margin-top: 3px; flex-shrink: 0; }
 .compaction-note.multiline span { white-space: pre-wrap; word-break: break-word; }
+
+/**
+ * 上下文压缩分隔行。
+ *
+ * 刻意做成"横线 + 居中标签"而不是一张卡片：卡片会被当成又一条消息，
+ * 而这里要表达的是**一段内容到此结束**。横线贯穿整行宽度，视觉上
+ * 切断上下，读到这里的人会自然意识到"上面的细节已经被摘要替换了"。
+ *
+ * 颜色用中性灰而不是蓝：蓝色在我们这套里是"信息/可点"，而压缩
+ * 是既成事实，不可点、也不需要用户做什么。
+ */
+.compaction-divider {
+  display: flex; align-items: center; gap: 10px;
+  margin: 6px 0; user-select: none;
+}
+.compaction-divider .cp-line {
+  flex: 1; height: 1px; background: linear-gradient(90deg, transparent, #dde4ee 20%, #dde4ee 80%, transparent);
+}
+.compaction-divider .cp-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 3px 10px; border-radius: 999px;
+  background: #f4f6fa; border: 1px solid #e6ecf6;
+  font-size: 10.5px; color: #7d8ba4; line-height: 1.6;
+  white-space: nowrap;
+}
+.compaction-divider .cp-title { font-weight: 500; }
+.compaction-divider .cp-detail { color: #a3adc0; }
+/* 进行中用蓝色 + 呼吸，表示"正在发生"；完成后回落成中性灰 */
+.compaction-divider.running .cp-badge {
+  background: #eef4ff; border-color: #dbe7ff; color: #4e78e8;
+}
+.compaction-divider.running .cp-line {
+  background: linear-gradient(90deg, transparent, #cfe0ff 20%, #cfe0ff 80%, transparent);
+}
+.compaction-divider .spin { animation: spin 1.1s linear infinite; }
 .error-note {
   display: flex; gap: 8px; padding: 11px 14px; background: #fff5f5;
   border: 1px solid #f4d4d4; border-radius: 11px; color: var(--red);

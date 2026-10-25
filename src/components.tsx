@@ -1,10 +1,11 @@
 import {
   AlertTriangle, ArrowRight, Check, ChevronDown, ChevronUp, CircleDot, FileText,
-  FolderOpen, Inbox, RefreshCw, Search, ShieldAlert, SquareTerminal, Wrench,
+  FolderOpen, Inbox, Minimize2, RefreshCw, Search, ShieldAlert, SquareTerminal, Wrench,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { AgentRunState, ChatBlock, ToolInvocation } from "./usePiRuntime";
 import { MessageBody } from "./Markdown";
+import { compactionView } from "./compaction";
 
 export function Dot({ tone }: { tone: string }) {
   return <span className={`status-dot ${tone}`} />;
@@ -364,11 +365,7 @@ export function BlockView({ b, showThinking = true }: { b: ChatBlock; showThinki
     case "tool":
       return b.call ? <ToolCallCard call={b.call} /> : null;
     case "compaction":
-      return (
-        <div className="compaction-note">
-          <RefreshCw size={13} /> {b.text}
-        </div>
-      );
+      return <CompactionDivider text={b.text ?? ""} />;
     case "error":
       return (
         <div className="error-note">
@@ -395,8 +392,43 @@ export function BlockView({ b, showThinking = true }: { b: ChatBlock; showThinki
   }
 }
 
-/** ctx 圆环：按真实百分比上色。 */
-export function ringStyle(percent: number | null): React.CSSProperties {
+/**
+ * 上下文压缩分隔行。
+ *
+ * ## 为什么它必须看起来像一条分界线
+ *
+ * 原来它和旁注（notice）共用 `.compaction-note`，都是一行灰色小字。
+ * 但两者语义完全不同：
+ *
+ *   · notice 是旁注 —— 读不读都不影响对上下文的理解
+ *   · 压缩是**分界** —— 它上方的详细内容已被摘要替换，模型从此记不清细节
+ *
+ * 用户看到一行灰字滑过去，之后发现模型忘了三轮前说过的事，却不知道
+ * **从哪一刻开始忘的**。所以这里用贯穿横线 + 居中标签，视觉上明确
+ * "上面一段结束了"。
+ *
+ * 进行中不画分界（`barrier=false`）：那时上下文还完整，画线等于撒谎。
+ */
+function CompactionDivider({ text }: { text: string }) {
+  const view = compactionView(text, /压缩中/.test(text));
+  return (
+    <div
+      className={`compaction-divider${view.running ? " running" : ""}`}
+      role="separator"
+      aria-label={view.title}
+    >
+      <span className="cp-line" aria-hidden />
+      <span className="cp-badge">
+        {view.running ? <RefreshCw size={11} className="spin" /> : <Minimize2 size={11} />}
+        <span className="cp-title">{view.title}</span>
+        {view.detail ? <span className="cp-detail">{view.detail}</span> : null}
+      </span>
+      <span className="cp-line" aria-hidden />
+    </div>
+  );
+}
+
+/** ctx 圆环：按真实百分比上色。 */export function ringStyle(percent: number | null): React.CSSProperties {
   const p = Math.max(0, Math.min(100, percent ?? 0));
   return { background: `conic-gradient(#4779f5 0 ${p}%, #e3e9f2 ${p}% 100%)` };
 }
