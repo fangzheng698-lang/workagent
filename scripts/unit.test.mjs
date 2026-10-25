@@ -1510,3 +1510,147 @@ test("摘要校验：空 token 不参与判定（避免假阴性）", () => {
   const r = checkSummaryFidelity("x".repeat(300), ["", "   "], { minChars: 100 });
   assert.equal(r.ok, true);
 });
+
+/* ── 20. 压缩后重读策略（electron/cerebro/recall-plan.ts） ──
+ *
+ * 守的是「重读不能把压缩的效果吃回去」：
+ *   · 预算是硬上限，不因"该读"而突破
+ *   · 大文件整条跳过，绝不读一半（半截内容比没有更危险）
+ *   · 修改过的优先于只读过的
+ *   · 跳过的必须能报出原因，不能静默丢弃
+ */
+const { planFileRecall, bytesToTokens, conservativeTokens, DEFAULT_RECALL_OPTIONS } = await import(
+  "../dist-electron/cerebro/recall-plan.js"
+);
+
+const cand = (path, opts = {}) => ({ path, modified: false, bytes: 4000, mtimeMs: 1000, ...opts });
+
+test("重读计划：预算充足时全读，顺序按 modified 优先", () => {
+  const r = planFileRecall([
+    cand("/a.ts", { modified: false }),
+    cand("/b.ts", { modified: true }),
+    cand("/c.ts", { modified: false }),
+  ]);
+  assert.equal(r.picked.length, 3);
+  assert.equal(r.picked[0].path, "/b.ts", "修改过的必须排在最前");
+});
+
+test("重读计划：同类内按 mtime 新→旧", () => {
+  const r = planFileRecall([
+    cand("/old.ts", { mtimeMs: 1000 }),
+    cand("/new.ts", { mtimeMs: 9000 }),
+    cand("/mid.ts", { mtimeMs: 5000 }),
+  ]);
+  assert.deepEqual(r.picked.map((f) => f.path), ["/new.ts", "/mid.ts", "/old.ts"]);
+});
+
+test("重读计划：总预算硬上限，超了就停（不因该读而突破）", () => {
+  // 4000 字节按保守估 ceil(4000/3)=1334 tok；预算 2500 只够放 1 个
+  const r = planFileRecall(
+    [cand("/a"), cand("/b"), cand("/c"), cand("/d")],
+    { budgetTokens: 2500, perFileTokens: 9999, maxFiles: 99 },
+  );
+  assert.equal(r.picked.length, 1, `预算是硬上限，实际放了 ${r.picked.length} 个`);
+  assert.ok(r.estimatedTokens <= 2500, `实占 ${r.estimatedTokens}`);
+  assert.ok(r.skipped.length >= 3, "被挤掉的必须报出来");
+  assert.match(r.skipped[0].reason, /预算不足/);
+
+  // 给足到刚好放 2 个
+  const r2 = planFileRecall(
+    [cand("/a"), cand("/b"), cand("/c")],
+    { budgetTokens: 2800, perFileTokens: 9999, maxFiles: 99 },
+  );
+  assert.equal(r2.picked.length, 2);
+  assert.ok(r2.estimatedTokens <= 2800);
+});
+
+test("重读计划：单文件超限整条跳过，绝不截断", () => {
+  const r = planFileRecall(
+    [cand("/big.ts", { bytes: 300_000 }), cand("/small.ts", { bytes: 3000 })],
+    { perFileTokens: 4000, budgetTokens: 100_000, maxFiles: 99 },
+  );
+  assert.deepEqual(r.picked.map((f) => f.path), ["/small.ts"]);
+  assert.equal(r.skipped.length, 1);
+  assert.match(r.skipped[0].reason, /单文件上限/);
+  assert.match(r.skipped[0].reason, /读一部分会误导/, "必须说明为什么不截断读");
+});
+
+test("重读计划：文件数上限默认 5（对齐 Claude Code）", () => {
+  const many = Array.from({ length: 12 }, (_, i) => cand(`/f${i}.ts`));
+  const r = planFileRecall(many);
+  assert.equal(r.picked.length, DEFAULT_RECALL_OPTIONS.maxFiles);
+  assert.equal(r.picked.length, 5);
+});
+
+test("重读计划：取不到大小就跳过（不猜它有内容）", () => {
+  const r = planFileRecall([cand("/gone.ts", { bytes: null })]);
+  assert.equal(r.picked.length, 0);
+  assert.match(r.skipped[0].reason, /取不到文件大小/);
+});
+
+test("重读计划：空文件跳过，理由明确", () => {
+  const r = planFileRecall([cand("/empty.ts", { bytes: 0 })]);
+  assert.equal(r.picked.length, 0);
+  assert.match(r.skipped[0].reason, /为空或已不存在/);
+});
+
+test("重读计划：同一文件在 read 与 edit 都出现时只读一次", () => {
+  const r = planFileRecall([
+    cand("/x.ts", { modified: false }),
+    cand("/x.ts", { modified: true }),
+  ]);
+  assert.equal(r.picked.length, 1, "重复路径不能读两遍（白占预算）");
+  assert.equal(r.picked[0].modified, true, "保留更强的 modified 标记");
+});
+
+test("重读计划：非法预算按不限处理（宁可多读，不要静默不读）", () => {
+  for (const bad of [0, -1, NaN]) {
+    const r = planFileRecall([cand("/a"), cand("/b")], { budgetTokens: bad });
+    assert.equal(r.picked.length, 2, `预算=${bad} 不该变成完全不读`);
+  }
+});
+
+test("重读计划：空候选不报错，摘要说明清楚", () => {
+  for (const empty of [[], null, undefined]) {
+    const r = planFileRecall(empty);
+    assert.equal(r.picked.length, 0);
+    assert.match(r.summary, /不重读任何文件/);
+  }
+});
+
+test("重读计划：空路径被跳过并报出原因", () => {
+  const r = planFileRecall([cand(""), cand("   "), cand("/ok.ts")]);
+  assert.equal(r.picked.length, 1);
+  assert.equal(r.skipped.length, 2);
+});
+
+test("token 估算：中文按 bytes/3 保守估计，比 bytes/4 更严", () => {
+  // 中文 UTF-8 3 字节/字；bytes/4 会低估，故预算判断用更保守的上限
+  assert.equal(bytesToTokens(1200), 300);
+  assert.equal(conservativeTokens(1200), 400);
+  assert.ok(conservativeTokens(1200) > bytesToTokens(1200), "保守估计必须不低于常规估计");
+  assert.equal(conservativeTokens(0), 0);
+  assert.equal(conservativeTokens(-5), 0);
+});
+
+test("重读计划：本机真实规模下不会把所有文件都读进来（33k→预算内）", () => {
+  /**
+   * 实测依据：本机 trace 里被读写过的文件合计约 33k token
+   * （中位 12KB / 均值 22KB / 最大 61KB）。若无预算会一次性填回 33k，
+   * 压缩等于白做。这里用那批真实量级验证预算确实拦得住。
+   */
+  const real = [
+    { path: "/conversations/gen_sec_plan.py", modified: true, bytes: 62_000, mtimeMs: 9 },
+    { path: "/Desktop/技术实施方案.txt", modified: false, bytes: 43_000, mtimeMs: 8 },
+    { path: "/docs/mcp.md", modified: false, bytes: 19_000, mtimeMs: 7 },
+    { path: "/skills/SKILL.md", modified: false, bytes: 5_000, mtimeMs: 6 },
+    { path: "/memory/MEMORY.md", modified: true, bytes: 1_500, mtimeMs: 10 },
+  ];
+  const r = planFileRecall(real);
+  assert.ok(r.estimatedTokens <= DEFAULT_RECALL_OPTIONS.budgetTokens, `实际 ${r.estimatedTokens} 超出预算`);
+  assert.ok(r.picked.length < real.length, "真实规模下必然有文件被跳过，否则预算没起作用");
+  // 61KB 的脚本按保守估约 20k tok，远超单文件上限 → 必须被跳过
+  assert.ok(r.skipped.some((s) => s.path.includes("gen_sec_plan.py")));
+  // 1.5KB 的 MEMORY.md 又小又 modified，必须被选中
+  assert.ok(r.picked.some((f) => f.path.includes("MEMORY.md")));
+});

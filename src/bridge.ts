@@ -296,6 +296,12 @@ export interface SandboxConfigView {
   image: string;
   shell: "sh" | "bash";
   allowNetwork: boolean;
+  /** 域名级出网裁决（容器的 LocalProxy）。 */
+  egress: {
+    enabled: boolean;
+    default: "deny" | "allow";
+    rules: SecurityRuleView[];
+  };
   memoryMB: number;
   cpus: number;
   pidsLimit: number;
@@ -522,6 +528,16 @@ export interface CerebroBridge {
   compact(instructions?: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** 最近一次压缩实际下发的指令（界面展示 / 门禁取证）。 */
   compactInstructions(): Promise<{ instructions: string; explicit: boolean; domains: string[] }>;
+  /** 最近一次压缩后重读的结果（null = 尚未发生过压缩）。 */
+  compactRecall(): Promise<{
+    at: string;
+    picked: string[];
+    skipped: Array<{ path: string; reason: string }>;
+    estimatedTokens: number;
+    budgetTokens: number;
+    injected: boolean;
+    error?: string;
+  } | null>;
   setTrust(trust: TrustLevel): Promise<{ ok: true }>;
 
   forkPoints(): Promise<Array<{ entryId: string; text: string }>>;

@@ -40,6 +40,8 @@ contextBridge.exposeInMainWorld("cerebro", {
   compact: (instructions?: string) => ipcRenderer.invoke("pi:compact", instructions),
   /** 最近一次压缩实际下发的指令（用于界面展示与门禁取证）。 */
   compactInstructions: () => ipcRenderer.invoke("pi:compact:instructions"),
+  /** 最近一次压缩后重读的结果（fail-open 时的唯一观测口）。 */
+  compactRecall: () => ipcRenderer.invoke("pi:compact:recall"),
   setTrust: (trust: "partial" | "full") => ipcRenderer.invoke("pi:trust", trust),
 
   forkPoints: () => ipcRenderer.invoke("pi:fork-points"),

@@ -110,6 +110,12 @@ import {
 } from "./cerebro/memory-budget.js";
 import { skillNameFromPath, findPruneCandidates, summarizeUsage } from "./cerebro/skill-usage.js";
 import { buildCompactionInstructions } from "./cerebro/compaction-instructions.js";
+import {
+  planFileRecall,
+  conservativeTokens,
+  DEFAULT_RECALL_OPTIONS,
+  type RecallOptions,
+} from "./cerebro/recall-plan.js";
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import {
@@ -124,8 +130,7 @@ import {
 } from "./cerebro/security-center.js";
 import { appendSecurityAudit } from "./cerebro/security-audit.js";
 import { backupFileBeforeModify, backupRoot } from "./cerebro/auto-backup.js";
-import { runInSandbox, describeIsolation } from "./cerebro/sandbox-exec.js";
-import { DEFAULT_SANDBOX_CONFIG } from "./cerebro/sandbox-policy.js";
+import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation } from "./cerebro/sandbox-exec.js";
 import { selfReview } from "./cerebro/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
 import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./cerebro/bypass-audit.js";
@@ -359,6 +364,23 @@ export type RuntimeEvent =
     }
   | { type: "turn-end" }
   | { type: "compaction"; phase: "start" | "end"; reason: string; tokensBefore?: number; tokensAfter?: number }
+  /**
+   * 压缩后重读关键文件的结果。
+   *
+   * 为什么单独一条而不是塞进 compaction 事件：它是压缩的**后续动作**，
+   * 有自己的成败（注入失败、全部超预算）。混在一起会让「压缩成功」这条
+   * 信息被重读的失败污染，而两者互不依赖。
+   */
+  | {
+      type: "post-compaction-recall";
+      at: string;
+      picked: string[];
+      skipped: Array<{ path: string; reason: string }>;
+      estimatedTokens: number;
+      budgetTokens: number;
+      injected: boolean;
+      error?: string;
+    }
   | { type: "context"; tokens: number | null; window: number; percent: number | null }
   | { type: "stats"; userMessages: number; assistantMessages: number; toolCalls: number }
   | { type: "provider-adapt"; detail: string }
@@ -388,6 +410,17 @@ export interface RuntimeOptions {
    * 未配置网关 / 萃取失败时**静默跳过**（fail-open），不阻塞对话。
    */
   memoryAutoExtract?: boolean;
+  /**
+   * 压缩后自动重读关键文件（默认开）。
+   *
+   * 压缩摘要把历史换成摘要后，模型只知道"改过 a.ts"，不知道 a.ts
+   * 现在长什么样。开启后压缩成功时按预算把最关键的文件内容取回来，
+   * 追加为一条上下文消息（不触发额外推理）。
+   *
+   * 关掉的理由：若你希望压缩后上下文尽可能小（例如紧接着要换话题），
+   * 重读反而是噪音。此时可置 false。
+   */
+  compactionRecallEnabled?: boolean;
   /**
    * 安全中心配置（对齐 WorkBuddy「安全中心」）。
    * 安全闸在 tool_call 里消费；setSecurityConfig 运行期热更。
@@ -456,6 +489,18 @@ export class PiRuntime {
   private lastCompactionInstructions = "";
   /** 上一次压缩是否用了调用方显式传入的指令（用于区分默认/覆盖）。 */
   private lastCompactionUsedExplicit = false;
+  /** 最近一次压缩后重读的结果（null = 尚未发生）。 */
+  private lastRecall: {
+    at: string;
+    picked: string[];
+    skipped: Array<{ path: string; reason: string }>;
+    estimatedTokens: number;
+    budgetTokens: number;
+    injected: boolean;
+    error?: string;
+  } | null = null;
+  /** 压缩后重读的预算参数（可运行期热更）。 */
+  private recallOptions: RecallOptions = { ...DEFAULT_RECALL_OPTIONS };
   /** 技能名 → 域 的手工索引（用户可在设置页覆盖 frontmatter 的分类）。 */
   private skillDomainIndex: Record<string, string> = mergeSkillDomainIndex();
   /**
@@ -1329,6 +1374,31 @@ export class PiRuntime {
         this.appendTrace({
           type: "compaction",
           message: `压缩（${e.reason}）：${e.result?.tokensBefore ?? "?"} → ${e.result?.estimatedTokensAfter ?? "?"} tok`,
+        });
+        /**
+         * 压缩成功后把关键文件内容取回来。
+         *
+         * ## 为什么在这里做（而不是让模型自己 read）
+         *
+         * SDK 已经把这些文件路径写进摘要正文（`<read-files>` /
+         * `<modified-files>`），所以模型**知道**该读哪些。但"知道"不等于
+         * "读得到"：它得自己再发一轮工具调用，而这一轮本身要消耗推理，
+         * 且模型可能判断"我不需要重读"——于是凭压缩前的记忆改早已变化的
+         * 代码，这是最坏的结果（看起来在工作，改在错的地方）。
+         *
+         * ## 为什么失败完全静默
+         *
+         * 重读是**增益**不是必需：读不到就算了，绝不能让它的异常把
+         * "压缩已成功"这件事变成"压缩出错"。所以整段 try/catch 且只
+         * 打日志。
+         *
+         * ## 为什么用 sendCustomMessage 而不是改历史
+         *
+         * 追加一条消息不动已发出的历史 → 不破坏 prompt 前缀缓存。
+         * 改写历史会让缓存每轮失效，代价远大于省下的 token。
+         */
+        void this.recallAfterCompaction(e.result).catch((err) => {
+          console.warn(`[cerebro] 压缩后重读失败（fail-open）：${(err as Error).message}`);
         });
         this.pushContext();
         this.pushSnapshot();
@@ -5068,6 +5138,167 @@ export class PiRuntime {
       explicit: this.lastCompactionUsedExplicit,
       domains: [...this.skillDomains],
     };
+  }
+
+  /** 最近一次压缩后重读的结果（界面展示 / 门禁取证；null = 尚未发生）。 */
+  recallInfo(): {
+    at: string;
+    picked: string[];
+    skipped: Array<{ path: string; reason: string }>;
+    estimatedTokens: number;
+    budgetTokens: number;
+    /** 注入是否成功（失败时 picked 仍会记录，便于排查）。 */
+    injected: boolean;
+    error?: string;
+  } | null {
+    return this.lastRecall;
+  }
+
+  /**
+   * 压缩后把关键文件内容取回来。
+   *
+   * ## 数据从哪来
+   *
+   * `compaction_end` → `result.details.{readFiles, modifiedFiles}`。这是
+   * SDK 自己从历史里的 read/write/edit 调用抽出来的（`computeFileLists`），
+   * 同一份数据也被渲染进摘要正文的 `<read-files>` / `<modified-files>`。
+   * 所以这里不需要自己扫 trace —— 重复实现只会与 SDK 判定不一致。
+   *
+   * ## 为什么"宁可不读"也不会出错
+   *
+   * 预算不足、单文件过大、文件已删除，统统走"跳过 + 记原因"，不抛错。
+   * 上层（compaction_end）整段 catch，任何异常都只打日志 —— 重读是增益，
+   * 不能让它的失败把"压缩成功"变成"压缩出错"。
+   *
+   * ## 注入方式
+   *
+   * `sendCustomMessage({ triggerTurn: false })`：追加一条上下文消息，
+   * **不触发新一轮推理**。压缩刚结束就把内容摆好，用户下一条消息发出时
+   * 模型已经在上下文里看到了文件现状。若用 triggerTurn: true，压缩完
+   * 会凭空多烧一轮 token，而模型很可能只回一句"已读取"。
+   */
+  private async recallAfterCompaction(
+    result?: { details?: unknown } | undefined,
+  ): Promise<void> {
+    if (!this.session) return;
+    if (this.opts.compactionRecallEnabled === false) return;
+
+    const details = result?.details as
+      | { readFiles?: unknown; modifiedFiles?: unknown }
+      | undefined;
+    const modified = Array.isArray(details?.modifiedFiles)
+      ? details.modifiedFiles.filter((x): x is string => typeof x === "string")
+      : [];
+    const readOnly = Array.isArray(details?.readFiles)
+      ? details.readFiles.filter((x): x is string => typeof x === "string")
+      : [];
+    if (modified.length === 0 && readOnly.length === 0) {
+      this.lastRecall = {
+        at: new Date().toISOString(),
+        picked: [],
+        skipped: [],
+        estimatedTokens: 0,
+        budgetTokens: this.recallOptions.budgetTokens ?? DEFAULT_RECALL_OPTIONS.budgetTokens,
+        injected: false,
+        error: "本次压缩没有记录任何文件操作",
+      };
+      return;
+    }
+
+    /* 组装候选：modified 优先，并补上大小与 mtime（一次 stat，不读内容）。 */
+    const candidates = [...modified.map((p) => ({ path: p, modified: true })), ...readOnly.map((p) => ({ path: p, modified: false }))].map(
+      (c) => {
+        const abs = path.isAbsolute(c.path) ? c.path : path.resolve(this.workspace || process.cwd(), c.path);
+        try {
+          const st = fs.statSync(abs);
+          return { ...c, path: abs, bytes: st.size, mtimeMs: st.mtimeMs };
+        } catch {
+          return { ...c, path: abs, bytes: null, mtimeMs: null };
+        }
+      },
+    );
+
+    const plan = planFileRecall(candidates, this.recallOptions);
+    const parts: string[] = [];
+    for (const f of plan.picked) {
+      try {
+        /* 再读一次而不复用 stat 的 size：两次之间文件可能变过，以实际读到的为准。 */
+        const text = fs.readFileSync(f.path, "utf-8");
+        /** 防御：读出来的内容若明显超出按大小估的量（比如被替换成巨大文件），跳过。 */
+        if (conservativeTokens(Buffer.byteLength(text, "utf8")) > (this.recallOptions.perFileTokens ?? DEFAULT_RECALL_OPTIONS.perFileTokens)) {
+          plan.skipped.push({ path: f.path, reason: "读到的内容超出单文件上限，已放弃" });
+          continue;
+        }
+        parts.push(`<file path="${f.path}">\n${text}\n</file>`);
+      } catch (e) {
+        plan.skipped.push({ path: f.path, reason: `读取失败：${(e as Error).message}` });
+      }
+    }
+
+    if (parts.length === 0) {
+      this.lastRecall = {
+        at: new Date().toISOString(),
+        picked: [],
+        skipped: plan.skipped,
+        estimatedTokens: 0,
+        budgetTokens: plan.budgetTokens,
+        injected: false,
+        error: plan.summary,
+      };
+      this.appendTrace({
+        type: "compaction",
+        message: `压缩后未重读文件：${plan.summary}`,
+      });
+      return;
+    }
+
+    /**
+     * 注入文本刻意写成"状态说明"而不是"请阅读"。
+     *
+     * 后者会诱发模型回一句"已读取"白烧一轮；前者只是把现状摆在它面前，
+     * 它下一步真要动手时自然会用到。同时明确写"这些是压缩后的现状"，
+     * 因为压缩摘要里可能还留着旧描述，两者冲突时以这里为准。
+     */
+    const body =
+      `<post-compaction-file-state>\n` +
+      `上下文刚被压缩。以下是压缩前涉及的文件**当前磁盘内容**` +
+      `（按修改优先、预算上限挑选，共 ${parts.length} 个）。` +
+      `摘要里若与这些内容冲突，以这里为准。\n\n` +
+      parts.join("\n\n") +
+      `\n</post-compaction-file-state>`;
+
+    try {
+      await this.session.sendCustomMessage(
+        {
+          customType: "cerebro-post-compaction-files",
+          content: body,
+          display: false,
+          details: { files: plan.picked.map((f) => f.path) },
+        },
+        { triggerTurn: false },
+      );
+      this.lastRecall = {
+        at: new Date().toISOString(),
+        picked: plan.picked.map((f) => f.path),
+        skipped: plan.skipped,
+        estimatedTokens: plan.estimatedTokens,
+        budgetTokens: plan.budgetTokens,
+        injected: true,
+      };
+      this.appendTrace({ type: "compaction", message: `压缩后重读：${plan.summary}` });
+      this.emit({ type: "post-compaction-recall", ...this.lastRecall });
+    } catch (e) {
+      this.lastRecall = {
+        at: new Date().toISOString(),
+        picked: plan.picked.map((f) => f.path),
+        skipped: plan.skipped,
+        estimatedTokens: plan.estimatedTokens,
+        budgetTokens: plan.budgetTokens,
+        injected: false,
+        error: (e as Error).message,
+      };
+      this.appendTrace({ type: "compaction", message: `压缩后重读注入失败：${(e as Error).message}` });
+    }
   }
 
   async navigateTree(targetId: string): Promise<void> {

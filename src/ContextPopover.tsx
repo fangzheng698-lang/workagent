@@ -53,6 +53,21 @@ export function ContextPopover({ rt, notify, onClose }: {
     setCompactMsg({ ok: r.ok, text: r.message });
     notify(r.message);
     await load();
+    /* 压缩后会按预算重读关键文件；把结果也带出来，否则用户不知道
+       压缩后上下文里多了什么（重读是静默的，失败也只打日志）。 */
+    try {
+      const rec = await rt.compactRecall();
+      if (r.ok && rec) {
+        setCompactMsg({
+          ok: true,
+          text: rec.injected
+            ? `${r.message}；已重读 ${rec.picked.length} 个关键文件（约 ${rec.estimatedTokens} tok）`
+            : `${r.message}；未重读文件${rec.error ? `（${rec.error}）` : ""}`,
+        });
+      }
+    } catch {
+      /* 查询失败不影响压缩结果展示 */
+    }
     setCompacting(false);
   };
 
