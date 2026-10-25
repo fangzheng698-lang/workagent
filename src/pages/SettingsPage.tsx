@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
-import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles } from "lucide-react";
+import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles, Download, Eraser } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
+import type { SecurityRuleView } from "../bridge";
 
 /**
  * 设置页分区 —— 对齐 WorkBuddy 的分组结构：
@@ -36,6 +37,81 @@ function formatBytes(n: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
   return `${(n / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+/** 规则操作的可读名。 */
+const ACTION_LABEL: Record<SecurityRuleView["action"], string> = { allow: "允许", ask: "确认", deny: "拒绝" };
+
+/**
+ * 安全规则编辑器 —— 规则按数组顺序即优先级，第一条命中生效。
+ *
+ * 空规则表 = 该维度没有用户规则（回落到运行时默认管控），
+ * 而不是"不管"：路径守卫与审批闸永远在。
+ */
+/**
+ * 安全规则编辑器 —— 规则按数组顺序即优先级，第一条命中生效。
+ *
+ * 空规则表 = 该维度没有用户规则（回落到运行时默认管控），
+ * 而不是"不管"：路径守卫与审批闸永远在。
+ *
+ * ## 为什么要本地草稿（extra）
+ *
+ * 主进程 normalize 会**丢弃 pattern 为空的规则**（半截配置比没有更难查）。
+ * 若点"添加规则"就直接提交，用户看到的是"点了没反应"——新行被
+ * normalize 吃掉、回传后 UI 回到旧状态（实测 2026-10-25）。
+ * 所以新行先进本地草稿：pattern 一填（非空）才提交落盘，
+ * 未填完的草稿只在当前页面存活。
+ */
+function RuleEditor({
+  title, desc, rules, onChange,
+}: {
+  title: string;
+  desc: string;
+  rules: SecurityRuleView[];
+  onChange: (next: SecurityRuleView[]) => void;
+}) {
+  /** 未填完 pattern 的新行（只在本组件存活，不提交）。 */
+  const [extra, setExtra] = useState<SecurityRuleView[]>([]);
+  const rows = [...rules, ...extra];
+
+  /** pattern 非空才提交；空行留在本地草稿。 */
+  const commit = (next: SecurityRuleView[]) => {
+    onChange(next.filter((r) => r.pattern.trim() !== ""));
+    setExtra(next.filter((r) => r.pattern.trim() === ""));
+  };
+
+  return (
+    <div className="field-row">
+      <label>{title} —— {desc}（自上而下，第一条命中的生效）</label>
+      {rows.map((r, i) => (
+        <div className="sec-rule-row" key={r.id}>
+          <input
+            value={r.pattern}
+            placeholder={title === "网络安全" ? "example.com" : title === "文件安全" ? "~/敏感目录" : "sudo "}
+            style={{ flex: 1, minWidth: 0 }}
+            onChange={(e) => commit(rows.map((x, j) => (j === i ? { ...x, pattern: e.target.value } : x)))}
+          />
+          <select
+            value={r.action}
+            style={{ width: 76, border: "1px solid var(--line)", borderRadius: 8, padding: "7px 6px", fontSize: 11.5, color: "#2e4265", background: "#fff" }}
+            onChange={(e) => commit(rows.map((x, j) => (j === i ? { ...x, action: e.target.value as SecurityRuleView["action"] } : x)))}
+          >
+            <option value="deny">{ACTION_LABEL.deny}</option>
+            <option value="ask">{ACTION_LABEL.ask}</option>
+            <option value="allow">{ACTION_LABEL.allow}</option>
+          </select>
+          <button className="icon-button" title="删除规则" style={{ flex: "none" }}
+            onClick={() => commit(rows.filter((_, j) => j !== i))}>
+            <Trash2 size={13} />
+          </button>
+        </div>
+      ))}
+      <button className="secondary-button small" style={{ alignSelf: "flex-start" }}
+        onClick={() => setExtra((e) => [...e, { id: `rule-${Date.now()}`, action: "ask", pattern: "" }])}>
+        <Plus size={12} /> 添加规则
+      </button>
+    </div>
+  );
 }
 
 export default function SettingsPage({
@@ -82,6 +158,24 @@ export default function SettingsPage({
     void (async () => setWsStats(await rt.workspaceStats()))();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
+
+  /* ── 安全中心 ── */
+  const sec = rt.settings?.security ?? null;
+  const [audit, setAudit] = useState<Awaited<ReturnType<Runtime["securityAuditList"]>>>([]);
+  useEffect(() => {
+    if (tab !== "安全中心") return;
+    void (async () => setAudit(await rt.securityAuditList(100)))();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+  /** 保存安全配置（主进程落盘 + 热更运行时），失败必须让用户看到。 */
+  const saveSec = async (next: NonNullable<typeof sec>) => {
+    const saved = await rt.saveSettings({ security: next });
+    if (saved?.security) {
+      notify("安全中心配置已保存并即时生效");
+    } else {
+      notify("安全配置保存失败（设置不可写？）");
+    }
+  };
 
   useEffect(() => {
     void (async () => {
@@ -508,62 +602,219 @@ export default function SettingsPage({
 
           {tab === "安全中心" && (
             <>
-              <h3>安全中心</h3>
-              <div className="setting-row">
-                <div>
-                  <b>信任级别</b>
-                  <small>partial = bash / powershell 真阻断；full = 放行</small>
-                </div>
-                <div className="seg">
-                  <button className={rt.trust === "partial" ? "selected" : ""} onClick={() => void rt.setTrust("partial")}>部分信任</button>
-                  <button className={rt.trust === "full" ? "selected" : ""} onClick={() => void rt.setTrust("full")}>完全信任</button>
-                </div>
-              </div>
-              <div className="setting-row">
-                <div><b>bash 当前行为</b>
-                  <small>{rt.snapshot?.bash === "blocked" ? "命令不会执行，理由回给模型" : "命令可执行，可触达本机任意路径"}</small>
-                </div>
-                <span className={`tag ${rt.snapshot?.bash === "blocked" ? "" : "danger"}`}>
-                  {rt.snapshot?.bash === "blocked" ? "已阻断" : "未隔离"}
-                </span>
-              </div>
-              <p className="muted-text">
-                为什么不做"每次命令弹窗确认"：Cortex 的 <code>tool_call</code> hook 是同步返回，
-                无法 await 用户决定。发通知但照常执行 = 假审批，比没有审批更危险。
-                所以按信任级别真的阻断，并把理由交给模型让它改用文件工具。
-              </p>
-              <div className="setting-row">
-                <div><b>文件写入</b><small>任何信任级别下都受会话目录约束</small></div>
-                <span className="task-status 已完成">始终隔离</span>
-              </div>
-
-              <h3 style={{ marginTop: 22 }}>路径守卫自检</h3>
-              <p className="muted-text">
-                下面是本次运行对这几条路径真实调用 <code>decidePath()</code> 的结果 —— 换会话或换工作区，结果会跟着变。
-              </p>
-              {rt.guard.length === 0 ? (
-                <EmptyState title="未取到守卫结果" hint="需要 Cortex 就绪。" />
+              <h3>AI 安全防护</h3>
+              <p className="muted-text">AI 智能分析、审批处理风险行为。</p>
+              {!sec ? (
+                <EmptyState title="安全配置不可用" hint="需要 Cortex 就绪后才能读写安全中心配置。" />
               ) : (
-                <div className="guard-list">
-                  {rt.guard.map((g, i) => (
-                    <div className={`guard-row ${g.kind}`} key={`${g.tool}-${i}`}>
-                      <span className="guard-tool">{g.tool}</span>
-                      <code className="guard-input">{g.input}</code>
-                      <span className={`guard-kind ${g.kind}`}>
-                        {g.kind === "block" ? "拦截" : g.kind === "rewrite" ? "改写" : "放行"}
-                      </span>
-                      <span className="guard-note">{g.kind === "block" ? g.reason : (g.path ?? "")}</span>
+                <>
+                  <div className="setting-row">
+                    <div>
+                      <b>模型行为智能审查</b>
+                      <small>在工具执行前识别高风险操作并请求确认 —— 即使完全信任也生效。</small>
                     </div>
-                  ))}
-                </div>
+                    <button className={`switch ${sec.behaviorReview ? "on" : ""}`}
+                      onClick={() => void saveSec({ ...sec, behaviorReview: !sec.behaviorReview })}>
+                      {sec.behaviorReview ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="setting-row">
+                    <div>
+                      <b>工具内容注入防护</b>
+                      <small>识别工具返回中诱导危险操作的指令，命中时加注警告并留审计记录。</small>
+                    </div>
+                    <button className={`switch ${sec.injectionProtection ? "on" : ""}`}
+                      onClick={() => void saveSec({ ...sec, injectionProtection: !sec.injectionProtection })}>
+                      {sec.injectionProtection ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+
+                  <h3 style={{ marginTop: 24 }}>沙箱安全</h3>
+                  <div className="setting-row">
+                    <div>
+                      <b>沙箱安全</b>
+                      <small>配置文件、命令、网络访问策略；规则优先于信任级别（拒绝规则在完全信任下同样拦截）。</small>
+                    </div>
+                    <button className={`switch ${sec.enabled ? "on" : ""}`}
+                      onClick={() => void saveSec({ ...sec, enabled: !sec.enabled })}>
+                      {sec.enabled ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <RuleEditor title="命令安全" desc="按优先级控制命令前缀的放行或询问"
+                    rules={sec.commandRules}
+                    onChange={(next) => void saveSec({ ...sec, commandRules: next })} />
+                  <RuleEditor title="文件安全" desc="按优先级控制文件路径的读取、写入和删除"
+                    rules={sec.fileRules}
+                    onChange={(next) => void saveSec({ ...sec, fileRules: next })} />
+                  <RuleEditor title="网络安全" desc="按优先级控制域名访问（写根域名可覆盖全部子域名）"
+                    rules={sec.networkRules}
+                    onChange={(next) => void saveSec({ ...sec, networkRules: next })} />
+
+                  <div className="setting-row">
+                    <div>
+                      <b>自动备份</b>
+                      <small>每轮对话修改文件之前自动备份原文件到本机备份目录。</small>
+                    </div>
+                    <button className={`switch ${sec.autoBackup.enabled ? "on" : ""}`}
+                      onClick={() => void saveSec({ ...sec, autoBackup: { ...sec.autoBackup, enabled: !sec.autoBackup.enabled } })}>
+                      {sec.autoBackup.enabled ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="gateway-grid">
+                    <div className="field-row">
+                      <label>备份总上限（MB）</label>
+                      <input type="number" min={0} value={sec.autoBackup.totalCapMB}
+                        onChange={(e) => void saveSec({ ...sec, autoBackup: { ...sec.autoBackup, totalCapMB: Number(e.target.value) || 0 } })} />
+                    </div>
+                    <div className="field-row">
+                      <label>单文件大小上限（MB）</label>
+                      <input type="number" min={0} value={sec.autoBackup.fileCapMB}
+                        onChange={(e) => void saveSec({ ...sec, autoBackup: { ...sec.autoBackup, fileCapMB: Number(e.target.value) || 0 } })} />
+                    </div>
+                  </div>
+                  <div className="editor-actions">
+                    <button className="secondary-button" onClick={() => void rt.openBackupDir()}>
+                      <FolderOpen size={13} /> 打开备份目录
+                    </button>
+                  </div>
+
+                  <h3 style={{ marginTop: 24 }}>数据安全</h3>
+                  <div className="setting-row">
+                    <div>
+                      <b>敏感保护</b>
+                      <small>检测并打码密钥、令牌等敏感信息的意外泄露（联网抓取结果）。</small>
+                    </div>
+                    <button className={`switch ${sec.sensitiveProtection ? "on" : ""}`}
+                      onClick={() => void saveSec({ ...sec, sensitiveProtection: !sec.sensitiveProtection })}>
+                      {sec.sensitiveProtection ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="setting-row">
+                    <div>
+                      <b>删除保护</b>
+                      <small>删除操作优先走确认而不是直接执行。</small>
+                    </div>
+                    <button className={`switch ${sec.deleteProtection ? "on" : ""}`}
+                      onClick={() => void saveSec({ ...sec, deleteProtection: !sec.deleteProtection })}>
+                      {sec.deleteProtection ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="setting-row">
+                    <div>
+                      <b>批量删除审计</b>
+                      <small>一次删除达到该数量时需审批。</small>
+                    </div>
+                    <input className="inline-input" type="number" min={0} value={sec.batchDeleteThreshold}
+                      onChange={(e) => void saveSec({ ...sec, batchDeleteThreshold: Number(e.target.value) || 0 })} />
+                  </div>
+                  <div className="setting-row">
+                    <div>
+                      <b>未匹配文件规则的删除</b>
+                      <small>删除文件时优先匹配文件规则；未匹配规则时，按此设置处理。</small>
+                    </div>
+                    <select
+                      value={sec.unmatchedDelete}
+                      style={{ width: 90, border: "1px solid var(--line)", borderRadius: 8, padding: "7px 8px", fontSize: 11.5, color: "#2e4265", background: "#fff" }}
+                      onChange={(e) => void saveSec({ ...sec, unmatchedDelete: e.target.value as typeof sec.unmatchedDelete })}>
+                      <option value="ask">询问</option>
+                      <option value="allow">允许</option>
+                      <option value="deny">拒绝</option>
+                    </select>
+                  </div>
+
+                  <h3 style={{ marginTop: 24 }}>审计中心</h3>
+                  <div className="editor-actions" style={{ justifyContent: "flex-start", gap: 8 }}>
+                    <button className="secondary-button small" onClick={() => void (async () => {
+                      await rt.securityAuditExport();
+                      setAudit(await rt.securityAuditList(100));
+                    })()}>
+                      <Download size={12} /> 导出日志
+                    </button>
+                    <button className="secondary-button small" onClick={() => void (async () => {
+                      await rt.securityAuditClear();
+                      setAudit([]);
+                      notify("已清空审计记录");
+                    })()}>
+                      <Eraser size={12} /> 清空记录
+                    </button>
+                    <button className="ghost-button small" onClick={() => void (async () => setAudit(await rt.securityAuditList(100)))}>
+                      <RefreshCw size={12} /> 刷新
+                    </button>
+                  </div>
+                  {audit.length === 0 ? (
+                    <p className="muted-text">暂无拦截 / 放行记录。安全中心生效后，这里的每一条决策都可追溯。</p>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4, margin: "8px 0 4px", maxHeight: 260, overflowY: "auto" }}>
+                      {audit.map((a, i) => (
+                        <div key={`${a.ts}-${i}`} style={{ display: "flex", gap: 8, alignItems: "baseline", fontSize: 11.5 }}>
+                          <span className={`tag ${a.action === "blocked" ? "danger" : a.action === "backup" || a.action === "masked" ? "" : "ok"}`}>
+                            {a.kind}
+                          </span>
+                          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#4a5a75" }}>
+                            {a.detail}
+                          </span>
+                          <span style={{ color: "#96a3b8", fontSize: 10.5, flex: "none" }}>
+                            {new Date(a.ts).toLocaleString("zh-CN", { hour12: false })}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <h3 style={{ marginTop: 24 }}>信任与路径守卫</h3>
+                  <div className="setting-row">
+                    <div>
+                      <b>信任级别</b>
+                      <small>partial = bash / powershell 走审批；full = 放行（安全规则仍然生效）</small>
+                    </div>
+                    <div className="seg">
+                      <button className={rt.trust === "partial" ? "selected" : ""} onClick={() => void rt.setTrust("partial")}>部分信任</button>
+                      <button className={rt.trust === "full" ? "selected" : ""} onClick={() => void rt.setTrust("full")}>完全信任</button>
+                    </div>
+                  </div>
+                  <div className="setting-row">
+                    <div><b>bash 当前行为</b>
+                      <small>{rt.snapshot?.bash === "blocked" ? "命令不会执行，理由回给模型" : "命令可执行（受安全规则与审批约束）"}</small>
+                    </div>
+                    <span className={`tag ${rt.snapshot?.bash === "blocked" ? "" : "danger"}`}>
+                      {rt.snapshot?.bash === "blocked" ? "已阻断" : "未隔离"}
+                    </span>
+                  </div>
+                  <div className="setting-row">
+                    <div><b>文件写入</b><small>任何信任级别下都受会话目录约束</small></div>
+                    <span className="task-status 已完成">始终隔离</span>
+                  </div>
+                  <p className="muted-text">
+                    <ShieldCheck size={12} /> 安全中心的规则、删除保护与行为审查在 <strong>完全信任下同样生效</strong> ——
+                    信任级别回答"工具要不要人确认"，安全规则回答"这件事用户明说了怎么处理"。
+                  </p>
+
+                  <h4 style={{ margin: "18px 0 8px", fontSize: 12.5, color: "#2e4265" }}>路径守卫自检</h4>
+                  <p className="muted-text">
+                    下面是本次运行对这几条路径真实调用 <code>decidePath()</code> 的结果 —— 换会话或换工作区，结果会跟着变。
+                  </p>
+                  {rt.guard.length === 0 ? (
+                    <EmptyState title="未取到守卫结果" hint="需要 Cortex 就绪。" />
+                  ) : (
+                    <div className="guard-list">
+                      {rt.guard.map((g, i) => (
+                        <div className={`guard-row ${g.kind}`} key={`${g.tool}-${i}`}>
+                          <span className="guard-tool">{g.tool}</span>
+                          <code className="guard-input">{g.input}</code>
+                          <span className={`guard-kind ${g.kind}`}>
+                            {g.kind === "block" ? "拦截" : g.kind === "rewrite" ? "改写" : "放行"}
+                          </span>
+                          <span className="guard-note">{g.kind === "block" ? g.reason : (g.path ?? "")}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="setting-row" style={{ marginTop: 12 }}>
+                    <div><b>bash 沙箱 gRPC</b><small>sandbox 链路可用，但宿主与容器卷不是同一块盘</small></div>
+                    <span className="task-status 失败">未接入</span>
+                  </div>
+                </>
               )}
-              <div className="setting-row" style={{ marginTop: 12 }}>
-                <div><b>bash 沙箱 gRPC</b><small>sandbox 链路可用，但宿主与容器卷不是同一块盘</small></div>
-                <span className="task-status 失败">未接入</span>
-              </div>
-              <p className="muted-text">
-                未接入就是未接入：在统一挂载之前，bash 只能靠"部分信任下阻断"这一条硬规则兜底。
-              </p>
             </>
           )}
 

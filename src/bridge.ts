@@ -252,7 +252,32 @@ export interface Settings {
   memoryAutoExtract?: boolean;
   /** 用户自定义模型库（可多端点，一键切换）。 */
   models?: CustomModel[];
+  /** 安全中心配置（与 electron/cerebro/security-center.ts 的 SecurityConfig 镜像）。 */
+  security?: SecurityConfigView;
   ui: { navOpen: boolean; inspectorOpen: boolean; compact: boolean };
+}
+
+/** 安全规则（镜像 SecurityRule）。 */
+export interface SecurityRuleView {
+  id: string;
+  action: "allow" | "ask" | "deny";
+  pattern: string;
+  note?: string;
+}
+
+/** 安全中心配置（镜像 SecurityConfig）。 */
+export interface SecurityConfigView {
+  enabled: boolean;
+  behaviorReview: boolean;
+  injectionProtection: boolean;
+  sensitiveProtection: boolean;
+  deleteProtection: boolean;
+  batchDeleteThreshold: number;
+  unmatchedDelete: "ask" | "allow" | "deny";
+  commandRules: SecurityRuleView[];
+  fileRules: SecurityRuleView[];
+  networkRules: SecurityRuleView[];
+  autoBackup: { enabled: boolean; totalCapMB: number; fileCapMB: number };
 }
 
 /**
@@ -393,6 +418,18 @@ export interface DryRunResult {
   error?: string;
 }
 
+/* ── 安全中心 ── */
+
+/** 与 electron/cerebro/security-center.ts 的 SecurityAuditEntry 镜像（改主进程要同步这里）。 */
+export interface SecurityAuditEntry {
+  ts: number;
+  kind: string;
+  action: "blocked" | "allowed" | "asked" | "backup" | "masked";
+  tool: string;
+  detail: string;
+  rule?: string;
+}
+
 /** 凭据摘要（**不含明文**）。 */
 export interface SecretInfo {  owner: string;
   key: string;
@@ -410,6 +447,12 @@ export interface CerebroBridge {
 
   settings(): Promise<Settings>;
   saveSettings(patch: Partial<Settings>): Promise<Settings>;
+
+  /* ── 安全中心 ── */
+  securityAuditList(limit?: number): Promise<SecurityAuditEntry[]>;
+  securityAuditClear(): Promise<boolean>;
+  securityAuditExport(): Promise<string | null>;
+  backupDir(): Promise<string>;
 
   start(opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string }): Promise<
     | { ok: true; workspace: string; tenantId: string; conversationId: string; model?: string }

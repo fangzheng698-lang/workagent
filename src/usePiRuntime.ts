@@ -1109,6 +1109,28 @@ export function usePiRuntime() {
     return next;
   }, []);
 
+  /* ── 安全中心：审计记录与备份目录 ── */
+  const securityAuditList = useCallback(async (limit?: number) => {
+    const b = bridge();
+    if (!b) return [];
+    return b.securityAuditList(limit);
+  }, []);
+  const securityAuditClear = useCallback(async () => {
+    const b = bridge();
+    if (!b) return false;
+    return b.securityAuditClear();
+  }, []);
+  const securityAuditExport = useCallback(async () => {
+    const b = bridge();
+    if (!b) return null;
+    return b.securityAuditExport();
+  }, []);
+  const openBackupDir = useCallback(async () => {
+    const b = bridge();
+    if (!b) return;
+    await b.openPath(await b.backupDir());
+  }, []);
+
   /** 任务中心：全部由真实对话块派生，没有演示数据。 */
   const tasks = useMemo<DerivedTask[]>(() => deriveTasks(blocks, streaming, turnEndedAt), [blocks, streaming, turnEndedAt]);
 
@@ -1126,6 +1148,7 @@ export function usePiRuntime() {
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
     skillCreate, diary, deleteConversation, contextBreakdown,
     workspaceStats, workspaceClean, historyCount,
+    securityAuditList, securityAuditClear, securityAuditExport, openBackupDir,
     bridgeAvailable: Boolean(bridge()),
   };
 }

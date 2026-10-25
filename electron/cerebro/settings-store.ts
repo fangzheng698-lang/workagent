@@ -20,6 +20,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { DEFAULT_SECURITY_CONFIG, type SecurityConfig, type SecurityRule, type UnmatchedDelete } from "./security-center.js";
 
 export type TrustLevel = "partial" | "full";
 
@@ -93,6 +94,13 @@ export interface Settings {
    * 未配置网关 / 萃取失败时静默跳过（fail-open），不阻塞对话。
    */
   memoryAutoExtract?: boolean;
+  /**
+   * 安全中心配置（对齐 WorkBuddy「安全中心」）。
+   *
+   * 决策逻辑在 security-center.ts（纯函数），这里只负责持久化。
+   * normalize 逐字段清洗：规则表里混进一个坏条目不能拖垮整个安全配置。
+   */
+  security?: SecurityConfig;
   ui: {
     navOpen: boolean;
     inspectorOpen: boolean;
@@ -156,6 +164,15 @@ export const DEFAULT_SETTINGS: Settings = {
     },
   ],
   ui: { navOpen: true, inspectorOpen: true, compact: false },
+  /**
+   * 安全中心默认配置。
+   *
+   * 必须写进 DEFAULT_SETTINGS：loadSettings 在**没有配置文件**时直接返回
+   * 默认值、不经过 normalize —— 只把 security 的填充放在 normalize 里，
+   * 新装用户拿到的是没有 security 段的旧结构（实测：安全中心 tab 显示
+   * "安全配置不可用"，IPC settings.security 为 undefined）。
+   */
+  security: structuredClone(DEFAULT_SECURITY_CONFIG),
 };
 
 const FILE = "cerebro-settings.json";
@@ -260,6 +277,9 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   if (typeof raw.memoryEnabled === "boolean") base.memoryEnabled = raw.memoryEnabled;
   if (typeof raw.memoryAutoExtract === "boolean") base.memoryAutoExtract = raw.memoryAutoExtract;
 
+  // 安全中心：逐字段清洗。规则条目缺 pattern/action 的直接丢弃。
+  base.security = normalizeSecurity(raw.security);
+
   // 自定义模型：逐项清洗，缺关键字段的条目直接丢弃（半截配置比没有更难查）
   if (Array.isArray(raw.models)) {
     const list: CustomModel[] = [];
@@ -286,6 +306,52 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   } else if (!ids.has(base.activeAgentId) && base.agents.length > 0) {
     // 活跃预设被删了：回落到第一个，而不是留一个悬空 id
     base.activeAgentId = base.agents[0].id;
+  }
+  return base;
+}
+
+/** 清洗规则条目：id 可再生，pattern/action 必须合法。 */
+function cleanRules(list: unknown): SecurityRule[] {
+  if (!Array.isArray(list)) return [];
+  const out: SecurityRule[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const r = item as Partial<SecurityRule>;
+    if (typeof r.pattern !== "string" || r.pattern.trim() === "") continue;
+    if (r.action !== "allow" && r.action !== "ask" && r.action !== "deny") continue;
+    out.push({
+      id: typeof r.id === "string" && r.id ? r.id : `rule-${out.length + 1}`,
+      action: r.action,
+      pattern: r.pattern,
+      note: typeof r.note === "string" ? r.note : undefined,
+    });
+  }
+  return out;
+}
+
+function normalizeSecurity(raw: unknown): SecurityConfig {
+  const base = structuredClone(DEFAULT_SECURITY_CONFIG);
+  if (!raw || typeof raw !== "object") return base;
+  const r = raw as Partial<SecurityConfig>;
+  if (typeof r.enabled === "boolean") base.enabled = r.enabled;
+  if (typeof r.behaviorReview === "boolean") base.behaviorReview = r.behaviorReview;
+  if (typeof r.injectionProtection === "boolean") base.injectionProtection = r.injectionProtection;
+  if (typeof r.sensitiveProtection === "boolean") base.sensitiveProtection = r.sensitiveProtection;
+  if (typeof r.deleteProtection === "boolean") base.deleteProtection = r.deleteProtection;
+  if (typeof r.batchDeleteThreshold === "number" && Number.isFinite(r.batchDeleteThreshold)) {
+    base.batchDeleteThreshold = Math.max(0, Math.floor(r.batchDeleteThreshold));
+  }
+  if (r.unmatchedDelete === "ask" || r.unmatchedDelete === "allow" || r.unmatchedDelete === "deny") {
+    base.unmatchedDelete = r.unmatchedDelete as UnmatchedDelete;
+  }
+  base.commandRules = cleanRules(r.commandRules);
+  base.fileRules = cleanRules(r.fileRules);
+  base.networkRules = cleanRules(r.networkRules);
+  if (r.autoBackup && typeof r.autoBackup === "object") {
+    const ab = r.autoBackup as Partial<SecurityConfig["autoBackup"]>;
+    if (typeof ab.enabled === "boolean") base.autoBackup.enabled = ab.enabled;
+    if (typeof ab.totalCapMB === "number" && Number.isFinite(ab.totalCapMB)) base.autoBackup.totalCapMB = Math.max(0, ab.totalCapMB);
+    if (typeof ab.fileCapMB === "number" && Number.isFinite(ab.fileCapMB)) base.autoBackup.fileCapMB = Math.max(0, ab.fileCapMB);
   }
   return base;
 }

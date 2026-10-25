@@ -875,6 +875,8 @@ td b { color: #405372; font-weight: 600; }
 .bad { color: var(--red); }
 
 .field-row { display: flex; flex-direction: column; gap: 6px; margin: 10px 0; }
+/* 安全中心规则行：一条规则 = 输入 + 动作 + 删除 */
+.sec-rule-row { display: flex; gap: 6px; align-items: center; }
 .field-row > label { font-size: 10.5px; color: #8b98b2; }
 .field-row input, .field-row textarea, .inline-input {
   border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;

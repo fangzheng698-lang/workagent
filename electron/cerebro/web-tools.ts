@@ -69,8 +69,14 @@ function fail(text: string, details: Record<string, unknown> = {}) {
 
 /**
  * 注册联网工具。返回 ToolDefinition 数组，由调用方交给 pi.registerTool。
+ *
+ * @param hooks 可选的内容级安全钩子（安全中心）：
+ *   - transformResult：抓取正文的安全后处理（敏感信息打码 / 注入特征标记）。
+ *     在 ok() 封装**之前**应用，保证模型看到的就是处理后的文本。
  */
-export function buildWebTools(): ToolDefinition[] {
+export function buildWebTools(hooks?: {
+  transformResult?: (text: string, url: string) => string;
+}): ToolDefinition[] {
   return [
     {
       name: "fetch",
@@ -151,7 +157,11 @@ export function buildWebTools(): ToolDefinition[] {
           const head =
             `HTTP ${res.status} ${res.statusText} · ${ct || "unknown"} · ` +
             `${truncated ? `已截断至 ${MAX_BYTES / 1024}KB` : `${buf.byteLength}B`}\n\n`;
-          return ok(head + body, { url: u.toString(), status: res.status, bytes: buf.byteLength });
+          let outText = body;
+          if (hooks?.transformResult) {
+            outText = hooks.transformResult(outText, u.toString());
+          }
+          return ok(head + outText, { url: u.toString(), status: res.status, bytes: buf.byteLength });
         } catch (e) {
           const msg = (e as Error).name === "AbortError"
             ? `${TIMEOUT_MS / 1000} 秒超时`
