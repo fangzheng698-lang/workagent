@@ -82,6 +82,7 @@ const mdSafety = await load("src/markdown-safety.ts");
 const historyMod = await load("src/input-history.ts");
 const pasteMod = await load("src/paste-image.ts");
 const planMod = await load("src/plan-steps.ts");
+const goalMod = await load("src/goal.ts");
 
 /* ── 构造最小 ChatBlock ── */
 const user = (id, text) => ({ id, kind: "user", text, at: 1000 });
@@ -1355,6 +1356,139 @@ check("looksLikePlan 与 extractPlan.confident 一致", () => {
   assert.equal(planMod.looksLikePlan("就是一句话"), false);
 });
 
+/* ══════════════ ⑮ 目标模式（Goal mode） ══════════════ */
+
+check("parseGoalDraft：精确切分", () => {
+  const g = goalMod.parseGoalDraft("第一行目标\n第二行继续\n1. 标准一\n2. 标准二\n3. [x] 旧勾选忽略");
+  assert.equal(g.objective, "第一行目标\n第二行继续");
+  assert.deepEqual(g.criteria, ["标准一", "标准二", "旧勾选忽略"]);
+});
+
+check("parseGoalDraft：没有列表项时标准为空（那是普通描述）", () => {
+  const g = goalMod.parseGoalDraft("就一大段话\n没有列表");
+  assert.equal(g.objective, "就一大段话\n没有列表");
+  assert.deepEqual(g.criteria, []);
+});
+
+check("parseGoalDraft：* 与 - [ ] 形态都认，空列表项丢弃", () => {
+  const g = goalMod.parseGoalDraft("目标\n* 星号项\n- [ ] 勾选框\n- \n- 真实项");
+  assert.deepEqual(g.criteria, ["星号项", "勾选框", "真实项"]);
+});
+
+check("isValidGoal：没目标 / 没标准都要拦，且说得出原因", () => {
+  assert.equal(goalMod.isValidGoal({ objective: "", criteria: ["a"] }).ok, false);
+  assert.equal(goalMod.isValidGoal({ objective: "x", criteria: [] }).ok, false);
+  assert.equal(goalMod.isValidGoal({ objective: "x", criteria: ["  ", ""] }).ok, false);
+  assert.equal(goalMod.isValidGoal({ objective: "x", criteria: ["a"] }).ok, true);
+  /* 原因必须非空——静默拒绝会让用户以为点了没反应 */
+  assert.ok(goalMod.isValidGoal({ objective: "x", criteria: [] }).reason);
+});
+
+check("formatGoalPrompt：含目标、编号标准、附件与验收块格式要求", () => {
+  const p = goalMod.formatGoalPrompt("修好构建", ["退出码 0", "无 warning"], ["/tmp/a.ts"]);
+  assert.ok(p.includes("目标：\n修好构建"));
+  assert.ok(p.includes("1. 退出码 0"));
+  assert.ok(p.includes("2. 无 warning"));
+  assert.ok(p.includes("/tmp/a.ts"));
+  /* 验收块头 + 勾选语法必须写进去，否则解析端没有契约可依 */
+  assert.ok(p.includes("[验收]"));
+  assert.ok(p.includes("- [x]"));
+  assert.ok(p.includes("- [ ]"));
+});
+
+check("parseVerdicts：全过的验收块", () => {
+  const s = goalMod.parseVerdicts("做完了。\n\n[验收]\n- [x] 标准一\n- [x] 标准二", ["标准一", "标准二"]);
+  assert.deepEqual(s, ["met", "met"]);
+});
+
+check("parseVerdicts：混合状态逐条对", () => {
+  const s = goalMod.parseVerdicts("[验收]\n- [x] 甲\n- [ ] 乙\n- [x] 丙", ["甲", "乙", "丙"]);
+  assert.deepEqual(s, ["met", "unmet", "met"]);
+});
+
+check("★ parseVerdicts：标准可重排——按文本匹配不按行号", () => {
+  /* 提示词说了"顺序不限"。按行号对会把重排误判成全部未达标 */
+  const s = goalMod.parseVerdicts("[验收]\n- [x] 丙\n- [ ] 甲\n- [x] 乙", ["甲", "乙", "丙"]);
+  assert.deepEqual(s, ["unmet", "met", "met"]);
+});
+
+check("parseVerdicts：认 numbered 与 * 形态、[X] 大写", () => {
+  const s = goalMod.parseVerdicts("[验收]\n1. [X] 甲\n* [x] 乙", ["甲", "乙"]);
+  assert.deepEqual(s, ["met", "met"]);
+});
+
+check("★ parseVerdicts：没验收块 → 全部待定，不算未达标", () => {
+  const s = goalMod.parseVerdicts("我做完了，应该都满足。", ["甲", "乙"]);
+  assert.deepEqual(s, ["unknown", "unknown"]);
+});
+
+check("parseVerdicts：块里没提某条 → 那条待定，不影响其他", () => {
+  const s = goalMod.parseVerdicts("[验收]\n- [x] 甲", ["甲", "乙"]);
+  assert.deepEqual(s, ["met", "unknown"]);
+});
+
+check("parseVerdicts：验收头之后的非勾选正文意味着块结束", () => {
+  const s = goalMod.parseVerdicts("[验收]\n- [x] 甲\n补充说明：乙还没做\n- [ ] 乙", ["甲", "乙"]);
+  /* 第二行起块已结束，"乙" 那行不算数 → 待定 */
+  assert.deepEqual(s, ["met", "unknown"]);
+});
+
+check("parseVerdicts：头写法兼容（验收：/## 验收/【验收】）", () => {
+  for (const head of ["[验收]", "验收：", "## 验收", "【验收】"]) {
+    const s = goalMod.parseVerdicts(`${head}\n- [x] 甲`, ["甲"]);
+    assert.deepEqual(s, ["met"], `头「${head}」应被识别`);
+  }
+});
+
+check("parseVerdicts：大小写与空白不影响匹配", () => {
+  const s = goalMod.parseVerdicts("[验收]\n- [x]  标准   一  ", ["标准一"]);
+  assert.deepEqual(s, ["met"]);
+});
+
+check("goalProgress：待定单独计数，不混进未达标", () => {
+  const p = goalMod.goalProgress(["met", "unmet", "unknown"]);
+  assert.equal(p.met, 1);
+  assert.equal(p.total, 3);
+  assert.equal(p.pending, 1);
+});
+
+check("goalProgress：手动覆盖压过智能体自评", () => {
+  const p = goalMod.goalProgress(["met", "unmet"], { c2: true });
+  assert.equal(p.met, 2);
+  const p2 = goalMod.goalProgress(["met"], { c1: false });
+  assert.equal(p2.met, 0);
+});
+
+check("criterionKey 稳定且与覆盖表配套", () => {
+  assert.equal(goalMod.criterionKey(0), "c1");
+  assert.equal(goalMod.criterionKey(2), "c3");
+  const p = goalMod.goalProgress(["unknown"], { c1: true });
+  assert.equal(p.met, 1);
+});
+
+check("statusLabel 三态措辞固定", () => {
+  assert.equal(goalMod.statusLabel("met"), "已达标");
+  assert.equal(goalMod.statusLabel("unmet"), "未达标");
+  assert.equal(goalMod.statusLabel("unknown"), "待定");
+});
+
+check("验收标准按会话存取（伪造 store）", () => {
+  const mem = new Map();
+  const store = {
+    getItem: (k) => (mem.has(k) ? mem.get(k) : null),
+    setItem: (k, v) => void mem.set(k, v),
+  };
+  goalMod.saveCriteria(store, "conv-a", ["一", "二"]);
+  assert.deepEqual(goalMod.loadCriteria(store, "conv-a"), ["一", "二"]);
+  /* 会话间不串味 */
+  assert.deepEqual(goalMod.loadCriteria(store, "conv-b"), []);
+  /* 脏数据不炸，退化为空 */
+  mem.set("cortex.criteria.conv-c", "{不是JSON");
+  assert.deepEqual(goalMod.loadCriteria(store, "conv-c"), []);
+  mem.set("cortex.criteria.conv-d", '["ok", 5, null]');
+  assert.deepEqual(goalMod.loadCriteria(store, "conv-d"), ["ok"]);
+});
+
 /* ══════════════ ⑰ 源码级不变量（防止实现被改回去） ══════════════ */
 
 const chatSrc = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf8");
@@ -1381,6 +1515,61 @@ check("滚动引擎挂的是手势事件，不是 scroll", () => {
 check("ChatPage 有 aria-live:log（屏幕阅读器播报新消息）", () => {
   assert.ok(/role="log"/.test(chatSrc));
   assert.ok(/aria-live="polite"/.test(chatSrc));
+});
+
+/* ── 目标模式接线（P0-1） ── */
+
+const modesSrc = fs.readFileSync(path.resolve("src/modes.ts"), "utf8");
+const goalSrc = fs.readFileSync(path.resolve("src/goal.ts"), "utf8");
+const plusSrc = fs.readFileSync(path.resolve("src/PlusMenu.tsx"), "utf8");
+
+check("modes.ts 有四种模式且含 goal", () => {
+  assert.ok(/"chat" \| "plan" \| "goal" \| "agents"/.test(modesSrc));
+  assert.ok(/id: "goal"/.test(modesSrc));
+});
+
+check("PlusMenu 的 MODE_ICON 覆盖全部模式（漏一个就渲染崩）", () => {
+  /* MODE_ICON 是 Record<WorkMode, ...>，TS 会拦；但运行时 fallback 会静默
+     显示错图标，这里双保险 */
+  for (const m of ["chat", "plan", "goal", "agents"]) {
+    assert.ok(new RegExp(`${m}:\\s*\\w+,`).test(plusSrc), `MODE_ICON 缺 ${m}`);
+  }
+});
+
+check("★ send() 里目标校验在排队检查之前（流式中也要先报目标问题）", () => {
+  const sendStart = chatSrc.indexOf("const send = async");
+  assert.ok(sendStart > 0, "找不到 send");
+  const body = chatSrc.slice(sendStart, sendStart + 1600);
+  const validateIdx = body.indexOf("isValidGoal");
+  const streamIdx = body.indexOf("if (rt.streaming)");
+  assert.ok(validateIdx > 0, "send 里应验目标");
+  assert.ok(streamIdx > 0, "send 里应有排队分支");
+  assert.ok(
+    validateIdx < streamIdx,
+    `目标校验(${validateIdx}) 必须在排队检查(${streamIdx}) 之前——否则流式期间只提示“不排队”，不说目标哪不对`,
+  );
+});
+
+check("目标发送走 formatGoalPrompt（不是裸发正文）", () => {
+  assert.ok(/formatGoalPrompt\(clean, criteria, attachments\)/.test(chatSrc));
+});
+
+check("验收对照发出去的那一版（sentGoal），不是编辑器当前值", () => {
+  assert.ok(/setSentGoal\(\{ objective: clean, criteria \}\)/.test(chatSrc));
+  assert.ok(/parseVerdicts\(lastAsst\.text, sentGoal\.criteria\)/.test(chatSrc));
+});
+
+check("手动覆盖以 criterionKey 寻址（换标准后不串味）", () => {
+  assert.ok(/criterionKey\(i\)/.test(chatSrc));
+});
+
+check("验收标准按会话持久化（切会话不丢、不串）", () => {
+  assert.ok(/saveCriteria\(localStorage, draftConvRef\.current, goalCriteria\)/.test(chatSrc));
+  assert.ok(/setGoalCriteria\(loadCriteria\(localStorage, activeConvId\)\)/.test(chatSrc));
+});
+
+check("★ goal.ts 的 norm 去全部空白（中英混排标准才能对上）", () => {
+  assert.ok(/replace\(\/\\s\+\/g, ""\)/.test(goalSrc), "norm 必须去空白而非压缩");
 });
 
 /* ══════════ 三块新能力的接线断言 ══════════ */
@@ -1567,7 +1756,6 @@ check("样式表有 prefers-reduced-motion 覆盖", () => {
   assert.ok(/\.tp-spin[^{]*\{[^}]*animation: none/.test(css), "旋转指示器必须能被关掉");
 });
 
-/* ── 收尾 ── */
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 项失败`);
 process.exit(fails === 0 ? 0 : 1);

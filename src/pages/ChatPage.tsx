@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity, AlertTriangle, ArrowDown, Clock3, FolderOpen, GitBranch, ListChecks, Network,
-  RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Wrench, ChevronDown,
+  RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Target, Wrench, ChevronDown,
   ChevronUp, Bot, Paperclip, Square, Search, X,
 } from "lucide-react";
 import { CAPABILITY_LIST } from "../data";
@@ -34,6 +34,11 @@ import {
 } from "../input-history";
 import { classifyPaste, pastedImageName } from "../paste-image";
 import { extractPlan, looksLikePlan, planSummary, toggleStep, type PlanStep } from "../plan-steps";
+import {
+  criterionKey, formatGoalPrompt, goalProgress, isValidGoal,
+  loadCriteria, parseVerdicts, saveCriteria,
+  type CriterionStatus,
+} from "../goal";
 import { useScrollFollower } from "../useScrollFollower";
 import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
 import type { Runtime } from "../usePiRuntime";
@@ -70,6 +75,21 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
   const [topology, setTopology] = useState<AgentTopology | null>(null);
   /** 多 Agent 执行中（禁用重复发送）。 */
   const [agentsBusy, setAgentsBusy] = useState(false);
+  /**
+   * 目标模式的验收标准。
+   *
+   * 目标正文就是 `prompt`（主输入框），不另设一份 —— 两个输入框放同一段
+   * 话必然打架。这里只多存结构化标准，按会话持久化（见下方草稿 effect）。
+   */
+  const [goalCriteria, setGoalCriteria] = useState<string[]>([]);
+  /**
+   * 已发送的目标 + 验收跟踪。
+   *
+   * 与编辑器分开存：发送后用户可能继续改标准，但验收必须对照**发出去
+   * 那一版**——否则改一个字，此前所有勾选的含义都变了。
+   */
+  const [sentGoal, setSentGoal] = useState<{ objective: string; criteria: string[] } | null>(null);
+  const [goalOverrides, setGoalOverrides] = useState<Record<string, boolean>>({});
   const taRef = useRef<HTMLTextAreaElement>(null);
 
   useAutoGrow(taRef, prompt);
@@ -193,11 +213,16 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     if (draftConvRef.current !== activeConvId) {
       saveDraft(draftConvRef.current, prompt);
       saveDraftFiles(draftConvRef.current, attachments);
+      saveCriteria(localStorage, draftConvRef.current, goalCriteria);
       draftConvRef.current = activeConvId;
       /* 读新会话的草稿 */
       const text = loadDraft(activeConvId);
       setPrompt(isRestorableDraft(text) ? text : "");
       setAttachments(loadDraftFiles(activeConvId));
+      /* 验收标准按会话换；发送中的目标与手动勾选不带过来 */
+      setGoalCriteria(loadCriteria(localStorage, activeConvId));
+      setSentGoal(null);
+      setGoalOverrides({});
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConvId]);
@@ -216,9 +241,10 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     const t = window.setTimeout(() => {
       saveDraft(activeConvId, prompt);
       saveDraftFiles(activeConvId, attachments);
+      saveCriteria(localStorage, activeConvId, goalCriteria);
     }, 300);
     return () => window.clearTimeout(t);
-  }, [prompt, attachments, activeConvId]);
+  }, [prompt, attachments, activeConvId, goalCriteria]);
 
   /**
    * 回答队列。
@@ -305,6 +331,25 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     const next = toggleStep(planSteps, key);
     setStepsOverride({ blockId: planInfo.blockId, steps: next });
   };
+
+  /**
+   * 目标验收状态：对照发出去的标准，解析最后一条回复里的验收块。
+   *
+   * 解析不出（模型没按格式输出）→ 全部"待定"，UI 显示"？"。
+   * **不把待定算成未达标**——那是两种完全不同的情况，混在一起会让
+   * 用户误判一次其实成功的运行。
+   */
+  const goalStatuses = useMemo(() => {
+    if (!sentGoal) return [] as CriterionStatus[];
+    const lastAsst = [...rt.blocks].reverse().find((b) => b.kind === "assistant" && b.text?.trim());
+    if (!lastAsst?.text) return sentGoal.criteria.map<CriterionStatus>(() => "unknown");
+    return parseVerdicts(lastAsst.text, sentGoal.criteria);
+  }, [sentGoal, rt.blocks]);
+
+  const goalProg = useMemo(
+    () => goalProgress(goalStatuses, goalOverrides),
+    [goalStatuses, goalOverrides],
+  );
 
   /**
    * 消息级操作。
@@ -487,6 +532,21 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
   ) : null;
 
   const send = async (text = prompt) => {
+    /**
+     * 目标模式：先验目标本身，且流式期间不排队。
+     *
+     * 不验就发——没写标准的目标发出去只是一次普通对话，用户以为在跑
+     * "目标模式"其实没有验收跟踪。静默的语义欺骗比报错更糟。
+     *
+     * 不排队的原因：队列只携带文字，目标的主体是结构化标准。硬塞进去
+     * 要么丢结构，要么发一封看不懂的文字。标准已按会话持久化，本轮结束
+     * 后用户再点一次发送即可——提示里说清"东西还在"，别让人以为没了。
+     */
+    if (mode === "goal") {
+      const v = isValidGoal({ objective: text.trim(), criteria: goalCriteria });
+      if (!v.ok) { notify(v.reason ?? "目标不完整"); return; }
+      if (rt.streaming) { notify("目标模式不排队：本轮结束后再发送（标准已保存）"); return; }
+    }
     const clean = text.trim();
     if (!clean && attachments.length === 0) return;
     onLeaveHome();
@@ -563,6 +623,15 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
      * 它要建多个 worker session、受并发/熔断约束、产出结构化的
      * details/unfinished —— 这些塞不进一次 prompt 调用。
      */
+    if (mode === "goal") {
+      const criteria = goalCriteria.map((c) => c.trim()).filter(Boolean);
+      /* 记下发出去的那一版：验收对照它，而不是对照编辑器里的当前值 */
+      setSentGoal({ objective: clean, criteria });
+      setGoalOverrides({});
+      await rt.send(formatGoalPrompt(clean, criteria, attachments));
+      return;
+    }
+
     if (mode === "plan") {
       await rt.send(
         `${withFiles}\n\n[工作模式：计划]\n请只输出计划：要做什么、分几步、每步的产出与验收标准、有哪些风险。` +
@@ -665,6 +734,48 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
     >
       {composer3.pop}
       {/*
+        目标编辑器（goal 模式）。
+
+        分工：**主输入框写目标，这里写"怎么算达成"**。不把目标也做成
+        一个输入框——两个框放同一段话必然打架，用户不知道该写哪个。
+
+        为什么标准可以为空时不禁用发送、而是发的时候告知：
+        空标准发出去只是一次普通对话，用户却以为在跑目标模式。
+      */}
+      {mode === "goal" && (
+        <div className="goal-editor" aria-label="验收标准编辑">
+          <div className="ge-head">
+            <Target size={12} />
+            <b>验收标准</b>
+            <span className="ge-hint">主输入框写目标，这里写怎么算达成 · 至少一条</span>
+            <button className="ge-add" onClick={() => setGoalCriteria((p) => [...p, ""])}>+ 添加</button>
+          </div>
+          <ol className="ge-list">
+            {goalCriteria.map((c, i) => (
+              <li key={i}>
+                <input
+                  className="ge-input"
+                  value={c}
+                  placeholder={`标准 ${i + 1}`}
+                  aria-label={`验收标准 ${i + 1}`}
+                  onChange={(e) => setGoalCriteria((p) => p.map((x, j) => (j === i ? e.target.value : x)))}
+                />
+                <button
+                  className="ge-del"
+                  title="删除这一条"
+                  onClick={() => setGoalCriteria((p) => p.filter((_, j) => j !== i))}
+                >
+                  <X size={11} />
+                </button>
+              </li>
+            ))}
+            {goalCriteria.length === 0 && (
+              <li className="ge-empty">还没有标准——没有标准的目标只是普通对话</li>
+            )}
+          </ol>
+        </div>
+      )}
+      {/*
         计划清单（plan 模式）。
 
         ## 为什么钉在输入框上方而不是塞进对话流
@@ -698,6 +809,53 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
                 </label>
               </li>
             ))}
+          </ol>
+        </div>
+      ) : null}
+      {/*
+        验收跟踪（goal 模式，发送过目标后出现）。
+
+        ## 为什么勾选框可以手动改
+
+        智能体的自评是参考不是判决——它说 [x] 可能虚报，说"待定"只是
+        没按格式说话。用户是最终裁判，勾选框必须能覆盖。
+
+        ## 为什么"待定"要显示"？"而不是藏起来
+
+        待定是**信息**：它告诉用户"这条智能体没给结论，你得自己看"。
+        混进未达标里会让用户以为智能体汇报了失败。
+      */}
+      {sentGoal && goalStatuses.length > 0 ? (
+        <div className="plan-dock goal-dock" aria-label="验收标准跟踪">
+          <div className="pd-head">
+            <Target size={12} />
+            <b>验收</b>
+            <span className="pd-prog">
+              {goalProg.met}/{goalProg.total} 已达标
+              {goalProg.pending > 0 && ` · ${goalProg.pending} 待定`}
+            </span>
+          </div>
+          <ol className="pd-list">
+            {sentGoal.criteria.map((c, i) => {
+              const key = criterionKey(i);
+              const checked = key in goalOverrides ? goalOverrides[key] : goalStatuses[i] === "met";
+              return (
+                <li key={key}>
+                  <label className={checked ? "done" : ""}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => setGoalOverrides((p) => ({ ...p, [key]: !checked }))}
+                      aria-label={c}
+                    />
+                    <span className="pd-text">{c}</span>
+                    {goalStatuses[i] === "unknown" && !(key in goalOverrides) && (
+                      <em className="gd-q" title="智能体未对这条给出结论，待你确认">?</em>
+                    )}
+                  </label>
+                </li>
+              );
+            })}
           </ol>
         </div>
       ) : null}
@@ -918,7 +1076,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
             */}
             {mode !== "chat" && (
               <span className={`mode-badge ${mode}`} title={`当前模式：${modeMeta(mode).label}`}>
-                {mode === "plan" ? <ListChecks size={12} /> : <Network size={12} />}
+                {mode === "plan" ? <ListChecks size={12} /> : mode === "goal" ? <Target size={12} /> : <Network size={12} />}
                 {modeMeta(mode).label}
                 {mode === "agents" && (
                   <em>{topology ? TOPOLOGY_META.find((t) => t.id === topology)?.label : "自动"}</em>

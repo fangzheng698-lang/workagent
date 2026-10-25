@@ -660,6 +660,54 @@ code { font-family: var(--mono); }
 .pd-list label.done .pd-text { color: #a8b2c3; text-decoration: line-through; }
 
 /**
+ * 目标编辑器（goal 模式的验收标准编辑）。
+ *
+ * 视觉贴近 plan-dock（同一块区域、同一职责家族），但用青绿色区分
+ * "这是目标不是计划"——两者可能同时出现在屏幕上，不能靠位置认。
+ */
+.goal-editor {
+  margin: 0 0 6px; padding: 7px 10px 8px;
+  background: #f6fbf9; border: 1px solid #d8ece3; border-radius: 9px;
+}
+.ge-head {
+  display: flex; align-items: center; gap: 5px;
+  font-size: 10.5px; color: #6d8a80; line-height: 1.6;
+}
+.ge-head svg { color: #3a9d7d; flex-shrink: 0; }
+.ge-head b { font-weight: 500; color: #2f7d63; }
+.ge-hint { color: #8aa89d; }
+.ge-add {
+  margin-left: auto; border: none; background: none; cursor: pointer;
+  font-size: 10.5px; color: #2f7d63; padding: 1px 5px; border-radius: 5px;
+}
+.ge-add:hover { background: #e3f2ec; }
+.ge-list { list-style: none; margin: 5px 0 0; padding: 0; display: grid; gap: 3px; }
+.ge-list li { display: flex; align-items: center; gap: 5px; }
+.ge-input {
+  flex: 1; min-width: 0; border: 1px solid #d8ece3; border-radius: 6px;
+  padding: 3px 7px; font-size: 11.5px; color: #37474f; background: #fff;
+}
+.ge-input:focus { outline: none; border-color: #3a9d7d; }
+.ge-input::placeholder { color: #a7c3b8; }
+.ge-del {
+  border: none; background: none; cursor: pointer; color: #9db8ae;
+  padding: 2px; border-radius: 4px; flex-shrink: 0;
+}
+.ge-del:hover { color: #c05353; background: #fbecec; }
+.ge-empty { font-size: 11px; color: #8aa89d; padding: 2px; }
+
+/* 验收 dock：复用 plan-dock 骨架，只补"待定"标记 */
+.goal-dock { background: #f6fbf9; border-color: #d8ece3; }
+.goal-dock .pd-head svg { color: #3a9d7d; }
+.goal-dock .pd-head b { color: #2f7d63; }
+.goal-dock .pd-list input { accent-color: #2f7d63; }
+.gd-q {
+  flex-shrink: 0; font-style: normal; font-size: 10.5px; font-weight: 500;
+  color: #8a6206; background: #fdf3dc; border-radius: 4px;
+  padding: 0 4px; margin-left: 2px;
+}
+
+/**
  * 附件缩略图。
  *
  * 只对图片路径显示。尺寸固定（40px）避免不同图片把附件条撑成不同高度
@@ -1233,6 +1281,22 @@ td b { color: #405372; font-weight: 600; }
 .compaction-note.multiline { align-items: flex-start; line-height: 1.75; }
 .compaction-note.multiline svg { margin-top: 3px; flex-shrink: 0; }
 .compaction-note.multiline span { white-space: pre-wrap; word-break: break-word; }
+
+/**
+ * 审批结果的「一行灰字」形态（quiet）。
+ *
+ * 同样是旁注，但审批结束**没有任何事需要用户处理** —— 蓝卡会让人以为
+ * 还有待处理项，而一次任务里连着放行几条就叠成一片，把答案顶出屏幕
+ * （用户截图反馈）。去掉底色和边框，只留一行小字：
+ * 回头翻得到，正着读不挡路。
+ */
+.compaction-note.quiet {
+  padding: 1px 0; gap: 6px;
+  background: transparent; border: 0; border-radius: 0;
+  color: #8b94a6; font-size: 11px;
+}
+.compaction-note.quiet svg { flex-shrink: 0; opacity: .85; }
+.compaction-note.quiet span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /**
  * 上下文压缩分隔行。

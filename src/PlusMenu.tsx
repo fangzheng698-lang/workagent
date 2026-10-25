@@ -18,7 +18,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   Bot, Check, ChevronRight, ListChecks, MessageSquare, Network, Paperclip,
-  Plus, Sparkles, Wrench, X,
+  Plus, Sparkles, Target, Wrench, X,
 } from "lucide-react";
 import type { AgentPreset, SkillInfo } from "./bridge";
 import type { Runtime } from "./usePiRuntime";
@@ -32,6 +32,7 @@ type Panel = "root" | "modes" | "topology" | "experts" | "tools" | "skills";
 const MODE_ICON: Record<WorkMode, typeof MessageSquare> = {
   chat: MessageSquare,
   plan: ListChecks,
+  goal: Target,
   agents: Network,
 };
 
@@ -211,7 +212,7 @@ export function PlusMenu({
                       else setOpen(false);
                     }}
                   >
-                    <span className={`plus-row-ic ${m.id === "agents" ? "violet" : m.id === "plan" ? "amber" : ""}`}>
+                    <span className={`plus-row-ic ${m.id === "agents" ? "violet" : m.id === "plan" ? "amber" : m.id === "goal" ? "teal" : ""}`}>
                       <Icon size={14} />
                     </span>
                     <span className="plus-row-text">
