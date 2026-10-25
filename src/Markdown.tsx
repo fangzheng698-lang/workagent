@@ -18,6 +18,7 @@
  * 但代码块的边界和复制按钮依然在，最关键的可用性不丢。
  */
 import { useCallback, useMemo, useState } from "react";
+import { safeUrlTransform } from "./markdown-safety";
 import { Check, Copy } from "lucide-react";
 
 /** 复制按钮：复制成功的反馈必须**看得见**，否则用户会反复点。 */
@@ -182,6 +183,24 @@ export function MessageBody({ text, rich }: { text: string; rich?: boolean }) {
           <MD
             remarkPlugins={plugins}
             rehypePlugins={rehype}
+            /**
+             * URL 白名单。
+             *
+             * ## 为什么这一条是"现存风险"而不是"潜在风险"
+             *
+             * 模型完全可能输出 `[点我](javascript:...)`。react-markdown
+             * 默认会把它渲染成可点击的 `<a href="javascript:...">`，
+             * 点一下就在应用上下文里执行了。这不需要引入任何额外插件。
+             *
+             * `safeUrlTransform` 用白名单（http/https/mailto/tel + 相对路径）
+             * 判定，其余返回空串 —— 链接变成不可点的文字，信息还在，
+             * 执行面消失。
+             *
+             * 注意：这里**没有**引 `rehype-raw`。一旦有人为了"支持 HTML
+             * 输出"加上它，必须先配 rehype-sanitize —— 见
+             * `markdown-safety.ts` 的 `canEnableRawHtml` 与门禁断言。
+             */
+            urlTransform={safeUrlTransform}
             components={{
               pre: (p: { node?: HastNode }) => {
                 const codeNode = p.node?.children?.find((c) => c.tagName === "code");
