@@ -79,6 +79,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 自动萃取开关（落盘 + 即时生效）。 */
   memoryAuto: (payload: { enabled: boolean }) =>
     ipcRenderer.invoke("cerebro:memory:auto", payload),
+  /** 记忆注入预算（字节；0 或负数 = 不限）。 */
+  setMemoryBudget: (bytes: number) =>
+    ipcRenderer.invoke("cerebro:memory:budget", { bytes }),
 
   /** 日记（agent_end 自动落盘的轮次记录）。 */
   diary: () => ipcRenderer.invoke("cerebro:diary"),

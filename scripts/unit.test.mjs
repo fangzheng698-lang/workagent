@@ -1278,3 +1278,148 @@ test("跨会话聚合：能从会话路径正确定位 _conversations（层数�
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+/* ── 18. 记忆注入预算（electron/cerebro/memory-budget.ts） ──
+ *
+ * 守的是三条：
+ *   1. 未超预算 → 一条不裁（不破坏原有行为）
+ *   2. 超预算 → 整条丢弃，绝不切出半句残句
+ *   3. 裁剪必告知（静默缺失比缺失更危险）
+ */
+const { applyMemoryBudget, DEFAULT_MEMORY_BUDGET_BYTES } = await import(
+  "../dist-electron/cerebro/memory-budget.js"
+);
+
+const fact = (text, domain = "general") => ({ text, domain });
+
+test("记忆预算：未超预算时一条不裁，且通知为空", () => {
+  const facts = [fact("a"), fact("b"), fact("c")];
+  const r = applyMemoryBudget(facts, 10_000);
+  assert.equal(r.kept.length, 3);
+  assert.equal(r.omitted, 0);
+  assert.equal(r.truncated, false);
+  assert.equal(r.notice, "", "没裁剪就不该有通知，否则模型被无谓干扰");
+  assert.deepEqual(r.kept.map((f) => f.text), ["a", "b", "c"], "顺序必须原样");
+});
+
+test("记忆预算：超预算按整条丢弃，不产生半句残句", () => {
+  const facts = [fact("一二三四五六七八九十"), fact("甲乙丙丁戊己庚辛")];
+  // 每条约 4 字节/字 * 10 + 前缀 ≈ 34 字节，给 40 只够放一条
+  const r = applyMemoryBudget(facts, 40);
+  assert.ok(r.kept.length >= 1);
+  assert.ok(r.omitted >= 1);
+  for (const f of r.kept) {
+    assert.ok(facts.some((x) => x.text === f.text), "保留项必须是完整原条目，不能是被切过的");
+  }
+});
+
+test("记忆预算：裁剪通知要说清省略几条、原文在哪、不要以为看全了", () => {
+  const r = applyMemoryBudget([fact("a".repeat(200), "coding")], 10);
+  assert.equal(r.truncated, true);
+  assert.match(r.notice, /省略/);
+  assert.match(r.notice, /MEMORY\.md/, "必须给出原文位置，否则模型无法取回");
+  assert.match(r.notice, /不要假设记忆只有这些/, "静默缺失是最危险的形态");
+});
+
+test("记忆预算：多域轮流取，不让大域挤掉小域", () => {
+  // general 有 3 条大条目，coding 有 1 条小条目。若按顺序填满，coding 永远进不来。
+  const facts = [
+    fact("g".repeat(60), "general"),
+    fact("g".repeat(60), "general"),
+    fact("g".repeat(60), "general"),
+    fact("c".repeat(20), "coding"),
+  ];
+  const oneBig = 60 + 4; // "- " + text + "\n"
+  const r = applyMemoryBudget(facts, oneBig + 30);
+  assert.ok(
+    r.kept.some((f) => f.domain === "coding"),
+    "预算充足到能放下 coding 那条时，必须让每个域都分到，而不是被 general 占满",
+  );
+});
+
+test("记忆预算：预算非法值按不限处理（宁可多注入，不要静默清空）", () => {
+  const facts = [fact("a"), fact("b")];
+  for (const bad of [0, -1, NaN, Infinity]) {
+    const r = applyMemoryBudget(facts, bad);
+    assert.equal(r.kept.length, 2, `预算=${bad} 时不该清空记忆`);
+  }
+});
+
+test("记忆预算：默认上限存在且足够容纳正常记忆（不误伤）", () => {
+  assert.ok(DEFAULT_MEMORY_BUDGET_BYTES >= 16 * 1024, "默认预算不能小于写入侧的单文件上限");
+  // 100 条中等长度中文事实应当完整注入
+  const facts = Array.from({ length: 100 }, (_, i) => fact(`第 ${i} 条事实内容描述大约四十个字符左右的一个项目约定`, "coding"));
+  const r = applyMemoryBudget(facts);
+  assert.equal(r.truncated, false, `100 条事实不该被裁，实际占用 ${r.usedBytes} 字节`);
+});
+
+test("记忆预算：空白/脏输入被忽略，不产生幽灵条目", () => {
+  const r = applyMemoryBudget([fact(""), fact("  "), fact("真实事实"), null, { text: 123 }], 1000);
+  assert.equal(r.kept.length, 1);
+  assert.equal(r.kept[0].text, "真实事实");
+});
+
+test("记忆预算：未超预算时，渲染结果与改造前逐字节一致（不破坏原有行为）", async () => {
+  /**
+   * 这是本改造的**底线断言**：加了预算控制，但预算没触发时，
+   * 模型看到的记忆必须与改造前完全相同 —— 顺序、分组、排版都不能变。
+   *
+   * 用真实磁盘数据比对：旧算法（整块 text.trim() 拼接）vs 新算法
+   * （按事实重建）。任何一字节差异都说明我改坏了原有行为。
+   */
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const os = await import("node:os");
+  const { splitBullets } = await import("../dist-electron/memory-ops.js");
+  const { retainUnclaimedGeneral } = await import("../dist-electron/cerebro/memory-domains.js");
+  const { applyMemoryBudget: apply } = await import("../dist-electron/cerebro/memory-budget.js");
+
+  const dir = path.join(os.homedir(), "CerebroWorkspace", "tenant-east-gov", "memory");
+  if (!fs.existsSync(path.join(dir, "MEMORY.md"))) {
+    // 真实数据不存在时跳过（CI/其他机器），不伪造数据来"通过"
+    return;
+  }
+  const dom = "coding";
+  const df = path.join(dir, "domains", `${dom}.md`);
+  const dtext = fs.existsSync(df) ? fs.readFileSync(df, "utf-8") : "";
+  const own = splitBullets(dtext).bullets;
+
+  const allD = [];
+  const dd = path.join(dir, "domains");
+  if (fs.existsSync(dd)) {
+    for (const f of fs.readdirSync(dd)) {
+      allD.push(...splitBullets(fs.readFileSync(path.join(dd, f), "utf-8")).bullets);
+    }
+  }
+  const g = retainUnclaimedGeneral(
+    splitBullets(fs.readFileSync(path.join(dir, "MEMORY.md"), "utf-8")).bullets,
+    [...allD, ...own],
+  );
+
+  // 旧实现
+  const oldSecs = [];
+  if (dtext.trim()) oldSecs.push(`【${dom} 域】\n${dtext.trim()}`);
+  if (g.kept.length) {
+    oldSecs.push(`${oldSecs.length ? "【通用】\n" : ""}${g.kept.map((b) => `- ${b}`).join("\n")}`);
+  }
+  const OLD = oldSecs.join("\n\n");
+
+  // 新实现
+  const facts = [];
+  for (const b of own) facts.push({ text: b, domain: dom });
+  for (const b of g.kept) facts.push({ text: b, domain: "general" });
+  const r = apply(facts, 24 * 1024);
+  const byd = new Map();
+  for (const f of r.kept) {
+    if (!byd.has(f.domain)) byd.set(f.domain, []);
+    byd.get(f.domain).push(f.text);
+  }
+  const newSecs = [];
+  const a = byd.get(dom);
+  if (a?.length) newSecs.push(`【${dom} 域】\n${a.map((x) => `- ${x}`).join("\n")}`);
+  const gg = byd.get("general");
+  if (gg?.length) newSecs.push(`${newSecs.length ? "【通用】\n" : ""}${gg.map((x) => `- ${x}`).join("\n")}`);
+  const NEW = newSecs.join("\n\n");
+
+  assert.equal(NEW, OLD, "未超预算时注入内容必须与改造前逐字节一致");
+});

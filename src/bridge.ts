@@ -22,7 +22,21 @@ export type RuntimeEvent =
   /** 绕过审计（仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
-  | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string; diffStat?: { added: number; removed: number } }
+  | {
+      type: "tool-end";
+      callId: string;
+      tool: string;
+      ok: boolean;
+      result?: string;
+      error?: string;
+      diffStat?: { added: number; removed: number };
+      /** 展示用 diff 文本（主进程已按上限裁剪）。 */
+      diff?: string;
+      /** 是否被裁剪（裁剪时必须告知，不能假装完整）。 */
+      diffTruncated?: boolean;
+      /** 裁剪前的总行数。 */
+      diffTotalLines?: number;
+    }
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
@@ -341,6 +355,11 @@ export interface MemoryInfo {
   domains?: string[];
   /** 当前实际读取的全部记忆文件（域文件 + 通用层）。 */
   sources?: Array<{ domain: string; path: string; exists: boolean; count: number }>;
+  /**
+   * 注入预算状态。`truncated` 为真时界面必须显示"省略了几条、去哪看"，
+   * 否则用户只会觉得"我的记忆丢了"。可选：老后端不返回。
+   */
+  budget?: { limitBytes: number; usedBytes: number; total: number; kept: number; truncated: boolean };
 }
 
 /** 用户自定义的模型条目（OpenAI 兼容端点）。 */
@@ -571,6 +590,8 @@ export interface CerebroBridge {
   memoryExtract(): Promise<{ applied: number; skipped: number }>;
   /** 自动萃取开关。 */
   memoryAuto(payload: { enabled: boolean }): Promise<{ ok: boolean; enabled: boolean }>;
+  /** 记忆注入预算（字节；0 或负数 = 不限）。 */
+  setMemoryBudget(bytes: number): Promise<{ ok: boolean; bytes?: number; error?: string }>;
   diary(): Promise<{ path: string; exists: boolean; content: string }>;
   deleteConversation(id: string): Promise<{ ok: boolean; error?: string }>;
 

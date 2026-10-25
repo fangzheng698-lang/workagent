@@ -52,6 +52,7 @@ import {
 
 import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
 import { extractDiffStat } from "./cerebro/diff-stat.js";
+import { extractDiff } from "./cerebro/diff-parse.js";
 import { BackgroundTaskManager, type BackgroundTask } from "./agents/background-tasks.js";
 import {
   classifyTool,
@@ -102,6 +103,11 @@ import {
 import { filterSkillsByDomain } from "./cerebro/skill-domains.js";
 import { mergeSkillDomainIndex } from "./cerebro/skill-domain-index.js";
 import { memoryFileForDomain, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./cerebro/memory-domains.js";
+import {
+  applyMemoryBudget,
+  DEFAULT_MEMORY_BUDGET_BYTES,
+  type MemoryFact,
+} from "./cerebro/memory-budget.js";
 import { skillNameFromPath, findPruneCandidates, summarizeUsage } from "./cerebro/skill-usage.js";
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
@@ -289,7 +295,27 @@ export type RuntimeEvent =
   /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
-  | { type: "tool-end"; callId: string; tool: string; ok: boolean; result?: string; error?: string; diffStat?: { added: number; removed: number } }
+  | {
+      type: "tool-end";
+      callId: string;
+      tool: string;
+      ok: boolean;
+      result?: string;
+      error?: string;
+      diffStat?: { added: number; removed: number };
+      /**
+       * 展示用 diff 文本（已按行数上限裁剪）。
+       *
+       * 与 `diffStat` 的分工：`diffStat` 是"改了多少"（一行摘要用），
+       * 这个是"改了什么"（展开后看）。没有 diff 的工具（read/bash）
+       * 两者都没有。
+       */
+      diff?: string;
+      /** diff 是否被裁剪过（裁剪时必须告知，不能假装完整）。 */
+      diffTruncated?: boolean;
+      /** 裁剪前的总行数，用于"还有 N 行未显示"。 */
+      diffTotalLines?: number;
+    }
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
@@ -435,6 +461,17 @@ export class PiRuntime {
    * 所以写入收敛到主域，读取才展开。
    */
   private memoryDomains: string[] = [];
+  /**
+   * 记忆注入的字节预算。
+   *
+   * 为什么需要：`readMemory` 会对**每个**域文件各切 16KB 再拼接，
+   * 没有总量上限 —— 3 个域最坏注入 144KB。域越分越多时线性放大。
+   * 24KB 足以容纳 120+ 条事实，它的作用是兜住异常增长，
+   * 不是压榨正常用量（压太紧会无故裁掉用户正常的记忆）。
+   *
+   * 可在设置里调整；设为 0 或负数 = 不限（回到旧行为）。
+   */
+  private memoryBudgetBytes: number = DEFAULT_MEMORY_BUDGET_BYTES;
   /**
    * 最近一次技能过滤的真实结果（供设置页/自检展示）。
    *
@@ -1195,9 +1232,31 @@ export class PiRuntime {
            * edit/write 的 diff 统计。SDK 把「展示用 diff」放在结果的
            * `details.diff`（EditToolDetails），summarizeResult 只读 content
            * —— 之前这里把它整个丢掉了，UI 想显示 `+N -M` 也无米下锅。
-           * 统计在主进程算一次，前端只拿两个数字，不传整段 diff 文本。
            */
           diffStat: extractDiffStat(raw),
+          /**
+           * 展示用 diff 文本。
+           *
+           * ## 为什么现在要传（原来刻意不传）
+           *
+           * 原先的理由是"前端只拿两个数字，不传整段文本"，省内存。
+           * 结果是 UI 只能显示 `+12 −3`，用户看到"改了 3 个文件"却
+           * 看不到改了什么，只能自己去翻文件 —— 而 diff 早就已经在
+           * 主进程手里了，等于白算。
+           *
+           * ## 裁剪是硬要求
+           *
+           * 事件要跨进程序列化。lockfile 那种几万行的 diff 会把两侧
+           * 内存都撑起来、卡住事件队列。`extractDiff` 按 MAX_DIFF_LINES
+           * 截断并带回 `truncated`/`totalLines`，UI 据此如实说
+           * "还有 N 行未显示" —— 不假装完整。
+           */
+          ...(() => {
+            const d = extractDiff(raw);
+            return d
+              ? { diff: d.diff, diffTruncated: d.truncated, diffTotalLines: d.totalLines }
+              : {};
+          })(),
         });
         // 证据链：真的落一行，含真实耗时
         const started = callId ? this.callStartedAt.get(callId) : undefined;
@@ -3145,20 +3204,31 @@ export class PiRuntime {
    * 通用事实是兜底背景。两段用不同小标题隔开 —— 混成一坨时模型
    * 分不清哪条是"只在本域成立"的，容易跨域误用。
    */
-  private readMemory(): string {
-    if (this.opts.memoryEnabled === false) return "";
-    const sections: string[] = [];
+  /**
+   * 收集本次注入要用的全部事实（域层 + 通用层，已做"域认领剔除"）。
+   *
+   * 抽成独立方法的原因：注入（readMemory）与界面展示（memoryInfo.budget）
+   * 必须用**同一份**数据源。两边各写一套的话，界面会显示"没超预算"
+   * 而实际注入被裁掉 —— 这种不一致比不显示更糟，因为用户会据此认为
+   * 记忆没问题。
+   *
+   * 通用层的剔除逻辑见下方注释（这是"分域真正生效"的关键）。
+   */
+  private collectMemoryFacts(): MemoryFact[] {
+    const facts: MemoryFact[] = [];
     const ownBullets: string[] = [];
     /**
      * 多域智能体（如 `["pentest","ctf"]`）会读到多个域文件。
-     * 每个域单独一节，不互相混淆。
+     * 每个域的事实打上域标签，渲染时仍分段（不互相混淆），
+     * 但预算在**全局**统一计算 —— 否则域越多注入越大。
      */
     for (const d of this.memoryDomains) {
       if (!d || d === "general") continue;
       const text = this.readFileSafe(this.domainMemoryPath(d));
       if (!text.trim()) continue;
-      sections.push(`【${d} 域】\n${text.trim()}`);
-      ownBullets.push(...splitBullets(text).bullets);
+      const bullets = splitBullets(text).bullets;
+      ownBullets.push(...bullets);
+      for (const b of bullets) facts.push({ text: b, domain: d });
     }
 
     /**
@@ -3190,12 +3260,62 @@ export class PiRuntime {
           `[cerebro] 通用记忆剔除 ${claimedCount} 条已归属域文件的条目（剩余 ${kept.length} 条通用事实）`,
         );
       }
-      if (kept.length > 0) {
-        const header = sections.length > 0 ? "【通用】\n" : "";
-        sections.push(`${header}${kept.map((b) => `- ${b}`).join("\n")}`);
-      }
+      for (const b of kept) facts.push({ text: b, domain: "general" });
     }
-    return sections.join("\n\n");
+    return facts;
+  }
+
+  /**
+   * 渲染注入内容：域分段 + 通用段，并按预算裁剪。
+   *
+   * 未超预算时输出与改造前**逐字节一致**（顺序、分组、排版都不变）——
+   * 这是"不破坏原有能力"的底线：加了预算控制但预算没触发时，
+   * 模型看到的东西必须和以前完全一样。
+   */
+  private readMemory(): string {
+    if (this.opts.memoryEnabled === false) return "";
+    const facts = this.collectMemoryFacts();
+    if (facts.length === 0) return "";
+
+    const budget = applyMemoryBudget(facts, this.memoryBudgetBytes);
+    if (budget.truncated) {
+      console.log(
+        `[cerebro] 记忆注入裁剪：保留 ${budget.kept.length}/${facts.length} 条，` +
+          `占用 ${budget.usedBytes}/${budget.limitBytes} 字节`,
+      );
+    }
+    // 极端情况：预算连一条都放不下。宁可不注入，也不注入半条残句。
+    if (budget.kept.length === 0) return "";
+
+    const byDomain = new Map<string, string[]>();
+    for (const f of budget.kept) {
+      const arr = byDomain.get(f.domain);
+      if (arr) arr.push(f.text);
+      else byDomain.set(f.domain, [f.text]);
+    }
+    const sections: string[] = [];
+    for (const d of this.memoryDomains) {
+      if (!d || d === "general") continue;
+      const arr = byDomain.get(d);
+      if (!arr || arr.length === 0) continue;
+      sections.push(`【${d} 域】\n${arr.map((b) => `- ${b}`).join("\n")}`);
+    }
+    const generalKept = byDomain.get("general");
+    if (generalKept && generalKept.length > 0) {
+      const header = sections.length > 0 ? "【通用】\n" : "";
+      sections.push(`${header}${generalKept.map((b) => `- ${b}`).join("\n")}`);
+    }
+    // 兜底：预算保留的域不在 memoryDomains 里（理论上不会），也要渲染出来
+    if (sections.length === 0) {
+      sections.push(budget.kept.map((f) => `- ${f.text}`).join("\n"));
+    }
+
+    const body = sections.join("\n\n");
+    /**
+     * 裁剪告知放在**末尾**：它是对整体的注脚，放前面会打断事实列表。
+     * 措辞刻意强调"不要假设记忆只有这些"，因为静默缺失比缺失本身更危险。
+     */
+    return budget.notice ? `${body}\n\n${budget.notice}` : body;
   }
 
   /**
@@ -3222,11 +3342,23 @@ export class PiRuntime {
     return out;
   }
 
-  /** 读文件，失败/不存在返回空串（记忆链路绝不因 IO 抛错）。 */
+  /**
+   * 读文件，失败/不存在返回空串（记忆链路绝不因 IO 抛错）。
+   *
+   * ## 为什么不再在这里截断
+   *
+   * 原实现是 `.slice(0, 16 * 1024)` —— 按 UTF-16 码元硬切，中文会切在
+   * 字符中间，把一条事实变成半句残句注入系统提示。而且写入侧按
+   * **字节**判定上限（`Buffer.byteLength`），读侧按**码元**，两侧口径
+   * 不同：一个"写入时没超限"的文件仍可能被读侧切掉尾巴。
+   *
+   * 现在把裁剪的责任上移到 `applyMemoryBudget`：那里按整条事实取舍，
+   * 不会产出半句话。这里只负责读全，读失败返回空串（fail-open）。
+   */
   private readFileSafe(p: string): string {
     if (!p || !fs.existsSync(p)) return "";
     try {
-      return fs.readFileSync(p, "utf-8").slice(0, 16 * 1024);
+      return fs.readFileSync(p, "utf-8");
     } catch {
       return "";
     }
@@ -3262,6 +3394,11 @@ export class PiRuntime {
     domains: string[];
     /** 当前实际可读的全部记忆文件（域文件 + 通用层），供界面解释"为什么少了"。 */
     sources: Array<{ domain: string; path: string; exists: boolean; count: number }>;
+    /**
+     * 注入预算：上限与实际用量。超限时界面要能说清"少了几条、去哪看"，
+     * 否则用户只会觉得"我的记忆丢了"。
+     */
+    budget: { limitBytes: number; usedBytes: number; total: number; kept: number; truncated: boolean };
   } {
     /**
      * `path/content` 保持**写入落点**的语义（主域文件），
@@ -3316,6 +3453,22 @@ export class PiRuntime {
       lastExtractOps: this.lastExtractOps,
       domains: [...this.memoryDomains],
       sources,
+      /**
+       * 预算状态用**与注入完全相同的收集逻辑**算，不能另写一套估算 ——
+       * 两套算法稍有差异，界面就会显示"没超预算"而实际注入被裁了，
+       * 那种不一致比不显示更糟。
+       */
+      budget: (() => {
+        const facts = this.collectMemoryFacts();
+        const r = applyMemoryBudget(facts, this.memoryBudgetBytes);
+        return {
+          limitBytes: r.limitBytes,
+          usedBytes: r.usedBytes,
+          total: facts.length,
+          kept: r.kept.length,
+          truncated: r.truncated,
+        };
+      })(),
     };
   }
 
@@ -4114,6 +4267,20 @@ export class PiRuntime {
   async reloadSkills(): Promise<void> {
     await this.resourceLoader?.reload();
     this.rebuildSystemPromptAfterSkillChange();
+  }
+
+  /**
+   * 设置记忆注入的字节预算（0 或负数 = 不限，回到改造前行为）。
+   *
+   * 为什么做成可调而不是写死：预算该多大取决于「记忆里装什么」，
+   * 而这因用户而异。写死会让"记忆很多但都很重要"的用户无故丢事实，
+   * 也让排查时无法把变量摘掉做对照 —— 后者是定位"为什么这条记忆
+   * 没进来"的必要手段。
+   */
+  setMemoryBudget(bytes: number): void {
+    const n = Number(bytes);
+    this.memoryBudgetBytes = Number.isFinite(n) ? Math.floor(n) : DEFAULT_MEMORY_BUDGET_BYTES;
+    this.pushSnapshot();
   }
 
   /**
