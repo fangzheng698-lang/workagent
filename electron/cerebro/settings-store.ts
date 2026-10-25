@@ -34,6 +34,20 @@ export interface AgentPreset {
   trust: TrustLevel;
   /** 追加到系统提示的画像；空串 = 不注入。 */
   persona: string;
+  /**
+   * 本智能体所属的技能域（见 cerebro/skill-domains.ts）。
+   *
+   * ## 为什么是"域"而不是技能白名单
+   *
+   * 白名单（列出每个技能名）不可维护：装一个新技能就要改 N 个预设，
+   * 漏改的症状是"新技能在这个智能体里永远用不上"，且不报错。
+   * 域是可枚举的稳定集合，加技能只需给 SKILL.md 标 `domain:`。
+   *
+   * `undefined` 与 `[]` 都表示**不过滤**（向后兼容：升级前保存的预设
+   * 没有这个字段，行为必须完全不变）。`general` 恒被保留，所以
+   * 写 `["coding"]` 实际等于 coding + general。
+   */
+  domains?: string[];
   /** 内置预设不可删除（可以改名/改工具集）。 */
   builtIn: boolean;
   tone: "blue" | "violet" | "green" | "amber";
@@ -147,6 +161,14 @@ export const DEFAULT_SETTINGS: Settings = {
       tools: ALL_TOOLS,
       trust: "full",
       persona: "",
+      /**
+       * 编码智能体只看编码域 + 通用域。
+       *
+       * 注意：**当前所有技能都还没标域**时这行是空操作（全部归到 general，
+       * 因而全部保留）。这是有意的 —— 域标注要逐个技能做，没标完之前
+       * 切默认值不能悄悄砍掉用户的技能。
+       */
+      domains: ["coding"],
       builtIn: true,
       tone: "blue",
     },
@@ -159,6 +181,7 @@ export const DEFAULT_SETTINGS: Settings = {
       persona:
         "你处于只读审阅模式：只能读取与检索，不得创建、修改或删除任何文件，" +
         "也不得执行任何命令。需要改动时，把改动方案写成建议交给用户。",
+      domains: ["coding"],
       builtIn: true,
       tone: "violet",
     },
@@ -239,6 +262,17 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
         tools: Array.isArray(p.tools) ? p.tools.filter((t) => typeof t === "string") : [],
         trust: p.trust === "full" ? "full" : "partial",
         persona: typeof p.persona === "string" ? p.persona : "",
+        /**
+         * domains 只在**确实是数组**时才写入。
+         *
+         * 刻意不补默认值：老配置没有这个字段 = 不过滤，这是升级安全的关键。
+         * 若在这里无条件补成 `[]`，语义虽然相同，但会让"用户明确选过不过滤"
+         * 与"从未配置过"无法区分 —— 将来若把默认值改成按智能体推断域，
+         * 这两种情况要分开处理。
+         */
+        ...(Array.isArray(p.domains)
+          ? { domains: p.domains.filter((d): d is string => typeof d === "string") }
+          : {}),
         builtIn: Boolean(p.builtIn),
         tone: ["blue", "violet", "green", "amber"].includes(p.tone) ? p.tone : "blue",
       });
@@ -256,6 +290,29 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
       return missing.length ? { ...a, tools: [...a.tools, ...missing] } : a;
     });
     if (withWeb.length > 0) base.agents = withWeb;
+
+    /**
+     * 迁移：老配置补上技能域。
+     *
+     * ## 为什么必须在这里补，而不是只改 DEFAULT_SETTINGS
+     *
+     * 实测（2026-10-25）：磁盘上的 cerebro-settings.json 里两条预设都没有
+     * `domains` 字段 → applyPreset 传 undefined → 过滤按"不过滤"执行 →
+     * 抓包仍是 79 条技能、system 41k。改默认值对已存过设置的用户**零效果**，
+     * 这正是默认技能域看起来"没生效"的根因。
+     *
+     * ## 为什么不给所有预设一律补 ["coding"]
+     *
+     * 那会把用户自建的渗透/投标智能体也压成编码域 —— 它们的技能反而
+     * 全被隐去（且 fail-open 只在"全空"时兜底，剩一两个时不会兜）。
+     * 所以只给**内置 id** 补：coding → coding、review → coding。
+     * 用户自建预设保持 undefined（不过滤），直到他在设置页显式选域。
+     */
+    base.agents = base.agents.map((a) => {
+      if (a.domains !== undefined) return a;
+      if (a.id === "coding" || a.id === "review") return { ...a, domains: ["coding"] };
+      return a;
+    });
   }
 
   if (raw.ui && typeof raw.ui === "object") {
@@ -376,4 +433,16 @@ function normalizeSecurity(raw: unknown): SecurityConfig {
     };
   }
   return base;
+}
+
+/**
+ * 测试专用出口：暴露 normalize 给单测。
+ *
+ * 为什么不把 normalize 直接改成 export：它是实现细节，业务代码不该
+ * 依赖它的名字。但"老配置补域名"这类迁移逻辑**只能**在 normalize 里
+ * 验证 —— 真实事故就是"默认值改了、迁移没写、升级用户零效果"，
+ * 不测这一层等于没测。
+ */
+export function normalizeSettingsForTest(raw: Partial<Settings> | null | undefined): Settings {
+  return normalize(raw);
 }

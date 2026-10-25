@@ -53,8 +53,13 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 历史消息（恢复的会话不回放事件，必须单独读）。 */
   history: () => ipcRenderer.invoke("cerebro:history"),
 
-  /** 可用技能（`/` 补全的数据源）。 */
+  /** 可用技能（`/` 补全的数据源）。**已按智能体技能域过滤**。 */
   skills: () => ipcRenderer.invoke("cerebro:skills"),
+  /** 技能域过滤的真实结果（总数 / 保留 / 被隐去的条目 / 是否 fail-open）。 */
+  skillFilterInfo: () => ipcRenderer.invoke("cerebro:skills:filter-info"),
+  /** 切换当前智能体的技能域（空数组 = 不过滤）。 */
+  setSkillDomains: (domains: string[]) =>
+    ipcRenderer.invoke("cerebro:skills:domains", domains),
 
   /** 长期记忆（租户级 MEMORY.md）。 */
   memory: () => ipcRenderer.invoke("cerebro:memory"),
