@@ -42,6 +42,19 @@ function formatBytes(n: number): string {
 /** 规则操作的可读名。 */
 const ACTION_LABEL: Record<SecurityRuleView["action"], string> = { allow: "允许", ask: "确认", deny: "拒绝" };
 
+/** 沙箱配置的兜底默认（与主进程 DEFAULT_SANDBOX_CONFIG 一致）。 */
+const DEFAULT_SBX_VIEW = {
+  mode: "off" as const,
+  image: "node:22-alpine",
+  shell: "sh" as const,
+  allowNetwork: false,
+  memoryMB: 1024,
+  cpus: 2,
+  pidsLimit: 256,
+  timeoutSec: 120,
+  failClosed: true,
+};
+
 /**
  * 安全规则编辑器 —— 规则按数组顺序即优先级，第一条命中生效。
  *
@@ -162,9 +175,12 @@ export default function SettingsPage({
   /* ── 安全中心 ── */
   const sec = rt.settings?.security ?? null;
   const [audit, setAudit] = useState<Awaited<ReturnType<Runtime["securityAuditList"]>>>([]);
+  /** 沙箱真实探测结果（docker 是否可用 + 镜像是否在本地）。 */
+  const [sbxProbe, setSbxProbe] = useState<Awaited<ReturnType<Runtime["sandboxProbe"]>>>(null);
   useEffect(() => {
     if (tab !== "安全中心") return;
     void (async () => setAudit(await rt.securityAuditList(100)))();
+    void (async () => setSbxProbe(await rt.sandboxProbe()))();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
   /** 保存安全配置（主进程落盘 + 热更运行时），失败必须让用户看到。 */
@@ -760,6 +776,92 @@ export default function SettingsPage({
                       ))}
                     </div>
                   )}
+
+                  <h3 style={{ marginTop: 24 }}>沙箱执行</h3>
+                  <p className="muted-text">
+                    上面的规则是<strong>策略</strong>（命令在宿主上跑、事前判定）；沙箱是<strong>强制</strong> ——
+                    命令在容器里跑，看不到会话目录之外的任何路径，规则绕不过也不需要绕。
+                  </p>
+                  <div className="setting-row">
+                    <div>
+                      <b>执行模式</b>
+                      <small>{sbxProbe ? sbxProbe.isolation : "探测中…"}</small>
+                    </div>
+                    <div className="seg">
+                      <button className={(sec.sandbox?.mode ?? "off") === "off" ? "selected" : ""}
+                        onClick={() => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mode: "off" } })}>
+                        宿主
+                      </button>
+                      <button className={sec.sandbox?.mode === "docker" ? "selected" : ""}
+                        onClick={() => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mode: "docker" } })}>
+                        Docker 沙箱
+                      </button>
+                    </div>
+                  </div>
+                  <div className="setting-row">
+                    <div>
+                      <b>沙箱可用性</b>
+                      <small>
+                        {sbxProbe
+                          ? sbxProbe.docker.ok
+                            ? `Docker ${sbxProbe.docker.version ?? ""} · 镜像 ${sbxProbe.image}${sbxProbe.imagePresent ? "（已就绪）" : "（本地缺失，首次执行会拉取）"}`
+                            : `Docker 不可用：${sbxProbe.docker.error ?? "未知"}`
+                          : "探测中…"}
+                      </small>
+                    </div>
+                    <span className={`tag ${sbxProbe?.docker.ok ? (sbxProbe.imagePresent ? "ok" : "") : "danger"}`}>
+                      {!sbxProbe ? "—" : sbxProbe.docker.ok ? (sbxProbe.imagePresent ? "可用" : "缺镜像") : "不可用"}
+                    </span>
+                  </div>
+                  <div className="setting-row">
+                    <div>
+                      <b>沙箱不可用时拒绝执行</b>
+                      <small>fail-closed：docker 挂了也不回落宿主，宁可命令不跑（关掉则回落并在输出里标明）</small>
+                    </div>
+                    <button className={`switch ${sec.sandbox?.failClosed !== false ? "on" : ""}`}
+                      onClick={() => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), failClosed: !(sec.sandbox?.failClosed !== false) } })}>
+                      {sec.sandbox?.failClosed !== false ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="setting-row">
+                    <div>
+                      <b>允许容器出网</b>
+                      <small>默认关闭（--network none）。开启后容器内可联网，与「网络安全」规则叠加生效</small>
+                    </div>
+                    <button className={`switch ${sec.sandbox?.allowNetwork ? "on" : ""}`}
+                      onClick={() => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), allowNetwork: !sec.sandbox?.allowNetwork } })}>
+                      {sec.sandbox?.allowNetwork ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="gateway-grid">
+                    <div className="field-row">
+                      <label>内存上限（MB）</label>
+                      <input type="number" min={64} value={sec.sandbox?.memoryMB ?? 1024}
+                        onChange={(e) => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), memoryMB: Number(e.target.value) || 1024 } })} />
+                    </div>
+                    <div className="field-row">
+                      <label>CPU 上限（核）</label>
+                      <input type="number" min={0.1} step={0.5} value={sec.sandbox?.cpus ?? 2}
+                        onChange={(e) => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), cpus: Number(e.target.value) || 2 } })} />
+                    </div>
+                  </div>
+                  <div className="gateway-grid">
+                    <div className="field-row">
+                      <label>进程数上限</label>
+                      <input type="number" min={16} value={sec.sandbox?.pidsLimit ?? 256}
+                        onChange={(e) => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), pidsLimit: Number(e.target.value) || 256 } })} />
+                    </div>
+                    <div className="field-row">
+                      <label>命令超时（秒）</label>
+                      <input type="number" min={1} value={sec.sandbox?.timeoutSec ?? 120}
+                        onChange={(e) => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), timeoutSec: Number(e.target.value) || 120 } })} />
+                    </div>
+                  </div>
+                  <p className="muted-text">
+                    镜像与容器内 shell 走设置文件（<code>security.sandbox.image / shell</code>）。
+                    默认 <code>node:22-alpine</code> 只带 node/npm/sh，<strong>没有 bash 和 git</strong> ——
+                    需要它们在容器里可用时，请换一个自带这些工具的镜像。
+                  </p>
 
                   <h3 style={{ marginTop: 24 }}>信任与路径守卫</h3>
                   <div className="setting-row">

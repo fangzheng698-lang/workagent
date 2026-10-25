@@ -115,6 +115,7 @@ import {
   exportSecurityAudit,
 } from "./cerebro/security-audit.js";
 import { backupRoot } from "./cerebro/auto-backup.js";
+import { probeDocker, probeImage, describeIsolation, DEFAULT_SANDBOX_CONFIG } from "./cerebro/sandbox-exec.js";
 
 /**
  * 是否加载开发服务器。
@@ -340,6 +341,24 @@ app.whenReady().then(() => {
       fs.mkdirSync(dir, { recursive: true });
     } catch { /* 打开时不存在也能由 shell:open-path 处理 */ }
     return dir;
+  });
+
+  /**
+   * 沙箱能力探测。
+   *
+   * 界面不能只看 mode 字段就显示"已隔离" —— docker 没装 / daemon 没起时
+   * mode=docker 也是假的。这里返回真实探测结果，UI 据此显示可用性。
+   */
+  ipcMain.handle("cerebro:sandbox:probe", () => {
+    const d = probeDocker();
+    const cfg = settings.security?.sandbox ?? DEFAULT_SANDBOX_CONFIG;
+    return {
+      docker: d,
+      image: cfg.image,
+      imagePresent: d.ok ? probeImage(cfg.image) : false,
+      mode: cfg.mode,
+      isolation: describeIsolation(cfg),
+    };
   });
 
 

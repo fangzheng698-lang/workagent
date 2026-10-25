@@ -1130,6 +1130,12 @@ export function usePiRuntime() {
     if (!b) return;
     await b.openPath(await b.backupDir());
   }, []);
+  /** 沙箱能力真实探测（docker / 镜像）。 */
+  const sandboxProbe = useCallback(async () => {
+    const b = bridge();
+    if (!b) return null;
+    return b.sandboxProbe();
+  }, []);
 
   /** 任务中心：全部由真实对话块派生，没有演示数据。 */
   const tasks = useMemo<DerivedTask[]>(() => deriveTasks(blocks, streaming, turnEndedAt), [blocks, streaming, turnEndedAt]);
@@ -1148,7 +1154,7 @@ export function usePiRuntime() {
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
     skillCreate, diary, deleteConversation, contextBreakdown,
     workspaceStats, workspaceClean, historyCount,
-    securityAuditList, securityAuditClear, securityAuditExport, openBackupDir,
+    securityAuditList, securityAuditClear, securityAuditExport, openBackupDir, sandboxProbe,
     bridgeAvailable: Boolean(bridge()),
   };
 }

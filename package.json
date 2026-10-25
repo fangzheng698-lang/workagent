@@ -39,6 +39,8 @@
     "verify:security:ui": "node scripts/verify-security-ui.mjs",
     "verify:security:e2e": "node scripts/verify-security-e2e.mjs",
     "verify:security:all": "node scripts/verify-security-center.mjs && node scripts/verify-security-ui.mjs && node scripts/verify-security-e2e.mjs",
+    "verify:sandbox": "node scripts/verify-sandbox.mjs",
+    "verify:sandbox:e2e": "node scripts/verify-sandbox-e2e.mjs",
     "verify:continuity": "node scripts/verify-continuity.mjs",
     "verify:editgroup": "node scripts/verify-edit-group.mjs",
     "verify:approval": "node scripts/verify-approval.mjs",
