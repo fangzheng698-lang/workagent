@@ -129,8 +129,8 @@ await check("`@` / `/` 不受影响", () => {
 /* ══════════ ③ 模式定义 ══════════ */
 console.log("\n── 模式定义 ──");
 
-await check("三种模式齐全", () => {
-  assert.deepEqual(WORK_MODES.map((m) => m.id), ["chat", "plan", "agents"]);
+await check("四种模式齐全（chat/plan/goal/agents）", () => {
+  assert.deepEqual(WORK_MODES.map((m) => m.id), ["chat", "plan", "goal", "agents"]);
   return true;
 });
 
@@ -143,7 +143,7 @@ await check("plan 模式标记为不改文件（UI 要据此提示）", () => {
 
 await check("每种模式都有独立占位提示", () => {
   const ph = WORK_MODES.map((m) => m.placeholder);
-  assert.equal(new Set(ph).size, 3, "占位提示不该重复");
+  assert.equal(new Set(ph).size, 4, "占位提示不该重复");
   return true;
 });
 
@@ -219,8 +219,8 @@ if (!ready) {
   const modeList = await page.evaluate(() =>
     [...document.querySelectorAll(".plus-row.pick b")].map((b) => (b.textContent || "").trim()));
   await check(
-    "模式页列出三种（对话/计划/多 Agent）",
-    ["对话", "计划", "多 Agent"].every((m) => modeList.includes(m)),
+    "模式页列出四种（对话/计划/目标/多 Agent）",
+    ["对话", "计划", "目标", "多 Agent"].every((m) => modeList.includes(m)),
     modeList.join(","),
   );
 
