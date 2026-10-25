@@ -101,8 +101,8 @@ await page.route("**/*", async (route) => {
 });
 
 /** 打开某个用例并等渲染稳定。 */
-async function open(name) {
-  await page.goto(`${ORIGIN}/index.html?case=${name}`, { waitUntil: "load" });
+async function open(name, extra = "") {
+  await page.goto(`${ORIGIN}/index.html?case=${name}${extra}`, { waitUntil: "load" });
   await page.waitForSelector(".turn", { timeout: 8000 });
   await page.waitForTimeout(120);
 }
@@ -230,7 +230,108 @@ check("showThinking=false 时不渲染已完成的推理行", noThink.thinkingRo
 check("但折叠体仍在（工具过程还是要能看）", noThink.hasProcess === true);
 check("答案正常渲染", /答案/.test(noThink.answerText));
 
-/* ══════════ ⑧ 无障碍 ══════════ */
+/* ══════════ ⑧ 消息级操作栏 ══════════ */
+
+/** 不传 actions 时不渲染任何按钮 —— 这是契约，不是偶然。 */
+await open("long-turn");
+const noBar = await page.evaluate(() => ({
+  bars: document.querySelectorAll(".msg-actions").length,
+}));
+check("不传 actions 时不渲染操作栏", noBar.bars === 0, `bars=${noBar.bars}`);
+
+await open("long-turn", "&actions=1");
+const bar = await page.evaluate(() => {
+  const acts = [...document.querySelectorAll(".msg-actions .msg-act")];
+  return {
+    count: acts.length,
+    labels: acts.map((a) => a.textContent?.trim() ?? ""),
+    disabled: acts.map((a) => a.hasAttribute("disabled")),
+    titles: acts.map((a) => a.getAttribute("title") ?? ""),
+  };
+});
+check("传了 actions 就有三个操作", bar.count === 3, `count=${bar.count}`);
+check("操作是 复制/重新生成/分支", bar.labels.join(",").includes("复制") && bar.labels.join(",").includes("重新生成") && bar.labels.join(",").includes("分支"), bar.labels.join("|"));
+/** 单轮用例：最后一轮，按 design 分支应被禁用（没有后续轮次可分叉）。 */
+check("★ 最后一轮禁用分支（等价于重新生成，没有分叉价值）", bar.disabled[2] === true);
+check("被禁用的按钮带原因说明（不静默禁用）", /最后一轮/.test(bar.titles[2]), bar.titles[2]);
+check("最后一轮允许重新生成", bar.disabled[1] === false);
+
+/* 点复制 → 回调被触发并出现"已复制" */
+await page.locator(".msg-actions .msg-act").first().click();
+await page.waitForTimeout(200);
+const copied = await page.evaluate(() => ({
+  label: document.querySelector(".msg-actions .msg-act")?.textContent?.trim() ?? "",
+  acted: (window).__acted ?? [],
+}));
+check("点复制会回调且反馈可见", /已复制/.test(copied.label) && copied.acted.some((a) => a.startsWith("copy:")),
+  `label=${copied.label} acted=${JSON.stringify(copied.acted)}`);
+
+/* 两轮用例：第 1 轮（中间轮）分支应可用，第 2 轮禁用 */
+await open("two-turns", "&actions=1");
+const twoBar = await page.evaluate(() => {
+  const turns = [...document.querySelectorAll(".turn")];
+  return turns.map((t) => {
+    const acts = [...t.querySelectorAll(".msg-actions .msg-act")];
+    return { count: acts.length, branchDisabled: acts[2]?.hasAttribute("disabled") ?? null };
+  });
+});
+check("两轮都有操作栏", twoBar.length === 2 && twoBar.every((b) => b.count === 3), JSON.stringify(twoBar));
+check("★ 中间轮（第 1 轮）分支可用", twoBar[0].branchDisabled === false, JSON.stringify(twoBar[0]));
+check("★ 最后一轮（第 2 轮）分支禁用", twoBar[1].branchDisabled === true, JSON.stringify(twoBar[1]));
+
+/* 点第 1 轮的分支 → 上报 entryId */
+await page.locator(".turn").first().locator(".msg-act", { hasText: "分支" }).click();
+await page.waitForTimeout(200);
+const branched = await page.evaluate(() => (window).__acted ?? []);
+check("分支会带上真实 entryId 回调", branched.some((a) => a.startsWith("branch:u1:entry-u1")),
+  JSON.stringify(branched));
+
+/* 只有工具、没有答案的轮次：不该渲染操作栏（没有可复制的答复） */
+await open("tool-only", "&actions=1");
+const noAnswerBar = await page.evaluate(() => document.querySelectorAll(".msg-actions").length);
+check("★ 没有答案的轮次不渲染操作栏", noAnswerBar === 0, `bars=${noAnswerBar}`);
+
+/* ══════════ ⑨ 展示密度三档 ══════════ */
+
+async function openAndReadDensity(query) {
+  await open("long-turn", query);
+  /* 展开折叠体 */
+  await page.locator(".turn-process-head").first().click();
+  await page.waitForTimeout(180);
+  return page.evaluate(() => {
+    const body = document.querySelector(".turn-process-body");
+    if (!body) return null;
+    const runs = body.querySelectorAll(".tp-row-run");
+    const groups = body.querySelectorAll(".edit-group");
+    const rows = body.querySelectorAll(".tp-row");
+    /* 命令行是否在组内：看有没有 .edit-group 里包含 bash */
+    return {
+      rows: rows.length,
+      detachedRuns: runs.length,
+      editGroups: groups.length,
+    };
+  });
+}
+
+const dFull = await openAndReadDensity("&density=fully-folded");
+check("全折叠：命令不提出来", dFull.detachedRuns === 0, `runs=${dFull.detachedRuns}`);
+check("全折叠：edit 仍然聚合", dFull.editGroups >= 1, `groups=${dFull.editGroups}`);
+
+const dCmd = await openAndReadDensity("&density=command-first");
+check("★ 命令优先：bash 被提到外层单独成行", dCmd.detachedRuns === 1, `runs=${dCmd.detachedRuns}`);
+check("命令优先：其余 edit 仍聚合", dCmd.editGroups >= 1, `groups=${dCmd.editGroups}`);
+
+const dFlat = await openAndReadDensity("&density=flat");
+check("★ 平铺：不做任何 edit 聚合", dFlat.editGroups === 0, `groups=${dFlat.editGroups}`);
+check("平铺：命令也不提出来（全是单块）", dFlat.detachedRuns === 0, `runs=${dFlat.detachedRuns}`);
+check("平铺：行数等于过程块数", dFlat.rows >= 6, `rows=${dFlat.rows}`);
+
+/* 脏值不应让页面崩掉，而是回退到默认 */
+const dDirty = await openAndReadDensity("&density=nonsense");
+check("★ 脏密度值回退到默认，页面不崩", dDirty !== null && dDirty.editGroups >= 1,
+  JSON.stringify(dDirty));
+
+/* ══════════ ⑩ 无障碍 ══════════ */
 const a11y = await page.evaluate(() => {
   const head = document.querySelector(".turn-process-head");
   return {

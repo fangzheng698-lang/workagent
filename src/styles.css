@@ -412,6 +412,47 @@ code { font-family: var(--mono); }
 }
 
 /**
+ * 答案下方的操作栏：复制 / 重新生成 / 分支。
+ *
+ * ## 为什么常驻而不是 hover 才出现
+ *
+ * 这些操作会改动会话（截断、分叉）。做成分 hover 浮层看着"干净"，
+ * 但用户会在没看清有什么按钮时就点下去。常驻一行、小字号、低对比度，
+ * 既容易被发现，又不会喧宾夺主 —— 而且比浮层更难误触。
+ */
+.msg-actions {
+  display: flex; align-items: center; gap: 2px;
+  margin: -4px 0 0 2px; padding-left: 2px;
+}
+.msg-act {
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 0; background: transparent; cursor: pointer;
+  padding: 3px 7px; border-radius: 6px;
+  font-size: 10.5px; color: #9aa6bc; line-height: 1.5;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.msg-act:hover:not(:disabled) { background: #f2f6fd; color: #4d6fa8; }
+.msg-act:focus-visible { outline: 2px solid #b9d1ff; outline-offset: 1px; }
+/* 禁用态保持可读：用户要能读到"为什么不能点"（原因在 title 里） */
+.msg-act:disabled { color: #c3ccdb; cursor: not-allowed; }
+.msg-act.done { color: var(--green); }
+
+/**
+ * 「重新生成会丢后续轮次」的确认条。
+ *
+ * 用琥珀不用红：这不是错误，是一个需要知情的动作。红色会让人以为
+ * 已经出问题了。
+ */
+.regen-confirm {
+  display: flex; align-items: center; gap: 8px;
+  background: #fffbf0; border: 1px solid #f3e3bf; border-radius: 9px;
+  padding: 9px 12px; font-size: 11.5px; color: #8a6520; line-height: 1.6;
+}
+.regen-confirm svg { flex-shrink: 0; color: var(--amber); }
+.regen-confirm span { flex: 1; min-width: 0; }
+.regen-confirm .secondary-button { flex-shrink: 0; }
+
+/**
  * 「回到最新」。
  *
  * 只在用户上翻后出现。悬浮在输入框上方居中 —— 那是视线自然回落的位置，
@@ -771,6 +812,33 @@ td b { color: #405372; font-weight: 600; }
 .setting-row > div { display: flex; flex-direction: column; gap: 6px; }
 .setting-row b { font-size: 11px; }
 .setting-row small { font-size: 10px; color: #96a3b8; overflow-wrap: anywhere; line-height: 1.6; }
+
+/** 纵向排布的行：说明在上、控件在下（分段控件比开关宽，横排会挤） */
+.setting-row-col { flex-direction: column; align-items: flex-start; gap: 10px; }
+.setting-row-col > div:first-child { max-width: 100%; }
+
+/**
+ * 分段控件（三档密度这类少量选项）。
+ *
+ * 为什么不用下拉：三档且相互排斥，全部展开能看到彼此差异，
+ * 下拉会隐藏选项、多一次点击。选项超过 5 个才该换下拉。
+ */
+.segmented {
+  display: inline-flex; gap: 2px; padding: 2px;
+  background: #f1f5fb; border-radius: 8px; border: 1px solid #e6ecf6;
+}
+.segmented button {
+  border: 0; background: transparent; cursor: pointer;
+  padding: 5px 11px; border-radius: 6px;
+  font-size: 11px; color: #7e8ca6; line-height: 1.4;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.segmented button:hover { color: #4d6fa8; }
+.segmented button.active {
+  background: #fff; color: var(--blue); font-weight: 500;
+  box-shadow: 0 1px 3px #284a8014;
+}
+.segmented button:focus-visible { outline: 2px solid #b9d1ff; outline-offset: 1px; }
 
 /* ══════════════ 右侧执行面板 ══════════════ */
 .inspector {
