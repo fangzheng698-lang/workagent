@@ -205,10 +205,25 @@ const {
   PERSISTED_LAYERS,
 } = await import("../dist-electron/memory-ops.js");
 
-test("萃取提示词：带上现有记忆并禁止散文输出", () => {
-  const p = buildExtractPrompt({ transcript: "user: 用 vite", semantic: "- a", user: "- b" });
+test("萃取提示词：精进导向（合并优先、精确文件名、带序号）", () => {
+  const p = buildExtractPrompt({
+    transcript: "user: 用 vite",
+    semantic: "# 记忆\n- 旧事实",
+    user: "- 旧偏好",
+  });
   assert.match(p, /用 vite/);
-  assert.match(p, /只输出 diff/);
+  // 目标声明：精进而不是堆量
+  assert.match(p, /持续精进/);
+  assert.match(p, /而不是变长/);
+  // 演化是义务：旧记忆过时/被证伪必须 UPDATE / DELETE
+  assert.match(p, /UPDATE 修正或 DELETE 删除/);
+  // 精确性：文件类事实必须写完整文件名（近似重名曾把结论安错文件）
+  assert.match(p, /完整文件名（含扩展名）/);
+  // CURRENT MEMORY 带 [n] 序号，UPDATE / DELETE 才定位得准
+  assert.match(p, /\[0\] 旧事实/);
+  assert.match(p, /\[0\] 旧偏好/);
+  // 输出契约不变：一行一个操作 + NONE 兜底
+  assert.match(p, /一行一个操作/);
   assert.match(p, /NONE/);
 });
 
@@ -651,4 +666,119 @@ test("预演：敏感路径优先于其他信号（blocked 盖过 warn）", () =
     },
   };
   assert.equal(mergeDryRunIntoVerdict("needs-confirm", r), "blocked");
+});
+
+/* ── 10. 技能写作标准与骨架（electron/cerebro/skill-installer.ts） ──
+ *
+ * 这组守的是"沉淀必须产生能力，而不是产生文字"：
+ * 骨架缺了四要素之一，写出来的就是散文；标准压缩版没进提示，
+ * 模型动笔时就没有尺子。
+ *
+ * parseSkillMarkdown 已在上面的「技能解析」段取过，这里不重复声明
+ * （同一模块作用域重复 const 会直接 SyntaxError，整份测试全废）。
+ */
+const {
+  renderSkillSkeleton,
+  skillStandardCompact,
+  SKILL_STANDARD_LINES,
+} = await import("../dist-electron/cerebro/skill-installer.js");
+
+test("技能骨架：四要素章节齐全，且能被 frontmatter 解析", () => {
+  const md = renderSkillSkeleton("my-skill", "改 dist 之前的收尾检查");
+  for (const h of ["## 触发条件", "## 执行步骤", "## 反模式", "## 验证方法"]) {
+    assert.ok(md.includes(h), `骨架缺少 ${h}`);
+  }
+  const meta = parseSkillMarkdown(md);
+  assert.equal(meta.name, "my-skill");
+  assert.equal(meta.description, "改 dist 之前的收尾检查");
+  assert.deepEqual(meta.problems, []);
+});
+
+test("技能骨架：没给 description 时不留空 frontmatter 字段", () => {
+  // 名字至少 2 字符（parseSkillMarkdown 的 name 规则），这里同时验证空描述兜底
+  const meta = parseSkillMarkdown(renderSkillSkeleton("sk", "  "));
+  assert.ok(meta.description.length > 0, "description 为空会导致技能无法被自动匹配");
+  assert.deepEqual(meta.problems, []);
+});
+
+test("技能标准：六条，覆盖触发/步骤/反模式/验证/精进/篇幅", () => {
+  assert.equal(SKILL_STANDARD_LINES.length, 6);
+  const all = SKILL_STANDARD_LINES.join("\n");
+  for (const kw of ["触发条件", "步骤", "反模式", "验证", "UPDATE", "150 行"]) {
+    assert.ok(all.includes(kw), `标准缺少 ${kw}`);
+  }
+});
+
+test("技能标准压缩版：一行、带 UPDATE 纪律（要进每轮注入，不能长）", () => {
+  const s = skillStandardCompact();
+  assert.ok(s.length < 160, `压缩版过长会稀释能力通知：${s.length}`);
+  assert.match(s, /触发条件/);
+  assert.match(s, /UPDATE/);
+  assert.match(s, /不要新建冗余技能/);
+});
+
+test("萃取提示词：记忆接近上限时要求瘦身（避免 ADD 被静默丢弃）", () => {
+  const near = "- " + "x".repeat(12 * 1024); // > 70% of 16KB
+  const p = buildExtractPrompt({ transcript: "user: x", semantic: near, user: "" });
+  assert.match(p, /体积压力/);
+  assert.match(p, /瘦身/);
+  const light = buildExtractPrompt({ transcript: "user: x", semantic: "- a", user: "" });
+  assert.ok(!/体积压力/.test(light), "未接近上限时不该出现瘦身指令（会分散注意力）");
+});
+
+/* ── 11. 截断防护（memory-ops.dropTruncatedTail） ──
+ *
+ * 真实事故：模型输出被 max_tokens 切断，最后一条 UPDATE 以
+ * 「…该错误已不复」落盘。半句记忆看起来像完整事实，比丢失更糟。
+ */
+const { dropTruncatedTail } = await import("../dist-electron/memory-ops.js");
+
+test("截断：以逗号/顿号/冒号/破折号结尾的尾条被丢弃", () => {
+  for (const tail of ["事实没写完，", "甲、乙、", "结论是：", "待续 —"]) {
+    const ops = [
+      { op: "ADD", layer: "semantic", text: "完整事实一。" },
+      { op: "UPDATE", layer: "semantic", text: tail, target: "0" },
+    ];
+    const r = dropTruncatedTail(ops);
+    assert.equal(r.dropped, 1, `未识别截断：${tail}`);
+    assert.equal(r.ops.length, 1);
+    assert.equal(r.ops[0].text, "完整事实一。");
+  }
+});
+
+test("截断：完整句（含无句号的中文事实）不被误杀", () => {
+  const ops = [{ op: "ADD", layer: "semantic", text: "构建命令为 npm run build" }];
+  const r = dropTruncatedTail(ops);
+  assert.equal(r.dropped, 0);
+  assert.equal(r.ops.length, 1);
+});
+
+test("截断：DELETE 永不怀疑（没有正文可截断）；空文本被丢", () => {
+  const del = dropTruncatedTail([{ op: "DELETE", layer: "semantic", text: "", target: "2" }]);
+  assert.equal(del.dropped, 0);
+  const empty = dropTruncatedTail([{ op: "ADD", layer: "semantic", text: "   " }]);
+  assert.equal(empty.dropped, 1);
+  assert.equal(empty.ops.length, 0);
+});
+
+test("应用：近似冗余（新条目是旧条目子集）被跳过，反向不拦", () => {
+  // 旧条目更完整（多出前后缀），新条目只是其中一段 → 纯冗余
+  const cur = "- 构建命令为 npm run build，执行前需先 cd web";
+  const less = applyMemoryOps(cur, [{ op: "ADD", layer: "semantic", text: "构建命令为 npm run build" }], "semantic");
+  assert.equal(less.applied.length, 0);
+  assert.equal(less.skipped[0].reason, "redundant");
+
+  // 反向：新条目更精确 → 必须放行（否则真实更新被丢）
+  const cur2 = "- 构建命令为 npm run build";
+  const more = applyMemoryOps(
+    cur2,
+    [{ op: "ADD", layer: "semantic", text: "构建命令为 npm run build，执行前需先 cd web" }],
+    "semantic",
+  );
+  assert.equal(more.applied.length, 1);
+});
+
+test("应用：短串不做包含判断（避免「用 vite」误杀「用 vite 5」）", () => {
+  const r = applyMemoryOps("- 用 vite", [{ op: "ADD", layer: "semantic", text: "用 vite 5" }], "semantic");
+  assert.equal(r.applied.length, 1);
 });

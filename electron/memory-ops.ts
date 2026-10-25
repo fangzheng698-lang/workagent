@@ -38,7 +38,47 @@ const MAX_OPS = 24;
 
 const OP_RE = /^\s*(ADD|UPDATE|DELETE)\s+(semantic|user|working|episodic)\s*:\s*(.*)$/i;
 
-/** 构造萃取提示词。要求模型只回结构化 diff，不回散文。 */
+/**
+ * 把记忆文档渲染成**带 [n] 序号**的形式，供萃取 prompt 引用。
+ *
+ * 为什么必须带序号：UPDATE / DELETE 靠 0 基序号定位条目，而让模型
+ * 对着一份没有编号的 markdown 数行号，错一次就改错一条记忆 ——
+ * 比不改更糟（静默污染）。编号后序号即所见。
+ */
+function renderNumbered(text: string): string {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return "(empty)";
+  const out: string[] = [];
+  let i = 0;
+  for (const line of raw.split(/\r?\n/)) {
+    const m = /^(\s*)-\s+(.*)$/.exec(line);
+    if (m) {
+      out.push(`[${i++}] ${m[2].trim()}`);
+    } else {
+      out.push(line);
+    }
+  }
+  return out.join("\n").trimEnd();
+}
+
+/**
+ * 构造萃取提示词。要求模型只回结构化 diff，不回散文。
+ *
+ * ## 设计目标：持续精进，而不是持续变长
+ *
+ * 旧版提示词只说了"不要重复已有事实"，结果模型仍然倾向于 ADD：
+ * 每条新观察都落成新条目，MEMORY.md 单调递增，三个月后没人敢信它。
+ * 这一版把"精进"写成可执行的规则：
+ *
+ *   1. **少即是多** —— ADD 之前必须先想能不能 UPDATE 合并进旧条目；
+ *   2. **演化优先** —— 旧记忆被证伪/细化/过时时，UPDATE / DELETE 是
+ *      **义务**不是选项：记忆的增长以淘汰旧条目为前提；
+ *   3. **精确可执行** —— 文件类事实必须写完整文件名（含扩展名），
+ *     杜绝"某个文档"式近似重名（曾因近似重名把 A 文件的结论
+ *      安到 B 文件头上）。
+ *
+ * 输出格式与旧版完全一致（OP layer: payload），parseMemoryDiff 不用改。
+ */
 export function buildExtractPrompt(opts: {
   transcript: string;
   semantic?: string;
@@ -47,30 +87,74 @@ export function buildExtractPrompt(opts: {
 }): string {
   const maxChars = opts.maxChars ?? 12000;
   const t = String(opts.transcript ?? "").slice(-maxChars);
+  const semanticText = opts.semantic ?? "";
+  /**
+   * 体积压力提示：记忆接近上限时，ADD 会被 applyMemoryOps 直接跳过
+   * （skip reason = size-cap），而模型并不知道 —— 于是它继续 ADD，
+   * 用户看到的是"萃取跑了但什么都没记住"。
+   *
+   * 与其到上限才失败，不如在 70% 处就明确要求做一次瘦身：
+   * 合并同类、删掉过期条目，腾出空间。这是"持续精进"里
+   * 「淘汰」那一半，只靠"不要重复"是做不到的。
+   */
+  const semanticBytes = Buffer.byteLength(semanticText, "utf8");
+  const pressure =
+    semanticBytes > MAX_MEMORY_BYTES * 0.7
+      ? [
+          "## ⚠ 体积压力（当前 " + semanticBytes + " / " + MAX_MEMORY_BYTES + " 字节，超过 70%）",
+          "",
+          "接近上限时新事实会被系统直接丢弃。本轮优先做瘦身：把同类条目合并成一条、删掉已失效或可从代码直接读到的事实，再考虑新增。",
+          "",
+        ]
+      : [];
   return [
     "你是长期运行的编码智能体的记忆管理员。",
-    "从下面的对话里抽取**长期有效**的事实，输出结构化 diff。",
+    "唯一目标：让 MEMORY.md / USER.md **持续精进** —— 每次萃取后记忆变得更准、更紧、更好用，而不是变长。",
     "",
-    "规则：",
-    "- 只保留未来会话仍然成立的事实，不要记流水账。",
-    "- semantic = 项目事实（架构、约定、路径、关键决策）。",
-    "- user = 关于人的稳定偏好（角色、语气、工具口味、硬性要求）。",
-    "- 不要输出 working / episodic，这两层不会被保存。",
-    "- 不要重复 CURRENT MEMORY 里已有的事实。",
-    "- 只输出 diff，一行一个操作，不要散文、不要代码围栏：",
+    "## 三条铁律",
+    "",
+    "1. **少即是多。** 记忆是索引不是账本。能合并进旧条目的，绝不新增；每条 ADD 之前先问自己：能不能用 UPDATE 更新一条已有的？",
+    "2. **持续精进。** 本轮对话若证明某条旧记忆已过时、被细化或被证伪，必须用 UPDATE 修正或 DELETE 删除 —— 记忆的增长以淘汰旧条目为前提。",
+    "3. **精确可执行。** 每条事实必须具体到能直接行动：文件类事实写完整文件名（含扩展名），路径写绝对路径，版本/日期/命令写确切值。禁止\"大概、可能、某个文件、好像是\"这类模糊词。",
+    "",
+    "**每条控制在 60 字以内。** 记忆是索引：写\"结论 + 关键参数\"，不写论证过程；写不下的细节属于代码/文档，不属于记忆。输出越长越容易被截断，半句事实比不记更糟。",
+    "",
+    "## 什么值得记",
+    "",
+    "- semantic：项目长期事实 —— 架构决策与理由、关键文件/目录的精确路径、构建部署命令、环境约定、踩过的坑与根因。",
+    "- user：用户的稳定偏好与硬性要求 —— 沟通语言、格式要求（如结论先行）、工作习惯、明确说过的\"必须/不要\"。",
+    "",
+    "## 什么不值得记（出现一律忽略）",
+    "",
+    "- 本轮任务的临时状态（\"正在做 X\"）—— 做完即失效。",
+    "- 代码里直接读得到的内容（函数签名、目录树、配置默认值）—— 需要时再读，不占记忆。",
+    "- 通用工程常识与教程内容 —— 模型本来就会。",
+    "- 寒暄、情绪表达、一次性结论。",
+    "",
+    "## 冲突与合并",
+    "",
+    "- 新事实与旧记忆矛盾 → UPDATE 旧条目（不要 ADD 一条新的让两条并存互相打架）。",
+    "- 新事实是旧记忆的细化 → UPDATE 旧条目，把细节并进去。",
+    "- 同一主题的多条内容 → 合并成一条 ADD。",
+    "- 与已有事实等价 → 不输出（系统本来就会去重）。",
+    ...pressure,
+    "",
+    "## 输出格式（一行一个操作，不要散文、不要代码围栏）",
+    "",
     "  ADD semantic: <事实>",
     "  UPDATE user: <序号>=<新事实>",
     "  DELETE semantic: <序号>",
-    "- <序号> 是该记忆块里条目的 0 基行号。",
-    "- 如果没有值得沉淀的内容，只输出一行：NONE",
     "",
-    "=== CURRENT MEMORY (semantic) ===",
-    opts.semantic || "(empty)",
+    "<序号> 是 CURRENT MEMORY 里每条前的 [n]（0 基）。",
+    "没有值得沉淀的内容时，只输出一行：NONE",
     "",
-    "=== CURRENT USER PROFILE (user) ===",
-    opts.user || "(empty)",
+    "=== CURRENT MEMORY (semantic，[n] 为条目 0 基序号) ===",
+    renderNumbered(semanticText),
     "",
-    "=== TRANSCRIPT ===",
+    "=== CURRENT USER PROFILE (user，[n] 为条目 0 基序号) ===",
+    renderNumbered(opts.user ?? ""),
+    "",
+    "=== TRANSCRIPT（最近对话，早的在前） ===",
     t,
   ].join("\n");
 }
@@ -190,6 +274,34 @@ function resolveIndex(target: string | undefined, bullets: string[]): number | n
 }
 
 /**
+ * 语义包含判定 —— 拦截"新事实其实是旧事实的子集"。
+ *
+ * ## 为什么不只做字符串精确去重
+ *
+ * 精确去重只能挡住逐字相同的条目。真实冗余长这样：
+ *
+ *   [3] 构建命令为 cd web && npm run build
+ *   [7] 构建命令为 npm run build        ← 新增，信息量更少，纯冗余
+ *
+ * 两条并存后，未来会话读到 7 会以为有两条独立证据，实际只是重复。
+ * 判据只做**单向包含**：新条目被旧条目完整覆盖 → 没有带来新信息，丢。
+ * 反向（旧的是新的子集）不拦 —— 那说明新条目更精确，该走 UPDATE
+ * （由模型决定），系统层硬拦会丢掉真实更新。
+ *
+ * 比较前去掉空白与标点：中文事实的标点写法极不统一，带标点比会漏判。
+ */
+function normalizeForCompare(s: string): string {
+  return String(s ?? "").toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
+}
+
+function isSubsumedBy(newText: string, bullets: string[]): boolean {
+  const n = normalizeForCompare(newText);
+  // 太短的串做包含判断误杀率高（"用 vite" / "用 vite 5"），不做
+  if (n.length < 8) return false;
+  return bullets.some((b) => normalizeForCompare(b).includes(n));
+}
+
+/**
  * 把某一层的 diff 应用到记忆文档。
  * 返回新文本 + applied/skipped，便于 UI 展示"这次到底改了什么"。
  */
@@ -215,6 +327,15 @@ export function applyMemoryOps(
     if (op.op === "ADD") {
       if (bullets.includes(op.text)) {
         skipped.push({ ...op, reason: "duplicate" });
+        continue;
+      }
+      /**
+       * 近似去重：新条目被已有条目完整覆盖 = 没带来新信息。
+       * 提示词里已经要求"能合并就不新增"，但模型不总是听话 ——
+       * 系统层再拦一次，代价是一次字符串比较。
+       */
+      if (isSubsumedBy(op.text, bullets)) {
+        skipped.push({ ...op, reason: "redundant" });
         continue;
       }
       const add = Buffer.byteLength(`- ${op.text}\n`, "utf8");
@@ -252,8 +373,38 @@ export function applyMemoryOps(
   return { text: renderMemory(bullets, header), applied, skipped };
 }
 
-/** 节流：每 everyNTurns 轮最多萃取一次。 */
-export function shouldExtract(opts: {
+/**
+ * 丢弃被截断的尾部操作。
+ *
+ * ## 为什么必须有这一步
+ *
+ * 实测（scripts/probe-extract-quality.mjs）：模型输出被 max_tokens 截断时，
+ * 最后一条 UPDATE 会以半句结尾落到磁盘上 —— 那次落盘的是
+ * 「…该错误已不复」，最后两个字（"现"）被切掉。
+ *
+ * 半句记忆比丢失一条更糟：它看起来像完整事实，未来会话会照着它行动，
+ * 而没有任何信号提示它不完整。上游无法可靠判断"是否截断"（finish_reason
+ * 不是所有网关都返回），所以在**解析层**做一次结构性判断：
+ *
+ * 判据刻意保守（宁可少存一条，不可存半句）：
+ *   · 以逗号/顿号/冒号/连字符/省略号结尾 → 显然没写完，丢弃；
+ *   · 没有终止标点且长度接近 max_tokens 的痕迹 → 无法判定，保留
+ *     （中文事实句常无句号，不能一律丢）。
+ *
+ * 只砍尾部：前面的操作格式完整、解析可信，不为一条残句连坐整批。
+ */
+export function dropTruncatedTail(ops: MemoryOp[]): { ops: MemoryOp[]; dropped: number } {
+  if (ops.length === 0) return { ops, dropped: 0 };
+  const last = ops[ops.length - 1];
+  if (last.op === "DELETE") return { ops, dropped: 0 };
+  const t = last.text.trim();
+  if (!t) return { ops: ops.slice(0, -1), dropped: 1 };
+  // 以「话没说完」的标点结尾 —— 结构上可判定不完整
+  if (/[，,、；;：:—–\-]$/.test(t)) return { ops: ops.slice(0, -1), dropped: 1 };
+  return { ops, dropped: 0 };
+}
+
+/** 节流：每 everyNTurns 轮最多萃取一次。 */export function shouldExtract(opts: {
   turn: number;
   lastExtractedTurn?: number;
   everyNTurns?: number;
