@@ -174,13 +174,6 @@ function ToolResultBlock({ text, isError }: { text?: string; isError?: boolean }
 }
 
 /**
- * 过程块：模型"正在想 / 正在做"的可见化。
- *
- * 参考 WorkBuddy 的输出体验 —— 用户等的不是黑屏，而是能看到进展。
- * 形态上刻意与正文区分：更小的字号、左侧细竖线、浅灰底；流式中
- * 自动展开跟随，本轮结束（done）后自动折叠成一行，点开可回看。
- */
-/**
  * 推理过程块：折叠态只显示一行摘要，展开看全文。
  *
  * ## 交互约定（对齐 WorkBuddy / Claude 的 reasoning 展示）
@@ -192,8 +185,14 @@ function ToolResultBlock({ text, isError }: { text?: string; isError?: boolean }
  *   · 用户手动展开后，不再被自动折叠打断（用户意图优先）
  *
  * 文案用「思考过程」而非「过程」：后者太泛，用户不知道展开的是什么。
+ *
+ * ## `hidden`：用户关掉了"显示思考"
+ *
+ * 已完成的行整行不渲染；仍在流式的保留一个"正在思考"指示器 —— 那是
+ * "它在动"的唯一信号，全关掉会让长任务看起来像卡死。
+ * 存储不动，重开开关即可恢复。
  */
-function ProcessBlock({ text, done }: { text: string; done: boolean }) {
+function ProcessBlock({ text, done, hidden }: { text: string; done: boolean; hidden?: boolean }) {
   const [open, setOpen] = useState(true);
   /** 用户是否亲手操作过 —— 动过之后就不再自动折叠/展开。 */
   const touched = useRef(false);
@@ -201,24 +200,38 @@ function ProcessBlock({ text, done }: { text: string; done: boolean }) {
     if (done && !touched.current) setOpen(false);
   }, [done]);
 
-  if (!text.trim()) return null;
+  /** 关掉推理时：已完成的整行消失，流式中的退化成纯指示器 */
+  if (hidden && done) return null;
+  if (!text.trim() && !hidden) return null;
+
   const lines = text.split("\n").filter((l) => l.trim()).length;
   const chars = text.trim().length;
   const preview = text.replace(/\s+/g, " ").trim().slice(0, 64);
+  const indicatorOnly = Boolean(hidden);
 
   return (
-    <div className={`process-block ${done ? "done" : "live"}`}>
+    <div className={`process-block ${done ? "done" : "live"}${indicatorOnly ? " indicator-only" : ""}`}>
       <button
         className="process-head"
-        onClick={() => { touched.current = true; setOpen(!open); }}
-        title={open ? "收起思考过程" : "展开查看完整思考过程"}
+        onClick={() => {
+          if (indicatorOnly) return;
+          touched.current = true;
+          setOpen(!open);
+        }}
+        title={indicatorOnly ? undefined : open ? "收起思考过程" : "展开查看完整思考过程"}
       >
         {done ? <Check size={12} /> : <RefreshCw size={12} className="spin" />}
-        <span>{done ? `思考过程 · ${lines} 行 / ${chars} 字` : "正在思考…"}</span>
-        {!open && <small>{preview}</small>}
-        {open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+        <span>
+          {indicatorOnly
+            ? "正在思考…"
+            : done
+              ? `思考过程 · ${lines} 行 / ${chars} 字`
+              : "正在思考…"}
+        </span>
+        {!open && !indicatorOnly && <small>{preview}</small>}
+        {indicatorOnly ? null : open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
       </button>
-      {open && <pre className="process-body">{text}</pre>}
+      {open && !indicatorOnly && <pre className="process-body">{text}</pre>}
     </div>
   );
 }
@@ -320,7 +333,7 @@ export function AgentRunBlock({ run }: { run: AgentRunState }) {
   );
 }
 
-export function BlockView({ b }: { b: ChatBlock }) {
+export function BlockView({ b, showThinking = true }: { b: ChatBlock; showThinking?: boolean }) {
   switch (b.kind) {
     case "user":
       // 用户消息保持纯文本：他敲什么就该看到什么，不做格式解释
@@ -364,7 +377,7 @@ export function BlockView({ b }: { b: ChatBlock }) {
         </div>
       );
     case "thinking":
-      return <ProcessBlock text={b.text ?? ""} done={Boolean(b.done)} />;
+      return <ProcessBlock text={b.text ?? ""} done={Boolean(b.done)} hidden={!showThinking} />;
     case "agent-run":
       return b.run ? <AgentRunBlock run={b.run} /> : null;
     case "notice":

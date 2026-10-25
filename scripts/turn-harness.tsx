@@ -1,0 +1,163 @@
+/**
+ * 对话结构测试挂载页（不参与打包，只由 `scripts/e2e-turn.mjs` 用 esbuild 构建）。
+ *
+ * ## 为什么单独做一个挂载页
+ *
+ * 直接跑整个 App 需要模拟 70+ 个桥接方法、完整 settings/snapshot 结构，
+ * 任何一处缺失都会在挂载期抛错、整页白屏 —— 那是"测 App 外壳"，不是
+ * "测对话结构"。失败的报错会指向桥接字段，把真正的 UI 缺陷盖住。
+ *
+ * 这里只挂 `TurnView`（**真实组件，不是复制品**），喂真实形状的 ChatBlock，
+ * 断言的全是对话结构本身：折叠体数量、答案位置、折叠行为、编辑聚合。
+ *
+ * 数据由 `?case=xxx` 选择，方便一个页面覆盖多种轮次形态。
+ */
+import { useMemo, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { TurnView } from "../src/TurnView";
+import { groupTurns } from "../src/turn-group";
+import { emptyDisclosureState, type DisclosureState } from "../src/disclosure-choice";
+import type { ChatBlock } from "../src/usePiRuntime";
+import "../src/styles.css";
+
+const at = (n: number) => 1_700_000_000_000 + n * 1000;
+
+const user = (id: string, text: string, t: number): ChatBlock =>
+  ({ id, kind: "user", text, at: t });
+const asst = (id: string, text: string, t: number): ChatBlock =>
+  ({ id, kind: "assistant", text, at: t });
+const think = (id: string, text: string, t: number, done = true): ChatBlock =>
+  ({ id, kind: "thinking", text, done, at: t });
+const tool = (
+  id: string, name: string, arg: string, t: number, extra: Record<string, unknown> = {},
+): ChatBlock => ({
+  id, kind: "tool", at: t,
+  call: { callId: id, tool: name, arg, phase: "ok", ...extra },
+});
+const notice = (id: string, text: string, t: number): ChatBlock =>
+  ({ id, kind: "notice", text, at: t });
+
+/**
+ * 用例定义。每个用例是 **[blocks, live, aborted, showThinking]**。
+ */
+const CASES: Record<string, () => {
+  blocks: ChatBlock[];
+  live?: boolean;
+  aborted?: boolean;
+  showThinking?: boolean;
+}> = {
+  /** 长轮次：思考 + 5 次工具（含 2 次连续 edit）+ 答案。默认应收起。 */
+  "long-turn": () => ({
+    blocks: [
+      user("u1", "帮我看看这个仓库的构建为什么失败", at(0)),
+      think("k1", "用户想让我查构建失败。先读 package.json 确认脚本。", at(1)),
+      tool("t1", "read", "package.json", at(2), { result: '{"scripts":{"build":"tsc -b"}}' }),
+      tool("t2", "bash", "npm run build", at(3), {
+        phase: "error", error: "EPIPE: 命令被沙箱拦截",
+      }),
+      tool("t3", "grep", "safe-delete", at(4), { result: "vite.config.ts:12" }),
+      tool("t4", "edit", "vite.config.ts", at(5), { diffStat: { added: 3, removed: 1 } }),
+      tool("t5", "edit", "vite.config.ts", at(6), { diffStat: { added: 1, removed: 0 } }),
+      asst("a1", "找到原因了：vite 清 dist 时被 safe-delete shim 拦住。", at(7)),
+    ],
+  }),
+
+  /** 短轮次：2 步。默认应展开。 */
+  "short-turn": () => ({
+    blocks: [
+      user("u1", "目录里有什么", at(0)),
+      think("k1", "这轮很短。", at(1)),
+      tool("t1", "ls", ".", at(2), { result: "a b c" }),
+      asst("a1", "目录里有三个文件。", at(3)),
+    ],
+  }),
+
+  /** 纯工具轮次：没有答案。折叠体必须仍然可见（失败不能被藏）。 */
+  "tool-only": () => ({
+    blocks: [
+      user("u1", "跑一下构建", at(0)),
+      tool("t1", "bash", "npm run build", at(1), { phase: "error", error: "失败" }),
+    ],
+  }),
+
+  /** 失败但有答案：失败状态要体现，答案不能被藏。 */
+  "failed-with-answer": () => ({
+    blocks: [
+      user("u1", "试试能不能读 /etc/passwd", at(0)),
+      tool("t1", "read", "/etc/passwd", at(1), {
+        phase: "error", blocked: { requested: "/etc/passwd", reason: "卷外绝对路径" },
+      }),
+      asst("a1", "被路径守卫拦下了，理由如上。", at(2)),
+    ],
+  }),
+
+  /** notice 混在过程里：必须留在折叠体外面。 */
+  "with-notice": () => ({
+    blocks: [
+      user("u1", "查一下", at(0)),
+      tool("t1", "grep", "foo", at(1), { result: "x" }),
+      notice("n1", "多 Agent 协作完成：2/3 成功", at(2)),
+      asst("a1", "结果如上。", at(3)),
+    ],
+  }),
+
+  /** 两轮：验证 turn 边界 + 折叠状态互不影响。 */
+  "two-turns": () => ({
+    blocks: [
+      user("u1", "第一个问题", at(0)),
+      think("k1", "想一", at(1)),
+      tool("t1", "read", "a.md", at(2), { result: "a" }),
+      tool("t2", "read", "b.md", at(3), { result: "b" }),
+      tool("t3", "read", "c.md", at(4), { result: "c" }),
+      tool("t4", "read", "d.md", at(5), { result: "d" }),
+      tool("t5", "read", "e.md", at(6), { result: "e" }),
+      asst("a1", "第一个回答。", at(7)),
+      user("u2", "第二个问题", at(8)),
+      think("k2", "想二", at(9)),
+      tool("t6", "ls", ".", at(10), { result: "x" }),
+      asst("a2", "第二个回答。", at(11)),
+    ],
+  }),
+
+  /** showThinking=false：已完成的推理不渲染行，但仍算"有过程"。 */
+  "thinking-off": () => ({
+    blocks: [
+      user("u1", "简单问题", at(0)),
+      think("k1", "一段很长的推理会被藏起来。", at(1)),
+      tool("t1", "read", "a.md", at(2), { result: "a" }),
+      asst("a1", "答案。", at(3)),
+    ],
+    showThinking: false,
+  }),
+};
+
+function Harness() {
+  const name = new URLSearchParams(location.search).get("case") ?? "long-turn";
+  const spec = (CASES[name] ?? CASES["long-turn"])();
+  const [disclosure, setDisclosure] = useState<DisclosureState>(emptyDisclosureState);
+  const groups = useMemo(() => groupTurns(spec.blocks), [spec.blocks]);
+
+  return (
+    <div className="app-shell" style={{ display: "block", height: "auto", minHeight: 0 }}>
+      <div className="chat-page conversation-page" style={{ padding: 20 }}>
+        <div className="conversation" role="log" aria-live="polite">
+          {groups.map((g, i) =>
+            g.kind === "block" ? null : (
+              <TurnView
+                key={g.key}
+                turn={g}
+                live={Boolean(spec.live) && i === groups.length - 1}
+                aborted={Boolean(spec.aborted)}
+                showThinking={spec.showThinking !== false}
+                disclosure={disclosure}
+                onDisclosureChange={setDisclosure}
+              />
+            ),
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<Harness />);
