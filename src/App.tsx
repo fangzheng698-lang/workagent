@@ -2,12 +2,18 @@ import { useEffect, useMemo, useState } from "react";
 import {
   Bot, Brain, ChevronRight, Cpu, Database, GitBranch, Keyboard, LayoutGrid, ListTodo,
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
-  PanelRightOpen, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderTree, CircleHelp,
+  PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderTree, CircleHelp,
+  Archive, ArchiveRestore,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
 import { ConvInfoPanel, ExpertInfoPanel, SpaceSection } from "./InspectorPanels";
 import { shortenPath } from "./components";
+import {
+  EMPTY_META, archiveSession, archivedCount, isArchived, isPinned, loadMeta,
+  orderConversations, saveMeta, sessionMetaKey, togglePin, unarchiveSession,
+  type SessionMeta,
+} from "./session-meta";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
 import TreePage from "./pages/TreePage";
@@ -174,6 +180,29 @@ export default function App() {
     setBusy("");
   };
 
+  /**
+   * 会话元数据：固定 / 归档。
+   *
+   * 纯客户端视图层状态（不动磁盘上的会话数据，理由见 session-meta.ts）。
+   * 键按租户分：同一 userData 下切租户时两边的组织状态不串味。
+   * settings 未就绪时 tenantId 为空 → 落 default 键，就绪后重载一次。
+   */
+  const [sessionMeta, setSessionMeta] = useState<SessionMeta>(EMPTY_META);
+  const [showArchived, setShowArchived] = useState(false);
+  const tenantId = rt.settings?.tenantId ?? "";
+  useEffect(() => {
+    setSessionMeta(loadMeta(localStorage, sessionMetaKey(tenantId)));
+  }, [tenantId]);
+  const updateMeta = (next: SessionMeta) => {
+    setSessionMeta(next);
+    saveMeta(localStorage, sessionMetaKey(tenantId), next);
+  };
+  const activeConvId = rt.conversations.find((c) => c.active)?.id ?? "";
+  const archivedN = useMemo(
+    () => archivedCount(rt.conversations, sessionMeta),
+    [rt.conversations, sessionMeta],
+  );
+
   const connBadge = useMemo(() => {
     switch (rt.conn) {
       case "ready": return { tone: "green", text: "Cortex 已连接" };
@@ -254,6 +283,20 @@ export default function App() {
               <button className="icon-button" title="新建会话" onClick={() => void newConversation()}>
                 <Plus size={14} />
               </button>
+              {/*
+                已归档开关：有归档时才出现。
+                归档不是删除——藏起来但留一个可见的入口与计数，
+                静默隐藏会让用户以为会话丢了。
+              */}
+              {archivedN > 0 && (
+                <button
+                  className={`icon-button ${showArchived ? "on" : ""}`}
+                  title={showArchived ? "隐藏已归档" : `显示已归档（${archivedN}）`}
+                  onClick={() => setShowArchived(!showArchived)}
+                >
+                  <Archive size={14} />
+                </button>
+              )}
               <MoreHorizontal size={15} />
             </div>
 
@@ -264,23 +307,61 @@ export default function App() {
                   {rt.conn === "ready" ? "这个租户还没有会话目录" : "运行时未就绪，读不到会话"}
                 </div>
               ) : (
-                rt.conversations.slice(0, 30).map((c) => (
-                  <div key={c.id}
-                    className={`recent-item ${c.active ? "selected" : ""} ${busy === c.id ? "busy" : ""}`}
-                    title={c.path}
-                    onClick={() => void switchConversation(c.id)}>
-                    <MessageSquare size={15} />
-                    <span>{c.id}</span>
-                    <small>{c.files} 个文件</small>
-                    <RecentDeleteButton
-                      active={c.active}
-                      onDelete={() => void (async () => {
-                        const r = await rt.deleteConversation(c.id);
-                        notify(r.ok ? `已删除会话 ${c.id}` : `删除失败：${r.error}`);
-                      })()}
-                    />
-                  </div>
-                ))
+                orderConversations(rt.conversations, sessionMeta, { showArchived }).slice(0, 30).map((c) => {
+                  const pinned = isPinned(sessionMeta, c.id);
+                  const archived = isArchived(sessionMeta, c.id);
+                  return (
+                    <div key={c.id}
+                      className={`recent-item ${c.active ? "selected" : ""} ${busy === c.id ? "busy" : ""} ${archived ? "archived" : ""}`}
+                      title={c.path}
+                      onClick={() => void switchConversation(c.id)}>
+                      <MessageSquare size={15} />
+                      <span>{c.id}</span>
+                      {pinned && <Pin size={11} className="recent-pin-ic" />}
+                      {archived && <span className="recent-tag">已归档</span>}
+                      <small>{c.files} 个文件</small>
+                      <span className="recent-actions">
+                        <button
+                          className="icon-button"
+                          title={pinned ? "取消固定" : "固定到顶部"}
+                          onClick={(e) => { e.stopPropagation(); updateMeta(togglePin(sessionMeta, c.id)); }}
+                        >
+                          <Pin size={13} fill={pinned ? "currentColor" : "none"} />
+                        </button>
+                        {archived ? (
+                          <button
+                            className="icon-button"
+                            title="恢复（移出归档）"
+                            onClick={(e) => { e.stopPropagation(); updateMeta(unarchiveSession(sessionMeta, c.id)); }}
+                          >
+                            <ArchiveRestore size={13} />
+                          </button>
+                        ) : (
+                          <button
+                            className="icon-button"
+                            title="归档（不删除，随时可恢复）"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const r = archiveSession(sessionMeta, c.id, activeConvId);
+                              if (!r.ok) { notify(r.reason ?? "归档失败"); return; }
+                              updateMeta(r.meta);
+                              notify(`已归档 ${c.id}（数据未动，可随时恢复）`);
+                            }}
+                          >
+                            <Archive size={13} />
+                          </button>
+                        )}
+                      </span>
+                      <RecentDeleteButton
+                        active={c.active}
+                        onDelete={() => void (async () => {
+                          const r = await rt.deleteConversation(c.id);
+                          notify(r.ok ? `已删除会话 ${c.id}` : `删除失败：${r.error}`);
+                        })()}
+                      />
+                    </div>
+                  );
+                })
               )}
             </div>
 

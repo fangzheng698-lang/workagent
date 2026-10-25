@@ -2117,6 +2117,34 @@ td b { color: #405372; font-weight: 600; }
 .recent-item.selected .recent-del { color: #9db6e8; }
 .recent-item.selected .recent-del:hover { background: #fdeaea; color: #d05a5a; }
 
+/* 固定 / 归档按钮：与删除键同一套悬停出现规则，位置在其左侧 */
+.recent-actions {
+  position: absolute; right: 30px; top: 50%; transform: translateY(-50%);
+  display: flex; gap: 2px;
+  opacity: 0; transition: opacity .12s;
+}
+.recent-item:hover .recent-actions { opacity: 1; }
+.recent-actions .icon-button {
+  width: 22px; height: 22px; border: 0; border-radius: 6px;
+  display: grid; place-items: center;
+  background: transparent; color: #9aa6bc;
+}
+.recent-actions .icon-button:hover { background: #e8efff; color: #315fcb; }
+.recent-item.selected .recent-actions .icon-button { color: #9db6e8; }
+.recent-item.selected .recent-actions .icon-button:hover { background: #ffffff5e; color: #fff; }
+
+/* 固定标记：常驻小图标（不只是悬停才看见）——钉住的状态要一眼可辨 */
+.recent-pin-ic { color: #b78a2e; flex-shrink: 0; }
+.recent-tag {
+  font-size: 9.5px; color: #8a94a6; background: #eef1f6;
+  border-radius: 4px; padding: 1px 5px; flex-shrink: 0;
+}
+/* 归档项整体降权——但保留可选中的底色（selected 规则在后，覆盖它） */
+.recent-item.archived { opacity: .62; }
+.recent-item.archived.selected { opacity: 1; }
+/* 归档开关激活态 */
+.section-label .icon-button.on { background: #e8efff; color: #315fcb; }
+
 /* ══════════════ 上下文详情弹层 ══════════════ */
 .ctx-pop {
   position: absolute; right: 0; bottom: 58px; width: 330px; z-index: 12;
