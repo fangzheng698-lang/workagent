@@ -49,6 +49,7 @@ const DEFAULT_SBX_VIEW = {
   image: "node:22-alpine",
   shell: "sh" as const,
   allowNetwork: false,
+  egress: { enabled: false, default: "deny" as const, rules: [] },
   memoryMB: 1024,
   cpus: 2,
   pidsLimit: 256,
@@ -869,13 +870,69 @@ export default function SettingsPage({
                   <div className="setting-row">
                     <div>
                       <b>允许容器出网</b>
-                      <small>默认关闭（--network none）。开启后容器内可联网，与「网络安全」规则叠加生效</small>
+                      <small>默认关闭（--network none）。开启后容器可联网，但受下面的域名裁决约束</small>
                     </div>
                     <button className={`switch ${sec.sandbox?.allowNetwork ? "on" : ""}`}
                       onClick={() => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), allowNetwork: !sec.sandbox?.allowNetwork } })}>
                       {sec.sandbox?.allowNetwork ? <><Check size={12} /> 开</> : "关"}
                     </button>
                   </div>
+                  <div className="setting-row">
+                    <div>
+                      <b>域名级出网裁决</b>
+                      <small>
+                        出网走 CONNECT 代理按域名裁决（对齐 WorkBuddy 的 LocalProxy）。
+                        不认 http_proxy 的裸 socket 程序会绕过它 —— 已知边界，不粉饰
+                      </small>
+                    </div>
+                    <button className={`switch ${sec.sandbox?.egress?.enabled ? "on" : ""}`}
+                      onClick={() => void saveSec({
+                        ...sec,
+                        sandbox: {
+                          ...(sec.sandbox ?? DEFAULT_SBX_VIEW),
+                          egress: { ...(sec.sandbox?.egress ?? DEFAULT_SBX_VIEW.egress), enabled: !sec.sandbox?.egress?.enabled },
+                        },
+                      })}>
+                      {sec.sandbox?.egress?.enabled ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="setting-row">
+                    <div>
+                      <b>未命中域名规则时</b>
+                      <small>deny = 只有名单里的域名能出网（默认，fail-closed）</small>
+                    </div>
+                    <div className="seg">
+                      <button className={(sec.sandbox?.egress?.default ?? "deny") === "deny" ? "selected" : ""}
+                        onClick={() => void saveSec({
+                          ...sec,
+                          sandbox: {
+                            ...(sec.sandbox ?? DEFAULT_SBX_VIEW),
+                            egress: { ...(sec.sandbox?.egress ?? DEFAULT_SBX_VIEW.egress), default: "deny" },
+                          },
+                        })}>
+                        默认拒绝
+                      </button>
+                      <button className={sec.sandbox?.egress?.default === "allow" ? "selected" : ""}
+                        onClick={() => void saveSec({
+                          ...sec,
+                          sandbox: {
+                            ...(sec.sandbox ?? DEFAULT_SBX_VIEW),
+                            egress: { ...(sec.sandbox?.egress ?? DEFAULT_SBX_VIEW.egress), default: "allow" },
+                          },
+                        })}>
+                        默认允许
+                      </button>
+                    </div>
+                  </div>
+                  <RuleEditor title="出网域名" desc="按优先级控制容器能访问哪些域名（写根域名可覆盖全部子域名）"
+                    rules={sec.sandbox?.egress?.rules ?? []}
+                    onChange={(next) => void saveSec({
+                      ...sec,
+                      sandbox: {
+                        ...(sec.sandbox ?? DEFAULT_SBX_VIEW),
+                        egress: { ...(sec.sandbox?.egress ?? DEFAULT_SBX_VIEW.egress), rules: next },
+                      },
+                    })} />
                   <div className="gateway-grid">
                     <div className="field-row">
                       <label>内存上限（MB）</label>

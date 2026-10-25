@@ -77,6 +77,10 @@ try {
     panel.includes("沙箱可用性") && /Docker \d|Docker 不可用/.test(panel),
     panel.match(/Docker[^\n]{0,40}/)?.[0] ?? "");
   check("沙箱 fail-closed 开关", panel.includes("沙箱不可用时拒绝执行"));
+  check("域名级出网裁决分区",
+    panel.includes("域名级出网裁决") && panel.includes("未命中域名规则时"), "");
+  check("出网默认姿态有拒绝/允许两档", panel.includes("默认拒绝") && panel.includes("默认允许"));
+  check("出网域名规则编辑器", panel.includes("出网域名"));
   check("审计中心（导出/清空）", panel.includes("审计中心") && panel.includes("导出日志") && panel.includes("清空记录"));
   check("信任级别仍在（完整信任下规则也生效的说明）", panel.includes("完全信任"));
 
