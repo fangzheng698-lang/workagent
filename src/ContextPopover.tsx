@@ -138,6 +138,17 @@ export function ContextPopover({ rt, notify, onClose }: {
             总量为运行时真实值；分项 token 为按字符量估算后等比缩放到总量，故相加等于总量，非模型精确分词。
           </p>
 
+          {/*
+            压缩前先告诉用户"会保留什么"。
+            摘要是有损的，用户点按钮前最该知道的不是"能省多少"，
+            而是"哪些东西不会被省掉" —— 否则压完才发现验收标准没了。
+            这里只列四类硬要求，不列全文：
+            展开写满会把弹层变成文档，反而没人看。
+          */}
+          <p className="ctx-pop-note">
+            压缩保留：验收标准（原样）· 失败方向与原因 · 未决问题 · 结论出处。其余细节会被摘要替换。
+          </p>
+
           <div className="ctx-pop-foot">
             {compactMsg && (
               <p className={`ctx-compact-msg ${compactMsg.ok ? "ok" : "warn"}`}>

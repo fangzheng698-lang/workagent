@@ -109,6 +109,7 @@ import {
   type MemoryFact,
 } from "./cerebro/memory-budget.js";
 import { skillNameFromPath, findPruneCandidates, summarizeUsage } from "./cerebro/skill-usage.js";
+import { buildCompactionInstructions } from "./cerebro/compaction-instructions.js";
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import {
@@ -123,7 +124,8 @@ import {
 } from "./cerebro/security-center.js";
 import { appendSecurityAudit } from "./cerebro/security-audit.js";
 import { backupFileBeforeModify, backupRoot } from "./cerebro/auto-backup.js";
-import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation } from "./cerebro/sandbox-exec.js";
+import { runInSandbox, describeIsolation } from "./cerebro/sandbox-exec.js";
+import { DEFAULT_SANDBOX_CONFIG } from "./cerebro/sandbox-policy.js";
 import { selfReview } from "./cerebro/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
 import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./cerebro/bypass-audit.js";
@@ -445,6 +447,15 @@ export class PiRuntime {
    * 写渗透报告）。域过滤后同一请求可降到约 8.6k 字符。
    */
   private skillDomains: string[] = [];
+  /**
+   * 最近一次压缩实际下发的指令原文（空串 = 未压缩过）。
+   *
+   * 见 compact() 的注释：这一段没有返回值，只有留档才能证明
+   * 「默认模板真的被传下去了」，而不是停留在代码里写了。
+   */
+  private lastCompactionInstructions = "";
+  /** 上一次压缩是否用了调用方显式传入的指令（用于区分默认/覆盖）。 */
+  private lastCompactionUsedExplicit = false;
   /** 技能名 → 域 的手工索引（用户可在设置页覆盖 frontmatter 的分类）。 */
   private skillDomainIndex: Record<string, string> = mergeSkillDomainIndex();
   /**
@@ -4985,8 +4996,61 @@ export class PiRuntime {
     await this.session?.abort();
   }
 
+  /**
+   * 压缩上下文。
+   *
+   * ## 为什么要传指令（而且是默认传）
+   *
+   * Pi 的 `generateSummaryWithUsage` 把 customInstructions 追加成
+   * `Additional focus: ...`，默认提示词保留 —— 传了只会更全，不会丢栏位。
+   * 不传时摘要完全按通用模板走，实测最容易丢的三样是：验收标准被压成
+   * 「已完成」、失败方向只剩「试过 X」、未决问题整段消失。这三样恰好是
+   * 恢复后第一步就要用的东西。
+   *
+   * ## 为什么用户显式传了就不覆盖
+   *
+   * `/compact 重点保留 A` 这类显式意图优先于默认模板。合并两段反而会让
+   * 摘要 prompt 变长、稀释重点，所以这里是「有就用用户的，没有才用默认」。
+   *
+   * ## 自动压缩覆盖不到（已知边界）
+   *
+   * SDK 的 `_runAutoCompaction` 把 customInstructions 写死为 undefined，
+   * 且 `session_before_compact` 钩子没有覆盖该字段的能力（只有
+   * branchSummary 支持）。所以本指令只作用于手动压缩。
+   * 实测依据：本机 337 个会话共 4 次压缩，全部是 manual —— 当前手动路径
+   * 就是实际全部。若将来自动压缩变多，需要另想办法（例如在临近阈值时
+   * 主动调 compact 抢在 SDK 前面）。
+   */
   async compact(instructions?: string): Promise<void> {
-    await this.session?.compact(instructions);
+    const explicit = Boolean(instructions && instructions.trim());
+    const text = explicit
+      ? instructions!
+      : buildCompactionInstructions({ domains: this.skillDomains });
+    /**
+     * 记录本次实际下发的指令。
+     *
+     * 为什么必须可观测：这一段是「拼字符串 → 传给 SDK」，没有返回值，
+     * 出错时表现为「压缩成功了但摘要里没有验收标准」，从外部完全看不出
+     * 是没传、传错、还是 SDK 没用。留一份原文，界面与门禁都能直接比对。
+     * 上限 4KB：指令本身 <1KB，留余量但避免异常输入把内存撑起来。
+     */
+    this.lastCompactionInstructions = text.slice(0, 4096);
+    this.lastCompactionUsedExplicit = explicit;
+    await this.session?.compact(text);
+  }
+
+  /** 最近一次压缩实际下发的指令（空串 = 从未压缩过）。 */
+  compactionInstructionsInfo(): {
+    instructions: string;
+    explicit: boolean;
+    /** 当前域（指令会参考它要求摘要落到具体产出物）。 */
+    domains: string[];
+  } {
+    return {
+      instructions: this.lastCompactionInstructions,
+      explicit: this.lastCompactionUsedExplicit,
+      domains: [...this.skillDomains],
+    };
   }
 
   async navigateTree(targetId: string): Promise<void> {

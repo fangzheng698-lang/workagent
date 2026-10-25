@@ -1423,3 +1423,90 @@ test("记忆预算：未超预算时，渲染结果与改造前逐字节一致�
 
   assert.equal(NEW, OLD, "未超预算时注入内容必须与改造前逐字节一致");
 });
+
+/* ── 19. 压缩指令模板（electron/cerebro/compaction-instructions.ts） ──
+ *
+ * 守的是「摘要里必须留下什么」：
+ *   · 验收标准、失败方向、未决问题、事实出处 —— 四项都是实测会丢的
+ *   · 输出必须短（追加到默认提示词后面，长了会稀释默认栏位）
+ */
+const { buildCompactionInstructions, checkSummaryFidelity } = await import(
+  "../dist-electron/cerebro/compaction-instructions.js"
+);
+
+test("压缩指令：覆盖四类实测会丢的内容", () => {
+  const s = buildCompactionInstructions();
+  assert.match(s, /验收标准/, "验收标准被压成「已完成」是最常见损失");
+  assert.match(s, /失败|否定/, "失败方向丢了会重试死路");
+  assert.match(s, /未决|待确认/, "未决问题最容易被压掉");
+  assert.match(s, /出处|来源/, "没出处的结论恢复后无法复核");
+});
+
+test("压缩指令：明确要求逐字保留门槛，不许改写成「已完成」", () => {
+  const s = buildCompactionInstructions();
+  assert.match(s, /原样抄|逐字/);
+  assert.match(s, /不要改写成「已完成」|不要改写成「基本达成」/);
+});
+
+test("压缩指令：保持简短（追加不替换，长了会稀释默认栏位）", () => {
+  const s = buildCompactionInstructions();
+  // 默认提示词本身约 1.2k 字符；补充部分不该超过它的一半
+  assert.ok(s.length < 700, `指令过长（${s.length} 字符），会稀释默认栏位的注意力`);
+  assert.ok(s.length > 150, "太短则说不清要求");
+});
+
+test("压缩指令：带域信息时落到具体文件名，而不是「生成了文档」", () => {
+  const s = buildCompactionInstructions({ domains: ["coding", "office"] });
+  assert.match(s, /coding \/ office/);
+  assert.match(s, /具体文件名/, "只写「生成了文档」无法接续");
+});
+
+test("压缩指令：无域时不产生空的「工作领域：」残句", () => {
+  for (const d of [undefined, [], ["", "  "]]) {
+    const s = buildCompactionInstructions({ domains: d });
+    assert.ok(!/当前工作领域：\s*。/.test(s), "空域名不该产生残缺句子");
+    assert.ok(!s.includes("当前工作领域"), `域名全空时不该有该段：${d}`);
+  }
+});
+
+test("压缩指令：工作区背景可选，空白不注入", () => {
+  const a = buildCompactionInstructions({ workspaceHint: "   " });
+  assert.ok(!a.includes("工作区背景"));
+  const b = buildCompactionInstructions({ workspaceHint: "Cerebro 桌面端" });
+  assert.match(b, /工作区背景：Cerebro 桌面端/);
+});
+
+test("摘要校验：门槛 token 全在且长度足够才算守住", () => {
+  /**
+   * 样本刻意写得像一份真实摘要（含目标/进度/失败/未决/出处五段）。
+   * 太短的样本会先被长度门槛判掉，测不到 token 匹配逻辑本身。
+   */
+  const summary =
+    "## Goal\n实现技能域过滤，让编码智能体只看到本域技能，同时不破坏升级用户的行为。\n\n" +
+    "## 验收标准\n必须跑 e2e_coding_baseline.py 且连续两次 3/3 通过，不接受 agent self-report。\n\n" +
+    "## Progress\n### Done\n- 域过滤纯函数 + 三条不变量\n- 老配置迁移只补内置预设\n" +
+    "### In Progress\n- 索引键从目录名改为目录名回查\n\n" +
+    "## 失败与否定\n试过用正则清理 vite 缓存，因执行沙箱对 file-delete 的策略拦截而失败；改走 --outDir /tmp 绕开。\n\n" +
+    "## 未决\n是否给 coding 智能体加 office 域（那 7 条 pandoc 事实现在它看不到），待用户确认。\n\n" +
+    "## 出处\n验证据 scripts/verify-skill-domains.mjs 的真实抓包输出：16 条 / system 9399 字符。";
+  const r = checkSummaryFidelity(summary, ["e2e_coding_baseline.py", "3/3", "verify-skill-domains.mjs"]);
+  assert.equal(r.ok, true, `实际缺失：${r.missing.join(", ")}；长度 ${r.length}/${r.minChars}`);
+});
+
+test("摘要校验：丢了验收命令必须报出来（不能静默通过）", () => {
+  const summary = "## Goal\n实现了技能域过滤，效果不错，已完成。\n".repeat(6);
+  const r = checkSummaryFidelity(summary, ["e2e_coding_baseline.py", "3/3"]);
+  assert.equal(r.ok, false);
+  assert.deepEqual(r.missing, ["e2e_coding_baseline.py", "3/3"]);
+});
+
+test("摘要校验：过短摘要即使 token 齐了也判失败（必然丢了东西）", () => {
+  const r = checkSummaryFidelity("e2e_coding_baseline.py 3/3", ["e2e_coding_baseline.py"], { minChars: 200 });
+  assert.equal(r.ok, false, "过短摘要几乎必然丢了失败方向与未决问题");
+  assert.equal(r.missing.length, 0);
+});
+
+test("摘要校验：空 token 不参与判定（避免假阴性）", () => {
+  const r = checkSummaryFidelity("x".repeat(300), ["", "   "], { minChars: 100 });
+  assert.equal(r.ok, true);
+});
