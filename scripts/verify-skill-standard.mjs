@@ -35,6 +35,22 @@ const check = (label, ok, extra = "") => {
   if (!ok) fails++;
 };
 
+/**
+ * 关窗方式：直接 SIGKILL 子进程，不走优雅关闭。
+ *
+ * 为什么：Electron 优雅退出会清理 Cache / Local Storage / Session Storage
+ * 里的临时文件，而执行沙箱把 `Application Support/cortex/**` 的文件删除
+ * 判为越界 —— 断言全绿但进程以非零码结束，门禁变成"永远红"。
+ * 本脚本只验证请求体，不需要优雅退出的持久化行为。
+ */
+const hardKill = () => {
+  try {
+    app.process()?.kill("SIGKILL");
+  } catch {
+    /* 已经退出 */
+  }
+};
+
 const app = await electron.launch({
   executablePath: bin,
   args: [path.resolve("."), "--enable-logging"],
@@ -49,7 +65,8 @@ await win.evaluate(() =>
 );
 await win.evaluate(() => window.cerebro.prompt("只回两个字：收到"));
 await win.waitForTimeout(14000);
-await app.close();
+hardKill();
+await app.close().catch(() => undefined);
 
 const exists = fs.existsSync(DUMP);
 check("请求体已落盘", exists, DUMP);
