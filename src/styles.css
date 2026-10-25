@@ -222,19 +222,34 @@ code { font-family: var(--mono); }
 .chat-page { padding: 24px 28px 0; display: flex; flex-direction: column; overflow: auto; flex: 1; }
 .welcome { text-align: center; padding: 6px 0 18px; }
 /*
- * 欢迎页头像的底座。
+ * 头像本体 —— 位图（圆形，圆外透明）。
  *
- * 参考图里机器人是**浮在一层青蓝光晕**上的，不是贴在一块紫色方块上。
- * 所以这里去掉"圆角卡片"的观感（不描边、不用纯色块），改成一层很淡的
- * 径向渐变：中心接近白，往外才蓝，和头像自带的 halo 叠在一起才有"悬浮"感。
- * 紫色的那一版（#dfeaff→#f0ecff）会让脸偏暖，和机器人的冷白壳打架。
+ * 上一版是手绘 SVG，矢量里没有材质，怎么画都还原不出那张渲染图的塑料
+ * 高光和玻璃面罩，所以改用用户给的图本身。阴影挂在**图**上而不是容器上：
+ * 圆外的像素是透明的，box-shadow 会贴着圆的轮廓走，不会出现一圈方形阴影。
+ */
+.cortex-avatar {
+  display: block; border-radius: 50%; object-fit: cover;
+  box-shadow: 0 8px 20px #5f7ba81f, 0 2px 6px #5f7ba814;
+}
+
+/*
+ * 欢迎页头像的底座：只负责居中与间距，**不再有底色**。
+ *
+ * 之前这里是一层淡蓝径向渐变，本意是给手绘头像垫一圈"悬浮光晕"。换成
+ * 真实的照片式头像后，那层渐变变成了"白圈套灰圈"的双环，反而脏。
  */
 .orb {
   width: 92px; height: 92px; margin: 0 auto 14px; display: grid; place-items: center;
-  border-radius: 50%;
-  background: radial-gradient(circle at 50% 46%, #ffffff 0%, #eef6ff 48%, #e2edff 100%);
-  box-shadow: 0 16px 34px #7aa2ea26, inset 0 0 22px #d3e5ff80;
 }
+/*
+ * 底座里的头像铺满底座（尺寸由 `.orb` 决定）。
+ *
+ * 为什么不让 size prop 决定：`.orb` 在窄屏会被媒体查询缩到 68px，
+ * 而 prop 是写死的 —— 两个来源各说一套，窄屏上头像就会顶出底座。
+ * 这里让容器做唯一真源，缩放时头像自然跟着走。
+ */
+.orb .cortex-avatar { width: 100%; height: 100%; }
 .welcome h2 { font-size: 25px; margin: 0 0 8px; letter-spacing: -.8px; }
 .welcome p { margin: 0; color: var(--ink-4); font-size: 13px; }
 .capability-row { display: flex; justify-content: center; gap: 8px; margin-top: 17px; flex-wrap: wrap; }

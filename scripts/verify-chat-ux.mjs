@@ -128,6 +128,44 @@ check("滚动容器绑定了 onScroll", /className="conversation"[\s\S]{0,200}?o
 check("手势事件清单不含 scroll（scroll 无法区分用户与内容增高）",
   /GESTURE_EVENTS/.test(intentSrc) && !/GESTURE_EVENTS\s*=\s*\[[^\]]*"scroll"/.test(intentSrc));
 
+/* ── 头像：必须是那张真实机器人图，不是手绘 SVG ── */
+
+/**
+ * 这里守的不是"好看"，是**不许再退回手绘**。
+ *
+ * 2026-10-26 之前头像是一坨手写 SVG（三版，越画越不像）。用户的要求是
+ * "直接用我给的图"。所以判据写死为结构性事实：`.orb` 里是 `<img>`、
+ * 加载的是一张 png、自然尺寸非零（真的加载成功，不是破图）。
+ */
+console.log("");
+console.log("── 4. 头像用真实图（不许退回手绘 SVG）──");
+const avatar = await page.evaluate(async () => {
+  const img = document.querySelector(".orb img.cortex-avatar");
+  if (!img) {
+    return { isImg: false, hasSvg: Boolean(document.querySelector(".orb svg")) };
+  }
+  await img.decode().catch(() => {});
+  const box = img.getBoundingClientRect();
+  return {
+    isImg: true,
+    src: img.getAttribute("src") || "",
+    natural: [img.naturalWidth, img.naturalHeight],
+    complete: img.complete,
+    ratio: box.height ? +(box.width / box.height).toFixed(2) : 0,
+    radius: getComputedStyle(img).borderRadius,
+  };
+}).catch((e) => ({ error: String(e).slice(0, 120) }));
+
+check("首页头像是 <img>（真图），不是手绘 <svg>",
+  avatar.isImg === true, JSON.stringify(avatar).slice(0, 160));
+check("头像确实加载成功（自然尺寸非零，不是破图）",
+  Array.isArray(avatar.natural) && avatar.natural[0] >= 256 && avatar.natural[1] >= 256,
+  `natural=${JSON.stringify(avatar.natural)}`);
+check("头像方比例不被拉伸（宽高比 1.00 ± 0.05）",
+  typeof avatar.ratio === "number" && Math.abs(avatar.ratio - 1) <= 0.05,
+  `ratio=${avatar.ratio}`);
+check("头像裁成圆形（border-radius 50%）", avatar.radius === "50%", avatar.radius);
+
 await app.close();
 console.log(fails === 0 ? "\n对话交互门禁通过" : `\n${fails} 项失败`);
 process.exit(fails === 0 ? 0 : 1);
