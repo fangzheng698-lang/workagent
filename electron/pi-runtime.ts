@@ -4541,6 +4541,24 @@ export class PiRuntime {
       if (!arr || arr.length === 0) continue;
       sections.push(`【${d} 域】\n${arr.map((b) => `- ${b}`).join("\n")}`);
     }
+    /**
+     * ★ 项目层必须**单独**渲染，不能指望下面的"兜底"分支。
+     *
+     * `domain: "project"` 不在 `memoryDomains` 里（那是智能体的能力域，
+     * 如 coding/office，与项目是两个维度）。所以如果不显式处理，
+     * 项目事实会落在 `byDomain` 里没人取 —— 而末尾那段兜底只在
+     * `sections.length === 0` 时才跑（有域时永远不跑）。
+     *
+     * 后果是静默的：项目记忆写成功了、磁盘上也在，但模型永远看不到，
+     * 用户只会觉得"它没记住"，且无从排查。实测（2026-10-26）确认这个坑。
+     *
+     * 位置：域段之后、通用段之前 —— 与 collectMemoryFacts 的收集顺序
+     * 一致（越具体越靠前）。
+     */
+    const projKept = byDomain.get("project");
+    if (projKept && projKept.length > 0) {
+      sections.push(`【本项目】\n${projKept.map((b) => `- ${b}`).join("\n")}`);
+    }
     const generalKept = byDomain.get("general");
     if (generalKept && generalKept.length > 0) {
       const header = sections.length > 0 ? "【通用】\n" : "";
@@ -4557,6 +4575,29 @@ export class PiRuntime {
      * 措辞刻意强调"不要假设记忆只有这些"，因为静默缺失比缺失本身更危险。
      */
     return budget.notice ? `${body}\n\n${budget.notice}` : body;
+  }
+
+  /**
+   * 注入探针：**当前这一轮实际会注入的记忆正文**。
+   *
+   * ## 为什么必须存在
+   *
+   * `readMemory()` 是私有方法，注入结果只出现在发给模型的 system prompt
+   * 里。没有观测口时，"项目记忆没生效"与"项目记忆生效了但被裁剪"
+   * 在外部表现完全一样 —— 都只是"模型好像不知道"。
+   *
+   * 2026-10-26 就踩过：项目事实被收集进了 `facts`，但渲染阶段只遍历
+   * `memoryDomains`，项目层永远进不了 sections。磁盘文件在、界面也
+   * 显示有内容，唯独模型看不到。只测"文件写成功"是抓不到这个的。
+   *
+   * 返回空串表示"这一轮不注入记忆"（开关关掉 / 没有事实）。
+   */
+  memoryInjectionProbe(): string {
+    try {
+      return this.readMemory();
+    } catch {
+      return "";
+    }
   }
 
   /**

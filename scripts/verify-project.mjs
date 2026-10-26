@@ -297,6 +297,41 @@ await check("项目记忆注入位置在域层之后、通用层之前", () => {
   assert.ok(iProject < iGeneral, "项目层必须在通用层之前");
 });
 
+await check("★ 项目层**必须单独渲染**（否则收集到了也进不了注入）", () => {
+  /**
+   * ## 这是一条真实缺陷的回归守卫（2026-10-26 实测踩到）
+   *
+   * `readMemory()` 的渲染循环只遍历 `memoryDomains`，而项目层用的是
+   * `domain: "project"` —— 它不在 memoryDomains 里（后者是智能体的
+   * 能力域 coding/office，与项目是两个维度）。所以如果不在渲染阶段
+   * 单独取一次 `byDomain.get("project")`，项目事实会躺在 byDomain 里
+   * 没人读。
+   *
+   * 末尾虽有个"兜底"分支，但它只在 `sections.length === 0` 时才跑，
+   * 有任何域事实时永远不执行 —— 于是失败是**完全静默的**：
+   * 文件写成功、界面显示有内容，模型却看不到，用户只会觉得"没记住"。
+   *
+   * 断言落在 readMemory 方法体内，且必须出现独立的 project 段渲染。
+   */
+  const iRead = runtime.indexOf("private readMemory()");
+  assert.ok(iRead > 0, "找不到 readMemory");
+  const end = runtime.indexOf("memoryInjectionProbe", iRead);
+  const seg = runtime.slice(iRead, end > iRead ? end : iRead + 3000);
+  assert.ok(
+    /byDomain\.get\("project"\)/.test(seg),
+    "readMemory 未单独取 project 段 —— 项目记忆会被静默丢弃",
+  );
+  assert.ok(/【本项目】/.test(seg), "readMemory 未渲染「本项目」分段标题");
+});
+
+await check("注入探针存在且走 readMemory（可观测性）", () => {
+  assert.ok(/memoryInjectionProbe\(\)/.test(runtime), "缺少注入探针");
+  const i = runtime.indexOf("memoryInjectionProbe()");
+  const seg = runtime.slice(i, i + 400);
+  assert.ok(/this\.readMemory\(\)/.test(seg), "探针必须复用 readMemory，否则测的不是真实注入");
+  assert.ok(main.includes('"cerebro:memory:injection"'), "探针未暴露 IPC");
+});
+
 await check("★ 建项目真的建目录（只写记录会让文件工具报错在很靠后）", () => {
   const i = runtime.indexOf("createProject(input:");
   assert.ok(i > 0, "缺少 createProject");

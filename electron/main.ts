@@ -615,6 +615,16 @@ app.whenReady().then(() => {
   );
 
   /**
+   * 注入探针：本轮**实际**会注入给模型的记忆正文。
+   *
+   * 与 `cerebro:memory` 的区别：那个读的是租户级 MEMORY.md 文件内容，
+   * 这个是**经过收集、去重、预算裁剪与分段渲染之后**的结果。
+   * 两者不一致正是缺陷所在（项目事实收集到了但渲染阶段漏掉），
+   * 所以需要一个能看到"最终形态"的口。
+   */
+  ipcMain.handle("cerebro:memory:injection", () => runtime?.memoryInjectionProbe() ?? "");
+
+  /**
    * 记忆分域迁移（默认 dryRun，只出计划不落盘）。
    *
    * 默认 dryRun 而非直接执行：这个操作会往 `memory/domains/` 写文件，
