@@ -74,25 +74,21 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
     if (!el) return;
     cancelAnimationFrame(rafRef.current);
 
-    const kids = el.children;
-    const last = kids.length > 0 ? (kids[kids.length - 1] as HTMLElement) : null;
-    if (last) last.scrollIntoView({ block: "end", inline: "nearest" });
-
-    rafRef.current = requestAnimationFrame(() => {
-      rafRef.current = requestAnimationFrame(() => {
-        const cur = scrollRef.current;
-        if (!cur) return;
-        const cs = cur.children;
-        const le = cs.length > 0 ? (cs[cs.length - 1] as HTMLElement) : null;
-        if (le) {
-          const delta =
-            le.getBoundingClientRect().bottom - cur.getBoundingClientRect().bottom;
-          if (Math.abs(delta) > 1) cur.scrollTop += delta;
-        } else {
-          cur.scrollTop = cur.scrollHeight;
-        }
-      });
-    });
+    const apply = () => {
+      const cur = scrollRef.current;
+      if (!cur) return;
+      if (Date.now() - lastGestureAtRef.current <= 600) return;
+      const cs = cur.children;
+      const le = cs.length > 0 ? (cs[cs.length - 1] as HTMLElement) : null;
+      if (!le) {
+        cur.scrollTop = cur.scrollHeight;
+        return;
+      }
+      const delta = le.getBoundingClientRect().bottom - cur.getBoundingClientRect().bottom;
+      if (Math.abs(delta) > 1) cur.scrollTop += delta;
+    };
+    apply();
+    rafRef.current = requestAnimationFrame(apply);
   }, []);
 
   const jumpToLatest = useCallback(() => {
@@ -166,6 +162,7 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
     if (!el) return;
 
     const ro = new ResizeObserver(() => {
+      if (Date.now() - lastGestureAtRef.current <= 600) return;
       if (pinnedRef.current) pinToBottom();
     });
     ro.observe(el);
@@ -183,6 +180,7 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
 
     const mo = new MutationObserver(() => {
       observeChildren();
+      if (Date.now() - lastGestureAtRef.current <= 600) return;
       if (pinnedRef.current) pinToBottom();
     });
     mo.observe(el, { childList: true, subtree: false });

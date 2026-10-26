@@ -62,6 +62,15 @@ export function startMockGateway(opts = {}) {
   let pendingPaths = [];
   /** 已调用过的路径，避免无限循环。 */
   const calledPaths = new Set();
+  /**
+   * 上一轮的 user 消息指纹。
+   *
+   * 一个 agent turn 里 SDK 会发很多次请求（每次工具结果回来一次），
+   * 它们的最后一条 user 消息是**同一条**。只有它变了才说明用户发了新指令，
+   * 这时才重置工具轮次预算 —— 否则预算全被第一轮吃掉，后续轮次没有
+   * 任何工具输出，测出来的"上下文不增长"是假的。
+   */
+  let lastUserSig = null;
 
   /** 判断这次是不是压缩摘要请求：看是否含 SDK 的摘要提示词特征。 */
   const isSummaryRequest = (text) =>
@@ -101,10 +110,31 @@ export function startMockGateway(opts = {}) {
       const reqText = JSON.stringify(parsed ?? {});
       const summary = isSummaryRequest(reqText);
 
+      /**
+       * 计数只在**前缀**上做。
+       *
+       * 不清理时请求体会到几 MB，对整个字符串跑 `String.match` 会产生
+       * 巨量临时对象（实测直接把 mock 进程打到 4GB 堆上限 OOM）。
+       * 占位符和原文标记都出现在较早的消息里，取前 400KB 足够判断
+       * "这一版请求有没有被裁"。
+       */
+      const probeText = reqText.length > 400_000 ? reqText.slice(0, 400_000) : reqText;
       received.push({
         url: req.url,
         streaming: parsed?.stream === true,
-        text: reqText.slice(0, 2000),
+        bytes: reqText.length,
+        truncatedProbe: reqText.length > 400_000,
+        clearedMarkers: (probeText.match(/旧工具输出已清理/g) ?? []).length,
+        bigLines: (probeText.match(/BIG-CONTENT-LINE/g) ?? []).length,
+        messageCount: Array.isArray(parsed?.messages) ? parsed.messages.length : 0,
+        /**
+         * 这条请求是不是"摘要请求"。
+         *
+         * 门禁要证明「L1 不调模型」，最直接的证据就是**摘要请求数为 0**：
+         * 数总请求数会被工具轮转的波动干扰（mock 每轮走几次工具不确定），
+         * 而"有没有发生一次摘要"是确定的事实。
+         */
+        isSummary: summary,
       });
 
       /**
@@ -157,6 +187,11 @@ export function startMockGateway(opts = {}) {
         for (let i = msgs.length - 1; i >= 0; i -= 1) {
           if (msgs[i]?.role !== "user") continue;
           const c = typeof msgs[i].content === "string" ? msgs[i].content : JSON.stringify(msgs[i].content ?? "");
+          if (c !== lastUserSig) {
+            lastUserSig = c;
+            toolRoundsLeft = opts.toolRounds ?? 2;
+            calledPaths.clear();
+          }
           /* 只取绝对路径，且必须以常见代码/文本后缀结尾，避免抓到正文里的词。 */
           for (const mm of c.matchAll(/(\/[^\s，。）"'`<>\]]+\.(?:md|txt|ts|tsx|py|json|js))\b/g)) {
             /* 跳过 SDK 摘要块里的路径（那是压缩产物，不该被"重读"）。 */
@@ -177,7 +212,9 @@ export function startMockGateway(opts = {}) {
        * toolCall 块抽出来的（extractFileOpsFromMessage）。只回文本，等于
        * 历史里没有任何 read —— 重读候选为空，门禁什么都测不到。
        */
-      const nextPath = pendingPaths.find((p) => !calledPaths.has(p));
+      const nextPath = opts.repeatReads
+        ? pendingPaths[0]
+        : pendingPaths.find((p) => !calledPaths.has(p));
       const wantTool = !summary && nextPath && toolRoundsLeft > 0;
       if (wantTool) {
         calledPaths.add(nextPath);

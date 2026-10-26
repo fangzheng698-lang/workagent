@@ -427,10 +427,11 @@ app.whenReady().then(() => {
              * pi:start 每次新建 runtime，只放运行时字段一次重启就回默认。
              */
             sessionPrune: {
-              enabled: settings.sessionPruneEnabled === true,
+              enabled: settings.sessionPruneEnabled !== false,
               keepRecent: settings.sessionPruneKeepRecent,
               maxCharsPerResult: settings.sessionPruneMaxChars,
             },
+            proactiveCompactPct: settings.proactiveCompactPct,
             // 安全中心：配置 + 审计/备份落盘根
             security: settings.security,
             /**
@@ -799,10 +800,8 @@ app.whenReady().then(() => {
   /**
    * 开关 L1 修剪。
    *
-   * 默认关闭是**有意的**，不是"还没做完"：实测 97 个真实会话，
-   * 可清理量单会话最多省 7,870 tok，而缓存单次命中常达 13,000 tok，
-   * 打破缓存需省 ≥19,500 —— 满足门槛的会话 **0 个**。
-   * 无判据地开着它，每一次都在亏。
+   * 默认开启。缓存省钱判据只写进 reason，不再挡清理。
+   * 关了它，大工具结果会原样进模型。
    */
   ipcMain.handle("cerebro:context:prune", (_e, payload: { enabled: boolean; keepRecent?: number; maxCharsPerResult?: number }) => {
     /**
@@ -854,7 +853,7 @@ app.whenReady().then(() => {
    * 时显示关闭，用户以为设置丢了。
    */
   ipcMain.handle("cerebro:context:prune:settings", () => ({
-    enabled: settings.sessionPruneEnabled === true,
+    enabled: settings.sessionPruneEnabled !== false,
     keepRecent: settings.sessionPruneKeepRecent ?? 5,
     maxCharsPerResult: settings.sessionPruneMaxChars ?? 1_500,
   }));
@@ -866,6 +865,63 @@ app.whenReady().then(() => {
       return runtime.sessionPruneInfo();
     } catch (e) {
       return { enabled: false, options: null, last: null, cache: { lastCacheRead: 0, msSinceLastResponse: null, ttlMs: null }, error: (e as Error).message };
+    }
+  });
+
+  /* ─────────── L2 阈值主动压缩 ─────────── */
+
+  /**
+   * 设置 L2 阈值（1..100，0 = 关闭）。
+   *
+   * 与 L1 开关同样两步：先落盘（重启后不丢），再改运行时（本轮生效）。
+   * 只做其中一步都会产生"界面显示的值与实际行为不一致"。
+   */
+  ipcMain.handle("cerebro:context:proactive", (_e, payload: { pct: number }) => {
+    const pct = typeof payload?.pct === "number" && Number.isFinite(payload.pct)
+      ? Math.max(0, Math.min(100, Math.round(payload.pct)))
+      : 80;
+    try {
+      settings = saveSettings(app.getPath("userData"), { ...settings, proactiveCompactPct: pct });
+    } catch (e) {
+      console.warn(`[cerebro] L2 阈值落盘失败：${(e as Error).message}`);
+    }
+    if (!runtime) return { ok: true as const, pct };
+    try {
+      return { ok: true as const, pct: runtime.setProactiveCompactThreshold(pct), info: runtime.proactiveCompactInfo() };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /** L2 的可观测状态：当前阈值 + 最近一次判定的完整理由。 */
+  ipcMain.handle("cerebro:context:proactive:info", () => {
+    const fallback = {
+      thresholdPct: settings.proactiveCompactPct ?? 80,
+      last: null,
+      lastCompactAt: null,
+      running: false,
+    };
+    if (!runtime) return fallback;
+    try {
+      return { ...runtime.proactiveCompactInfo(), running: true };
+    } catch (e) {
+      return { ...fallback, error: (e as Error).message };
+    }
+  });
+
+  /**
+   * 注入"本轮开始前闲置了多久"（毫秒），仅用于验证缓存过期降档。
+   *
+   * 真等一小时没法测；直接读内部字段又要开调试后门。这里把它做成
+   * 一个明确的语义化入口：`null` 恢复真实计时。
+   */
+  ipcMain.handle("cerebro:context:proactive:idle", async (_e, payload: { ms: number | null }) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    try {
+      await runtime.setIdleBeforeTurn(typeof payload?.ms === "number" ? payload.ms : null);
+      return { ok: true as const, info: runtime.proactiveCompactInfo() };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
     }
   });
 

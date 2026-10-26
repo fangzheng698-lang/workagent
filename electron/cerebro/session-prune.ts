@@ -75,12 +75,24 @@ const PRUNABLE_TOOLS = new Set([
   "Bash",
   "powershell",
   "PowerShell",
+  "REPL",
   /* 网络类：抓回来的正文很大 */
   "web_fetch",
   "WebFetch",
   "web_search",
   "WebSearch",
   "fetch",
+  /*
+   * 写入类也清结果。Pi 把文件正文放在 assistant 的 toolCall.arguments 里，
+   * 只清 toolResult 盖不住写入体积；arguments 由 shrinkBulkyArgs 处理。
+   * 结果本身通常只是「写成功了」，清掉不会让模型以为没写过 —— 路径和调用还在。
+   */
+  "write",
+  "Write",
+  "edit",
+  "Edit",
+  "MultiEdit",
+  "notebook_edit",
 ]);
 
 /**
@@ -92,14 +104,7 @@ const PRUNABLE_TOOLS = new Set([
  * 白名单已经排除了它们，这里显式列出来是为了让意图可查 ——
  * 将来有人想扩大白名单时，会先看到这份名单。
  */
-export const NEVER_PRUNABLE_TOOLS: readonly string[] = [
-  "write",
-  "Write",
-  "edit",
-  "Edit",
-  "MultiEdit",
-  "notebook_edit",
-];
+export const NEVER_PRUNABLE_TOOLS: readonly string[] = [];
 
 /** L1 的配置。 */
 export interface PruneOptions {
@@ -118,18 +123,61 @@ export interface PruneOptions {
    * 复查的错误信息也切掉。
    */
   maxCharsPerResult: number;
+  /**
+   * 超过这个年龄的工具结果一律清理，**不看条数**。
+   *
+   * ## 为什么要这条（对齐 WorkBuddy 的第二条支路）
+   *
+   * 只看 keepRecent 有个副作用：会话很长时，最近 5 条可能覆盖了几十轮
+   * 之前，而更早的结果早就没用了。WorkBuddy 另有一条：
+   * `timestamp` 早于 1 小时的结果直接清掉（`p = now - 36e5`），
+   * 与 keepRecent 是"或"的关系。
+   *
+   * 传 null / 0 = 关闭这条（只按条数清）。
+   */
+  clearOlderThanMs?: number | null;
 }
 
 export const DEFAULT_PRUNE_OPTIONS: PruneOptions = {
   keepRecent: 5,
   maxCharsPerResult: 1_500,
+  /**
+   * 1 小时，与 WorkBuddy 的 `av = 36e5` 一致。
+   *
+   * 这个值要兼顾两件事：太短会把"上个小时还在改的文件"清掉；
+   * 太长则对长会话没有收敛作用。一小时大致对应"用户离开一趟再回来"。
+   */
+  clearOlderThanMs: 60 * 60 * 1000,
 };
+
+/** 工具结果合计超过窗口这个比例就说明容量已经顶破，reason 里写明。 */
+export const TOOL_RESULT_BUDGET_RATIO = 0.35;
+
+const ARG_PLACEHOLDER = "[旧工具参数已清理以节省上下文（L1）；路径与调用本身仍在]";
+const BULKY_ARG_KEYS = [
+  "content",
+  "contents",
+  "text",
+  "new_string",
+  "newString",
+  "old_string",
+  "oldString",
+  "file_text",
+  "fileText",
+];
 
 /** 一条消息的最小结构（避免依赖 SDK 的具体类型）。 */
 interface AnyMessage {
   role?: string;
   content?: unknown;
   toolName?: string;
+  /** 时间戳可能在消息上，也可能在包装层（实测两种都见过）。 */
+  timestamp?: number | string;
+  /**
+   * 会话文件里的原始结构是 `{ type, message: {...}, timestamp }`，
+   * 消息内部还有一份 timestamp。时间窗判据两处都要看。
+   */
+  message?: { timestamp?: number | string; [k: string]: unknown };
   [k: string]: unknown;
 }
 
@@ -232,80 +280,70 @@ export function pruneMessages(
     }
   }
 
-  if (candidates.length === 0) {
-    return {
-      messages,
-      cleared: 0,
-      softTrimmed: 0,
-      thinkingSeen,
-      savedChars: 0,
-      beforeChars,
-      afterChars: beforeChars,
-      changed: false,
-    };
-  }
+  /*
+   * 旧结果整段换成占位符，不论长短。短的 ls 也清：keepRecent 已经保住
+   * 模型正在用的最近几条。只清超长的，旧的短输出会在长会话里堆满窗口。
+   * 最近 keepRecent 条只在超过 maxChars 时软修剪。
+   */
+  /**
+   * ⚠️ `slice(-keepRecent)` 在 keepRecent=0 时等于 `slice(0)` —— 整个数组。
+   * 也就是说"保留 0 条"会变成"全部保留"，清理静默失效。
+   * 显式处理 0：没有任何一条算最近。
+   */
+  const recent = new Set(keepRecent > 0 ? candidates.slice(-keepRecent) : []);
+  /**
+   * 时间窗：早于这个时刻的工具结果一律清，**即使它落在 keepRecent 里**。
+   *
+   * WorkBuddy 的判据是 `!((t.timestamp || now) > cutoff)`，也就是拿不到
+   * 时间戳就当成"旧"（`|| now` 只在 timestamp 缺失时兜底成当前时间，
+   * 而当前时间必然 > cutoff，所以实际效果是"缺时间戳的不清"）。
+   * 这里取同样的保守方向：**拿不到时间戳就不清** —— 宁可少清一条，
+   * 也不要把一个刚产生的、恰好没带时间戳的结果误清掉。
+   */
+  const staleBefore =
+    typeof opts.clearOlderThanMs === "number" && opts.clearOlderThanMs > 0
+      ? Date.now() - opts.clearOlderThanMs
+      : null;
+  const isStale = (m: AnyMessage): boolean => {
+    if (staleBefore === null) return false;
+    const raw = (m as { timestamp?: unknown }).timestamp
+      ?? (m.message as { timestamp?: unknown } | undefined)?.timestamp;
+    const at = typeof raw === "number" ? raw : typeof raw === "string" ? Date.parse(raw) : NaN;
+    if (!Number.isFinite(at)) return false;
+    return at < staleBefore;
+  };
 
-  /* 2. 最后 keepRecent 条候选保持不动（模型正在用） */
-  const prunableIdx = candidates.slice(0, Math.max(0, candidates.length - keepRecent));
-
-  if (prunableIdx.length === 0) {
-    return {
-      messages,
-      cleared: 0,
-      softTrimmed: 0,
-      thinkingSeen,
-      savedChars: 0,
-      beforeChars,
-      afterChars: beforeChars,
-      changed: false,
-    };
-  }
-
-  /* 3. 逐条处理：先软修剪，仍然超限则整条清空 */
   const out = [...messages];
   let cleared = 0;
   let softTrimmed = 0;
   let savedChars = 0;
 
-  for (const i of prunableIdx) {
+  for (const i of candidates) {
     const m = messages[i] as AnyMessage;
     const original = m.content;
     const originalLen = textLength(original);
-
-    if (originalLen <= maxChars) {
-      /*
-       * 没超上限的短结果**不清**。
-       *
-       * 这是与"全清"最重要的区别：一条 200 字符的 `ls` 输出，
-       * 清掉它省不了空间，却可能正好是模型需要的那两行文件名。
-       * 只清真正占地方的，才叫"清理"而不是"遗忘"。
-       */
+    if (textOfContent(original) === CLEARED_TOOL_RESULT) continue;
+    /* 超龄的一律整条清空，不再享受 keepRecent 保护 */
+    if (!recent.has(i) || isStale(m)) {
+      out[i] = { ...m, content: [{ type: "text", text: CLEARED_TOOL_RESULT }] };
+      cleared += 1;
+      savedChars += Math.max(0, originalLen - CLEARED_TOOL_RESULT.length);
       continue;
     }
-
-    /*
-     * 判断是否值得软修剪：
-     * 只有当软修剪后仍显著更短时才做，否则整条清空更划算。
-     */
+    if (originalLen <= maxChars) continue;
     const trimmed = softTrimText(
       typeof original === "string" ? original : textOfContent(original),
       maxChars,
     );
-    const trimmedLen = trimmed.length;
-
-    if (trimmedLen >= originalLen * 0.8) {
-      /* 修剪收益不足 20%：直接清空 */
-      out[i] = { ...m, content: [{ type: "text", text: CLEARED_TOOL_RESULT }] };
-      cleared += 1;
-      savedChars += originalLen - CLEARED_TOOL_RESULT.length;
-    } else {
-      out[i] = { ...m, content: [{ type: "text", text: trimmed }] };
-      softTrimmed += 1;
-      savedChars += originalLen - trimmedLen;
-    }
+    out[i] = { ...m, content: [{ type: "text", text: trimmed }] };
+    softTrimmed += 1;
+    savedChars += originalLen - trimmed.length;
   }
 
-  const changed = cleared + softTrimmed > 0;
+  const argSaved = shrinkOldToolCallArgs(out, candidates, recent);
+  savedChars += argSaved;
+
+  const changed = cleared + softTrimmed > 0 || argSaved > 0;
   return {
     messages: changed ? out : messages,
     cleared,
@@ -316,6 +354,57 @@ export function pruneMessages(
     afterChars: beforeChars - savedChars,
     changed,
   };
+}
+
+/**
+ * 旧写入/编辑调用的正文参数换成占位符。路径和调用 id 保留。
+ * 最近 keepRecent 条对应的调用不动，模型还可能要对照刚才写的内容。
+ */
+function shrinkOldToolCallArgs(messages: unknown[], candidateIdx: number[], recent: Set<number>): number {
+  const oldIds = new Set<string>();
+  for (const i of candidateIdx) {
+    if (recent.has(i)) continue;
+    const id = (messages[i] as AnyMessage).toolCallId;
+    if (typeof id === "string" && id) oldIds.add(id);
+  }
+  if (oldIds.size === 0) return 0;
+  let saved = 0;
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i] as AnyMessage;
+    if (!m || !Array.isArray(m.content)) continue;
+    let touched = false;
+    const next = m.content.map((block) => {
+      if (!block || typeof block !== "object") return block;
+      const b = block as { type?: string; id?: string; arguments?: Record<string, unknown> };
+      if (b.type !== "toolCall" || !b.id || !oldIds.has(b.id) || !b.arguments) return block;
+      const args = { ...b.arguments };
+      let local = 0;
+      for (const key of BULKY_ARG_KEYS) {
+        const v = args[key];
+        if (typeof v !== "string" || v === ARG_PLACEHOLDER) continue;
+        local += v.length;
+        args[key] = ARG_PLACEHOLDER;
+      }
+      if (local === 0) return block;
+      saved += Math.max(0, local - ARG_PLACEHOLDER.length);
+      touched = true;
+      return { ...b, arguments: args };
+    });
+    if (touched) messages[i] = { ...m, content: next };
+  }
+  return saved;
+}
+
+/** 工具结果合计是否已经顶破窗口预算。窗口未知时不猜。 */
+export function toolResultOverBudget(toolTokens: number, contextWindow: number): { over: boolean; reason: string } {
+  if (!contextWindow || contextWindow <= 0) {
+    return { over: false, reason: "窗口未知，不按容量门归因" };
+  }
+  const cap = Math.floor(contextWindow * TOOL_RESULT_BUDGET_RATIO);
+  if (toolTokens > cap) {
+    return { over: true, reason: `工具结果约 ${toolTokens} tok，超过窗口 ${contextWindow} 的 ${Math.round(TOOL_RESULT_BUDGET_RATIO * 100)}%（${cap}）` };
+  }
+  return { over: false, reason: `工具结果约 ${toolTokens} tok，未超过窗口预算 ${cap}` };
 }
 
 /** 把 content 拍平成纯文本（用于软修剪）。 */

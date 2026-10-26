@@ -134,6 +134,17 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** L1 的持久化设置（重启后仍在的那个值，与运行时状态分开）。 */
   contextPruneSettings: () => ipcRenderer.invoke("cerebro:context:prune:settings"),
 
+  /** 设置 L2 阈值主动压缩的百分比（1..100，0 = 关闭）。 */
+  setProactiveCompact: (payload: { pct: number }) =>
+    ipcRenderer.invoke("cerebro:context:proactive", payload),
+
+  /** L2 状态：当前阈值 + 最近一次判定的理由。 */
+  proactiveCompactInfo: () => ipcRenderer.invoke("cerebro:context:proactive:info"),
+
+  /** 注入"本轮开始前闲置了多久"（毫秒，null = 恢复真实计时）。 */
+  setProactiveIdle: (payload: { ms: number | null }) =>
+    ipcRenderer.invoke("cerebro:context:proactive:idle", payload),
+
   /** 日记（agent_end 自动落盘的轮次记录）。 */
   diary: () => ipcRenderer.invoke("cerebro:diary"),
 

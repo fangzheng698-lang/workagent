@@ -132,14 +132,11 @@ export interface Settings {
    * 这类"设置看起来保存了、实际没用"是最难排查的一类 bug，因为界面
    * 显示永远是对的。所以开关必须落盘，再由 `pi:start` 读回。
    *
-   * ## 为什么默认关
+   * ## 为什么默认开
    *
-   * 实测（97 个真实会话）：可清理量单会话最多省 7,870 tok，
-   * 而缓存单次命中常达 13,000 tok，打破缓存需省 ≥19,500 ——
-   * **满足门槛的会话 0 个**。无判据地开着它，每一次都在亏。
-   *
-   * 判据（`shouldPrune`）会在缓存有效且省得不够时**主动拒绝**，
-   * 所以开启不等于一定会清理 —— 它等于"允许在划算时清理"。
+   * 缓存省钱判据会把 188k 的工具结果整段留下：省的不如一次缓存命中，
+   * 而那次命中的前缀里就含着这些结果。保住缓存等于保住膨胀。
+   * 缺省即在每次请求前清理旧结果；显式 false 才关闭。
    */
   sessionPruneEnabled?: boolean;
   /**
@@ -152,6 +149,14 @@ export interface Settings {
    * 超过则软修剪（保留头 60% / 尾 40%）。
    */
   sessionPruneMaxChars?: number;
+  /**
+   * L2 主动摘要压缩的触发百分比（1..100，0 = 关闭）。
+   *
+   * 缺省 80，对齐 WorkBuddy 的 `preMessageCompactPct`。
+   * L1 只压工具结果体积，压不住历史条数；到 80% 主动把历史换成摘要，
+   * 才是真正给上下文装上限的那一层。
+   */
+  proactiveCompactPct?: number;
   /**
    * 安全中心配置（对齐 WorkBuddy「安全中心」）。
    *
@@ -210,10 +215,11 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryAutoExtract: false,
   // 24KB：足以容纳 120+ 条事实，作用是兜住异常增长，不是压榨正常用量
   memoryBudgetBytes: 24 * 1024,
-  /* L1 默认关：无判据修剪在实测里全是净亏损，见 Settings 里的注释 */
-  sessionPruneEnabled: false,
+  /* 缺省即开。显式 false 才关。缓存账不再当门。 */
+  sessionPruneEnabled: true,
   sessionPruneKeepRecent: 5,
   sessionPruneMaxChars: 1_500,
+  proactiveCompactPct: 80,
   agents: [
     {
       id: "coding",
@@ -415,6 +421,10 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   if (typeof raw.sessionPruneMaxChars === "number" && Number.isFinite(raw.sessionPruneMaxChars)) {
     /* 不低于 200：再小就等于把所有工具结果换成占位符，模型会失去全部细节 */
     base.sessionPruneMaxChars = Math.max(200, Math.floor(raw.sessionPruneMaxChars));
+  }
+  if (typeof raw.proactiveCompactPct === "number" && Number.isFinite(raw.proactiveCompactPct)) {
+    /* 0 = 关闭；1..100 为触发百分比。越界值夹回区间而不是照搬 */
+    base.proactiveCompactPct = Math.max(0, Math.min(100, Math.round(raw.proactiveCompactPct)));
   }
 
   // 安全中心：逐字段清洗。规则条目缺 pattern/action 的直接丢弃。
