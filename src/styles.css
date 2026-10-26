@@ -37,11 +37,16 @@ code { font-family: var(--mono); }
 /* ══════════════ 左侧栏 ══════════════ */
 .sidebar {
   width: 236px; flex-shrink: 0; background: #ffffff;
-  border-right: 1px solid var(--line); padding: 20px 14px 14px;
+  /**
+   * 顶部不留内边距：macOS hiddenInset 的红绿灯浮在窗口左上（约 y=16 起），
+   * 折叠按钮必须与灯同高。之前 padding-top 20px 把按钮压低了 20px，
+   * 视觉上就是"和红绿灯没对齐"。
+   */
+  border-right: 1px solid var(--line); padding: 0 14px 14px;
   display: flex; flex-direction: column; transition: width .18s;
   position: relative; /* 头像弹出菜单的定位上下文 */
 }
-.sidebar.collapsed { width: 76px; padding: 20px 10px; }
+.sidebar.collapsed { width: 76px; padding: 0 10px; }
 /**
  * 品牌区（重设计）：
  * 红绿灯行只放折叠按钮；品牌文字独立成块、与导航左对齐。
