@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import {
   Activity, AlertTriangle, ArrowDown, Clock3, FolderOpen, GitBranch, ListChecks, Network,
   RefreshCw, Send, ShieldAlert, ShieldCheck, ShieldHalf, Sparkles, SquareTerminal, Target, Wrench, ChevronDown,
-  ChevronUp, Bot, Paperclip, Square, Search, X,
+  ChevronUp, Bot, Square, Search, X,
 } from "lucide-react";
 import { CAPABILITY_LIST } from "../data";
 import { BlockView, EmptyState, ringStyle } from "../components";
@@ -1209,11 +1209,6 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
               <ShieldHalf size={15} />
               {presetOfPolicy(policy)?.label ?? "自定义"}
               <ChevronDown size={13} />
-            </button>
-            <button className="attach-btn" title="附加文件（也可直接拖进来）"
-              onClick={() => void pickAttachment()}>
-              <Paperclip size={15} />
-              {attachments.length > 0 && <span className="attach-count">{attachments.length}</span>}
             </button>
             {shellOut && <span className="shell-running"><SquareTerminal size={13} /> 执行中…</span>}
             <BackgroundTasks notify={notify} />
