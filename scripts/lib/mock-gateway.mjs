@@ -250,6 +250,14 @@ export function startMockGateway(opts = {}) {
         port,
         baseUrl: `http://127.0.0.1:${port}`,
         received,
+        /**
+         * 已收到的请求数。
+         *
+         * 用来验证「某一层不额外调用模型」—— 比如 L1 轻量清理必须
+         * 只做字符串替换，请求数应当只增加正常对话那一次。
+         * 只能数 `received` 的长度，不能数它的内容（内容含 system prompt）。
+         */
+        requestCount: () => received.length,
         close: () => new Promise((r) => server.close(() => r())),
       });
     });

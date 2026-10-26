@@ -147,6 +147,14 @@ import {
   type MessageContentStats,
 } from "./cerebro/compression-loss.js";
 import {
+  pruneMessages,
+  shouldPrune,
+  estimateTokensFromChars,
+  DEFAULT_PRUNE_OPTIONS,
+  type PruneOptions,
+  type PruneResult,
+} from "./cerebro/session-prune.js";
+import {
   factFingerprint,
   freshnessNote,
   freshnessOf,
@@ -627,6 +635,26 @@ export class PiRuntime {
   private preCompactSnapshot: {
     summarize: MessageContentStats[];
     turnPrefix: MessageContentStats[];
+  } | null = null;
+  /**
+   * L1 修剪配置。null = 关闭（默认关闭，理由见 shouldPrune 的注释：
+   * 无判据地修剪在实测数据里全是净亏损）。
+   */
+  private pruneOptions: PruneOptions | null = null;
+  /** 最近一次 L1 修剪的结果（仅供观测，不参与任何决策）。 */
+  private lastPrune: {
+    at: string;
+    cleared: number;
+    softTrimmed: number;
+    savedTokens: number;
+    reason: string;
+    /** 修剪前的消息条数，用于核对没有删消息。 */
+    messageCount: number;
+  } | null = null;
+  /** 最近一次真实响应的 usage 与时间（缓存判据的输入）。 */
+  private lastUsageSnapshot: {
+    cacheRead: number;
+    at: number;
   } | null = null;
   /** 技能名 → 域 的手工索引（用户可在设置页覆盖 frontmatter 的分类）。 */
   private skillDomainIndex: Record<string, string> = mergeSkillDomainIndex();
@@ -2068,6 +2096,134 @@ export class PiRuntime {
           /* 统计失败不能影响压缩本身 */
           this.preCompactSnapshot = null;
           console.warn(`[cerebro] 压缩前快照失败（损失将无法核算）：${(e as Error).message}`);
+        }
+      });
+
+      /**
+       * L1 轻量清理：每轮 LLM 调用前修剪旧的工具输出。
+       *
+       * ## 为什么挂在 `context` 而不是 `before_provider_request`
+       *
+       * `context` 是 SDK 明确文档化的"每次 LLM 调用前、可修改 messages"
+       * 的钩子（"Fired before each LLM call. Can modify messages."），
+       * 返回 `{ messages }` 即替换。而 `before_provider_request` 拿到的是
+       * **已经渲染好的 provider payload**（字符串化的 JSON），在那里改
+       * 等于做字符串手术 —— 也正是它现在被用来做 developer→system 那种
+       * 字段级替换的原因（只能做小改动）。
+       *
+       * ## 为什么默认关闭
+       *
+       * 实测（`scripts/analyze-prune.mjs`，97 个真实会话）：
+       *   可省总量 15,935 tok，但单会话最多只省 7,870；
+       *   而缓存单次命中常达 13,000 tok，打破缓存需省 ≥19,500。
+       *   **满足门槛的会话：0 / 97。**
+       *
+       * 也就是说无脑修剪每一次都亏。所以这里必须由 `shouldPrune` 把关，
+       * 且**默认整个关闭**，只在用户显式开启后、且判据认为划算时才动手。
+       *
+       * ## 不改磁盘
+       *
+       * 只替换返回给模型的消息数组，session 里持久化的历史一字不动。
+       * 这是 QClaw 明确写明的做法（"in-memory only"），也是"可回滚"的前提：
+       * 用户下一轮还能看到完整原文。
+       */
+      /**
+       * 记录每轮结束后的缓存命中量。
+       *
+       * ## 为什么挂在 agent_end 而不是 turn_end
+       *
+       * `turn_end` 是"一条 assistant 消息结束"，一轮里可能触发多次（多轮工具
+       * 调用）。而缓存判据只关心"上一次**真实响应**离现在多久"，用
+       * `agent_end`（一次 agent 运行结束）语义更贴切，且次数少得多。
+       *
+       * 取不到 usage 时**不更新**，沿用上一次的值 —— 清零会让 `shouldPrune`
+       * 误判成"缓存未建立"，从而放行一次本该被拒的修剪。
+       */
+      pi.on("agent_end", () => {
+        this.captureUsageSnapshot();
+      });
+
+      /*
+       * ## ⚠️ 两个会让类型检查崩溃的坑（都报同一个误导性错误）
+       *
+       * 现象：`pi.on("context", ...)` 报
+       *   "Argument of type '\"context\"' is not assignable to parameter of type '\"input\"'"
+       * 看起来像事件名写错了 —— 而 `context` 明明在 ExtensionAPI 的重载列表里。
+       *
+       * 真正原因是**返回类型不匹配**，导致 TS 逐个重载回溯，最后落到
+       * `on("input", ...)` 那个重载上报错。两个触发条件：
+       *
+       * 1. **不能是 `async`**：`ExtensionHandler<E, R>` 的 R 是
+       *    `ContextEventResult`（同步对象），async 会返回 Promise。
+       * 2. **返回的 messages 必须真的是 `AgentMessage[]`**：
+       *    `pruneMessages` 是对 `unknown[]` 操作的（不依赖 SDK 类型），
+       *    它的返回值不能直接交回去 —— 必须 `as typeof msgs` 转回同源类型。
+       *
+       * 这两点都是用最小复现逐个排除才定位的（直接看错误信息完全指错方向）。
+       */
+      pi.on("context", (event) => {
+        if (!this.pruneOptions) return;
+        try {
+          const msgs = event?.messages;
+          if (!Array.isArray(msgs) || msgs.length === 0) return;
+
+          /* 先算能省多少（不实际改），再问该不该改 */
+          const dry = pruneMessages(msgs, this.pruneOptions);
+          if (!dry.changed) return;
+
+          const savedTokens = estimateTokensFromChars(dry.savedChars);
+          const snap = this.lastUsageSnapshot;
+          const decision = shouldPrune(savedTokens, {
+            lastCacheRead: snap?.cacheRead ?? 0,
+            msSinceLastResponse: snap ? Date.now() - snap.at : null,
+            /*
+             * TTL 取模型的 promptCache 配置。我们的网关是 OpenAI 兼容的
+             * 隐式缓存，SDK 的 model.promptCache 对它通常是未设置（未知）。
+             * 未知时 shouldPrune 会按"可能仍有效"保守处理 —— 这是对的：
+             * 宁可少修剪，也不要白丢一次缓存命中。
+             */
+            ttlMs: this.promptCacheTtlMs(),
+            contextTokens: 0,
+          });
+
+          if (!decision.prune) {
+            /* 不修剪也要留痕：否则用户会以为功能没生效 */
+            this.lastPrune = {
+              at: new Date().toISOString(),
+              cleared: 0,
+              softTrimmed: 0,
+              savedTokens,
+              reason: decision.reason,
+              messageCount: msgs.length,
+            };
+            return;
+          }
+
+          this.lastPrune = {
+            at: new Date().toISOString(),
+            cleared: dry.cleared,
+            softTrimmed: dry.softTrimmed,
+            savedTokens,
+            reason: decision.reason,
+            messageCount: msgs.length,
+          };
+          this.appendTrace({
+            type: "compaction",
+            message: `L1 清理：${dry.cleared} 条清空 / ${dry.softTrimmed} 条软修剪，约省 ${savedTokens} tok（${decision.reason}）`,
+          });
+          /*
+           * `as typeof msgs` 不是偷懒：`pruneMessages` 刻意不依赖 SDK 的类型
+           * （它要能被单测直接调用，也要能在无 SDK 环境下跑）。返回时转回
+           * `AgentMessage[]` 是这一层的责任，不转就会被 TS 判成重载失配。
+           */
+          return { messages: dry.messages as typeof msgs };
+        } catch (e) {
+          /*
+           * 修剪失败必须放行原始 messages。
+           * 这一层是优化，绝不能因为它出错而让用户发不出消息。
+           */
+          console.warn(`[cerebro] L1 修剪失败（fail-open，用原始消息）：${(e as Error).message}`);
+          return;
         }
       });
 
@@ -4057,6 +4213,113 @@ export class PiRuntime {
     } catch {
       return "";
     }
+  }
+
+  /* ─────────────── L1 轻量清理 ─────────────── */
+
+  /**
+   * 模型声明的 prompt cache TTL（毫秒）。null = 未知。
+   *
+   * ## 为什么允许"未知"
+   *
+   * `Model.promptCache` 是"每个 retention tier 的缓存存活秒数"，由模型
+   * 描述文件声明。我们这套网关是 OpenAI 兼容的**隐式**缓存 —— 服务端
+   * 自己决定何时失效，不会告诉我们 TTL。
+   *
+   * 所以这里多数情况下会返回 null，而 `shouldPrune` 对 null 的处理是
+   * **按"可能仍有效"保守对待**。这不是缺陷：在拿不到 TTL 的前提下，
+   * 假定"已过期"会让修剪在缓存还热时白丢命中，那是真金白银的损失；
+   * 假定"仍有效"最多是少修剪几次，没有代价。
+   */
+  private promptCacheTtlMs(): number | null {
+    try {
+      const pc = (this.session?.model as { promptCache?: Record<string, number> } | undefined)
+        ?.promptCache;
+      if (!pc) return null;
+      /* 取最短的一档：保守估计，宁可认为它更快过期 */
+      const vals = Object.values(pc).filter((v) => typeof v === "number" && v > 0);
+      if (!vals.length) return null;
+      return Math.min(...vals) * 1000;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 记录最近一次响应的缓存命中量与时间（缓存判据的输入）。
+   *
+   * ## 为什么要单独记，而不是每次去扫 session
+   *
+   * 每轮都遍历全部条目去取最后一条 usage 是 O(n)，而 L1 跑在**每轮**
+   * 请求前 —— 那会让每次请求都多一次全量扫描。这里在 `turn_end` 顺手
+   * 记一下，成本为零。
+   */
+  private captureUsageSnapshot(): void {
+    try {
+      const entries = this.session?.sessionManager?.getBranch() ?? [];
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const e = entries[i] as { type?: string; message?: { role?: string; usage?: unknown } };
+        if (e?.type !== "message" || e.message?.role !== "assistant") continue;
+        const u = e.message.usage as
+          | { cacheRead?: number; input?: number; cacheWrite?: number }
+          | undefined;
+        if (!u) continue;
+        this.lastUsageSnapshot = {
+          cacheRead: typeof u.cacheRead === "number" ? u.cacheRead : 0,
+          at: Date.now(),
+        };
+        return;
+      }
+    } catch {
+      /* 取不到就不更新，沿用上一次的值（比清零更保守） */
+    }
+  }
+
+  /**
+   * 开启/关闭 L1 修剪。
+   *
+   * @param enabled false 时彻底关闭（连 dry-run 都不做）
+   * @param opts 覆盖默认参数（keepRecent / maxCharsPerResult）
+   */
+  setSessionPrune(enabled: boolean, opts?: Partial<PruneOptions>): void {
+    this.pruneOptions = enabled
+      ? { ...DEFAULT_PRUNE_OPTIONS, ...(opts ?? {}) }
+      : null;
+    if (!enabled) this.lastPrune = null;
+  }
+
+  /**
+   * L1 的可观测状态（界面 + 门禁）。
+   *
+   * `lastPrune.reason` 是这里最有用的一项：它回答"为什么这次没清理"。
+   * 少了它，用户开了开关却发现没变化，会以为功能坏了 ——
+   * 而实际是判据正确地拒绝了亏本的修剪。
+   */
+  sessionPruneInfo(): {
+    enabled: boolean;
+    options: PruneOptions | null;
+    last: {
+      at: string;
+      cleared: number;
+      softTrimmed: number;
+      savedTokens: number;
+      reason: string;
+      messageCount: number;
+    } | null;
+    cache: { lastCacheRead: number; msSinceLastResponse: number | null; ttlMs: number | null };
+  } {
+    return {
+      enabled: this.pruneOptions !== null,
+      options: this.pruneOptions,
+      last: this.lastPrune,
+      cache: {
+        lastCacheRead: this.lastUsageSnapshot?.cacheRead ?? 0,
+        msSinceLastResponse: this.lastUsageSnapshot
+          ? Date.now() - this.lastUsageSnapshot.at
+          : null,
+        ttlMs: this.promptCacheTtlMs(),
+      },
+    };
   }
 
   /* ─────────────── 压缩净收益度量 ─────────────── */

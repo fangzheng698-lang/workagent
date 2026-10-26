@@ -754,6 +754,41 @@ app.whenReady().then(() => {
       return { last: null, trend: null, history: [], loss: null, error: (e as Error).message };
     }
   });
+  /* ─────────── L1 轻量清理（默认关闭） ─────────── */
+
+  /**
+   * 开关 L1 修剪。
+   *
+   * 默认关闭是**有意的**，不是"还没做完"：实测 97 个真实会话，
+   * 可清理量单会话最多省 7,870 tok，而缓存单次命中常达 13,000 tok，
+   * 打破缓存需省 ≥19,500 —— 满足门槛的会话 **0 个**。
+   * 无判据地开着它，每一次都在亏。
+   */
+  ipcMain.handle("cerebro:context:prune", (_e, payload: { enabled: boolean; keepRecent?: number; maxCharsPerResult?: number }) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    try {
+      runtime.setSessionPrune(Boolean(payload?.enabled), {
+        ...(typeof payload?.keepRecent === "number" ? { keepRecent: payload.keepRecent } : {}),
+        ...(typeof payload?.maxCharsPerResult === "number"
+          ? { maxCharsPerResult: payload.maxCharsPerResult }
+          : {}),
+      });
+      return { ok: true as const, info: runtime.sessionPruneInfo() };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /** L1 的可观测状态：为什么清理/为什么没清理。 */
+  ipcMain.handle("cerebro:context:prune:info", () => {
+    if (!runtime) return { enabled: false, options: null, last: null, cache: { lastCacheRead: 0, msSinceLastResponse: null, ttlMs: null } };
+    try {
+      return runtime.sessionPruneInfo();
+    } catch (e) {
+      return { enabled: false, options: null, last: null, cache: { lastCacheRead: 0, msSinceLastResponse: null, ttlMs: null }, error: (e as Error).message };
+    }
+  });
+
 
 
   /* ─────────── 技能沉淀（对话里的做法 → 可复用的 /技能） ─────────── */

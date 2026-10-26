@@ -1126,6 +1126,23 @@ export function usePiRuntime() {
     return b.contextBudget();
   }, []);
 
+  /** 开关 L1 轻量清理（默认关闭，理由见 bridge 注释）。 */
+  const setContextPrune = useCallback(
+    async (payload: { enabled: boolean; keepRecent?: number; maxCharsPerResult?: number }) => {
+      const b = bridge();
+      if (!b) return { ok: false, error: "无桥接" };
+      return b.setContextPrune(payload);
+    },
+    [],
+  );
+
+  /** L1 状态（上次清理结果 + 缓存判据输入）。 */
+  const contextPruneInfo = useCallback(async () => {
+    const b = bridge();
+    if (!b) return null;
+    return b.contextPruneInfo();
+  }, []);
+
   /** 压缩净收益（单次 + 趋势）。按需查询，不常驻轮询。 */
   const contextPayoff = useCallback(async () => {
     const b = bridge();
@@ -1510,6 +1527,7 @@ export function usePiRuntime() {
     installSkill, uninstallSkill, scanSkillRepo,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
     memoryCuration, memoryConfirm, memoryDelete, contextBudget, contextPayoff,
+    setContextPrune, contextPruneInfo,
     skillCreate, diary, deleteConversation, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,
     securityAuditList, securityAuditClear, securityAuditExport, openBackupDir, sandboxProbe,
