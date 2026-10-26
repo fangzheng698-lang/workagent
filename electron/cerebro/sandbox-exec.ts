@@ -40,11 +40,12 @@
 
 import { spawn, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import {
   startEgressProxy,
   type EgressProxyHandle,
 } from "./egress-proxy.js";
-import { SANDBOX_WORKDIR, type SandboxConfig } from "./sandbox-policy.js";
+import { SANDBOX_WORKDIR, type MountRule, type SandboxConfig } from "./sandbox-policy.js";
 
 /**
  * 向后兼容再导出。
@@ -55,6 +56,71 @@ import { SANDBOX_WORKDIR, type SandboxConfig } from "./sandbox-policy.js";
  * 少了这层再导出，共享文件里的旧 import 会取到 undefined。
  */
 export { DEFAULT_SANDBOX_CONFIG, SANDBOX_WORKDIR, type SandboxConfig } from "./sandbox-policy.js";
+
+/**
+ * 把 per-op 挂载授权翻译成 docker 参数（纯函数，安全契约的核心）。
+ *
+ * 返回 `args` 与 `degraded`：后者列出"用户想要的语义 ≠ 实际能给的语义"
+ * 的条目。这样界面与审计都能如实说明，而不是让人以为要什么有什么。
+ *
+ * ## 为什么必须校验路径存在
+ *
+ * 实测：`docker run -v /tmp/不存在:/x:ro` 会在**宿主上自动创建**那个
+ * 目录。也就是用户写错一个路径，我们就在他机器上凭空造了个目录 ——
+ * 副作用不可接受。所以不存在的路径直接跳过并记进 degraded。
+ */
+export function buildMountArgs(
+  mounts: MountRule[],
+  home: string,
+  expand = (p: string) => (p.startsWith("~/") ? `${home}/${p.slice(2)}` : p),
+): { args: string[]; degraded: string[]; active: number } {
+  const args: string[] = [];
+  const degraded: string[] = [];
+  let active = 0;
+
+  mounts.forEach((m, i) => {
+    const hostPath = expand((m.path ?? "").trim());
+    if (!hostPath) return;
+
+    if (!fs.existsSync(hostPath)) {
+      /**
+       * 不存在就跳过 —— 绝不让 docker 替我们创建目录。
+       * 记进 degraded 让用户知道这条没生效（静默忽略等于骗人）。
+       */
+      degraded.push(`${hostPath}：宿主路径不存在，已跳过（不会自动创建）`);
+      return;
+    }
+
+    const target = (m.target ?? "").trim() || `/mnt/m${i}`;
+    const wantRead = m.read !== false;
+    const wantWrite = m.write === true;
+    const wantDelete = m.delete === true;
+
+    if (!wantRead) {
+      // 连读都不给：唯一正确的做法是不挂载（挂进去就必然可读）
+      degraded.push(`${hostPath}：未授予读权限，已按不挂载处理`);
+      return;
+    }
+
+    /**
+     * 写与删**同属目录项变更**，同一个挂载点必然同时允许或同时禁止
+     * （内核 mount 语义，不是我们的取舍）。所以：
+     *   · 要写不要删 / 要删不要写 → 只能降级成 ro（更严的一侧）
+     * 这里选择"更严的一侧"：宁可让它删不掉，也不放宽到可改。
+     */
+    const canRw = wantWrite && wantDelete;
+    if (wantWrite !== wantDelete) {
+      degraded.push(
+        `${hostPath}：写=${wantWrite} 删=${wantDelete} 无法分开表达（同一挂载点），已按只读挂载`,
+      );
+    }
+
+    args.push("-v", `${hostPath}:${target}:${canRw ? "rw" : "ro"}`);
+    active++;
+  });
+
+  return { args, degraded, active };
+}
 
 /**
  * 组装 docker 参数（纯函数，可单测 —— 这是安全契约最该被锁死的部分）。
@@ -89,6 +155,14 @@ export function buildDockerArgs(
     "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
     "-w", SANDBOX_WORKDIR,
   ];
+
+  /**
+   * 附加挂载（会话目录之外，按 per-op 授权）。
+   *
+   * 放在 tmpfs 之后、镜像之前 —— docker 要求所有选项先于镜像名。
+   */
+  const extra = buildMountArgs(cfg.mounts ?? [], os.homedir());
+  args.push(...extra.args);
   if (!cfg.allowNetwork) args.push("--network", "none");
   /**
    * 出网代理：容器里的 127.0.0.1 是它自己，所以地址必须用
@@ -167,6 +241,8 @@ export interface SandboxRunResult {
   truncated: boolean;
   /** 本次执行内的出网裁决流水（如「拦截 evil.com:443｜域名命中拒绝规则」）。 */
   egress?: string[];
+  /** 挂载授权降级说明（想要的语义 ≠ 实际给的语义）。 */
+  degraded?: string[];
 }
 
 const MAX_OUT = 60_000;
@@ -285,10 +361,16 @@ export async function runInSandbox(
   }
   const proxyUrl = proxy ? `http://host.docker.internal:${proxy.port}` : undefined;
   const args = buildDockerArgs(command, hostWorkspace, cfg, name, proxyUrl);
+  /** 挂载降级要能被调用方看见（否则用户以为设了只读其实没生效）。 */
+  const mountInfo = buildMountArgs(cfg.mounts ?? [], os.homedir());
 
   /** 收尾：容器结束必须先关代理，避免端口与 socket 泄漏。 */
   const finish = (r: SandboxRunResult): SandboxRunResult => {
     if (proxy) void proxy.close();
+    if (mountInfo.degraded.length > 0) {
+      r.degraded = mountInfo.degraded;
+      r.output = `${r.output}\n\n[挂载降级] ${mountInfo.degraded.join("；")}`.trim();
+    }
     if (needEgress) {
       r.egress = egressLog;
       // 输出里附上裁决流水，让"为什么连不上"有据可查
