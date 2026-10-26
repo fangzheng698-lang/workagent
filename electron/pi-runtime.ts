@@ -156,6 +156,12 @@ import {
   type PruneResult,
 } from "./cerebro/session-prune.js";
 import {
+  shouldProactiveCompact,
+  hasMeaningfulNewContent,
+  normalizeThresholdPct,
+  DEFAULT_COMPACT_THRESHOLD_PCT,
+} from "./cerebro/proactive-compact.js";
+import {
   factFingerprint,
   freshnessNote,
   freshnessOf,
@@ -519,6 +525,11 @@ export interface RuntimeOptions {
     maxCharsPerResult?: number;
   };
   /**
+   * L2 主动摘要压缩的触发百分比（1..100，0 = 关闭）。
+   * 缺省 80；由 settings 经 opts 传入，重启后不丢。
+   */
+  proactiveCompactPct?: number;
+  /**
    * 安全中心配置（对齐 WorkBuddy「安全中心」）。
    * 安全闸在 tool_call 里消费；setSecurityConfig 运行期热更。
    */
@@ -711,6 +722,43 @@ export class PiRuntime {
   private lastUsageSnapshot: {
     cacheRead: number;
     at: number;
+  } | null = null;
+  /**
+   * 上一次**真实用户活动**的时间（用户发消息 / 一轮结束）。
+   *
+   * ## 与 `lastUsageSnapshot.at` 的区别（这是降档能否生效的关键）
+   *
+   * `lastUsageSnapshot.at` 在 `agent_end` 每轮都会刷新，而 L2 判定正好挂在
+   * `turn_end`（在 agent_end 之后）—— 于是"距上次响应多久"永远是 0，
+   * 缓存过期降档**永远不会触发**，写了个假的支路。
+   *
+   * 这里单独记"会话最后一次有动静的时间"。只有在**用户真的停手**之后
+   * 下一轮再来时，这个间隔才会拉长到小时级，降档才有意义。
+   */
+  private lastActivityAt: number | null = null;
+  /**
+   * 本轮开始**之前**的闲置时长（null = 上一轮不可知 / 首轮）。
+   * 只给 L2 的缓存过期降档用，不参与别处判定。
+   */
+  private idleBeforeTurn: number | null = null;
+  /**
+   * L2 主动压缩的触发百分比（1..100，0 = 关闭）。
+   * 缺省 80，对齐 WorkBuddy 的 `preMessageCompactPct`。
+   */
+  private proactiveCompactPct: number = DEFAULT_COMPACT_THRESHOLD_PCT;
+  /** 上一次主动压缩结束的时间戳（冷却判据）。 */
+  private lastProactiveCompactAt: number | null = null;
+  /** 上一次主动压缩时的历史条目数（用于"有无实质新内容"判定）。 */
+  private lastProactiveCompactHistoryLen: number | null = null;
+  /** 最近一次 L2 判定结果（仅供观测，不参与决策）。 */
+  private lastProactiveCompact: {
+    at: string;
+    compacted: boolean;
+    tokens: number;
+    window: number;
+    triggerAt: number;
+    effectivePct: number;
+    reason: string;
   } | null = null;
   /** 技能名 → 域 的手工索引（用户可在设置页覆盖 frontmatter 的分类）。 */
   private skillDomainIndex: Record<string, string> = mergeSkillDomainIndex();
@@ -1159,14 +1207,27 @@ export class PiRuntime {
      * 放在 start() 最前面（早于任何 LLM 调用），保证第一轮就生效。
      */
     const pruneOpts = this.opts.sessionPrune;
-    if (pruneOpts?.enabled !== false) {
-      this.setSessionPrune(true, {
-        ...(typeof pruneOpts?.keepRecent === "number" ? { keepRecent: pruneOpts.keepRecent } : {}),
-        ...(typeof pruneOpts?.maxCharsPerResult === "number"
-          ? { maxCharsPerResult: pruneOpts.maxCharsPerResult }
-          : {}),
-      });
-    }
+    /*
+     * 两个分支都要走 setSessionPrune。
+     *
+     * 字段默认值是「开启」，所以显式关闭时必须主动置 null ——
+     * 只写 `if (enabled) {...}` 的话，用户在设置页关掉开关后
+     * 清理仍然照跑（实测：对照组写着 false，实际 cleared 还在涨）。
+     */
+    this.setSessionPrune(pruneOpts?.enabled !== false, {
+      ...(typeof pruneOpts?.keepRecent === "number" ? { keepRecent: pruneOpts.keepRecent } : {}),
+      ...(typeof pruneOpts?.maxCharsPerResult === "number"
+        ? { maxCharsPerResult: pruneOpts.maxCharsPerResult }
+        : {}),
+    });
+
+    /*
+     * L2 阈值的恢复同理：从 opts 读回，否则重启后回到 80% 的默认值，
+     * 而界面上还显示用户设过的数字。
+     */
+    this.proactiveCompactPct = normalizeThresholdPct(
+      this.opts.proactiveCompactPct ?? DEFAULT_COMPACT_THRESHOLD_PCT,
+    );
 
     const agentDir = this.gateway ? path.join(app.getPath("userData"), "agent") : getAgentDir();
     fs.mkdirSync(agentDir, { recursive: true });
@@ -2265,6 +2326,38 @@ export class PiRuntime {
        */
       pi.on("agent_end", () => {
         this.captureUsageSnapshot();
+      });
+
+      /**
+       * L2：一轮结束后检查是否该主动摘要压缩。
+       *
+       * ## 为什么放在 `turn_end` 而不是 `context` 钩子里
+       *
+       * `context` 钩子是同步的（返回替换后的 messages），而压缩要调模型、
+       * 要写摘要、要替换历史 —— 那是异步且重的一步，塞进同步钩子只会
+       * 让每次请求都阻塞。放在 turn 结束后，正好是"这一轮已经完整落地、
+       * 下一轮还没开始"的窗口：此时压缩不会打断正在进行的输出。
+       *
+       * ## 为什么 catch 之后只打日志
+       *
+       * 主动压缩是**优化**，不是主路径。它失败绝不能让用户的下一句话
+       * 发不出去 —— 那比"上下文没压"糟糕得多。WorkBuddy 也是同样的
+       * fail-open：压缩失败就把原始输入照常转发。
+       */
+      /**
+       * L2 主动压缩的**第二道保险**：一轮结束也检查一次。
+       *
+       * 主触发点在 `prompt()` 开头（用户消息前）—— 那才是省钱的时机：
+       * 在旧上下文上再跑一整轮，等于为膨胀付一次全价。
+       *
+       * 这里补一次是因为一个 turn 里可能跑很多轮工具调用，结束时
+       * 用量可能已经越过阈值；若等用户下一次发消息才压，中间那些
+       * 轮次都在带病运行。两处都用同一个判定，重复触发由冷却挡住。
+       */
+      pi.on("turn_end", () => {
+        void this.maybeProactiveCompact().catch((err) => {
+          console.warn(`[cerebro] L2 主动压缩失败（fail-open）：${(err as Error).message}`);
+        });
       });
 
       /*
@@ -4708,6 +4801,242 @@ export class PiRuntime {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * L2：判断并执行主动摘要压缩。
+   *
+   * ## 取数优先级（与 WorkBuddy 一致）
+   *
+   *   1. `getContextUsage().tokens` —— SDK 自己的真实统计，最可信
+   *   2. 取不到就按历史字符数本地估算（chars/4）
+   *   3. 再补上"末尾工具结果"：它是本轮最后产生的大块内容，
+   *      而 usage 快照是上一次响应时的，天然滞后
+   *
+   * ## 为什么必须有本地兜底
+   *
+   * 只有真实 usage 的话，mock 网关 / 部分兼容网关不回 usage 时这个功能
+   * 就永远不触发 —— 表现为"开关开着，但从不压缩"，从外部完全看不出原因。
+   *
+   * ## 不满足条件时也要留痕
+   *
+   * `lastProactiveCompact` 记录每一次判定（含"为什么没压"）。少了它，
+   * 用户看到会话始终不压缩时无法区分三种情况：没到阈值、冷却中、
+   * 还是根本没有实质新内容。
+   */
+  private async maybeProactiveCompact(): Promise<void> {
+    if (this.proactiveCompactPct <= 0) return;
+    if (this.compactionStartedAt !== null) return;
+    /**
+     * ## 为什么不用"跳过子 agent / team session"这条判断
+     *
+     * WorkBuddy 里需要显式判断，因为它的子 agent 与主会话**共用同一条
+     * 拦截链**，不拦就会两边各自压缩、互相打架。
+     *
+     * Cortex 的架构不同：子 agent 走 `createAgentSession` 另开一个
+     * session（见文件末尾 `makeSession`），它**既不注册 turn_end、
+     * 也不经过 PiRuntime.prompt()** —— 本方法对它根本不会被调用。
+     *
+     * 所以这里不做判断，而是把边界写清楚：如果将来子 agent 改成复用
+     * 主 runtime 的 prompt，必须在这里补 `if (this.isWorker) return`。
+     */
+
+    const usage = this.session?.getContextUsage?.();
+    const window =
+      usage?.contextWindow ?? this.session?.model?.contextWindow ?? this.lastCompactionBudget?.window ?? 0;
+
+    let tokens = typeof usage?.tokens === "number" ? usage.tokens : 0;
+    let tokenSource = "api-usage";
+    const entries = this.session?.sessionManager?.getBranch() ?? [];
+    if (tokens <= 0) {
+      tokens = estimateTokensFromChars(this.historyChars(entries));
+      tokenSource = "local-estimate";
+    } else {
+      /**
+       * 真实 usage 之后产生的末段内容要补回来。
+       *
+       * ## 为什么必须补（对齐 WorkBuddy 的 estimateTrailingToolResultTokens）
+       *
+       * `getContextUsage().tokens` 来自**上一次模型响应**的 usage ——
+       * 在本轮工具调用跑完之后，历史里已经多了几段大输出，而 usage
+       * 还是旧的。不补这一段就会系统性低估用量，结果是"明明快满了
+       * 却判成没到 80%"，一直等到 SDK 的溢出兜底才被动裁。
+       *
+       * 只补"最后一条 assistant 之后"的部分，前面已经在 usage 里了。
+       */
+      const trailing = this.trailingCharsAfterLastAssistant(entries);
+      if (trailing > 0) {
+        const extra = estimateTokensFromChars(trailing);
+        tokens += extra;
+        tokenSource = `api-usage+末段${extra}tok`;
+      }
+    }
+    if (tokens <= 0) {
+      this.lastProactiveCompact = {
+        at: new Date().toISOString(),
+        compacted: false,
+        tokens: 0,
+        window,
+        triggerAt: 0,
+        effectivePct: this.proactiveCompactPct,
+        reason: "没有可用的用量数据，无法判定",
+      };
+      return;
+    }
+
+    const decision = shouldProactiveCompact({
+      tokens,
+      window,
+      thresholdPct: this.proactiveCompactPct,
+      msSinceLastCompact: this.lastProactiveCompactAt ? Date.now() - this.lastProactiveCompactAt : null,
+      msSinceLastResponse: this.idleBeforeTurn,
+      hasNewContent: this.hasNewHistorySinceProactive(),
+    });
+
+    this.lastProactiveCompact = {
+      at: new Date().toISOString(),
+      compacted: decision.compact,
+      tokens,
+      window,
+      triggerAt: decision.triggerAt,
+      effectivePct: decision.effectivePct,
+      reason: `${decision.reason}（token 来源：${tokenSource}）`,
+    };
+    if (!decision.compact) return;
+
+    this.appendTrace({
+      type: "compaction",
+      message: `L2 主动压缩触发：${decision.reason}`,
+    });
+    try {
+      await this.compact();
+      this.lastProactiveCompactAt = Date.now();
+      this.lastProactiveCompactHistoryLen =
+        this.session?.sessionManager?.getBranch()?.length ?? null;
+    } catch (e) {
+      /* 失败不更新成功时间戳：下一轮还要再试，但不能立刻重试（冷却由外部判据兜） */
+      this.lastProactiveCompactAt = Date.now();
+      this.appendTrace({
+        type: "compaction",
+        message: `L2 主动压缩失败：${(e as Error).message}`,
+      });
+      throw e;
+    }
+  }
+
+  /** 历史条目总字符数（只算文本，与 SDK 的 estimateTokens 同口径）。 */
+  private historyChars(entries: unknown[]): number {
+    let n = 0;
+    for (const raw of entries) {
+      if (!raw || typeof raw !== "object") continue;
+      const e = raw as { type?: string; message?: { content?: unknown } };
+      if (e.type !== "message") continue;
+      n += this.contentChars(e.message?.content);
+    }
+    return n;
+  }
+
+  /**
+   * 最后一条 assistant 消息**之后**新增内容的字符数。
+   *
+   * usage 快照对应的是上次响应那一刻的上下文；此后工具结果才陆续写进
+   * 历史。这段增量不补，就会低估当前占用（见 maybeProactiveCompact 注释）。
+   */
+  private trailingCharsAfterLastAssistant(entries: unknown[]): number {
+    let lastAssistant = -1;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const e = entries[i] as { type?: string; message?: { role?: string } };
+      if (e?.type === "message" && e.message?.role === "assistant") {
+        lastAssistant = i;
+        break;
+      }
+    }
+    if (lastAssistant < 0) return 0;
+    let n = 0;
+    for (let i = lastAssistant + 1; i < entries.length; i++) {
+      const e = entries[i] as { type?: string; message?: { content?: unknown } };
+      if (e?.type !== "message") continue;
+      n += this.contentChars(e.message?.content);
+    }
+    return n;
+  }
+
+  /** 一段 content 的文本字符数（string 或 text 块之和）。 */
+  private contentChars(content: unknown): number {
+    if (typeof content === "string") return content.length;
+    if (!Array.isArray(content)) return 0;
+    let n = 0;
+    for (const b of content) {
+      if (!b || typeof b !== "object") continue;
+      const blk = b as { type?: string; text?: string; thinking?: string };
+      if (blk.type === "text") n += (blk.text ?? "").length;
+      else if (blk.type === "thinking") n += (blk.thinking ?? "").length;
+    }
+    return n;
+  }
+
+  /**
+   * 上一次主动压缩后是否出现了实质新内容。
+   *
+   * 只比较"压缩之后新增的条目"，并要求其中有真实消息 ——
+   * 否则压缩自己写进去的摘要条目会让下一轮立刻再次触发，
+   * 变成无限压缩、每次都丢细节。
+   */
+  private hasNewHistorySinceProactive(): boolean {
+    const entries = this.session?.sessionManager?.getBranch() ?? [];
+    if (this.lastProactiveCompactHistoryLen === null) return entries.length > 0;
+    const fresh = entries.slice(this.lastProactiveCompactHistoryLen);
+    return hasMeaningfulNewContent(fresh);
+  }
+
+  /** 设置 L2 主动压缩阈值（1..100，0 = 关闭）。 */
+  setProactiveCompactThreshold(pct: number): number {
+    this.proactiveCompactPct = normalizeThresholdPct(pct);
+    return this.proactiveCompactPct;
+  }
+
+  /**
+   * 注入"本轮开始前闲置了多久"（毫秒）并**立即**做一次 L2 判定。
+   *
+   * ## 为什么需要这个口子
+   *
+   * 缓存过期降档的判据是"距上次活动 ≥ 1 小时"。真等一小时没法测，
+   * 直接读内部字段又等于开调试后门。这里把它做成一个语义化入口。
+   *
+   * ## 为什么必须当场判
+   *
+   * `prompt()` 开头会用真实计时覆写 `idleBeforeTurn`，所以
+   * "注入 → 发消息 → 等判定"看到的永远是被覆写后的值，那条链证明不了降档。
+   * 先注入、当场判一次，才能验证降档判据真的接到了运行时。
+   *
+   * @param ms null = 清掉注入值，回到真实计时
+   */
+  async setIdleBeforeTurn(ms: number | null): Promise<void> {
+    this.idleBeforeTurn = typeof ms === "number" && Number.isFinite(ms) && ms >= 0 ? ms : null;
+    await this.maybeProactiveCompact();
+  }
+
+  /** L2 的可观测状态（界面 + 门禁）。 */
+  proactiveCompactInfo(): {
+    thresholdPct: number;
+    last: {
+      at: string;
+      compacted: boolean;
+      tokens: number;
+      window: number;
+      triggerAt: number;
+      effectivePct: number;
+      reason: string;
+    } | null;
+    lastCompactAt: string | null;
+  } {
+    return {
+      thresholdPct: this.proactiveCompactPct,
+      last: this.lastProactiveCompact,
+      lastCompactAt: this.lastProactiveCompactAt
+        ? new Date(this.lastProactiveCompactAt).toISOString()
+        : null,
+    };
   }
 
   /**
@@ -7185,6 +7514,16 @@ export class PiRuntime {
 
   async prompt(text: string): Promise<void> {
     if (!this.session) throw new Error("Pi Runtime 未启动");
+    const lastActivityBefore = this.lastActivityAt;
+    /**
+     * 记录"这一轮开始前，距上次活动多久"。
+     *
+     * L2 判定挂在 turn_end —— 那时本轮的响应已经发生，
+     * 再去问"距上次响应多久"只会得到 0，缓存过期降档永远不生效。
+     * 所以在这里把**本轮开始前的闲置时长**定格下来，交给 L2 用。
+     */
+    this.idleBeforeTurn = lastActivityBefore ? Date.now() - lastActivityBefore : null;
+    this.lastActivityAt = Date.now();
     this.appendTrace({ type: "prompt", message: text.slice(0, 200) });
     // 开始新一轮记录（日记在 agent_end 时落盘）
     this.turnUserText = text;
@@ -7195,6 +7534,26 @@ export class PiRuntime {
     this.turnAudit = { pathBlocked: 0, pathRewritten: 0, shellBlocked: 0, shellApproved: 0, fetchHosts: [] };
     this.outcomes?.nextTurn();
     this.skillUsage?.nextTurn();
+    /**
+     * L2 主触发点：**在用户这笔消息送到模型之前**判定一次。
+     *
+     * ## 为什么必须在这里（对齐 WorkBuddy 的 PreMessageCompactInterceptor）
+     *
+     * 放在 turn_end 也能压，但如果用户已经 85% 才发消息，那一轮就会
+     * 带着膨胀的上下文完整跑一遍 —— 每次请求都按满额的 token 计费，
+     * 而且是用户能感知到的"越用越慢"。压在这一步之前，本轮请求直接
+     * 带摘要出去，成本从第一笔就降下来。
+     *
+     * ## 失败绝不能挡住用户消息
+     *
+     * 压缩是优化。它失败时把原始上下文照常发出去 —— 宁可这轮贵一点，
+     * 也不能让用户的消息发不出去。
+     */
+    try {
+      await this.maybeProactiveCompact();
+    } catch (err) {
+      console.warn(`[cerebro] L2 主动压缩失败（fail-open，继续发送）：${(err as Error).message}`);
+    }
     await this.session.prompt(text);
   }
 

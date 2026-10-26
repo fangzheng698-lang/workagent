@@ -17,6 +17,7 @@ import type {
 import { DEFAULT_DENSITY, normalizeDensity, type TranscriptDensity } from "./density";
 import { DEFAULT_POLICY, type SessionPolicy } from "./permission";
 import { approvalOutcomeBlocks } from "./approval-note";
+import { compactionStillRunning } from "./compaction";
 
 export type ConnState = "idle" | "starting" | "ready" | "error" | "unavailable";
 
@@ -734,7 +735,18 @@ export function usePiRuntime() {
               { id: nextId(), kind: "compaction", at: Date.now(), text: `上下文压缩中（${reasonLabel(e.reason)}）…` },
             ]);
           } else {
-            setBlocks((prev) => [
+            setBlocks((prev) => {
+              const text = e.failed
+                ? `压缩未完成（${reasonLabel(e.reason)}）：${e.errorMessage ?? "原因未知"}`
+                : `上下文已压缩（${reasonLabel(e.reason)}）${e.tokensBefore != null && e.tokensAfter != null ? `：${e.tokensBefore} → ${e.tokensAfter} tok` : ""}`;
+              const idx = [...prev].reverse().findIndex((b) => b.kind === "compaction" && compactionStillRunning(b.text ?? ""));
+              if (idx >= 0) {
+                const at = prev.length - 1 - idx;
+                const next = prev.slice();
+                next[at] = { ...prev[at], text };
+                return next;
+              }
+              return [
               ...prev,
               {
                 id: nextId(),
@@ -748,11 +760,10 @@ export function usePiRuntime() {
                  * —— 而实际上下文一点没变，用户会以为压过了、继续聊。
                  * 本机 30 条失败压缩全都这样显示过。
                  */
-                text: e.failed
-                  ? `压缩未完成（${reasonLabel(e.reason)}）：${e.errorMessage ?? "原因未知"}`
-                  : `上下文已压缩（${reasonLabel(e.reason)}）${e.tokensBefore != null && e.tokensAfter != null ? `：${e.tokensBefore} → ${e.tokensAfter} tok` : ""}`,
+                text,
               },
-            ]);
+            ];
+            });
           }
           return;
 

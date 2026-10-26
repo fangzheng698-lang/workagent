@@ -431,6 +431,32 @@ export interface PruneInfo {
   error?: string;
 }
 
+/**
+ * L2 阈值主动压缩的状态。
+ *
+ * `last.reason` 与 L1 同理：它回答"这次为什么压 / 为什么没压"。
+ * 少了它，用户看到会话从不压缩时无法区分「没到阈值」「冷却中」
+ * 「没有实质新内容」这三种完全不同的情况。
+ */
+export interface ProactiveCompactInfo {
+  /** 当前触发百分比（0 = 关闭）。 */
+  thresholdPct: number;
+  last: {
+    at: string;
+    compacted: boolean;
+    tokens: number;
+    window: number;
+    triggerAt: number;
+    effectivePct: number;
+    reason: string;
+  } | null;
+  /** 上次真正压缩完成的时间（null = 从未压过）。 */
+  lastCompactAt: string | null;
+  /** 运行时是否在位（未开会话时只有落盘阈值）。 */
+  running?: boolean;
+  error?: string;
+}
+
 export interface PayoffItem {
   /** 压缩原因（manual / threshold / overflow …）。 */
   reason: string;
@@ -815,6 +841,25 @@ export interface CerebroBridge {
     keepRecent: number;
     maxCharsPerResult: number;
   }>;
+
+  /**
+   * L2 阈值主动压缩：到窗口这个百分比就把历史换成摘要。
+   *
+   * 与 L1 的区别：L1 只压工具结果体积（廉价、不调模型），压不住历史条数；
+   * L2 才是给上下文装硬上限的那一层。0 = 关闭。
+   */
+  setProactiveCompact(payload: {
+    pct: number;
+  }): Promise<{ ok: boolean; pct?: number; info?: ProactiveCompactInfo; error?: string }>;
+
+  /** L2 状态：当前阈值 + 最近一次判定的理由（为什么压 / 为什么不压）。 */
+  proactiveCompactInfo(): Promise<ProactiveCompactInfo>;
+
+  /**
+   * 注入"本轮开始前闲置了多久"（毫秒，null = 恢复真实计时）。
+   * 用于验证缓存过期降档，不必真等一小时。
+   */
+  setProactiveIdle(payload: { ms: number | null }): Promise<{ ok: boolean; error?: string }>;
 
   /**
    * 上下文预算：压缩阈值 + 压缩后重读预算。

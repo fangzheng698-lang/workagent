@@ -6,7 +6,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AgentRunState, ChatBlock, ToolInvocation } from "./usePiRuntime";
 import { MessageBody } from "./Markdown";
-import { compactionView } from "./compaction";
+import { compactionStillRunning, compactionView } from "./compaction";
 import {
   countDiffLines, diffSummary, hasRealChanges, parseDiff,
 } from "./diff-parse";
@@ -564,7 +564,7 @@ function countContext(hunks: { lines: { kind: string }[] }[]): number {
  * 进行中不画分界（`barrier=false`）：那时上下文还完整，画线等于撒谎。
  */
 function CompactionDivider({ text }: { text: string }) {
-  const view = compactionView(text, /压缩中/.test(text));
+  const view = compactionView(text, compactionStillRunning(text));
   return (
     <div
       className={`compaction-divider${view.running ? " running" : ""}`}

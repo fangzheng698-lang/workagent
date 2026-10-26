@@ -2692,17 +2692,28 @@ const toolResult = (name, len, id = "tc1") => ({
 const userMsg = (text) => ({ role: "user", content: [{ type: "text", text }] });
 const assistantMsg = (text) => ({ role: "assistant", content: [{ type: "text", text }] });
 
-test("L1：清理大工具结果，但保留最近 N 条", () => {
-  /* 造 10 条超长 read 结果，keepRecent=3 → 应清掉前 7 条 */
+test("L1：清理旧工具结果，但保留最近 N 条", () => {
+  /**
+   * keepRecent=3 的语义（对齐 WorkBuddy）：
+   *   · 前 7 条整条清空成占位符
+   *   · 最近 3 条**不整条清**，但超过 maxCharsPerResult 仍会被软截断
+   *     （WorkBuddy 的 `truncateToolResultContent` 就是这么做的）
+   * 所以 processed = 7 清空 + 3 软截断 = 10，而不是 7。
+   */
   const msgs = Array.from({ length: 10 }, (_, i) => toolResult("read", 9_000, `tc${i}`));
   const r = pruneMessages(msgs, { keepRecent: 3, maxCharsPerResult: 1_500 });
 
-  assert.equal(r.cleared + r.softTrimmed, 7, "应处理前 7 条");
-  assert.ok(r.savedChars > 0);
-  /* 后 3 条必须原样 */
+  assert.equal(r.cleared, 7, "前 7 条应被整条清空");
+  assert.equal(r.softTrimmed, 3, "最近 3 条应被软截断");
+  for (let i = 0; i < 7; i++) {
+    assert.equal(r.messages[i].content[0].text, CLEARED_TOOL_RESULT, `第 ${i} 条应被清空`);
+  }
   for (let i = 7; i < 10; i++) {
-    assert.equal(msgs[i].content[0].text.length, 9_000, `第 ${i} 条不该被动`);
-    assert.equal(r.messages[i], msgs[i], "未改动的应是同一个引用");
+    const text = r.messages[i].content[0].text;
+    assert.ok(text.length < 9_000, `第 ${i} 条应被截短，实际 ${text.length}`);
+    assert.ok(text.length <= 1_600, `第 ${i} 条应压到上限附近，实际 ${text.length}`);
+    assert.ok(text.startsWith("x"), "开头要保留");
+    assert.ok(msgs[i].content[0].text.length === 9_000, "原数组不能被改");
   }
 });
 
@@ -2743,7 +2754,13 @@ test("L1：不删除消息、不改顺序（toolCall 配对不能断）", () => 
   assert.deepEqual(ids, ["tc1", "tc2"]);
 });
 
-test("L1：写/改类工具的结果不清（那是事实不是过程）", () => {
+test("L1：写/改类工具的结果也清（对齐 WorkBuddy 工具集）", () => {
+  /**
+   * 与 WorkBuddy 的 `performMicrocompact` 一致：工具集包含
+   * Read/Bash/Grep/Glob/WebFetch/WebSearch/Edit/MultiEdit/Write/REPL。
+   * 写类结果通常只是「写成功了」，清掉不会让模型以为没写过 ——
+   * 路径、调用 id 和（最近的）正文参数都还在。
+   */
   const msgs = [
     toolResult("write", 9_000),
     toolResult("edit", 9_000),
@@ -2751,32 +2768,38 @@ test("L1：写/改类工具的结果不清（那是事实不是过程）", () =>
     toolResult("read", 9_000),
   ];
   const r = pruneMessages(msgs, { keepRecent: 0, maxCharsPerResult: 1_500 });
-  /* 只有 read 那条被处理 */
-  assert.equal(r.cleared + r.softTrimmed, 1);
-  for (const bad of NEVER_PRUNABLE_TOOLS) {
-    const idx = msgs.findIndex((m) => m.toolName === bad);
-    if (idx >= 0) assert.equal(r.messages[idx], msgs[idx], `${bad} 结果不该被动`);
+  assert.equal(r.cleared + r.softTrimmed, 4, "四条都该被处理");
+  for (let i = 0; i < 4; i++) {
+    assert.equal(r.messages[i].content[0].text, CLEARED_TOOL_RESULT, `第 ${i} 条应被清空`);
   }
 });
 
-test("L1：短结果不清（省不了空间却可能正好有用）", () => {
+test("L1：旧的短结果也清（只清超长的会在长会话里堆满窗口）", () => {
+  /**
+   * 策略变更（对齐 WorkBuddy）：旧结果不分长短一律换占位符。
+   * "短的就留着"看起来温和，但几百条 300 字的结果加起来同样吃满窗口，
+   * 而 keepRecent 已经保证了模型正在用的那几条不受影响。
+   */
   const msgs = [toolResult("ls", 200), toolResult("ls", 300), toolResult("ls", 9_000)];
   const r = pruneMessages(msgs, { keepRecent: 0, maxCharsPerResult: 1_500 });
-  /* 前两条 ≤1500 保持原样，只有第三条被处理 */
-  assert.equal(r.messages[0], msgs[0]);
-  assert.equal(r.messages[1], msgs[1]);
-  assert.equal(r.cleared + r.softTrimmed, 1);
+  for (let i = 0; i < 3; i++) {
+    assert.equal(r.messages[i].content[0].text, CLEARED_TOOL_RESULT, `第 ${i} 条应被清空`);
+  }
 });
 
-test("L1：软修剪保留首尾（结论通常在尾部）", () => {
+test("L1：最近的超长结果软修剪保留首尾（结论通常在尾部）", () => {
   const head = "HEAD-MARK".padEnd(50, "a");
   const mid = "M".repeat(10_000);
   const tail = "TAIL-CONCLUSION-MARK";
   const msgs = [toolResult("grep", 0, "tc1")];
   msgs[0].content = [{ type: "text", text: `${head}${mid}${tail}` }];
 
+  /*
+   * 必须让它落在 keepRecent 里才会走「软修剪」而不是「整条清空」——
+   * 这条用例守的是软修剪的首尾保留，不能靠整条清空蒙过去。
+   */
   const r = pruneMessages([...msgs, ...Array(1).fill(toolResult("read", 10))], {
-    keepRecent: 0,
+    keepRecent: 2,
     maxCharsPerResult: 1_500,
   });
   const out = r.messages[0].content[0].text;
@@ -2849,6 +2872,178 @@ test("缓存判据：没有缓存命中时修剪无损失", () => {
   assert.match(d.reason, /未建立/);
 });
 
+/* ── 28b. L2 阈值主动压缩（electron/cerebro/proactive-compact.ts） ──
+ *
+ * 守的是「有上限」这条线。L1 只压体积、压不住条数，缺了这层会话照样撞满。
+ * 这里最容易错的两个方向都必须有断言：
+ *   · 阈值算错 → 永远不触发（看起来像功能没做）
+ *   · 保护写错 → 每轮都触发（每次都丢细节，比不压更糟）
+ */
+const {
+  shouldProactiveCompact,
+  compactTriggerAt,
+  normalizeThresholdPct,
+  hasMeaningfulNewContent,
+  DEFAULT_COMPACT_THRESHOLD_PCT,
+  CACHE_EXPIRED_THRESHOLD_PCT,
+  COMPACT_COOLDOWN_MS,
+} = await import("../dist-electron/cerebro/proactive-compact.js");
+
+const baseTrigger = {
+  tokens: 0,
+  window: 100_000,
+  thresholdPct: DEFAULT_COMPACT_THRESHOLD_PCT,
+  msSinceLastCompact: null,
+  msSinceLastResponse: 1_000,
+  hasNewContent: true,
+};
+
+test("L2：到 80% 触发，79% 不触发", () => {
+  const below = shouldProactiveCompact({ ...baseTrigger, tokens: 79_000 });
+  assert.equal(below.compact, false, "79000 < 80000 不该压");
+  assert.equal(below.triggerAt, 80_000);
+
+  const at = shouldProactiveCompact({ ...baseTrigger, tokens: 80_000 });
+  assert.equal(at.compact, true, "正好到 80% 要压");
+  assert.match(at.reason, /触发点 80000/);
+});
+
+test("L2：阈值 0 = 显式关闭（不能变成「每 1% 就压」）", () => {
+  assert.equal(normalizeThresholdPct(0), 0);
+  const d = shouldProactiveCompact({ ...baseTrigger, tokens: 99_999, thresholdPct: 0 });
+  assert.equal(d.compact, false);
+  assert.match(d.reason, /已关闭/);
+});
+
+test("L2：窗口未知时不猜阈值（宁可不动）", () => {
+  const d = shouldProactiveCompact({ ...baseTrigger, tokens: 500_000, window: 0 });
+  assert.equal(d.compact, false);
+  assert.equal(d.triggerAt, 0);
+  assert.match(d.reason, /窗口未知/);
+});
+
+test("L2：用量未知时不判定（不要用 0 当作「很空」）", () => {
+  const d = shouldProactiveCompact({ ...baseTrigger, tokens: 0 });
+  assert.equal(d.compact, false);
+  assert.match(d.reason, /用量未知/);
+});
+
+test("L2：冷却期内不重复压缩（失败重试会连环触发）", () => {
+  const d = shouldProactiveCompact({
+    ...baseTrigger,
+    tokens: 90_000,
+    msSinceLastCompact: COMPACT_COOLDOWN_MS - 1_000,
+  });
+  assert.equal(d.compact, false);
+  assert.match(d.reason, /冷却中/);
+});
+
+test("L2：没有实质新内容时跳过（避免退化摘要）", () => {
+  const d = shouldProactiveCompact({
+    ...baseTrigger,
+    tokens: 95_000,
+    hasNewContent: false,
+  });
+  assert.equal(d.compact, false);
+  assert.match(d.reason, /没有实质新内容/);
+});
+
+test("L2：缓存过期后降档到 50% 触发", () => {
+  const d = shouldProactiveCompact({
+    ...baseTrigger,
+    tokens: 52_000,
+    msSinceLastResponse: 61 * 60 * 1000,
+  });
+  assert.equal(d.compact, true, "52% 在 80% 阈值下不压，但缓存过期降档后要压");
+  assert.equal(d.effectivePct, CACHE_EXPIRED_THRESHOLD_PCT);
+  assert.equal(d.triggerAt, 50_000);
+  assert.match(d.reason, /缓存已过期/);
+});
+
+test("L2：降档只降不升（用户设 40% 时不会被抬到 50%）", () => {
+  const d = shouldProactiveCompact({
+    ...baseTrigger,
+    tokens: 30_000,
+    thresholdPct: 40,
+    msSinceLastResponse: 61 * 60 * 1000,
+  });
+  assert.equal(d.effectivePct, 40);
+  assert.equal(d.compact, false, "30000 < 40000");
+});
+
+test("L2：触发点按窗口等比（128k 窗口 → 80% = 102400）", () => {
+  assert.equal(compactTriggerAt(128_000, 80), 102_400);
+  assert.equal(compactTriggerAt(0, 80), 0);
+});
+
+test("L2：只有压缩产物时不算新内容", () => {
+  assert.equal(
+    hasMeaningfulNewContent([
+      { type: "summary", providerData: {} },
+      { type: "message", providerData: { isCompacted: true } },
+      { type: "message", providerData: { isSummary: true } },
+      { type: "message", providerData: { isCompactInternal: true } },
+    ]),
+    false,
+    "全是压缩产物 → 不能触发下一轮压缩，否则无限压缩",
+  );
+});
+
+test("L2：有一条真实消息就算新内容", () => {
+  assert.equal(
+    hasMeaningfulNewContent([
+      { type: "summary" },
+      { type: "message", role: "assistant", providerData: {} },
+    ]),
+    true,
+  );
+  assert.equal(hasMeaningfulNewContent([]), false);
+});
+
+/* ── L1 时间窗：超龄结果不看条数一律清（对齐 WorkBuddy 的第二条支路） ──
+ *
+ * keepRecent 只按条数保护，会话很长时"最近 5 条"可能已经是几十轮之前。
+ * 所以另有一条按时间清：早于 1 小时的结果直接换占位符。
+ */
+test("L1 时间窗：超龄结果即使落在 keepRecent 里也清", () => {
+  const old = Date.now() - 2 * 60 * 60 * 1000;
+  const msgs = [
+    { role: "toolResult", toolName: "read", toolCallId: "a", timestamp: old, content: [{ type: "text", text: "OLD" }] },
+    { role: "toolResult", toolName: "read", toolCallId: "b", timestamp: Date.now(), content: [{ type: "text", text: "NEW" }] },
+  ];
+  /* keepRecent=2 会保护全部两条，只剩时间窗能清掉第一条 */
+  const r = pruneMessages(msgs, { keepRecent: 2, maxCharsPerResult: 1_500, clearOlderThanMs: 3_600_000 });
+  assert.equal(r.messages[0].content[0].text, CLEARED_TOOL_RESULT, "超龄的必须清");
+  assert.equal(r.messages[1].content[0].text, "NEW", "新鲜的不能动");
+});
+
+test("L1 时间窗：拿不到时间戳不清（宁可少清，不误清）", () => {
+  const msgs = [
+    { role: "toolResult", toolName: "read", toolCallId: "a", content: [{ type: "text", text: "NO-TS" }] },
+  ];
+  const r = pruneMessages(msgs, { keepRecent: 1, maxCharsPerResult: 1_500, clearOlderThanMs: 3_600_000 });
+  assert.equal(r.messages[0].content[0].text, "NO-TS", "没有时间戳就不该当成旧的");
+});
+
+test("L1 时间窗：字符串时间戳也能识别", () => {
+  const oldIso = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
+  const msgs = [
+    { role: "toolResult", toolName: "read", toolCallId: "a", timestamp: oldIso, content: [{ type: "text", text: "OLD" }] },
+  ];
+  const r = pruneMessages(msgs, { keepRecent: 1, maxCharsPerResult: 1_500, clearOlderThanMs: 3_600_000 });
+  assert.equal(r.messages[0].content[0].text, CLEARED_TOOL_RESULT);
+});
+
+test("L1 时间窗：关闭时不按时间清", () => {
+  const old = Date.now() - 2 * 60 * 60 * 1000;
+  const msgs = [
+    { role: "toolResult", toolName: "read", toolCallId: "a", timestamp: old, content: [{ type: "text", text: "OLD" }] },
+  ];
+  const r = pruneMessages(msgs, { keepRecent: 1, maxCharsPerResult: 1_500, clearOlderThanMs: null });
+  assert.equal(r.messages[0].content[0].text, "OLD", "关掉时间窗就只按条数");
+});
+
+
 test("缓存判据：没有可清理内容时不修剪", () => {
   const d = shouldPrune(0, {
     lastCacheRead: 13_000,
@@ -2893,8 +3088,8 @@ test("L1：占位文本明确说明是清理而非丢失", () => {
  */
 const { DEFAULT_SETTINGS } = await import("../dist-electron/cerebro/settings-store.js");
 
-test("L1 开关默认关闭（不是'忘了开'，是有意的）", () => {
-  assert.equal(DEFAULT_SETTINGS.sessionPruneEnabled, false);
+test("L1 开关默认开启（缺省就在每次请求前清理）", () => {
+  assert.equal(DEFAULT_SETTINGS.sessionPruneEnabled, true);
   assert.equal(DEFAULT_SETTINGS.sessionPruneKeepRecent, 5);
   assert.equal(DEFAULT_SETTINGS.sessionPruneMaxChars, 1_500);
 });
@@ -2945,5 +3140,7 @@ test("L1 参数：非数字/NaN 回落到默认，不产生 NaN 参数", () => {
 
 test("L1 开关：非布尔值不被接受（防止字符串 'false' 被当成真）", () => {
   const r = normalizeSettingsForTest({ sessionPruneEnabled: "false" });
-  assert.equal(r.sessionPruneEnabled, false);
+  /* 非布尔一律回落到默认值（现在是开启），不能把字符串当真 */
+  assert.equal(r.sessionPruneEnabled, true);
+  assert.equal(normalizeSettingsForTest({ sessionPruneEnabled: false }).sessionPruneEnabled, false);
 });

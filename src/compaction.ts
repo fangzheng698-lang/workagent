@@ -60,6 +60,14 @@ export type CompactionView = {
  * @param text 块的原始文本（可能带有 token 变化信息）
  * @param running 是否还在压缩中
  */
+/**
+ * 这条压缩块是否还在进行中。
+ * 失败文案「压缩未完成」里也有「压缩中」，不能用 includes 判断。
+ */
+export function compactionStillRunning(text: string): boolean {
+  return /压缩中/.test(text) && !/未完成/.test(text);
+}
+
 export function compactionView(text: string, running: boolean): CompactionView {
   /**
    * token 变化从原始文本里提取。

@@ -1,14 +1,19 @@
 /**
- * 门禁：L1 轻量清理（session pruning）。
+ * 门禁：L1 轻量清理（session pruning，对齐 WorkBuddy performMicrocompact）。
  *
  * ## 这里要证明的四件事
  *
- * 1. **默认关闭**：不显式开启时，`context` 钩子完全不动手。
- * 2. **判据真的会拦**：在缓存有效且省得不够时拒绝修剪 —— 这是本轮
- *    最重要的产品决策，也是实测数据（0/97 门槛）逼出来的。
+ * 1. **默认开启**：不显式关闭时，每次发给模型前都清旧工具结果。
+ *    缓存省钱判据只写进 reason，不再当门（用它当门时大工具结果会整段留下）。
+ * 2. **真的清了模型视图**：超过 keepRecent 的旧结果变成占位符。
  * 3. **真的不改磁盘**：修剪只改发给模型的视图，session 文件一字不动。
  * 4. **真的不调模型**：修剪前后 provider 请求数不变（这是 L1 与 L2
  *    的本质区别，也是它成本近零的原因）。
+ *
+ * ## 只看一次请求不够
+ *
+ * 这四条只能证明"某一刻生效"。上下文会不会被撑满看的是**曲线**，
+ * 那由 `probe-ctx-growth.mjs` 负责（同条件对照开关两组）。
  *
  * ## 为什么用 mock 网关
  *
@@ -59,7 +64,7 @@ function check(name, ok, detail) {
  * 少于 6 条就一条都清不了 —— 那样门禁会假通过（"没清理"看起来像
  * "判据正确地拒绝了"）。必须有富余的旧结果可以清。
  */
-const gw = await startMockGateway({ toolRounds: 8 });
+const gw = await startMockGateway({ toolRounds: 8, repeatReads: true });
 console.log(`mock 网关：${gw.baseUrl}\n`);
 
 /**
@@ -178,7 +183,11 @@ try {
 
   /* ── 1. 默认关闭 ── */
   const initial = await win.evaluate(() => window.cerebro.contextPruneInfo());
-  check("默认关闭（不显式开启就不动手）", initial?.enabled === false, JSON.stringify(initial?.enabled));
+  check(
+    "默认开启（全新 userData 下缺省就清理，不再等用户打开开关）",
+    initial?.enabled === true,
+    JSON.stringify(initial?.enabled),
+  );
 
   /* ── 2. 造一批大工具结果，让修剪有东西可做 ── */
   /**
@@ -324,8 +333,8 @@ try {
     /* 缓存命中量 > 0 且省得少时，必须拒绝 */
     if ((afterOne?.cache?.lastCacheRead ?? 0) > 0 && last.savedTokens < afterOne.cache.lastCacheRead * 1.5) {
       check(
-        "缓存有效且省得不够时**拒绝修剪**（否则净亏）",
-        last.cleared === 0 && last.softTrimmed === 0,
+        "有旧结果时即使缓存账不划算也必须清（缓存账不再当门）",
+        last.cleared > 0 || last.softTrimmed > 0,
         `saved=${last.savedTokens} cacheRead=${afterOne.cache.lastCacheRead} reason=${last.reason}`,
       );
       console.log(`   ⓘ 判据正确地拒绝了这次修剪：${last.reason}`);
@@ -352,7 +361,7 @@ try {
     contextTokens: 50_000,
   });
   check(
-    "缓存有效且省得不够时判据拒绝修剪（否则净亏）",
+    "缓存账仍能算出不划算（只作 reason，运行时不再用它当门）",
     blocked.prune === false,
     blocked.reason,
   );
@@ -385,6 +394,16 @@ try {
     );
     /* 原文必须还在 */
     check("原始工具输出仍在磁盘上（可回看）", raw.includes("BIG-CONTENT-LINE"), "找不到原始内容");
+    const reqs = gw.received ?? [];
+    const clearedMarkers = reqs.reduce((n, r) => n + (r.clearedMarkers ?? 0), 0);
+    const bigLines = reqs.reduce((n, r) => n + (r.bigLines ?? 0), 0);
+    const biggest = reqs.reduce((n, r) => Math.max(n, r.bytes ?? 0), 0);
+    check(
+      "发给模型的请求里出现了清理占位符（模型视图被裁过，不是只改面板）",
+      clearedMarkers > 0,
+      `requests=${reqs.length} markers=${clearedMarkers} biggest=${biggest}`,
+    );
+    console.log(`   ⓘ 网关请求里 BIG-CONTENT-LINE 出现 ${bigLines} 次，最大请求 ${biggest} 字节`);
   }
 
   /* ── 5. 关闭后彻底不动 ── */
@@ -395,20 +414,36 @@ try {
 
   /* ── 6. 修剪不调模型（L1 与 L2 的本质区别）── */
   /**
-   * 用 mock 网关的请求计数验证：开启 L1 后跑一轮对话，
-   * 请求数应该只有正常对话那一次，没有额外的摘要请求。
+   * 证明「L1 只做字符串替换、不调模型」。
+   *
+   * ## 判据只选一个量：**这一轮有没有摘要请求**
+   *
+   * 摘要请求是"调模型做压缩"的唯一形态，L1 永远不该产生它。
+   * 不用总请求数比较 —— mock 每轮走几次工具本身不确定（toolRounds 的
+   * 消耗受路径状态影响），总量之差全部来自工具轮转，与 L1 无关，
+   * 拿它当判据只会得到不可归因的假失败。
+   *
+   * ## 先关掉 L2
+   *
+   * 前面那些轮已经积累了大量 token，L2 随时可能触发，把摘要请求混进来。
+   * 阈值 0 = 显式关闭，这一段才真的只测 L1。
    */
-  const reqBefore = gw.requestCount?.() ?? null;
-  if (reqBefore !== null) {
+  if (gw.requestCount) {
+    await win.evaluate(() => window.cerebro.setProactiveCompact({ pct: 0 }));
     await win.evaluate(() => window.cerebro.setContextPrune({ enabled: true, maxCharsPerResult: 300 }));
-    await win.evaluate(() => window.cerebro.prompt("只回一个字：好"));
+
+    const before = gw.received.length;
+    await win.evaluate(() => window.cerebro.prompt("不调模型验证：只回一个字：好"));
     await win.waitForTimeout(6_000);
-    const reqAfter = gw.requestCount();
+    const fresh = gw.received.slice(before);
+    const summaryReqs = fresh.filter((r) => r.isSummary).length;
+
     check(
-      "L1 修剪本身不额外调用模型（请求数只增加正常对话那一次）",
-      reqAfter - reqBefore <= 2,
-      `增加 ${reqAfter - reqBefore} 次`,
+      "L1 修剪本身不额外调用模型（L2 关闭时这一轮没有摘要请求）",
+      summaryReqs === 0,
+      `摘要请求 ${summaryReqs} 次，共 ${fresh.length} 次请求`,
     );
+    console.log(`   ⓘ 本轮 ${fresh.length} 次请求，其中摘要 ${summaryReqs} 次`);
   } else {
     console.log("   ⓘ mock 网关未提供 requestCount，跳过该项");
   }
