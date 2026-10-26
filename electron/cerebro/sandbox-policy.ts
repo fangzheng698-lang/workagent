@@ -24,7 +24,17 @@ export type SandboxMode =
   /** 关闭：命令直接在宿主执行（与旧行为一致，路径/规则/审批仍然生效）。 */
   | "off"
   /** Docker 容器执行：内核级隔离。不可用时按 failClosed 决定拒绝还是回落。 */
-  | "docker";
+  | "docker"
+  /**
+   * macOS seatbelt 执行：宿主进程内加沙盒，粒度 finer（per-op 文件、
+   * 进程 exec、网络兜底都能管）。对齐 WorkBuddy 的做法。
+   *
+   * 与 docker 的取舍：
+   *   · seatbelt 语义更准（可写不可删、进程拦截、断裸 socket）
+   *   · docker 隔离更强（独立进程空间/文件系统/资源上限）
+   * 两者不是替代关系，用户按场景选。
+   */
+  | "seatbelt";
 
 /** 域名级出网策略。 */
 export interface EgressPolicy {

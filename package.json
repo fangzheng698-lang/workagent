@@ -85,7 +85,8 @@
     "verify:seatbelt": "node scripts/verify-seatbelt.mjs",
     "build:seatbelt": "bash scripts/build-seatbelt.sh",
     "verify:seatbelt:bin": "node scripts/verify-seatbelt-bin.mjs",
-    "verify:seatbelt:profile": "node scripts/verify-seatbelt-profile.mjs"
+    "verify:seatbelt:profile": "node scripts/verify-seatbelt-profile.mjs",
+    "verify:seatbelt:exec": "node scripts/verify-seatbelt-exec.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.3.0",

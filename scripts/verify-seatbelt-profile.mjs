@@ -115,6 +115,31 @@ check("★ 给网：不出现 deny network*（域名裁决交给代理层）", (
   assert.ok(!p.includes("(deny network*)"), "给了网却仍断网");
 });
 
+check("★ 敏感路径必须有 deny（读全开之上必须兜住）", () => {
+  const p = buildProfile({ workspace: WS, mounts: [] });
+  assert.ok(p.includes("(deny file-read*"), "缺少敏感路径 deny —— 读全开等于所有凭据都暴露");
+  // 至少覆盖 ssh 与 aws 这两类高频凭据
+  assert.match(p, /\.ssh/, "缺 .ssh 保护");
+  assert.ok(/aws|\.netrc|\.npmrc/.test(p), "缺少云凭据类保护");
+});
+
+check("★ 敏感路径 deny 必须写在 file-read* 之后（后写者胜）", () => {
+  const p = buildProfile({ workspace: WS, mounts: [] });
+  const allowIdx = p.indexOf("(allow file-read*)");
+  const denyIdx = p.indexOf("(deny file-read*");
+  assert.ok(allowIdx >= 0 && denyIdx > allowIdx, `顺序错：allow=${allowIdx} deny=${denyIdx}`);
+});
+
+check("工作区默认可删（不产生 unlink deny）", () => {
+  const p = buildProfile({ workspace: WS, mounts: [] });
+  assert.ok(!p.includes("(deny file-write-unlink"), p);
+});
+
+check("工作区不可删：workspaceCanDelete=false 时产生 unlink deny", () => {
+  const p = buildProfile({ workspace: WS, mounts: [], workspaceCanDelete: false });
+  assert.ok(p.includes("(deny file-write-unlink (subpath"), p);
+});
+
 check("路径含引号时正确转义", () => {
   const p = buildProfile({ workspace: '/private/tmp/we"ird', mounts: [] });
   assert.ok(p.includes('\\"ird'), `转义缺失：${p}`);

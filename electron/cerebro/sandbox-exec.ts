@@ -370,6 +370,21 @@ export async function runInSandbox(
 ): Promise<SandboxRunResult> {
   const started = Date.now();
 
+  /**
+   * ★ seatbelt 模式在这里分发出去。
+   *
+   * 为什么不改 `pi-runtime.ts` 的调用点：那个文件是多会话共享的，
+   * 动它会卷入别人的未提交改动。而 mode 本来就是配置项，
+   * 在入口处按 mode 分流是更自然的边界 —— 调用方无需知道有几种实现。
+   *
+   * 动态 import：seatbelt 只在 macOS + 该模式启用时才需要，
+   * 静态 import 会让 Linux/Windows 的打包也带上这份代码。
+   */
+  if (cfg.mode === "seatbelt") {
+    const { runInSeatbelt } = await import("./seatbelt-exec.js");
+    return runInSeatbelt(command, hostWorkspace, cfg);
+  }
+
   if (!hostWorkspace || !fs.existsSync(hostWorkspace)) {
     return {
       ok: false, output: `会话工作区不存在：${hostWorkspace || "(空)"}`,

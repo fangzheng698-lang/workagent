@@ -570,9 +570,25 @@ function normalizeEgress(raw: unknown): EgressPolicy {
 }
 
 /**
+ * 沙箱模式白名单。
+ *
+ * 未知值归 `off`（不归"最严"也不归第一个已知值）：
+ *   · 归 off = 明确告诉用户"没开沙箱"
+ *   · 归某个沙箱模式 = 假装隔离了 —— 这是最坏的安全态
+ *
+ * ⚠️ 加新模式时必须在这里登记。早先这里是硬编码
+ * `sb.mode === "docker" ? "docker" : "off"`，加入 seatbelt 后忘了同步，
+ * 导致设置里选了 seatbelt 却被静默降级成 off、命令直接落回宿主执行，
+ * **且没有任何提示**（实测抓到）。
+ */
+function normalizeSandboxMode(raw: unknown): "off" | "docker" | "seatbelt" {
+  return raw === "docker" || raw === "seatbelt" ? raw : "off";
+}
+
+/**
  * 沙箱配置：每一项都要能解析出合法值，解析不出就用默认。
  *
- * mode 只认 off / docker —— 认不出的字符串一律回 off，绝不因为
+ * mode 只认 off / docker / seatbelt —— 认不出的字符串一律回 off，绝不因为
  * 拼错（"dockr"）就悄悄按"已隔离"对待。
  */
   if (r.sandbox && typeof r.sandbox === "object") {
@@ -580,7 +596,16 @@ function normalizeEgress(raw: unknown): EgressPolicy {
     const num = (v: unknown, min: number, dflt: number) =>
       typeof v === "number" && Number.isFinite(v) ? Math.max(min, v) : dflt;
     base.sandbox = {
-      mode: sb.mode === "docker" ? "docker" : "off",
+      /**
+       * 白名单判别，未知值一律归 `off`。
+       *
+       * 这里的意图是对的：不能把拼错的值（"dockr" / "seatbet"）当成
+       * "已隔离"对待 —— 那会让用户以为有沙箱而实际裸跑。
+       *
+       * 但它是**硬编码枚举**，加新模式时必须同步，否则新模式会被静默
+       * 降级成 off（实测踩过：seatbelt 模式设了却按宿主执行，无任何提示）。
+       */
+      mode: normalizeSandboxMode(sb.mode),
       image: typeof sb.image === "string" && sb.image.trim() ? sb.image.trim() : "node:22-alpine",
       shell: sb.shell === "bash" ? "bash" : "sh",
       allowNetwork: sb.allowNetwork === true,
