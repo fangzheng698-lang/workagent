@@ -6108,7 +6108,16 @@ export class PiRuntime {
      * 静默回落宿主会让用户以为有隔离，这是最坏的安全态。
      */
     const sbx = this.securityCfg.sandbox;
-    if (sbx?.mode === "docker") {
+    /**
+     * 两种沙箱模式都走 runInSandbox：docker（容器隔离）与 seatbelt
+     * （macOS 原生沙盒）。具体实现由 runInSandbox 按 cfg.mode 分发。
+     *
+     * ⚠️ 这里早先只写了 `=== "docker"`，导致 seatbelt 模式下命令**直接
+     * 落回宿主执行且无任何提示** —— 用户以为开了沙箱，实际零隔离。
+     * 加新模式时必须同步这一行（类型检查不会报错，因为 mode 是联合类型，
+     * 不匹配只是走了 else 分支）。
+     */
+    if (sbx?.mode === "docker" || sbx?.mode === "seatbelt") {
       const r = await runInSandbox(command, cwd, {
         ...DEFAULT_SANDBOX_CONFIG,
         ...sbx,

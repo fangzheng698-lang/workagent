@@ -1,0 +1,256 @@
+/**
+ * seatbelt 执行层 —— 在 macOS 原生沙盒里跑命令（对齐 WorkBuddy 的做法）。
+ *
+ * ## 为什么不能 spawn `/usr/bin/sandbox-exec`
+ *
+ * 实测（2026-10-26）：`/usr/bin/sandbox-exec` 自己就跑在系统沙箱里，
+ * 从受限父进程调它会 `sandbox_apply: Operation not permitted`（退出码 71）。
+ * WorkBuddy 的 `sandbox-center` 也不 spawn 它 —— `otool -L` 只看到
+ * `libc++ / libiconv / libSystem`，是直接调 `sandbox_init` 私有 API。
+ *
+ * 我们的 `native/seatbelt/cortex-seatbelt.c` 走同一条路。
+ *
+ * ## 关键：父进程决定成败
+ *
+ * seatbelt 只能**收紧**、不能**放宽**。所以能不能 apply 取决于
+ * 「调用进程当下是否已在沙箱里」，而不是代码写得对不对：
+ *
+ *   · 从 Electron 主进程 spawn → 稳定可用（实测 20/20）
+ *   · 从某个已受限的 shell spawn → 一律 126
+ *
+ * 这就是为什么执行入口必须在**主进程**，不能是 renderer 或 utilityProcess
+ * （后者在 Chromium 沙箱内）。
+ *
+ * ## 与 Docker 通道的分工
+ *
+ *   seatbelt：语义准（per-op 文件、进程 exec、网络兜底），轻量（44ms），
+ *             但共享宿主进程空间 —— 隔离强度低于容器
+ *   docker  ：隔离强（独立 namespace/cgroup/rootfs），但 mount 语义粗
+ * 用户按场景选，两者不互相替代。
+ */
+
+import { execFileSync, spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { buildProfileFromConfig } from "./seatbelt-profile.js";
+import type { SandboxConfig } from "./sandbox-policy.js";
+import type { SandboxRunResult } from "./sandbox-exec.js";
+
+/** 二进制路径。打包后位于 resources 下，开发时在 out/seatbelt/。 */
+export function resolveSeatbeltBin(): string {
+  /**
+   * `process.resourcesPath` 是 Electron 注入的，不在 Node 类型里 ——
+   * 直接访问会 TS2339。这里显式收窄，避免用 `any` 把类型检查绕过去。
+   */
+  const resourcesPath = (process as unknown as { resourcesPath?: string }).resourcesPath ?? "";
+  const candidates = [
+    // 打包后：asar 外（可执行文件不能放 asar 内）
+    path.join(resourcesPath, "seatbelt", "cortex-seatbelt"),
+    // 开发态：cwd 与模块相对位置各试一次
+    path.join(process.cwd(), "out", "seatbelt", "cortex-seatbelt"),
+    /**
+     * 不用 `__dirname`：本项目是 ESM（package.json type=module），
+     * `__dirname` 未定义会直接抛 ReferenceError，把整条执行链打断 ——
+     * 表现为所有命令返回 "未执行"，但错误信息与沙箱毫无关系，极难定位
+     * （实测踩过）。用 import.meta.url 派生目录。
+     */
+    path.join(path.dirname(new URL(import.meta.url).pathname), "..", "..", "out", "seatbelt", "cortex-seatbelt"),
+  ];
+  for (const p of candidates) {
+    try {
+      if (p && fs.existsSync(p)) return p;
+    } catch { /* 路径不可读就跳过 */ }
+  }
+  return candidates[1];
+}
+
+export interface SeatbeltProbe {
+  ok: boolean;
+  bin: string;
+  /** 失败原因（ok=false 时给出）。 */
+  error?: string;
+}
+
+/**
+ * 探测 seatbelt 是否可用。
+ *
+ * 必须**实际执行** `--check`，不能靠"文件存在"判断 —— 二进制存在但
+ * 环境受限时 apply 仍会失败（126）。把这个区分做实，fail-closed 才有意义。
+ */
+export function probeSeatbelt(): SeatbeltProbe {
+  if (process.platform !== "darwin") {
+    return { ok: false, bin: "", error: "seatbelt 仅 macOS 可用" };
+  }
+  const bin = resolveSeatbeltBin();
+  if (!fs.existsSync(bin)) {
+    return {
+      ok: false, bin,
+      error: `二进制不存在：${bin}（先跑 bash scripts/build-seatbelt.sh）`,
+    };
+  }
+  try {
+    const out = execFileSync(bin, ["--check"], {
+      encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (out.includes("APPLY_OK")) return { ok: true, bin };
+    return { ok: false, bin, error: `--check 输出异常：${out.trim().slice(0, 120)}` };
+  } catch (e) {
+    const err = e as { status?: number; stderr?: string };
+    return {
+      ok: false, bin,
+      error: `apply 失败（退出码 ${err.status ?? "?"}）：${String(err.stderr ?? "").trim().slice(0, 160)}`,
+    };
+  }
+}
+
+const MAX_OUT = 60_000;
+
+/**
+ * 在 seatbelt 沙盒里执行一条命令。
+ *
+ * 流程：生成 profile → 写临时文件 → `cortex-seatbelt --profile-file P -- cmd`
+ *
+ * profile 写临时文件而不是走 stdin/argv，是因为 argv 长度有上限，
+ * 而规则一多就会超（WorkBuddy 那份有 44 条）。
+ *
+ * @param forbidden 禁止执行的程序绝对路径（对齐 forbiddenPrograms）
+ */
+export async function runInSeatbelt(
+  command: string,
+  hostWorkspace: string,
+  cfg: SandboxConfig,
+  forbidden: string[] = [],
+): Promise<SandboxRunResult> {
+  const started = Date.now();
+
+  if (!hostWorkspace || !fs.existsSync(hostWorkspace)) {
+    return {
+      ok: false, output: `会话工作区不存在：${hostWorkspace || "(空)"}`,
+      exitCode: null, sandboxed: false, reason: "no-workspace",
+      durationMs: Date.now() - started, truncated: false,
+    };
+  }
+
+  /**
+   * ★ 先探再用。
+   *
+   * 不做"先跑再判断"：若 apply 失败而命令仍被执行，用户就在
+   * 「以为隔离了」的前提下产生了真实副作用。这是最坏的安全态。
+   */
+  const probe = probeSeatbelt();
+  if (!probe.ok) {
+    return {
+      ok: false,
+      output: `seatbelt 不可用，未执行命令：${probe.error ?? "未知原因"}`,
+      exitCode: null, sandboxed: false, reason: "seatbelt-unavailable",
+      durationMs: Date.now() - started, truncated: false,
+    };
+  }
+
+  const profile = buildProfileFromConfig(hostWorkspace, cfg, forbidden);
+
+  // profile 放在工作区外的临时目录：避免命令自己改掉约束自己的规则
+  const profDir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-sbx-prof-"));
+  const profPath = path.join(profDir, "policy.sb");
+  fs.writeFileSync(profPath, profile, { mode: 0o600 });
+
+  const cleanup = () => {
+    try { fs.rmSync(profDir, { recursive: true, force: true }); } catch { /* 残留无害 */ }
+  };
+
+  const timeoutMs = Math.max(1, cfg.timeoutSec) * 1000;
+
+  return new Promise<SandboxRunResult>((resolve) => {
+    let settled = false;
+    const done = (r: SandboxRunResult) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(r);
+    };
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(
+        probe.bin,
+        ["--profile-file", profPath, "--", cfg.shell === "bash" ? "/bin/bash" : "/bin/sh", "-c", command],
+        { cwd: hostWorkspace, stdio: ["ignore", "pipe", "pipe"], env: process.env },
+      );
+    } catch (e) {
+      done({
+        ok: false, output: `启动 seatbelt 失败：${(e as Error).message}`,
+        exitCode: null, sandboxed: false, reason: "spawn-failed",
+        durationMs: Date.now() - started, truncated: false,
+      });
+      return;
+    }
+
+    let out = "";
+    let err = "";
+
+    const timer = setTimeout(() => {
+      try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
+      const body = (out + err).slice(0, MAX_OUT);
+      done({
+        ok: false,
+        output: `${body}\n\n[seatbelt 超时（${cfg.timeoutSec}s），已强制终止]`.trim(),
+        exitCode: null, sandboxed: true, reason: "timeout",
+        durationMs: Date.now() - started, truncated: (out + err).length > MAX_OUT,
+      });
+    }, timeoutMs);
+
+    child.stdout?.on("data", (d) => { out += String(d); });
+    child.stderr?.on("data", (d) => { err += String(d); });
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      done({
+        ok: false, output: `seatbelt 进程错误：${e.message}`,
+        exitCode: null, sandboxed: false, reason: "spawn-error",
+        durationMs: Date.now() - started, truncated: false,
+      });
+    });
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+
+      /**
+       * ★ 126 是「沙箱没起来」，不是「命令失败」。
+       *
+       * 这两个含义必须分开：前者要 fail-closed（不重试、明确拒绝），
+       * 后者是正常的业务失败（命令自己跑挂了，用户可以修）。
+       * 混在一起会导致"沙箱失效却报告成命令失败"，用户以为改改命令就行。
+       */
+      if (code === 126) {
+        done({
+          ok: false,
+          output: `seatbelt 沙盒未能应用，命令**未执行**：${err.trim().slice(0, 300)}`,
+          exitCode: null, sandboxed: false, reason: "seatbelt-apply-failed",
+          durationMs: Date.now() - started, truncated: false,
+        });
+        return;
+      }
+      if (code === 125) {
+        done({
+          ok: false,
+          output: `seatbelt profile 不可读，命令**未执行**：${err.trim().slice(0, 200)}`,
+          exitCode: null, sandboxed: false, reason: "profile-unreadable",
+          durationMs: Date.now() - started, truncated: false,
+        });
+        return;
+      }
+
+      const all = out + err;
+      const truncated = all.length > MAX_OUT;
+      done({
+        ok: code === 0,
+        output: truncated ? all.slice(0, MAX_OUT) : all,
+        exitCode: code,
+        // 走到这里说明沙盒真的应用了（126/125 已在上方拦掉）
+        sandboxed: true,
+        durationMs: Date.now() - started,
+        truncated,
+      });
+    });
+  });
+}

@@ -66,6 +66,11 @@ export interface ProfileInput {
   denyNetwork?: boolean;
   /** 允许出网的额外说明：seatbelt 不按域名放行，域名裁决交给代理层。 */
   allowNetwork?: boolean;
+  /**
+   * 工作区内是否允许删除（对齐 `tsbx` 的 `delete` 位）。
+   * 默认 true；false 时文件可改不可删。
+   */
+  workspaceCanDelete?: boolean;
 }
 
 /**
@@ -95,6 +100,32 @@ export function buildProfile(input: ProfileInput): string {
     `(allow file-write* (subpath ${quote(ws)}))`,
   ];
 
+  /**
+   * 工作区的删除是否放行。
+   *
+   * 默认放行（工作区就是给人干活的地方，不能删等于没法用）。
+   * 但配置里可以关掉 —— 关掉后对齐 `tsbx` 的 `delete=deny`：
+   * 文件可改不可删，适合"只让 AI 改内容、不许它清理文件"的场景。
+   */
+  if (input.workspaceCanDelete === false) {
+    lines.push(`(deny file-write-unlink (subpath ${quote(ws)}))`);
+  }
+
+  /**
+   * 双写原始形式。
+   *
+   * `subpath` 匹配的是**解析后的真实路径**，而调用方传进来的 workspace
+   * 可能含符号链接（如 `/tmp/...` 或会话根下的 `_conversations` 链）。
+   * 只写 realpath 一种形式时，只要有一处没解析到，写权限就会静默失效
+   * （实测：`w=1`，但没有任何错误提示，因为它只是被拒了）。
+   *
+   * 两种形式都写，代价是多一行规则，收益是路径形态不再影响结果。
+   */
+  const raw = path.resolve(input.workspace);
+  if (raw !== ws) {
+    lines.push(`(allow file-write* (subpath ${quote(raw)}))`);
+  }
+
   for (const m of input.mounts ?? []) {
     const src = realPath(m.path);
     if (m.read === false) continue; // 不给读 = 不挂载（语义上就不该出现）
@@ -110,6 +141,34 @@ export function buildProfile(input: ProfileInput): string {
   for (const bin of input.forbiddenPrograms ?? []) {
     if (!bin) continue;
     lines.push(`(deny process-exec (literal ${quote(bin)}))`);
+  }
+
+  /**
+   * ★ 敏感路径兜底 deny。
+   *
+   * 上面 `(allow file-read*)` 是为了让 shell/dyld 能加载系统库 —— 但它是
+   * 全开的，因此**所有**文件都可读，包括 ~/.ssh / ~/.aws 这些凭据。
+   * 只在"读全开"之上用 deny 掐掉危险路径。
+   *
+   * 为什么不能改成"只 allow 需要的目录"：实测那样连 `/bin/sh` 都起不来
+   * （dyld 要读系统库，失败时进程被信号杀掉且 **stderr 为空**），
+   * 是最难定位的一类故障。所以采取"宽 allow + 精确 deny"。
+   *
+   * 顺带一提：细粒度 deny 只在 `deny default` 基线生效，
+   * 这里基线正确，所以这些 deny 是有效的（实测验证过）。
+   */
+  const SENSITIVE = [
+    ".ssh", ".gnupg", ".aws", ".kube", ".docker/config.json",
+    ".npmrc", ".netrc", ".git-credentials", ".config/gh",
+    "Library/Keychains", "Library/Cookies",
+  ];
+  const home = process.env.HOME ?? "";
+  if (home) {
+    lines.push("", ";; 敏感路径：即使读全开也必须挡住的凭据");
+    for (const rel of SENSITIVE) {
+      const p = path.join(home, rel);
+      lines.push(`(deny file-read* (subpath ${quote(p)}))`);
+    }
   }
 
   if (input.denyNetwork) {
@@ -137,5 +196,11 @@ export function buildProfileFromConfig(
     forbiddenPrograms: forbidden,
     denyNetwork: !cfg.allowNetwork,
     allowNetwork: cfg.allowNetwork,
+    /**
+     * 工作区删除权限跟随"是否全授权"：
+     * `allowNetwork` 无关，看 mount 的语义 —— 但工作区本身没有 per-op
+     * 配置项，所以沿用"能写就能删"的默认，与 Docker 的 :rw 对齐。
+     */
+    workspaceCanDelete: true,
   });
 }
