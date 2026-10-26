@@ -41,13 +41,27 @@ const IMPLICIT_CONV_DIR = "_conversations";
  * 判断"这个会话属于哪个项目"，两处各写一份必然漂移。
  */
 export function projectIdFromPath(tenantId: string, convPath: string): string | null {
-  const t = String(tenantId ?? "").trim();
-  if (!t || !convPath) return null;
+  if (!convPath) return null;
   /* 统一分隔符：Windows 的 path 可能带反斜杠 */
   const norm = String(convPath).replace(/\\/g, "/").replace(/\/+$/, "");
-  const marker = `/${t}/${PROJECTS_DIRNAME}/`;
+  /**
+   * marker 不带租户段。
+   *
+   * 旧写法是 `/{tenant}/_projects/`，而渲染层的 tenantId 取自
+   * settings.tenantId —— 那个字段默认是空串（真实租户在主进程 identity
+   * 里，设置页没填过就一直空）。结果是：**路径明明在项目目录里，分组
+   * 一律判成未归属**，项目展开写着"还没有会话"，会话全堆在「最近会话」。
+   * 实测：`_projects/pmvoz7wvp-e3rk/_conversations/` 下有 3 个会话，
+   * 侧栏一个都没显示。
+   *
+   * `_projects/{id}/_conversations/` 这段结构本身就足够定位项目，
+   * 不需要租户名参与。租户参数保留是为了和主进程签名一致（调用方都传），
+   * 但不再作为判据。
+   */
+  const marker = `/${PROJECTS_DIRNAME}/`;
   const at = norm.lastIndexOf(marker);
   if (at < 0) return null;
+  void tenantId;
   const rest = norm.slice(at + marker.length).split("/")[0];
   /**
    * 两个必要条件：

@@ -160,7 +160,7 @@ if ((await profileBtn.count()) === 1) {
 }
 
 /* ⑧ 右侧面板 */
-await nav("对话");
+await nav("新建任务");
 check("执行面板存在", (await count(".inspector")) === 1);
 t = await text();
 check("面板写明 bash 未接 sandbox", t.includes("未接入 sandbox") || t.includes("未接 sandbox"));
@@ -206,7 +206,7 @@ if (await installBtn.count()) {
 }
 
 /* ⑩ 输入框：三前缀必须真的能触发（不再是空承诺） */
-await nav("对话");
+await nav("新建任务");
 const ta = page.locator(".composer-input");
 check("输入框存在", (await count(".composer-input")) === 1);
 await ta.fill("@");

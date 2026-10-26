@@ -317,8 +317,21 @@ app.whenReady().then(() => {
     userData: app.getPath("userData"),
   }));
 
-  ipcMain.handle("dialog:choose-directory", async () => {
-    const r = await dialog.showOpenDialog({ properties: ["openDirectory"] });
+  ipcMain.handle("dialog:choose-directory", async (_e, opts?: { title?: string }) => {
+    /**
+     * 必须挂到当前窗口上。
+     *
+     * 不传 window 时 Electron 会把对话框挂到一个独立的原生窗口上，
+     * 而本应用启动时关了 Chromium 沙箱（见 start.sh）——实测这个独立
+     * 对话框在该环境下不出现，调用方只看到"点了没反应"。挂到已有窗口
+     * 上是模态的，必现。
+     */
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    const r = await dialog.showOpenDialog(win, {
+      title: opts?.title || "选择文件夹",
+      properties: ["openDirectory", "createDirectory"],
+      buttonLabel: "选择此文件夹",
+    });
     return r.canceled ? null : r.filePaths[0] ?? null;
   });
 

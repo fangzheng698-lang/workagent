@@ -15,7 +15,8 @@ contextBridge.exposeInMainWorld("cerebro", {
   env: (): Promise<{
     appVersion: string; electron: string; node: string; chrome: string; platform: string; userData: string;
   }> => ipcRenderer.invoke("app:env"),
-  chooseDirectory: (): Promise<string | null> => ipcRenderer.invoke("dialog:choose-directory"),
+  chooseDirectory: (opts?: { title?: string }): Promise<string | null> =>
+    ipcRenderer.invoke("dialog:choose-directory", opts),
   openPath: (p: string): Promise<void> => ipcRenderer.invoke("shell:open-path", p),
 
   identity: () => ipcRenderer.invoke("cerebro:identity"),

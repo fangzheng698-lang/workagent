@@ -2434,7 +2434,9 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   width: 22px; height: 22px; border: 0; border-radius: 6px;
   display: grid; place-items: center;
   background: transparent; color: #9aa6bc;
-  opacity: 0; transition: opacity .12s, background .12s, color .12s;
+  /* 常驻可见：opacity:0 只在悬停出现，窄侧栏里鼠标一滑就找不到，
+     用户会以为"最近会话不能删"。当前活跃会话仍不渲染该按钮。 */
+  opacity: 1; transition: background .12s, color .12s;
 }
 .recent-item:hover .recent-del { opacity: 1; }
 .recent-del:hover { background: #fdeaea; color: #d05a5a; }

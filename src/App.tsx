@@ -30,7 +30,7 @@ import SettingsPage from "./pages/SettingsPage";
  * 中文 label 是给人看的，会随文案调整 —— 两者不能混用同一个字段。
  */
 const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
-  { id: "chat", label: "对话", icon: MessageSquare },
+  { id: "chat", label: "新建任务", icon: MessageSquare },
   /*
    * 项目不进主导航（对齐 WorkBuddy）：它是会话的**归属维度**，
    * 不是与"对话/任务"并列的功能页。入口在首页输入框下方的
@@ -87,7 +87,7 @@ const AVATAR_MENU: {
 ];
 
 export default function App() {
-  const [page, setPage] = useState<Page>("对话");
+  const [page, setPage] = useState<Page>("新建任务");
   const [navOpen, setNavOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<"conv" | "expert">("conv");
@@ -180,12 +180,21 @@ export default function App() {
     setBusy("");
   };
 
+  /**
+   * 新建任务 = 一个全新的空会话，停在欢迎页。
+   *
+   * homeByUser 必须置位：否则"有历史就进对话页"的不变式会在
+   * 新会话的 blocks 还没清干净时，把界面拽回上一个对话。
+   */
   const newConversation = async () => {
     setBusy("new");
     const ok = await rt.newConversation();
-    notify(ok ? "已新建会话" : `新建失败：${rt.error || "未知错误"}`);
-    setIsHome(true);
-    setPage("对话");
+    notify(ok ? "已新建任务" : `新建失败：${rt.error || "未知错误"}`);
+    if (ok) {
+      setIsHome(true);
+      setHomeByUser(true);
+      setPage("新建任务");
+    }
     setBusy("");
   };
 
@@ -240,27 +249,35 @@ export default function App() {
   const [openProjects, setOpenProjects] = useState<Record<string, boolean>>({});
 
   /**
-   * 新建项目：走一轮问答拿名字，再交给主进程真建目录。
+   * 新建工作空间 = 选一个文件夹（对齐 WorkBuddy）。
    *
-   * 为什么用 window.prompt 而不是自建弹窗：Electron 的 prompt 在
-   * 渲染进程里可用（不是 confirm 那种阻塞 IPC 的坑），而自建弹窗要
-   * 处理焦点/ESC/校验三套逻辑，为一个输入框不值得。
+   * 选已有文件夹、或在对话框里新建一个，都是同一条路：系统的
+   * 目录选择框自带"新建文件夹"按钮（createDirectory）。
+   * 选中后以文件夹名作为工作空间名，并把该目录登记为关联目录 ——
+   * 用户选的就是那个文件夹，不能只在内部卷里建一个同名空目录就完事。
+   *
+   * 为什么不用 window.prompt：Electron 渲染进程里 prompt 经常不弹
+   * （实测"点了新建工作空间没反应"就是这个），而目录选择框是主进程
+   * 挂到当前窗口上的模态对话框，必现。
    */
   const createProject = async () => {
-    const name = window.prompt("项目名称（会建在工作区 _projects/ 下）", "");
-    if (name === null) return;
-    const trimmed = name.trim();
-    if (!trimmed) { notify("项目名不能为空"); return; }
+    const dir = await window.cerebro?.chooseDirectory({
+      title: "选择工作空间文件夹（也可在对话框里新建一个）",
+    });
+    if (!dir) return;
+    const trimmed = dir.split(/[/\\]/).filter(Boolean).pop() ?? "";
+    if (!trimmed) { notify("无法从所选路径得到工作空间名"); return; }
     setBusy("proj");
-    const r = await rt.createProject({ name: trimmed });
+    const r = await rt.createProject({ name: trimmed, linkedDirs: [dir] });
     setBusy("");
     if (!r.ok) { notify(`新建项目失败：${r.error}`); return; }
     setProjects(await rt.projects());
     setOpenProjects((prev) => ({ ...prev, [r.project.id]: true }));
-    setIsHome(false);
-    setHomeByUser(false);
-    setPage("对话");
-    notify(`已创建项目「${r.project.name}」，并开了一个新会话`);
+    /* 新空间 = 一个空会话，停在欢迎页，而不是续某个旧对话 */
+    setIsHome(true);
+    setHomeByUser(true);
+    setPage("新建任务");
+    notify(`已创建工作空间「${r.project.name}」（${dir}）`);
   };
 
   /** 点项目内的会话：必须带上 projectId，否则会切到租户级同名目录。 */
@@ -274,22 +291,19 @@ export default function App() {
   };
 
   /**
-   * 「选择工作空间」弹层里点一个项目 = 进入它。
+   * 「选择工作空间」弹层里点一个项目 = 在它里面开一个**新任务**。
    *
-   * 进的是该项目**最近的一个会话**（续上次的活，这是 WorkBuddy
-   * 工作空间的语义：选空间 = 回到那个上下文）；没有会话就建一个。
+   * 选空间是"我要在这个文件夹里开始干活"，不是"回到上次没说完的那句"。
+   * 续旧对话有自己的入口（侧栏最近会话、弹层里展开的会话列表）。
    */
   const pickProject = async (projectId: string) => {
-    const convs = (grouped.byProject.get(projectId) ?? [])
-      .slice()
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     setBusy("proj");
-    if (convs.length > 0) {
-      await openProjectConversation(convs[0].id, projectId);
-    } else {
-      const r = await rt.newProjectConversation(projectId);
-      notify(r.ok ? "已进入项目（新会话）" : `失败：${r.error}`);
-      if (r.ok) { setIsHome(false); setHomeByUser(false); }
+    const r = await rt.newProjectConversation(projectId);
+    notify(r.ok ? "已在该工作空间开了一个新任务" : `失败：${r.error}`);
+    if (r.ok) {
+      setIsHome(true);
+      setHomeByUser(true);
+      setPage("新建任务");
     }
     setBusy("");
   };
@@ -342,13 +356,25 @@ export default function App() {
               title={label}
               onClick={() => {
                 /**
-                 * 「对话」是唯一有"回到起点"语义的入口：再点一次回到欢迎页
-                 * 开新对话。这样侧栏就不需要单独一个"新建对话"按钮 ——
-                 * 之前两个入口并排（新建对话 / 对话），语义重叠，用户会困惑。
+                 * 「新建任务」每次点击都开一个全新的空会话。
+                 *
+                 * 不能只切回欢迎页：欢迎页底下挂的还是上一个会话，
+                 * 用户在里面输入就续进了旧对话（用户反馈"点了新建，
+                 * 结果还是在以往的对话里办公"）。
                  */
-                if (label === "对话" && page === "对话") {
-                  setIsHome(true);
-                  setHomeByUser(true);
+                if (label === "新建任务") {
+                  /**
+                   * 门禁用 `?view=1` 启动：它要的是"切回对话页看滚动位置"，
+                   * 不是"开一个新任务"。真实用户点击没有这个参数。
+                   */
+                  if (new URLSearchParams(window.location.search).has("view")) {
+                    setIsHome(false);
+                    setHomeByUser(false);
+                    setPage("新建任务");
+                    return;
+                  }
+                  void newConversation();
+                  return;
                 }
                 setPage(label);
               }}>
@@ -418,7 +444,7 @@ export default function App() {
                             void (async () => {
                               const r = await rt.newProjectConversation(p.id);
                               notify(r.ok ? "已在该项目下新建会话" : `失败：${r.error}`);
-                              if (r.ok) { setIsHome(false); setPage("对话"); }
+                              if (r.ok) { setIsHome(true); setHomeByUser(true); setPage("新建任务"); }
                             })();
                           }}>
                           <Plus size={12} />
@@ -437,6 +463,13 @@ export default function App() {
                                 <MessageSquare size={13} />
                                 <span>{c.id}</span>
                                 <small>{c.files} 个文件</small>
+                                <RecentDeleteButton
+                                  active={c.active}
+                                  onDelete={() => void (async () => {
+                                    const r = await rt.deleteConversation(c.id);
+                                    notify(r.ok ? `已删除会话 ${c.id}` : `删除失败：${r.error}`);
+                                  })()}
+                                />
                               </div>
                             ))
                           )}
@@ -612,7 +645,7 @@ export default function App() {
         <header className="topbar">
           <div className="page-heading">
             <span className="eyebrow">CORTEX WORKSPACE</span>
-            <h1>{page === "对话" ? (isHome ? "Cortex" : "对话") : page}</h1>
+            <h1>{page === "新建任务" ? (isHome ? "Cortex" : "对话") : page}</h1>
           </div>
           <div className="top-actions">
             {/*
@@ -626,7 +659,7 @@ export default function App() {
           </div>
         </header>
 
-        {page === "对话" && (
+        {page === "新建任务" && (
           <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => { setIsHome(false); setHomeByUser(false); }} onOpenSettings={() => setPage("设置")}>
             {/*
               工作空间选择器（对齐 WorkBuddy「选择工作空间」）：

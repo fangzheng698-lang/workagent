@@ -650,7 +650,7 @@ export interface ProjectInfo {
 export interface CerebroBridge {
   getAppVersion(): Promise<string>;
   env(): Promise<AppEnv>;
-  chooseDirectory(): Promise<string | null>;
+  chooseDirectory(opts?: { title?: string }): Promise<string | null>;
   openPath(p: string): Promise<void>;
   identity(): Promise<{ tenantId: string; conversationId: string; projectRoot?: string }>;
 

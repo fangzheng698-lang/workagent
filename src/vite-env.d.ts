@@ -3,6 +3,6 @@
 interface Window {
   piDesktop?: {
     getAppVersion: () => Promise<string>;
-    chooseDirectory: () => Promise<string | null>;
+    chooseDirectory: (opts?: { title?: string }) => Promise<string | null>;
   };
 }
