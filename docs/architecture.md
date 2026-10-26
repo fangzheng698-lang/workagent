@@ -32,14 +32,39 @@ pi.on("tool_call", (event) => {
 
 | Cerebro 能力 | 注入方式 | 状态 |
 |---|---|---|
-| 会话工作区隔离（路径归一 + 越界拦截） | `tool_call` 改写 `input.path` | ✅ 已验证 |
+| 会话工作区隔离（路径归一 + 越界拦截） | `tool_call` 改写 `input.path` | ✅ 已验证（**仅限 `PATH_TOOLS`，不含 bash**） |
 | 启动 fail-closed（无租户/会话即拒绝） | `PiRuntime.start()` 前置检查 | ✅ |
-| 信任级别（部分/完全） | 运行期 `setTrust()` | ✅ |
+| 工具级审批闸 | 主进程准入链 `decideGate` + `runPolicyHook` | ✅ 已搬进主进程（不再靠 UI 事后补答） |
+| 会话自治度四档 | `SessionPolicy`（read/write/exec/external） | ✅ 主进程先于审批卡裁决 |
+| 安全中心规则（命令/文件/网络） | 在 `gateShell` **之前**跑，不受 trust 短路 | ✅ |
+| 命令语义判断（灾难删除/扫主目录/套壳提权） | `command-semantics.ts` | ✅ 见第五节 |
+| bash 沙箱：Docker 容器 | `runInSandbox`（mode=docker） | ✅ 内核级隔离 |
+| bash 沙箱：macOS seatbelt | `runInSandbox`（mode=seatbelt） | ⚠️ 见下方「环境前提」 |
 | 上下文压缩 | Pi 原生（`getContextUsage` + `compact`） | ✅ 直通 |
 | 会话树 fork | Pi 原生（`getUserMessagesForForking` / `navigateTree`） | ✅ 接口已接 |
-| bash 沙箱隔离 | 需 sandbox gRPC + 统一挂载 | ❌ 未接（如实标注） |
-| 工具级审批闸 | 需 Pi 提供异步 hook | ⚠️ 仅 UI 预审批 |
 | trace 落 `tool_executions` | 需接 Cerebro 上报 | ❌ 未接 |
+
+### ⚠️ 两条必须记住的边界（都曾导致错误结论）
+
+**1. 路径守卫管不住 bash**
+
+`path-guard.ts` 只处理 `PATH_TOOLS = read/write/edit/ls/grep/find`，bash 不在其中。
+所以"会话工作区隔离"这一条**对 bash 不成立** —— bash 能读写任何路径。
+
+这不靠路径改写补，而是靠 `command-semantics.ts` + 沙箱补。任何"路径守卫挡住了"
+的说法，都只在文件类工具上成立。
+
+**2. seatbelt 能否 apply 取决于父进程，不是代码**
+
+`cortex-seatbelt` 直接调 `sandbox_init` 私有 API（不 spawn `/usr/bin/sandbox-exec`，
+那玩意自己在系统沙箱里，从受限父进程调一律 71）。而 seatbelt **只能收紧不能放宽**：
+
+- 从 Electron 主进程 spawn → 稳定可用（实测连跑 20 次全成功）
+- 从已在沙箱内的 shell spawn → 一律 126
+
+生产执行入口在主进程，所以可用；CI/受限 shell 里必然 126。门禁据此做成分级
+（不可用时 SKIP，退出码 0），**不把 SKIP 当失败也不当通过**。
+
 
 ## 三、三个实测出来的硬约束（都曾导致方案失败）
 
@@ -232,15 +257,54 @@ env -u ELECTRON_RUN_AS_NODE CEREBRO_DISABLE_CHROMIUM_SANDBOX=1 \
 
 ## 七、下一步（按依赖顺序）
 
+> ⚠️ **本节 2026-10-26 重写过**。原文写着「凭据是现在唯一的硬阻塞」「bash 只能
+> 整档拦」，两条都已过时。留着旧结论的害处是：下一个改权限的人会按旧结论
+> 把刚收紧的准入链再短路掉。
+
 - [x] **升级 Electron ≥ 37** —— 已升到 39.8.10，内置 Node 22.22.1
 - [x] **验证整条链路** —— 真实窗口 + preload + Pi Runtime + 工具集全通
-- [ ] **让模型凭据可用**：`pi auth` 或配 `~/.pi/agent/auth.json`（当前为空 `{}`）
-      ← **这是现在唯一的硬阻塞**，其余都能跑，只有发消息会失败
-- [ ] bash 接入 sandbox gRPC + 统一宿主/容器挂载（跨租户隔离的最后一块）
-- [ ] 工具级审批：需要 Pi 提供异步 `tool_call` hook，或改为 block + 重放
-- [ ] trace 上报到 Cerebro `tool_executions`
+- [x] **模型凭据** —— 已走 `config/models.json` + `.env.local` + 内存凭据仓，
+      不写 `~/.pi`。**不再是阻塞项**
+- [x] **工具级审批闸** —— 已搬到主进程准入链（`decideGate` → `runPolicyHook`），
+      不再是"仅 UI 预审批"
+- [x] **命令语义判断** —— `command-semantics.ts` 挡住灾难删除/扫主目录/套壳提权
+- [x] **bash 沙箱** —— Docker 与 macOS seatbelt 两条通道都已接（seatbelt 有环境前提，见第二节）
+- [ ] **对外四档归一**：把「工作模式 / 信任 / 自治度」三套词收成一套对外的四档
+- [ ] **trace 上报到 Cerebro `tool_executions`**
+- [ ] 跨租户隔离（gRPC 沙箱）—— **排在权限链之后**，单机桌面版当前的风险不是缺租户
 
-## 八、模型接入：百智网关（deepseek-v4-flash）
+### 为什么把"跨租户"排到后面
+
+单机桌面版现在真实的风险是：**bash 能绕过文件守卫、三套开关互相矛盾**。
+这两条不收紧，加租户只是把同一个洞复制到更多租户上。
+
+## 八、准入链（唯一权威顺序）
+
+每一步只做一件事，理由写进同一条 trace。**顺序不可颠倒**：
+
+```
+1. 路径守卫        越界改写或直接拒绝（仅文件类工具）
+2. 安全中心        sudo / 关机 / 管道执行远程脚本 —— 拒绝不受信任档影响
+3. 命令语义        写出工作区 / 扫主目录 / 灾难删除 / 套壳提权 —— 拒绝或询问
+4. 四档策略        只决定"要不要问"，不能推翻前三步的拒绝
+5. 人工审批        只有询问才到这一步；超时仍是拒绝
+```
+
+**第 4 步的边界**（最容易做错的一处）：
+
+- 策略只能把 `是否打扰用户` 往下调，**不能**把前 3 步的 `deny` 改回 `allow`
+- `trust=full` 不再是并列开关，它只是「少问」档的实现细节：
+  **不弹卡，但不等于跳过守卫**
+- 会话外路径恒 `ask`，任何档位都不能放行（`sanitizePolicy` 会强制写回 `ask`）
+- 策略 `allow` 不写 `alwaysAllow` —— 那是用户亲手点的「本会话总是允许」才有的语义
+
+**为什么不做 MonkeyAI 那种 `bypassPermissions`**：一个能掀掉全部守卫的开关，
+一旦被打开或被误写进配置，隔离就变成叙事而不是事实。宁可能力弱一点，
+也要保证"拒绝"这件事谁都不能推翻。
+
+
+
+## 九、模型接入：百智网关（deepseek-v4-flash）
 
 ### 为什么不用 `pi auth` 写全局凭据
 

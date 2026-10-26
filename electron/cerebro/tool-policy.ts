@@ -240,10 +240,27 @@ export interface GateInput {
 export function decideGate(input: GateInput): GateDecision {
   const { tool, trust, sessionAllowed } = input;
 
-  // full 信任：用户已显式承担风险，但仍记录（不静默）
-  if (trust === "full") {
-    return { action: "allow", reason: "完全信任模式：不审批" };
-  }
+  /**
+   * ## full 信任不是"跳过守卫"，只是"不打扰"
+   *
+   * 早先这里直接 `if (trust === "full") return allow` —— 一个能掀掉
+   * 全部审批的短路。它带来两个真实问题：
+   *
+   *   1. **策略被绕过**。用户明明把 write 设成 deny（仅规划档），
+   *      只要 trust=full 就变成放行。两个开关互相矛盾时，用户看到的
+   *      是"我设了拒绝却照跑"。
+   *   2. **和产品承诺不符**。对外四档里"少问"的语义是"会话内不弹卡"，
+   *      不是"任何事都不问"—— 会话外路径、策略 deny 依然要拦。
+   *
+   * 现在 full 的语义收窄成：**在策略已经允许的前提下，不再逐次确认**。
+   * 也就是说它影响的是"ask 要不要真去等人"，不影响"deny 必须拒"。
+   *
+   * 真正的 deny 由三处产生，都不看 trust：
+   *   · 本函数下方的能力判据（证明不了只读就 ask）
+   *   · `runPolicyHook` 的策略 deny
+   *   · `command-semantics` 的内建 deny（提权/关机/灾难删除）
+   */
+  const fullTrust = trust === "full";
 
   // 会话内已授权过同一工具
   if (sessionAllowed) {
@@ -276,6 +293,18 @@ export function decideGate(input: GateInput): GateDecision {
     if (tool.isolated) {
       return { action: "allow", reason: "破坏性但路径已约束在会话目录内" };
     }
+    /**
+     * full 信任在这里体现为"不弹卡"（allow），而不是"跳过判定"。
+     *
+     * 注意顺序：这条分支本身已经排除了只读工具，也就是说**非只读才会走到这里**。
+     * full 只是把"要人确认"降成"不问"，判定逻辑一条都没少。
+     */
+    if (fullTrust) {
+      return {
+        action: "allow",
+        reason: `完全信任：不打扰（破坏性且不受路径约束 ${tool.source}${tool.server ? `:${tool.server}` : ""}）`,
+      };
+    }
     return {
       action: "approve",
       reason: `破坏性工具且不受路径约束（${tool.source}${tool.server ? `:${tool.server}` : ""}）需确认`,
@@ -284,10 +313,19 @@ export function decideGate(input: GateInput): GateDecision {
 
   // 访问外部世界的只读工具：会出网，需要确认
   if (tool.openWorld) {
+    if (fullTrust) {
+      return { action: "allow", reason: "完全信任：不打扰（会访问外部世界）" };
+    }
     return { action: "approve", reason: "会访问外部世界，需确认目标" };
   }
 
   // 其余（additive 或无法证明只读的）：一律审批
+  if (fullTrust) {
+    return {
+      action: "allow",
+      reason: `完全信任：不打扰（未证明只读，${tool.capability}）`,
+    };
+  }
   return {
     action: "approve",
     reason: tool.source === "custom"

@@ -79,10 +79,22 @@ export const DEFAULT_POLICY: SessionPolicy = {
   external: "ask",
 };
 
+/**
+ * 四档自治度预设 —— **必须与 `src/permission.ts` 语义一致**。
+ *
+ * 进程边界决定了两边各存一份（renderer 不能 import main 的代码），
+ * 但**档位、id、策略值必须逐项相同**，否则 UI 显示"仅规划"而主进程
+ * 按"逐项确认"执行 —— 那是最坏的一种不一致：用户以为自己设了更严的档。
+ * `verify-policy-hook.mjs` 会交叉核对。
+ *
+ * 注意 `plan-only` 的 write/exec 是 **deny 而不是 ask**：
+ * 这一档存在的意义就是"问都不问，直接拒"。写成 ask 就退化成 cautious 了。
+ */
 export const AUTONOMY_PRESETS: Array<{ id: string; label: string; policy: SessionPolicy }> = [
-  { id: "cautious", label: "谨慎", policy: { read: "allow", write: "ask", exec: "ask", external: "ask" } },
-  { id: "balanced", label: "均衡", policy: { read: "allow", write: "allow", exec: "ask", external: "ask" } },
-  { id: "autonomous", label: "自主", policy: { read: "allow", write: "allow", exec: "allow", external: "ask" } },
+  { id: "plan-only", label: "仅规划", policy: { read: "allow", write: "deny", exec: "deny", external: "ask" } },
+  { id: "cautious", label: "逐项确认", policy: { read: "allow", write: "ask", exec: "ask", external: "ask" } },
+  { id: "balanced", label: "工作区自主", policy: { read: "allow", write: "allow", exec: "ask", external: "ask" } },
+  { id: "autonomous", label: "少问", policy: { read: "allow", write: "allow", exec: "allow", external: "ask" } },
 ];
 
 const isValidLevel = (v: unknown): v is PermissionLevel =>
