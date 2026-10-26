@@ -173,6 +173,8 @@ import {
 } from "./cerebro/memory-curation.js";
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
+import { buildTaskListTool } from "./cerebro/task-list-tool.js";
+import { emptyTaskList, type TaskListState } from "./cerebro/task-list.js";
 import {
   gateSecurityCall,
   detectInjection,
@@ -367,6 +369,8 @@ export type RuntimeEvent =
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
   /** 自动记忆萃取结论（本轮沉淀进 MEMORY.md / USER.md 多少条；仅真写入时发出）。 */
   | { type: "memory-updated"; applied: number; skipped: number }
+  /** 会话内任务清单（模型通过 task_list 工具维护，UI 只渲染）。 */
+  | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" }>; revision: number }
   /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
@@ -558,6 +562,17 @@ export class PiRuntime {
   private unsubscribe: (() => void) | null = null;
   private opts: RuntimeOptions;
   private emit: (e: RuntimeEvent) => void;
+
+  /** 供 task_list 工具读取当前清单（工具执行在扩展闭包里，不能直接碰字段）。 */
+  taskListState(): TaskListState {
+    return this.taskList;
+  }
+
+  /** 工具更新清单后推给渲染层。revision 变了才发，避免重复事件。 */
+  setTaskList(next: TaskListState): void {
+    this.taskList = next;
+    this.emit({ type: "task-list", items: next.items, revision: next.revision });
+  }
   /**
    * 会话自治度策略（主进程侧的唯一真相）。
    *
@@ -749,6 +764,11 @@ export class PiRuntime {
    * 再显式声明历史结论作废。
    */
   private lastCapabilityNotice: string | null = null;
+  /**
+   * 当前对话的任务清单。模型通过 task_list 工具维护，UI 只渲染这份状态。
+   * 不落盘：它描述的是这一轮对话的进度，换会话就该清空。
+   */
+  private taskList: TaskListState = emptyTaskList();
   /** 本会话是否从已有 transcript 恢复（恢复的会话更可能带陈旧能力断言）。 */
   private resumedWithHistory = false;
   /* ── 自动记忆萃取的状态 ── */
@@ -1385,7 +1405,10 @@ export class PiRuntime {
        * 用 bash 拼 `ls`/`grep` —— 而 bash **不受路径归一约束**，
        * 等于绕过了刚建好的隔离。这不是功能缺失，是隔离漏洞。
        */
-      customTools: readOnlyExtras(ws, this.securityContentHooks()),
+      customTools: [
+        ...readOnlyExtras(ws, this.securityContentHooks()),
+        taskListToolFor(this),
+      ],
       /**
        * ★ 必须显式列出允许清单，自定义工具才会被选中。
        *
@@ -1401,6 +1424,7 @@ export class PiRuntime {
         "read", "write", "edit", "ls", "grep", "find",
         "bash", "powershell",
         "fetch", "web_search",
+        "task_list",
       ],
     });
 
@@ -7429,6 +7453,17 @@ function readOnlyExtras(cwd: string, hooks?: Parameters<typeof buildWebTools>[0]
    */
   const web = buildWebTools(hooks);
   return [...all.filter((t) => t.name !== "read"), ...web];
+}
+
+/**
+ * 会话内任务清单工具。单独一个函数而不是塞进 readOnlyExtras：
+ * 它需要拿到运行时实例的 get/set，不能在模块级闭包里造。
+ */
+function taskListToolFor(rt: { taskListState(): TaskListState; setTaskList(next: TaskListState): void }): ToolDefinition {
+  return buildTaskListTool({
+    get: () => rt.taskListState(),
+    set: (next) => rt.setTaskList(next),
+  });
 }
 
 /** 参数摘要：只取最有信息量的一个字段，避免把整个 input 灌给 UI。 */

@@ -676,6 +676,38 @@ code { font-family: var(--mono); }
  * 勾选框用原生 `<input type=checkbox>`：它能被键盘操作、屏幕阅读器
  * 正确播报、支持系统高亮。自己画一个反而会丢掉这些。
  */
+/**
+ * 会话内任务清单：浮在输入框上方，不占对话流。
+ *
+ * 对齐参考：白底圆角卡片 + 绿色完成勾 + 底部「完成 n / m」胶囊。
+ * 进行中用旋转图标，待办用空心圆 —— 三种状态一眼能分。
+ */
+.task-float {
+  align-self: center; width: min(420px, 100%);
+  margin: 0 0 8px; padding: 8px 10px 8px;
+  background: #fff; border: 1px solid #e6ebf4; border-radius: 12px;
+  box-shadow: 0 8px 24px #1b2a4414;
+}
+.task-float ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 220px; overflow-y: auto; }
+.task-float li {
+  display: flex; align-items: flex-start; gap: 7px;
+  padding: 3px 4px; border-radius: 6px;
+  font-size: 12px; line-height: 1.55; color: #3d4c66;
+}
+.task-float li svg { flex-shrink: 0; margin-top: 2px; color: #c3cddd; }
+.task-float li.doing { color: #2f5fd0; }
+.task-float li.doing svg { color: #4b77f5; }
+.task-float li.done { color: #8b97ab; }
+.task-float li.done svg { color: #2ea36a; }
+.task-float li span { min-width: 0; overflow-wrap: anywhere; }
+.tf-sum {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  margin: 8px auto 2px; width: fit-content;
+  padding: 5px 16px; border-radius: 999px;
+  background: #f4f6fa; color: #8b97ab; font-size: 12px;
+}
+.tf-sum svg { color: #aeb8c9; }
+
 .plan-dock {
   margin: 0 0 6px; padding: 7px 10px 8px;
   background: #fbfcff; border: 1px solid #e4ebf7; border-radius: 9px;
