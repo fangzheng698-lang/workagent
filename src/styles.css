@@ -1491,6 +1491,141 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 
 .recent-empty { padding: 10px 8px; font-size: 10.5px; color: #9aa6bc; }
 
+/* ══════════ 项目（Project）：侧栏分组 + 项目页 ══════════
+
+   ## 布局关键：项目与最近会话**共用一个滚动容器**
+
+   侧栏是 flex 列。如果「项目」和「最近会话」是两个各自 overflow:auto
+   的兄弟节点，它们会互相争抢 flex 剩余高度 —— 实测会话列表被压到
+   只剩 5 行（`verify-layout` 的「≥8 行」直接失败，listH=202px）。
+   所以统一容器沿用 `.recent-scroll`（它本来就有 `flex:1`，
+   也是布局门禁认的那个节点），内部再分两个**不滚动**的区块。
+
+   注意：`.recent-scroll` 是门禁的选择器，不能改名 ——
+   改名会让「列表高度/可滚动」两条断言失去测量对象。 */
+
+.recent-scroll.sidebar-unified {
+  /* 内部改成列式流动：项目块 + 会话块顺序排列，整体一起滚 */
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* 容器内部的列表不再自己滚（否则又变回两个滚动区争高度） */
+.proj-list,
+.recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  flex: 0 0 auto;
+}
+
+.proj-row { display: flex; flex-direction: column; }
+.proj-head {
+  display: flex; align-items: center; gap: 7px;
+  padding: 6px 8px; border-radius: 8px; cursor: pointer;
+  color: #47536b; font-size: 11.5px;
+}
+.proj-head:hover { background: #f2f6fd; }
+.proj-ic { color: #6d8cc4; flex-shrink: 0; }
+.proj-name {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.proj-count { color: #9aa6bc; font-size: 10px; }
+/* 悬停才出现「+」：常驻的加号会让每一行都很吵 */
+.proj-head .icon-button { opacity: 0; transition: opacity .12s; }
+.proj-head:hover .icon-button { opacity: 1; }
+
+/* 项目内会话：缩进 + 左侧竖线表达层级 */
+.proj-convs {
+  margin-left: 18px; padding-left: 8px;
+  border-left: 1px solid #e6ecf6;
+  display: flex; flex-direction: column; gap: 1px;
+}
+.proj-convs .recent-item.sub { font-size: 11px; padding: 5px 7px; }
+
+/* 项目区块的空态用独立类名，不复用 .recent-empty ——
+   前者属于「项目」这个区块，后者是会话列表的空态。共用会让人（和
+   自动化断言）分不清"哪个列表是空的"，也让两处文案无法独立演化。 */
+.proj-empty { padding: 8px 8px; font-size: 10.5px; color: #9aa6bc; line-height: 1.6; }
+
+/* ── 项目页 ── */
+.proj-page-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 18px; align-items: start; }
+.proj-page-list { display: flex; flex-direction: column; gap: 4px; position: sticky; top: 0; }
+.proj-card {
+  display: flex; align-items: center; gap: 8px; width: 100%;
+  padding: 9px 11px; border: 1px solid transparent; border-radius: 10px;
+  background: #f7f9fd; color: #47536b; font-size: 12px; text-align: left; cursor: pointer;
+}
+.proj-card:hover { background: #eef3fc; }
+.proj-card.active { background: #e8efff; border-color: #cfdcf7; color: #234; }
+.proj-card-name {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.proj-card small { color: #8e9bb2; font-size: 10px; }
+
+.proj-page-detail { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.proj-detail-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.proj-detail-head h3 { margin: 0 0 4px; font-size: 15px; }
+.proj-detail-head code { font-size: 10.5px; color: #8e9bb2; word-break: break-all; }
+.proj-detail-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.ghost-button {
+  display: inline-flex; align-items: center; gap: 5px;
+  height: 30px; padding: 0 11px; font-size: 11px; cursor: pointer;
+  border: 1px solid #dde5f2; border-radius: 8px; background: #fff; color: #47536b;
+}
+.ghost-button:hover { background: #f5f8fd; }
+.ghost-button.danger { color: #b4453c; border-color: #f0d6d3; }
+.ghost-button.danger:hover { background: #fdf4f3; }
+.ghost-button:disabled { opacity: .5; cursor: not-allowed; }
+
+.proj-linked {
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 10px 12px; border-radius: 10px;
+  background: #fbfcfe; border: 1px solid #eef2f9; font-size: 11px;
+}
+.proj-linked code { font-size: 10.5px; color: #5c6b85; word-break: break-all; }
+
+.proj-section { display: flex; flex-direction: column; gap: 8px; }
+.proj-section-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #47536b; }
+.proj-section-head b { display: inline-flex; align-items: center; gap: 5px; }
+.proj-section-head small { color: #8e9bb2; }
+.tag.warn { background: #fff5e6; color: #a5701f; }
+
+.proj-conv-list { display: flex; flex-direction: column; gap: 2px; }
+.proj-conv-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 8px; cursor: pointer;
+  font-size: 11.5px; color: #47536b;
+}
+.proj-conv-row:hover { background: #f5f8fd; }
+.proj-conv-row.selected { background: #e8efff; color: #234; }
+.proj-conv-id { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.proj-conv-time { color: #9aa6bc; font-size: 10px; flex-shrink: 0; }
+
+/*
+  记忆编辑器用等宽字体 + 行高 1.7：
+  这个文件是给人读也给人写的清单，行距挤了就没法逐条核对。
+*/
+.proj-mem-editor {
+  width: 100%; min-height: 180px; resize: vertical;
+  padding: 12px 14px; border: 1px solid #dde5f2; border-radius: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px; line-height: 1.7; color: #33415c; background: #fbfcfe;
+}
+.proj-mem-editor:focus { outline: none; border-color: #b9cdf0; background: #fff; }
+.proj-mem-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.proj-mem-foot small { color: #9aa6bc; font-size: 10px; word-break: break-all; }
+
+.proj-note {
+  display: flex; align-items: flex-start; gap: 7px;
+  padding: 9px 12px; border-radius: 9px;
+  background: #fffbf2; border: 1px solid #f5e8cc;
+  font-size: 10.5px; color: #8a6d33; line-height: 1.6;
+}
+
 .title-actions { display: flex; gap: 8px; }
 .bad-text { color: var(--red); }
 .good { color: var(--green); }

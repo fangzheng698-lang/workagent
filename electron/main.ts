@@ -385,7 +385,7 @@ app.whenReady().then(() => {
    */
   ipcMain.handle(
     "pi:start",
-    async (_e, opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string }) => {
+    async (_e, opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }) => {
       try {
         runtime?.dispose();
         const tenantId = opts.tenantId || identity.tenantId;
@@ -397,10 +397,27 @@ app.whenReady().then(() => {
             conversationId,
             trust: opts.trust ?? settings.trust,
             cwd: opts.cwd,
+            /**
+             * 所属项目：只传 id，路径由主进程按项目清单推导。
+             * 让渲染层传路径等于给它一个能绕开工作卷约束的入口
+             * （sessionWorkspace 校验失败时是**静默回落**，
+             * 用户会以为自己在项目里而实际写在租户级目录）。
+             */
+            projectId: opts.projectId,
             // 网关覆盖（设置页写入的优先于 .env.local / 环境变量）
             gateway: settings.gateway,
             memoryEnabled: settings.memoryEnabled !== false,
             memoryAutoExtract: settings.memoryAutoExtract === true,
+            /**
+             * L1 轻量清理开关。从 settings 读回，**不接收渲染层在
+             * pi:start 里传的值** —— 理由同 memoryBudget / policy：
+             * pi:start 每次新建 runtime，只放运行时字段一次重启就回默认。
+             */
+            sessionPrune: {
+              enabled: settings.sessionPruneEnabled === true,
+              keepRecent: settings.sessionPruneKeepRecent,
+              maxCharsPerResult: settings.sessionPruneMaxChars,
+            },
             // 安全中心：配置 + 审计/备份落盘根
             security: settings.security,
             /**
@@ -765,19 +782,59 @@ app.whenReady().then(() => {
    * 无判据地开着它，每一次都在亏。
    */
   ipcMain.handle("cerebro:context:prune", (_e, payload: { enabled: boolean; keepRecent?: number; maxCharsPerResult?: number }) => {
-    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    /**
+     * ## 落盘 + 即时生效，两步都必须做
+     *
+     * 只落盘 → 本轮不生效（runtime 还是旧状态），用户点完开关看不到变化；
+     * 只改 runtime → 一次 `pi:start` 就回默认，用户下次打开发现"开关自己关了"。
+     *
+     * 两者都做，才让"界面显示"与"实际行为"始终同源。
+     *
+     * 落盘在 runtime 之前：即便 runtime 未启动（例如刚打开应用还没开会话），
+     * 设置也该记住，下次 start 时由 opts 恢复。
+     */
+    const enabled = payload?.enabled === true;
     try {
-      runtime.setSessionPrune(Boolean(payload?.enabled), {
+      settings = saveSettings(app.getPath("userData"), {
+        ...settings,
+        sessionPruneEnabled: enabled,
+        ...(typeof payload?.keepRecent === "number"
+          ? { sessionPruneKeepRecent: payload.keepRecent }
+          : {}),
+        ...(typeof payload?.maxCharsPerResult === "number"
+          ? { sessionPruneMaxChars: payload.maxCharsPerResult }
+          : {}),
+      });
+    } catch (e) {
+      /* 落盘失败仍然允许本轮生效 —— 至少这次是用户想要的行为 */
+      console.warn(`[cerebro] L1 开关落盘失败：${(e as Error).message}`);
+    }
+    if (!runtime) return { ok: true as const, enabled };
+    try {
+      runtime.setSessionPrune(enabled, {
         ...(typeof payload?.keepRecent === "number" ? { keepRecent: payload.keepRecent } : {}),
         ...(typeof payload?.maxCharsPerResult === "number"
           ? { maxCharsPerResult: payload.maxCharsPerResult }
           : {}),
       });
-      return { ok: true as const, info: runtime.sessionPruneInfo() };
+      return { ok: true as const, enabled, info: runtime.sessionPruneInfo() };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
   });
+
+  /**
+   * L1 的**持久化设置**（与运行时状态分开）。
+   *
+   * 界面开关要展示"用户的选择"，即落盘值；而 `prune:info` 的 enabled
+   * 来自当前 runtime，未启动会话时恒为 false。混用会让开关在未开会话
+   * 时显示关闭，用户以为设置丢了。
+   */
+  ipcMain.handle("cerebro:context:prune:settings", () => ({
+    enabled: settings.sessionPruneEnabled === true,
+    keepRecent: settings.sessionPruneKeepRecent ?? 5,
+    maxCharsPerResult: settings.sessionPruneMaxChars ?? 1_500,
+  }));
 
   /** L1 的可观测状态：为什么清理/为什么没清理。 */
   ipcMain.handle("cerebro:context:prune:info", () => {
@@ -1095,6 +1152,65 @@ app.whenReady().then(() => {
 
   /** 磁盘上真实存在的会话目录。 */
   ipcMain.handle("cerebro:conversations", (): ConversationSnapshot[] => runtime?.listConversations() ?? []);
+
+  /* ─────────── 项目（Project） ─────────── */
+
+  /**
+   * 项目清单（含每个项目的会话数）。
+   *
+   * 会话计数由主进程算：渲染层拿到的 conversations 已被截断/过滤过，
+   * 用它数会得到"项目显示 3 个、展开只有 1 个"。
+   */
+  ipcMain.handle("cerebro:projects", () => runtime?.listProjects() ?? []);
+
+  /**
+   * 建项目 —— 真的建目录（`_projects/{id}/_conversations`），
+   * 不然第一次在里面建会话时文件工具会因为目录不存在而失败。
+   */
+  ipcMain.handle(
+    "cerebro:projects:create",
+    (_e, input: { name?: string; id?: string; linkedDirs?: string[] }) => {
+      if (!runtime) return { ok: false as const, error: "运行时未启动" };
+      return runtime.createProject(input ?? {});
+    },
+  );
+
+  ipcMain.handle(
+    "cerebro:projects:update",
+    (_e, id: string, patch: { name?: string; linkedDirs?: string[] }) => {
+      if (!runtime) return { ok: false as const, error: "运行时未启动" };
+      return runtime.updateProject(id, patch ?? {});
+    },
+  );
+
+  /**
+   * 删项目：**只删记录不删目录**。目录里是用户真实产物，
+   * 删记录可逆，删目录不可逆 —— 清磁盘走工作区页的清理入口。
+   */
+  ipcMain.handle("cerebro:projects:delete", (_e, id: string) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.deleteProject(id);
+  });
+
+  /** 在项目下新建会话（只建目录，切换走 pi:start）。 */
+  ipcMain.handle("cerebro:projects:new-conversation", (_e, projectId: string) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.createConversationInProject(projectId);
+  });
+
+  ipcMain.handle("cerebro:projects:memory", (_e, projectId: string) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动", text: "", path: "" };
+    return {
+      ok: true as const,
+      text: runtime.readProjectMemory(projectId),
+      path: runtime.projectMemoryPath(projectId),
+    };
+  });
+
+  ipcMain.handle("cerebro:projects:memory:save", (_e, projectId: string, text: string) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.writeProjectMemory(projectId, text);
+  });
 
   /** 切换/启用工具，返回 SDK 的真实 active 名单。 */
   ipcMain.handle("pi:tools:set", (_e, names: string[]) => {

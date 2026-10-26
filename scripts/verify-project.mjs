@@ -1,0 +1,376 @@
+/**
+ * 项目分组门禁（Project）。
+ *
+ * ## 守的是什么缺陷
+ *
+ * 2026-10-26 之前 Cortex 只有一层平铺的会话列表：租户下所有
+ * `_conversations/*` 混在一起，侧栏截断到 30 条。真实使用中立刻失效 ——
+ * `task-1792627267313` 这种 id 不传达任何信息，同一件事的多个会话
+ * 被打散且**彼此不知道对方存在**（各自从零交代背景）。
+ *
+ * 修法是引入「项目 = 工作区里的一个目录 + 一份跨会话共享记忆」。
+ * 本门禁锁死三件事：
+ *
+ *   1. 分组判据是**路径**而不是查表（用户在 Finder 里挪目录，分组跟着变）
+ *   2. 项目根必须落在工作卷内（绑外部目录 = 绕开会话隔离）
+ *   3. 项目记忆真的接进了注入链（否则「持续对话」只是摆设）
+ *
+ * ## 为什么同时测两边实现
+ *
+ * 主进程（`electron/cerebro/project-model.ts`）与渲染层
+ * （`src/project-group.ts`）因进程边界各自实现了一份路径判据。
+ * 两边漂移的症状极隐蔽：侧栏把项目内会话显示在「最近会话」里，
+ * 点进去却落在项目目录 —— 用户会以为分组是随机的。
+ * 所以这里必须**交叉核对两边的判定结果一致**。
+ */
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+let pass = 0;
+const fails = [];
+
+async function check(name, fn) {
+  try {
+    await fn();
+    pass++;
+    console.log(`  ok  ${name}`);
+  } catch (e) {
+    fails.push({ name, msg: e.message });
+    console.log(`  FAIL ${name}\n       ${e.message}`);
+  }
+}
+
+/** 用 esbuild 把一个 TS 模块打成临时 mjs（项目既有门禁模式）。 */
+function bundle(relPath, name) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cerebro-proj-"));
+  const entry = path.join(tmp, "entry.ts");
+  const out = path.join(tmp, `${name}.mjs`);
+  fs.writeFileSync(entry, `export * from ${JSON.stringify(path.join(ROOT, relPath))};`, "utf-8");
+  execFileSync(
+    path.join(ROOT, "node_modules/.bin/esbuild"),
+    [entry, "--bundle", "--format=esm", "--platform=node", `--outfile=${out}`, "--log-level=error"],
+    { cwd: ROOT },
+  );
+  return out;
+}
+
+const M = await import(bundle("electron/cerebro/project-model.ts", "main"));
+const R = await import(bundle("src/project-group.ts", "renderer"));
+
+console.log("\n== id 规范化：进磁盘路径的东西必须窄字符集 ==");
+
+await check("非法字符被替换、首尾分隔符被剥掉", () => {
+  assert.equal(M.normalizeProjectId("my app!!"), "my-app");
+  assert.equal(M.normalizeProjectId("../../etc/passwd"), "etc-passwd");
+  assert.equal(M.normalizeProjectId("--x--"), "x");
+});
+
+await check("路径穿越字符**不可能**存活", () => {
+  const hostile = ["../..", "..", "a/../b", "a\\..\\b", "./."];
+  for (const h of hostile) {
+    const id = M.normalizeProjectId(h);
+    assert.ok(!id.includes(".."), `「${h}」规范化后仍含 ..：${id}`);
+    assert.ok(!id.includes("/") && !id.includes("\\"), `「${h}」规范化后仍含分隔符：${id}`);
+  }
+});
+
+await check("全非法字符 → 空串（调用方必须拒绝，不能自己编兜底）", () => {
+  assert.equal(M.normalizeProjectId("///"), "");
+  assert.equal(M.normalizeProjectId("   "), "");
+});
+
+await check("名称允许中文，但去控制字符并限长", () => {
+  assert.equal(M.normalizeProjectName("我的项目", "x"), "我的项目");
+  assert.equal(M.normalizeProjectName("a\u0000b\u001fc", "x"), "a b c");
+  assert.equal(M.normalizeProjectName("", "fallback"), "fallback");
+  assert.ok(M.normalizeProjectName("x".repeat(200), "f").length <= 80);
+});
+
+console.log("\n== sanitizeProject：坏条目宁可丢弃也不静默修正 ==");
+
+await check("缺 id / root 为空 → 丢弃", () => {
+  assert.equal(M.sanitizeProject({ root: "t/_projects/p1" }), null);
+  assert.equal(M.sanitizeProject({ id: "p1" }), null);
+  assert.equal(M.sanitizeProject(null), null);
+});
+
+await check("root 是绝对路径 → 丢弃（绕开工作卷约束的唯一入口）", () => {
+  assert.equal(M.sanitizeProject({ id: "p1", root: "/Users/qz/Desktop/my-app" }), null);
+  assert.equal(M.sanitizeProject({ id: "p1", root: "C:\\work\\app" }), null);
+});
+
+await check("root 含 .. → 丢弃", () => {
+  assert.equal(M.sanitizeProject({ id: "p1", root: "t/../_projects/p1" }), null);
+});
+
+await check("合法项目保留，name 缺失回落 id", () => {
+  const p = M.sanitizeProject({ id: "p1", root: "t/_projects/p1" });
+  assert.ok(p);
+  assert.equal(p.name, "p1");
+  assert.equal(p.root, "t/_projects/p1");
+  assert.deepEqual(p.linkedDirs, []);
+});
+
+await check("linkedDirs 只留绝对路径、去重、限 8 条", () => {
+  const p = M.sanitizeProject({
+    id: "p1", root: "t/_projects/p1",
+    linkedDirs: ["/a", "/a", "relative/x", "/b", "/c", "/d", "/e", "/f", "/g", "/h", "/i"],
+  });
+  assert.ok(p);
+  assert.deepEqual(p.linkedDirs, ["/a", "/b", "/c", "/d", "/e", "/f", "/g", "/h"]);
+});
+
+await check("sanitizeStore 丢弃坏条目、按 id 去重", () => {
+  const s = M.sanitizeStore({
+    projects: [
+      { id: "a", root: "t/_projects/a" },
+      { id: "a", root: "t/_projects/a2" },   // 重复 id：保留先出现的
+      { id: "b" },                            // 缺 root：丢弃
+      { id: "c", root: "t/_projects/c" },
+    ],
+  });
+  assert.deepEqual(s.projects.map((p) => p.id), ["a", "c"]);
+  assert.equal(s.projects[0].root, "t/_projects/a");
+});
+
+console.log("\n== 路径换算：项目根 / 项目记忆 / 会话归属 ==");
+
+await check("projectRootOf = {tenant}/_projects/{id}", () => {
+  assert.equal(M.projectRootOf("t1", "p1"), "t1/_projects/p1");
+  /* 空租户 fail-closed，不猜 */
+  assert.equal(M.projectRootOf("", "p1"), "");
+});
+
+await check("项目记忆路径落在项目根内", () => {
+  assert.equal(M.projectMemoryRelPath("t1", "p1"), "t1/_projects/p1/MEMORY.md");
+});
+
+await check("★ 普通会话（租户级）不被误判为项目内", () => {
+  assert.equal(M.projectIdOfPath("t1", "/ws/t1/_conversations/c1"), null);
+});
+
+await check("★ 项目内会话能反推出项目 id", () => {
+  assert.equal(M.projectIdOfPath("t1", "/ws/t1/_projects/p1/_conversations/c1"), "p1");
+});
+
+await check("跨前缀不串味：租户 t1 的路径不会被 t11 误判", () => {
+  assert.equal(M.projectIdOfPath("t1", "/ws/t11/_projects/p1/_conversations/c1"), null);
+});
+
+await check("Windows 反斜杠路径同样能判", () => {
+  assert.equal(M.projectIdOfPath("t1", "C:\\ws\\t1\\_projects\\p1\\_conversations\\c1"), "p1");
+  assert.equal(M.projectIdOfPath("t1", "C:\\ws\\t1\\_conversations\\c1"), null);
+});
+
+console.log("\n== groupConversationsByProject：顺序与兜底 ==");
+
+await check("按项目分组、未归属进 loose、**顺序保持输入顺序**", () => {
+  const convs = [
+    { id: "c1", path: "/ws/t/_conversations/c1" },
+    { id: "c2", path: "/ws/t/_projects/p/_conversations/c2" },
+    { id: "c3", path: "/ws/t/_projects/p/_conversations/c3" },
+    { id: "c4", path: "/ws/t/_conversations/c4" },
+  ];
+  const g = M.groupConversationsByProject("t", convs, (c) => c.path);
+  assert.deepEqual(g.loose.map((c) => c.id), ["c1", "c4"]);
+  assert.deepEqual(g.byProject.get("p").map((c) => c.id), ["c2", "c3"]);
+});
+
+await check("空租户 → 全部落 loose（不瞎猜归属）", () => {
+  const g = M.groupConversationsByProject(
+    "", [{ id: "c", path: "/ws/t/_projects/p/_conversations/c" }], (c) => c.path,
+  );
+  assert.equal(g.loose.length, 1);
+  assert.equal(g.byProject.size, 0);
+});
+
+console.log("\n== ★ 两边实现必须一致（进程边界导致的两份代码）==");
+
+await check("主进程与渲染层对同一批路径判定完全一致", () => {
+  const tenant = "t1";
+  const cases = [
+    "/ws/t1/_conversations/c1",
+    "/ws/t1/_projects/p1/_conversations/c2",
+    "/ws/t1/_projects/p1/nested/deep/c3",
+    "/ws/t11/_projects/p1/_conversations/c4",
+    "/ws/t1/_projects/_conversations/c5",
+    "/ws/t1/_projects/p-1_x/_conversations/c6",
+    "C:\\ws\\t1\\_projects\\p2\\_conversations\\c7",
+    "/elsewhere/t1/_projects/p3/_conversations/c8",
+  ];
+  for (const c of cases) {
+    assert.equal(
+      M.projectIdOfPath(tenant, c),
+      R.projectIdFromPath(tenant, c),
+      `两边判定不一致：${c}`,
+    );
+  }
+});
+
+await check("两边的目录名常量一致", () => {
+  assert.equal(M.PROJECTS_DIRNAME, R.PROJECTS_DIRNAME);
+});
+
+console.log("\n== 排序与 id 生成 ==");
+
+await check("项目按最近活动倒序（不是创建时间）", () => {
+  const a = { id: "a", name: "A", root: "r/a", linkedDirs: [], createdAt: "2026-01-01", updatedAt: "2026-01-01" };
+  const b = { id: "b", name: "B", root: "r/b", linkedDirs: [], createdAt: "2026-03-01", updatedAt: "2026-10-01" };
+  const c = { id: "c", name: "C", root: "r/c", linkedDirs: [], createdAt: "2026-05-01", updatedAt: "2026-06-01" };
+  assert.deepEqual(M.orderProjects([a, b, c]).map((p) => p.id), ["b", "c", "a"]);
+});
+
+await check("新项目 id 唯一（带随机后缀，避免并发撞车）", () => {
+  const ids = new Set();
+  for (let i = 0; i < 50; i++) ids.add(M.newProjectId(Date.now(), () => i / 50));
+  assert.ok(ids.size > 40, `id 重复过多：${ids.size}/50`);
+  assert.ok(/^p[a-z0-9]+-[a-z0-9]{4}$/.test([...ids][0]), `格式异常：${[...ids][0]}`);
+});
+
+await check("项目内会话 id 带项目前缀（trace 里能看出归属）", () => {
+  assert.equal(M.newConversationIdInProject("p1", 1700000000000), "p1-task-1700000000000");
+});
+
+console.log("\n== 源码接线：项目真的接进了会话列表 / 记忆注入 / UI ==");
+
+const strip = (s) => s
+  .replace(/\/\*[\s\S]*?\*\//g, " ")
+  .replace(/^\s*\/\/.*$/gm, " ");
+
+const runtime = strip(fs.readFileSync(path.join(ROOT, "electron/pi-runtime.ts"), "utf-8"));
+const main = strip(fs.readFileSync(path.join(ROOT, "electron/main.ts"), "utf-8"));
+const app = strip(fs.readFileSync(path.join(ROOT, "src/App.tsx"), "utf-8"));
+const hook = strip(fs.readFileSync(path.join(ROOT, "src/usePiRuntime.ts"), "utf-8"));
+
+await check("★ listConversations 同时扫租户级与项目级两个层级", () => {
+  const i = runtime.indexOf("listConversations(): ConversationSnapshot[]");
+  assert.ok(i > 0, "找不到 listConversations");
+  const seg = runtime.slice(i, i + 2600);
+  assert.ok(/_conversations/.test(seg), "未扫租户级 _conversations");
+  assert.ok(/proj\.root|_projects/.test(seg), "未扫项目级 _projects/*/_conversations");
+});
+
+await check("★ 项目根从清单推导，不直接信任 IPC 传来的路径", () => {
+  assert.ok(/private resolveProjectRoot\(\)/.test(runtime), "缺少 resolveProjectRoot");
+  const i = runtime.indexOf("private get wctx()");
+  const seg = runtime.slice(i, i + 400);
+  assert.ok(/resolveProjectRoot\(\)/.test(seg), "wctx 没用项目解析结果");
+  assert.ok(!/projectRoot:\s*this\.opts\.projectRoot/.test(seg), "wctx 仍在直接用 opts.projectRoot");
+});
+
+await check("★ 项目记忆接进 collectMemoryFacts（否则「持续对话」是摆设）", () => {
+  const i = runtime.indexOf("private collectMemoryFacts()");
+  assert.ok(i > 0, "找不到 collectMemoryFacts");
+  const end = runtime.indexOf("readMemory(", i);
+  const seg = runtime.slice(i, end > i ? end : i + 9000);
+  assert.ok(/projectMemoryPath\(/.test(seg), "注入链未读项目记忆");
+  assert.ok(/domain: "project"/.test(seg), "项目事实未打 project 标签（分不清来源）");
+
+  /**
+   * ⚠️ 只断言"段内有 projectMemoryPath 字样"会被**死代码**骗过：
+   * `const projId = undefined as string | undefined; if (projId) {...}`
+   * 这种变异仍然全绿（实测捕获不到）。
+   *
+   * 所以断言**取值来源**：projId 必须来自 currentProjectId，
+   * 而不是被置空/写死。项目 id 拿不到时项目记忆整段就不会执行，
+   * 而"持续对话"正是靠这一段。
+   */
+  assert.ok(
+    /const projId = this\.currentProjectId;/.test(seg),
+    "projId 必须取自 this.currentProjectId（置空/写死会让项目记忆永不注入）",
+  );
+});
+
+await check("项目记忆注入位置在域层之后、通用层之前", () => {
+  const iFacts = runtime.indexOf("private collectMemoryFacts()");
+  const seg = runtime.slice(iFacts, iFacts + 9000);
+  const iDomain = seg.indexOf("for (const d of this.memoryDomains)");
+  const iProject = seg.indexOf('domain: "project"');
+  const iGeneral = seg.indexOf("const generalRaw");
+  assert.ok(iDomain > 0 && iProject > 0 && iGeneral > 0, "缺某一层");
+  assert.ok(iDomain < iProject, "项目层必须在域层之后（模型对靠前内容权重更高，具体优先）");
+  assert.ok(iProject < iGeneral, "项目层必须在通用层之前");
+});
+
+await check("★ 建项目真的建目录（只写记录会让文件工具报错在很靠后）", () => {
+  const i = runtime.indexOf("createProject(input:");
+  assert.ok(i > 0, "缺少 createProject");
+  const seg = runtime.slice(i, i + 2600);
+  assert.ok(/mkdirSync\(/.test(seg), "createProject 未建目录");
+  assert.ok(/_conversations/.test(seg), "未建会话子目录");
+});
+
+await check("★ 删项目只删记录，不删目录（产物不可逆）", () => {
+  const i = runtime.indexOf("deleteProject(id: string)");
+  assert.ok(i > 0, "缺少 deleteProject");
+  const seg = runtime.slice(i, i + 1600);
+  assert.ok(!/rmSync\(/.test(seg), "deleteProject 竟然删了磁盘目录 —— 用户产物不可逆");
+  assert.ok(/filter\(/.test(seg), "未从清单移除记录");
+});
+
+await check("IPC 通道齐全（清单/建/改/删/新会话/记忆读写）", () => {
+  for (const ch of [
+    "cerebro:projects",
+    "cerebro:projects:create",
+    "cerebro:projects:update",
+    "cerebro:projects:delete",
+    "cerebro:projects:new-conversation",
+    "cerebro:projects:memory",
+    "cerebro:projects:memory:save",
+  ]) {
+    assert.ok(main.includes(`"${ch}"`), `缺 IPC 通道 ${ch}`);
+  }
+});
+
+await check("pi:start 传递 projectId（只传 id，不传路径）", () => {
+  const i = main.indexOf('"pi:start"');
+  const seg = main.slice(i, i + 2200);
+  assert.ok(/projectId:\s*opts\.projectId/.test(seg), "pi:start 未传 projectId");
+});
+
+await check("★ 渲染层切换会话带 projectId（否则切到租户级同名目录）", () => {
+  const i = hook.indexOf("const switchConversation = useCallback");
+  assert.ok(i > 0, "找不到 switchConversation");
+  const seg = hook.slice(i, i + 900);
+  assert.ok(/projectId/.test(seg), "switchConversation 未接受 projectId");
+  assert.ok(/start\(\{\s*conversationId,\s*projectId\s*\}\)/.test(seg), "未把 projectId 传给 start");
+});
+
+await check("侧栏有项目区块，且「最近会话」只列未归属会话", () => {
+  assert.ok(/section-label[^]{0,40}项目/s.test(app), "侧栏缺项目区块");
+  assert.ok(/grouped\.loose/.test(app), "「最近会话」仍用全量列表（会与项目内会话重复）");
+  assert.ok(/openProjectConversation/.test(app), "缺项目内会话的打开入口");
+});
+
+await check("项目 UI 不出现重复的会话条目（同一会话只能在预算里出现一次）", () => {
+  /**
+   * 关键不变式：项目区块用 `grouped.byProject`，最近会话用 `grouped.loose`。
+   * 两者若都用全集，会话会出现两次 —— 删一个另一个还在。
+   */
+  const iProj = app.indexOf("grouped.byProject");
+  const iLoose = app.indexOf("grouped.loose");
+  assert.ok(iProj > 0 && iLoose > 0, "两处分组数据源缺一");
+  assert.ok(!/orderConversations\(\s*rt\.conversations/.test(app),
+    "最近会话仍在用 rt.conversations 全集（会重复显示项目内会话）");
+});
+
+await check("项目页与会话页各自的数据来源都是真实 IPC", () => {
+  const page = fs.readFileSync(path.join(ROOT, "src/pages/ProjectsPage.tsx"), "utf-8");
+  assert.ok(/rt\.projects\(\)/.test(page), "项目页未从 IPC 取项目清单");
+  assert.ok(/rt\.projectMemory\(/.test(page), "项目页未读项目记忆");
+  assert.ok(/rt\.saveProjectMemory\(/.test(page), "项目页不能保存项目记忆");
+  assert.ok(/rt\.newProjectConversation\(/.test(page), "项目页不能新建会话");
+});
+
+fs.rmSync(path.join(os.tmpdir(), "cerebro-proj-"), { recursive: true, force: true });
+
+console.log(`\n${pass} 项通过${fails.length ? `，${fails.length} 项失败` : ""}`);
+if (fails.length) {
+  for (const f of fails) console.log(`FAIL ${f.name}: ${f.msg}`);
+  process.exit(1);
+}

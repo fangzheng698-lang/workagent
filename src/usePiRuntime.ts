@@ -742,8 +742,18 @@ export function usePiRuntime() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** 启动运行时。失败时把原始错误显示出来，不降级。 */
-  const start = useCallback(async (opts?: { tenantId?: string; conversationId?: string }) => {
+  /**
+   * 启动运行时。失败时把原始错误显示出来，不降级。
+   *
+   * `projectId` 决定会话目录落在项目内还是租户级：
+   * 有值 → `{tenant}/_projects/{id}/_conversations/{conv}`，
+   * 无值 → `{tenant}/_conversations/{conv}`（旧行为，完全兼容）。
+   */
+  const start = useCallback(async (opts?: {
+    tenantId?: string;
+    conversationId?: string;
+    projectId?: string;
+  }) => {
     const b = bridge();
     if (!b) {
       setConn("unavailable");
@@ -1044,12 +1054,21 @@ export function usePiRuntime() {
   }, [refresh]);
 
   /** 切换会话 = 用新的 conversationId 重启运行时（真实换目录），并回填该会话历史。 */
-  const switchConversation = useCallback(async (conversationId: string) => {
+  /**
+   * 切换会话。
+   *
+   * `projectId` 必须跟着传 —— 项目内的会话目录是
+   * `{tenant}/_projects/{id}/_conversations/{conv}`，
+   * 不传的话 `sessionWorkspace()` 会算出租户级路径，
+   * 于是"点开项目里的会话"实际切到另一个（可能不存在的）目录，
+   * 表现为历史空白、文件工具写到错的地方。
+   */
+  const switchConversation = useCallback(async (conversationId: string, projectId?: string) => {
     setBlocks([]);
     setTurnEndedAt(null);
     const b = bridge();
     if (b) await b.saveSettings({ conversationId });
-    const ok = await start({ conversationId });
+    const ok = await start({ conversationId, projectId });
     if (ok) {
       await refresh();
       // 切会话必须 force：界面刚被清空，历史是唯一内容来源
@@ -1143,6 +1162,19 @@ export function usePiRuntime() {
     return b.contextPruneInfo();
   }, []);
 
+  /**
+   * L1 的持久化设置（用户的选择）。
+   *
+   * 与 `contextPruneInfo` 分开：那个是"当前 runtime 的实际状态"，
+   * 这个是"落盘的用户选择"。未启动会话时前者恒为 false，
+   * 用它渲染开关会让用户以为设置丢了。
+   */
+  const contextPruneSettings = useCallback(async () => {
+    const b = bridge();
+    if (!b) return null;
+    return b.contextPruneSettings();
+  }, []);
+
   /** 压缩净收益（单次 + 趋势）。按需查询，不常驻轮询。 */
   const contextPayoff = useCallback(async () => {
     const b = bridge();
@@ -1200,6 +1232,94 @@ export function usePiRuntime() {
     if (r.ok) void refresh();
     return r;
   }, [refresh]);
+
+  /* ─────────── 项目（Project） ─────────── */
+
+  /**
+   * 项目清单。
+   *
+   * 没有独立 state：项目与会话列表属于同一份"磁盘现状"，都从
+   * snapshot/refresh 那条链路来。多加一个 state 会引出"项目已删、
+   * 列表还在"这类双源不一致。
+   */
+  const projects = useCallback(async () => {
+    const b = bridge();
+    if (!b) return [] as import("./bridge").ProjectInfo[];
+    return b.projects();
+  }, []);
+
+  const createProject = useCallback(async (input: { name?: string; id?: string; linkedDirs?: string[] }) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    const r = await b.createProject(input);
+    if (r.ok) {
+      void refresh();
+      /**
+       * 建完立刻切进新项目下的新会话。
+       *
+       * 为什么不只建项目：用户点"新建项目"的真实意图是"开始在这个项目里
+       * 干活"。只建一个空项目目录，还得再点一次"新建会话"才进得去，
+       * 多一步且容易被误解为没生效。
+       */
+      const c = await b.newProjectConversation(r.project.id);
+      if (c.ok) {
+        const ok = await start({ conversationId: c.conversationId, projectId: r.project.id });
+        if (ok) {
+          await refresh();
+          await hydrateHistory({ force: true });
+        }
+      }
+    }
+    return r;
+  }, [refresh, start, hydrateHistory]);
+
+  const updateProject = useCallback(async (id: string, patch: { name?: string; linkedDirs?: string[] }) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    const r = await b.updateProject(id, patch);
+    if (r.ok) void refresh();
+    return r;
+  }, [refresh]);
+
+  /** 删项目：只删记录，目录保留（可逆）。 */
+  const deleteProject = useCallback(async (id: string) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    const r = await b.deleteProject(id);
+    if (r.ok) void refresh();
+    return r;
+  }, [refresh]);
+
+  /**
+   * 在项目下新建会话并切过去。
+   *
+   * 与 createProject 里的那一段同构，但这里不建项目 —— 侧栏上
+   * 每个项目行都有"+"，用的就是这条。
+   */
+  const newProjectConversation = useCallback(async (projectId: string) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    const c = await b.newProjectConversation(projectId);
+    if (!c.ok) return c;
+    const ok = await start({ conversationId: c.conversationId, projectId });
+    if (ok) {
+      await refresh();
+      await hydrateHistory({ force: true });
+    }
+    return ok ? { ok: true as const, conversationId: c.conversationId } : { ok: false as const, error: "切换会话失败" };
+  }, [start, refresh, hydrateHistory]);
+
+  const projectMemory = useCallback(async (projectId: string) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    return b.projectMemory(projectId);
+  }, []);
+
+  const saveProjectMemory = useCallback(async (projectId: string, text: string) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    return b.saveProjectMemory(projectId, text);
+  }, []);
 
   /** 工作区空间占用（右栏空间管理用）。 */
   const workspaceStats = useCallback(async () => {
@@ -1519,6 +1639,8 @@ export function usePiRuntime() {
     density, setDensity,
     copyText, regenerateTurn, branchFromTurn, resolveEntryId,
     switchConversation, newConversation, readFile, refresh, hydrateHistory,
+    projects, createProject, updateProject, deleteProject, newProjectConversation,
+    projectMemory, saveProjectMemory,
     filetree, skills, chooseFiles, savePastedImage, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
@@ -1527,7 +1649,7 @@ export function usePiRuntime() {
     installSkill, uninstallSkill, scanSkillRepo,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
     memoryCuration, memoryConfirm, memoryDelete, contextBudget, contextPayoff,
-    setContextPrune, contextPruneInfo,
+    setContextPrune, contextPruneInfo, contextPruneSettings,
     skillCreate, diary, deleteConversation, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,
     securityAuditList, securityAuditClear, securityAuditExport, openBackupDir, sandboxProbe,

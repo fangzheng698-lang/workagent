@@ -1,20 +1,23 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Bot, Brain, ChevronRight, Cpu, Database, GitBranch, Keyboard, LayoutGrid, ListTodo,
+  Bot, Brain, ChevronRight, Cpu, Database, FolderTree, GitBranch, Keyboard, LayoutGrid, ListTodo,
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
-  PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderTree, CircleHelp,
-  Archive, ArchiveRestore,
+  PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
+  CircleHelp, Archive, ArchiveRestore, ChevronDown,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
 import { ConvInfoPanel, ExpertInfoPanel, SpaceSection } from "./InspectorPanels";
 import { shortenPath } from "./components";
+import { CortexAvatar } from "./CortexAvatar";
 import {
   EMPTY_META, archiveSession, archivedCount, isArchived, isPinned, loadMeta,
   orderConversations, saveMeta, sessionMetaKey, togglePin, unarchiveSession,
   type SessionMeta,
 } from "./session-meta";
+import { groupByProjectPath } from "./project-group";
 import ChatPage from "./pages/ChatPage";
+import ProjectsPage from "./pages/ProjectsPage";
 import ExpertsPage from "./pages/ExpertsPage";
 import TreePage from "./pages/TreePage";
 import TasksPage from "./pages/TasksPage";
@@ -27,6 +30,8 @@ import SettingsPage from "./pages/SettingsPage";
  */
 const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
   { id: "chat", label: "对话", icon: MessageSquare },
+  /* 项目放在对话之后：它是"更粗一层的对话入口"，位置紧邻符合心智 */
+  { id: "projects", label: "项目", icon: FolderKanban },
   { id: "experts", label: "专家·工具·技能", icon: Bot },
   { id: "tree", label: "会话树", icon: GitBranch },
   { id: "tasks", label: "任务中心", icon: ListTodo },
@@ -203,6 +208,67 @@ export default function App() {
     [rt.conversations, sessionMeta],
   );
 
+  /**
+   * 项目清单（真实来自主进程 `cerebro:projects`）。
+   *
+   * 刷新时机：挂载 + 会话列表变化。为什么跟着 conversations 走 ——
+   * 建项目会顺带建一个会话、在里面发消息会改项目 updatedAt，
+   * 这两件事都会引起 conversations 变化，跟着它刷最省事且不会漏。
+   */
+  const [projects, setProjects] = useState<import("./bridge").ProjectInfo[]>([]);
+  useEffect(() => {
+    void (async () => setProjects(await rt.projects()))();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rt.conversations.length]);
+
+  /**
+   * 会话按项目分组。
+   *
+   * 判据是**路径**（`_projects/{id}/_conversations/...`），不是查表：
+   * 用户在 Finder 里挪一下目录，分组就跟着变，不需要维护归属关系。
+   */
+  const grouped = useMemo(
+    () => groupByProjectPath(tenantId, rt.conversations, (c) => c.path),
+    [tenantId, rt.conversations],
+  );
+
+  /** 展开状态：默认只展开第一个有会话的项目（避免侧栏一进来就很长）。 */
+  const [openProjects, setOpenProjects] = useState<Record<string, boolean>>({});
+
+  /**
+   * 新建项目：走一轮问答拿名字，再交给主进程真建目录。
+   *
+   * 为什么用 window.prompt 而不是自建弹窗：Electron 的 prompt 在
+   * 渲染进程里可用（不是 confirm 那种阻塞 IPC 的坑），而自建弹窗要
+   * 处理焦点/ESC/校验三套逻辑，为一个输入框不值得。
+   */
+  const createProject = async () => {
+    const name = window.prompt("项目名称（会建在工作区 _projects/ 下）", "");
+    if (name === null) return;
+    const trimmed = name.trim();
+    if (!trimmed) { notify("项目名不能为空"); return; }
+    setBusy("proj");
+    const r = await rt.createProject({ name: trimmed });
+    setBusy("");
+    if (!r.ok) { notify(`新建项目失败：${r.error}`); return; }
+    setProjects(await rt.projects());
+    setOpenProjects((prev) => ({ ...prev, [r.project.id]: true }));
+    setIsHome(false);
+    setHomeByUser(false);
+    setPage("对话");
+    notify(`已创建项目「${r.project.name}」，并开了一个新会话`);
+  };
+
+  /** 点项目内的会话：必须带上 projectId，否则会切到租户级同名目录。 */
+  const openProjectConversation = async (convId: string, projectId: string) => {
+    setBusy(convId);
+    const ok = await rt.switchConversation(convId, projectId);
+    notify(ok ? `已切换到会话 ${convId}` : "切换失败");
+    setIsHome(false);
+    setHomeByUser(false);
+    setBusy("");
+  };
+
   const connBadge = useMemo(() => {
     switch (rt.conn) {
       case "ready": return { tone: "green", text: "Cortex 已连接" };
@@ -215,11 +281,6 @@ export default function App() {
 
   const bashBlocked = rt.snapshot?.bash === "blocked";
   const compact = rt.settings?.ui.compact ?? false;
-  /** 头像里的字母：取租户 ID 前两位，租户即身份。 */
-  const tenantInitials = useMemo(
-    () => (rt.settings?.tenantId || "TE").replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "TE",
-    [rt.settings?.tenantId],
-  );
 
   return (
     <div className={`app-shell ${compact ? "compact" : ""}`}>
@@ -278,9 +339,93 @@ export default function App() {
 
         {navOpen && (
           <>
-            <div className="section-label">
-              最近会话
-              <button className="icon-button" title="新建会话" onClick={() => void newConversation()}>
+            {/*
+              项目区块放在「最近会话」之前。
+
+              为什么在会话列表上面：项目是**更粗一层**的组织单位，
+              用户的心智顺序是"我在哪个项目里 → 那个项目的哪次对话"。
+              把项目放在下面会让人先看到一堆平铺会话，再发现有分组。
+            */}
+            {/*
+              ★ 项目与最近会话放在**同一个滚动容器**里。
+
+              这不是样式偏好，是布局正确性：侧栏是 flex 列，两个独立
+              的 overflow:auto 兄弟节点会各自去争 flex 剩余高度，
+              结果是会话列表被压到只剩 5 行（verify-layout 的「≥8 行」
+              当场失败，listH=202px）。合成一个滚动区后，高度由这一个
+              容器统一从 flex 拿到，内部自然流动、一起滚动。
+            */}
+            <div className="recent-scroll sidebar-unified">
+              <div className="section-label">
+                项目
+                <button className="icon-button" title="新建项目（会在工作区 _projects/ 下建目录）"
+                  onClick={() => void createProject()} disabled={busy === "proj"}>
+                  <Plus size={14} />
+                </button>
+              </div>
+              <div className="proj-list">
+              {projects.length === 0 ? (
+                <div className="proj-empty">
+                  {rt.conn === "ready"
+                    ? "还没有项目。建一个，把同一件事的多个会话收在一起。"
+                    : "运行时未就绪"}
+                </div>
+              ) : (
+                projects.map((p) => {
+                  const convs = grouped.byProject.get(p.id) ?? [];
+                  const open = openProjects[p.id] ?? false;
+                  return (
+                    <div key={p.id} className="proj-row">
+                      <div className="proj-head" onClick={() =>
+                        setOpenProjects((prev) => ({ ...prev, [p.id]: !open }))}>
+                        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        <FolderKanban size={14} className="proj-ic" />
+                        <span className="proj-name" title={p.root}>{p.name}</span>
+                        {/*
+                          会话数用主进程算的 conversationCount，不是 convs.length。
+                          convs 来自按需过滤后的列表（可能被截断/隐藏归档），
+                          用它数会出现"显示 3、展开 1"。
+                        */}
+                        <small className="proj-count">{p.conversationCount}</small>
+                        <button className="icon-button" title="在这个项目里新开会话"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void (async () => {
+                              const r = await rt.newProjectConversation(p.id);
+                              notify(r.ok ? "已在该项目下新建会话" : `失败：${r.error}`);
+                              if (r.ok) { setIsHome(false); setPage("对话"); }
+                            })();
+                          }}>
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                      {open && (
+                        <div className="proj-convs">
+                          {convs.length === 0 ? (
+                            <div className="proj-empty">这个项目还没有会话</div>
+                          ) : (
+                            convs.map((c) => (
+                              <div key={c.id}
+                                className={`recent-item sub ${c.active ? "selected" : ""}`}
+                                title={c.path}
+                                onClick={() => void openProjectConversation(c.id, p.id)}>
+                                <MessageSquare size={13} />
+                                <span>{c.id}</span>
+                                <small>{c.files} 个文件</small>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+              <div className="section-label">
+                最近会话
+                <button className="icon-button" title="新建会话" onClick={() => void newConversation()}>
                 <Plus size={14} />
               </button>
               {/*
@@ -297,17 +442,24 @@ export default function App() {
                   <Archive size={14} />
                 </button>
               )}
-              <MoreHorizontal size={15} />
-            </div>
+                <MoreHorizontal size={15} />
+              </div>
 
-            {/* 会话列表独立滚动：会话多时不再把工作区/设置挤出屏幕 */}
-            <div className="recent-scroll">
+              <div className="recent-list">
               {rt.conversations.length === 0 ? (
                 <div className="recent-empty">
                   {rt.conn === "ready" ? "这个租户还没有会话目录" : "运行时未就绪，读不到会话"}
                 </div>
               ) : (
-                orderConversations(rt.conversations, sessionMeta, { showArchived }).slice(0, 30).map((c) => {
+                /*
+                 * 只在这里列**未归属项目**的会话。
+                 *
+                 * 项目内的会话已经在上面的项目区块里出现（可展开）。
+                 * 两边都列会让同一个会话出现两次，而且删一个、
+                 * 另一个还在 —— 用户会以为删除没生效。
+                 * 分组判据是路径，见 project-group.ts。
+                 */
+                orderConversations(grouped.loose, sessionMeta, { showArchived }).slice(0, 30).map((c) => {
                   const pinned = isPinned(sessionMeta, c.id);
                   const archived = isArchived(sessionMeta, c.id);
                   return (
@@ -363,6 +515,7 @@ export default function App() {
                   );
                 })
               )}
+              </div>
             </div>
 
             <div className="sidebar-spacer" />
@@ -370,7 +523,7 @@ export default function App() {
               onClick={() => setAvatarOpen(true)}
               role="button" tabIndex={0}
               onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setAvatarOpen(true); }}>
-              <div className="avatar">{tenantInitials}</div>
+              <CortexAvatar size={31} />
               <div className="profile-copy">
                 <b>{rt.settings?.tenantId || "会话工作区"}</b>
                 <small title={rt.workspace || "未就绪"}>
@@ -384,7 +537,7 @@ export default function App() {
         {!navOpen && (
           /* 收起态也要有头像入口（对齐 WorkBuddy）：点开同一个菜单 */
           <button className="profile-mini" title="账号与设置" onClick={() => setAvatarOpen(true)}>
-            <span className="avatar">{tenantInitials}</span>
+            <CortexAvatar size={36} />
           </button>
         )}
 
@@ -397,7 +550,7 @@ export default function App() {
             <div className="menu-backdrop" onClick={() => setAvatarOpen(false)} />
             <div className={`avatar-menu ${navOpen ? "" : "as-mini"}`} role="menu">
               <div className="avatar-menu-head">
-                <div className="avatar avatar-lg">{tenantInitials}</div>
+                <CortexAvatar size={36} />
                 <div className="avatar-menu-id">
                   <b>{rt.settings?.tenantId || "未设置租户"}</b>
                   <small title={rt.workspace || ""}>{rt.workspace ? shortenPath(rt.workspace) : "工作区未就绪"}</small>
@@ -450,6 +603,14 @@ export default function App() {
 
         {page === "对话" && (
           <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => { setIsHome(false); setHomeByUser(false); }} onOpenSettings={() => setPage("设置")} />
+        )}
+        {page === "项目" && (
+          <ProjectsPage
+            rt={rt}
+            notify={notify}
+            onOpenConversation={(convId, projectId) => void openProjectConversation(convId, projectId)}
+            onCreateProject={() => void createProject()}
+          />
         )}
         {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} />}
         {page === "会话树" && <TreePage rt={rt} notify={notify} />}

@@ -1,0 +1,305 @@
+/**
+ * 项目模型（Project）—— 把平铺的会话列表变成「项目 → 会话」的树。
+ *
+ * ## 为什么需要这一层
+ *
+ * 之前 Cortex 只有一个全局「最近会话」列表：租户下所有 `_conversations/*`
+ * 平铺展示，侧栏截断到 30 条。真实使用中这很快失效：
+ *
+ *   · 一个租户下会累积几十上百个会话（`task-1792627267313` 这种 id
+ *     本身也不传达任何信息）；
+ *   · 同一件事的多个会话（修 bug → 补测试 → 重构）在列表里被打散，
+ *     而且**彼此不知道对方存在** —— 各自从零开始，重复交代同样的背景；
+ *   · 想续上次的活，只能靠"我记得大概是几天前那个"。
+ *
+ * 项目把这三件事一起解决：分组、归属、以及一份跨会话共享的项目记忆。
+ *
+ * ## 关键约束：项目根必须落在工作卷内
+ *
+ * `workspace.ts` 的 `sessionWorkspace()` 对 `projectRoot` 做两步：
+ *
+ *     const resolved = path.resolve(CEREBRO_WORKSPACE, ctx.projectRoot);
+ *     if (isUnder(resolved, CEREBRO_WORKSPACE)) return resolved;
+ *
+ * 也就是**只有落在工作卷内的项目根才生效，否则静默回落到会话目录**。
+ * 这个约束不能为了"直接绑用户的 ~/Desktop/my-app"而拆掉：
+ * 拆了等于给文件工具一条绕过会话隔离的捷径，而 path-guard 的
+ * 整个前提就是"会话目录是一个封闭的边界"。
+ *
+ * 所以项目的形状是：
+ *
+ *     {ws}/{tenant}/_projects/{projectId}/        ← 项目工作目录（agent 的 cwd）
+ *         MEMORY.md                              ← 项目级共享记忆
+ *         ...产物...
+ *
+ * 外部代码目录通过 `linkedDirs` **只作为只读参考**（在提示里告知路径，
+ * 需要读时走"会话外路径审批"），不作为项目根。这样两件事都成立：
+ * 项目内的活有稳定的落点，外部真实代码仍受审批约束。
+ *
+ * ## 为什么 id 与 name 分开
+ *
+ * id 会进磁盘路径，必须窄字符集（`[A-Za-z0-9_-]`）；name 是给人看的，
+ * 允许中文与空格。用 name 当目录名会在 Windows 上炸（大小写不敏感 +
+ * 非法字符），也会让"改名"变成"搬家"。
+ */
+
+/** 项目根目录名（与 `_conversations` 同级，同一套命名风格）。 */
+export const PROJECTS_DIRNAME = "_projects";
+
+/**
+ * 项目 id 的合法字符。
+ *
+ * 比会话 id 更窄（不含点）：项目目录可能被当成 cwd 传给 shell，
+ * 含点会让 `..` 类路径有机会构造出来。会话 id 那边允许点是因为
+ * Python 侧 `_safe_conversation_component` 已定为 `[A-Za-z0-9_-]`
+ * —— 这里保持一致更好，两点都统一成同一套。
+ */
+const ID_ALLOWED = /[^A-Za-z0-9_-]/g;
+const MAX_ID = 64;
+const MAX_NAME = 80;
+
+export interface Project {
+  /** 稳定 id，进磁盘路径。 */
+  id: string;
+  /** 显示名（可中文，可改，不影响目录）。 */
+  name: string;
+  /**
+   * 项目根（**相对工作卷**，如 `{tenant}/_projects/{id}`）。
+   *
+   * 存相对而非绝对：工作卷根可能因 `CEREBRO_WORKSPACE_HOST` 或
+   * 新旧目录切换（CortexWorkspace / CerebroWorkspace）而变化，
+   * 存绝对路径会让老项目在换卷后指向不存在的目录。
+   */
+  root: string;
+  /**
+   * 关联的外部代码目录（绝对路径，只读参考）。
+   *
+   * 不进 `projectRoot`（那会绕开会话隔离），只在提示里声明"这个项目
+   * 对应的真实代码在哪"，模型需要时走会话外审批去读。
+   */
+  linkedDirs: string[];
+  createdAt: string;
+  /** 最近一次活动时间（用于侧栏排序）。 */
+  updatedAt: string;
+}
+
+export interface ProjectStore {
+  version: 1;
+  projects: Project[];
+}
+
+export const EMPTY_STORE: ProjectStore = { version: 1, projects: [] };
+
+/**
+ * 把任意字符串规范成合法 id。
+ *
+ * 返回空串表示"无法规范化"（比如全是非法字符），调用方必须拒绝
+ * 而不是自己拼一个兜底 —— 静默改 id 会让用户找不到自己的项目。
+ */
+export function normalizeProjectId(raw: string): string {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  const cleaned = s.replace(ID_ALLOWED, "-").replace(/^[-_]+|[-_]+$/g, "");
+  return cleaned.slice(0, MAX_ID);
+}
+
+/** 项目名清洗：去控制字符、折叠空白、限长。空则回落到 id。 */
+export function normalizeProjectName(raw: string, fallbackId: string): string {
+  const s = String(raw ?? "")
+    /* 控制字符一律去掉：它们会让侧栏渲染出豆腐块或不可见字符 */
+    .replace(/[\u0000-\u001f\u007f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return (s || fallbackId).slice(0, MAX_NAME);
+}
+
+/**
+ * 清洗一个项目对象（读盘/收 IPC 都过这里）。
+ *
+ * 返回 null 表示这条**不可用**：缺 id / id 规范化后为空 / root 缺失。
+ * 之所以丢整条而不是修补：一个 root 坏了的项目点进去会落到会话目录，
+ * 用户以为进了项目、实际在别处写文件 —— 那比"这个项目加载失败"糟得多。
+ */
+export function sanitizeProject(raw: unknown): Project | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as Record<string, unknown>;
+
+  const id = normalizeProjectId(String(o.id ?? ""));
+  if (!id) return null;
+
+  const rootRaw = String(o.root ?? "").trim();
+  if (!rootRaw) return null;
+  /**
+   * root 只接受**相对路径**。绝对路径进来一律拒：它要么绕开工作卷
+   * 约束（安全），要么在换卷后失效（可用性）。两种都不该静默通过。
+   */
+  if (rootRaw.startsWith("/") || /^[A-Za-z]:[\\/]/.test(rootRaw)) return null;
+  if (rootRaw.split(/[\\/]/).includes("..")) return null;
+
+  const linked = Array.isArray(o.linkedDirs)
+    ? o.linkedDirs
+        .filter((d): d is string => typeof d === "string")
+        .map((d) => d.trim())
+        .filter((d) => d.startsWith("/") || /^[A-Za-z]:[\\/]/.test(d))
+        /* 去重：同一目录写两遍没有意义，只会让提示重复占 token */
+        .filter((d, i, arr) => arr.indexOf(d) === i)
+        .slice(0, 8)
+    : [];
+
+  const created = typeof o.createdAt === "string" && o.createdAt ? o.createdAt : new Date().toISOString();
+  const updated = typeof o.updatedAt === "string" && o.updatedAt ? o.updatedAt : created;
+
+  return {
+    id,
+    name: normalizeProjectName(String(o.name ?? ""), id),
+    root: rootRaw.replace(/\\/g, "/").replace(/\/+$/, ""),
+    linkedDirs: linked,
+    createdAt: created,
+    updatedAt: updated,
+  };
+}
+
+/** 清洗整个存储（坏条目丢弃，不因为一条坏掉全盘不可用）。 */
+export function sanitizeStore(raw: unknown): ProjectStore {
+  if (!raw || typeof raw !== "object") return { ...EMPTY_STORE, projects: [] };
+  const list = Array.isArray((raw as { projects?: unknown }).projects)
+    ? ((raw as { projects: unknown[] }).projects)
+    : [];
+  const out: Project[] = [];
+  const seen = new Set<string>();
+  for (const p of list) {
+    const clean = sanitizeProject(p);
+    /* id 重复会让"两个项目指向同一目录"，保留先出现的 */
+    if (clean && !seen.has(clean.id)) {
+      seen.add(clean.id);
+      out.push(clean);
+    }
+  }
+  return { version: 1, projects: out };
+}
+
+/**
+ * 项目根（相对工作卷）。**这是写入 projects 的 root 字段的唯一来源** —
+ * 别处在拼路径时必须调它，否则规则会漂移。
+ */
+export function projectRootOf(tenantId: string, projectId: string): string {
+  const t = String(tenantId ?? "").trim();
+  const id = normalizeProjectId(projectId);
+  if (!t || !id) return "";
+  return `${t}/${PROJECTS_DIRNAME}/${id}`;
+}
+
+/** 项目记忆文件（相对工作卷）：`{tenant}/_projects/{id}/MEMORY.md`。 */
+export function projectMemoryRelPath(tenantId: string, projectId: string): string {
+  const root = projectRootOf(tenantId, projectId);
+  return root ? `${root}/MEMORY.md` : "";
+}
+
+/**
+ * 由会话目录路径反推它属于哪个项目。
+ *
+ * ## 为什么用路径判断而不是查表
+ *
+ * 会话目录的真实位置就在磁盘上：`{ws}/{tenant}/_projects/{id}/_conversations/{conv}`
+ * 或 `{ws}/{tenant}/_conversations/{conv}`。以路径为准的好处是
+ * **不需要额外的一致性维护** —— 用户在 Finder 里把会话目录挪进项目，
+ * 下次列表就自动归到那个项目下；反之亦然。若改成"建会话时记一条归属"
+ * 的软链接表，磁盘动一次就永久对不上了。
+ *
+ * 因此项目化的会话目录结构定为：
+ *
+ *     {ws}/{tenant}/_projects/{id}/_conversations/{conv}
+ *
+ * 与租户级完全同构，只是多一层 `_projects/{id}`。
+ */
+export function projectIdOfPath(tenantId: string, convPath: string): string | null {
+  const t = String(tenantId ?? "").trim();
+  if (!t || !convPath) return null;
+  const norm = String(convPath).replace(/\\/g, "/").replace(/\/+$/, "");
+  /* 定位 `/{tenant}/_projects/`，其后第一段就是项目 id */
+  const marker = `/${t}/${PROJECTS_DIRNAME}/`;
+  const at = norm.lastIndexOf(marker);
+  if (at < 0) return null;
+  const rest = norm.slice(at + marker.length).split("/")[0];
+  /**
+   * `_conversations` 是目录名不是项目 id。
+   *
+   * `{tenant}/_projects/_conversations/x` 这种路径没有真实项目与之对应，
+   * 但按"取 marker 后第一段"会把 `_conversations` 当成项目 id。
+   * 渲染层（src/project-group.ts）有同一条排除规则 —— 两边必须一致，
+   * 否则侧栏会把一个不存在的项目显示成有会话。
+   */
+  if (rest === "_conversations") return null;
+  return rest && normalizeProjectId(rest) === rest ? rest : null;
+}
+
+export interface GroupedConversations<T> {
+  /** 项目 id → 该项目下的会话（保持输入顺序）。 */
+  byProject: Map<string, T[]>;
+  /** 不属于任何项目的会话。 */
+  loose: T[];
+}
+
+/**
+ * 按项目给会话分组。
+ *
+ * 保持输入顺序：调用方已经按"固定置顶 + 更新时间倒序"排过了，
+ * 这里再排一次会把用户的固定操作冲掉。
+ */
+export function groupConversationsByProject<T>(
+  tenantId: string,
+  convs: T[],
+  pathOf: (c: T) => string,
+): GroupedConversations<T> {
+  const byProject = new Map<string, T[]>();
+  const loose: T[] = [];
+  for (const c of convs) {
+    const pid = projectIdOfPath(tenantId, pathOf(c));
+    if (!pid) {
+      loose.push(c);
+      continue;
+    }
+    const arr = byProject.get(pid);
+    if (arr) arr.push(c);
+    else byProject.set(pid, [c]);
+  }
+  return { byProject, loose };
+}
+
+/**
+ * 项目在侧栏的排序键：最近活动优先，其次名称。
+ *
+ * 不用创建时间：一个三个月前建、昨天还在用的项目应该排在前面 ——
+ * 用户找的是"我最近在干的活"，不是"我最近建的空壳"。
+ */
+export function orderProjects(projects: Project[]): Project[] {
+  return projects.slice().sort((a, b) => {
+    if (a.updatedAt !== b.updatedAt) return b.updatedAt.localeCompare(a.updatedAt);
+    return a.name.localeCompare(b.name);
+  });
+}
+
+/**
+ * 生成一个新项目 id。
+ *
+ * 带随机后缀而不是纯递增：多个窗口/多台设备同时建项目时纯递增会撞，
+ * 而撞了之后 sanitizeStore 会静默丢掉后一个（用户看到"建了但没出现"）。
+ */
+export function newProjectId(now: number = Date.now(), rand: () => number = Math.random): string {
+  const suffix = Math.floor(rand() * 36 ** 4).toString(36).padStart(4, "0");
+  return `p${now.toString(36)}-${suffix}`;
+}
+
+/**
+ * 在项目里新建会话时用的会话 id。
+ *
+ * 与租户级 `task-<ts>` 同风格，但加项目前缀以便从 id 本身就能看出归属
+ * （日志/trace 里看到 `p1a2b3c4-...` 就知道是哪个项目的）。
+ */
+export function newConversationIdInProject(
+  projectId: string,
+  now: number = Date.now(),
+): string {
+  const pid = normalizeProjectId(projectId);
+  return pid ? `${pid}-task-${now}` : `task-${now}`;
+}

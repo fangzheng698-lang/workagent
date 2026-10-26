@@ -1,0 +1,93 @@
+/**
+ * 会话 → 项目的分组（渲染层）。
+ *
+ * ## 为什么渲染层还要一份（不与主进程共用）
+ *
+ * 进程边界：`electron/cerebro/project-model.ts` 用的是 `node:path`
+ * 与主进程上下文，渲染层不能 import（见 ADR 0001）。
+ * 所以这里必须**独立实现同一套判据**，并由门禁交叉核对两边一致 ——
+ * 两边漂移的症状很隐蔽：侧栏把项目内的会话显示在「最近会话」里，
+ * 而点进去实际落在项目目录，用户会以为"分组随机"。
+ *
+ * ## 判据不是"查表"，是看路径
+ *
+ * 会话目录真实位置就在磁盘上：
+ *
+ *     {ws}/{tenant}/_conversations/{conv}                    ← 未归属
+ *     {ws}/{tenant}/_projects/{pid}/_conversations/{conv}    ← 项目内
+ *
+ * 以路径为准意味着"用户在 Finder 里挪一下目录，分组就跟着变"，
+ * 不需要维护一份容易腐坏的归属表。
+ */
+
+/** 项目目录名（与主进程 `PROJECTS_DIRNAME` 必须一致）。 */
+export const PROJECTS_DIRNAME = "_projects";
+
+/**
+ * 隐式会话目录名。
+ *
+ * 为什么渲染层要知道它：`{tenant}/_projects/_conversations/c5` 这种路径
+ * 不存在真实项目（`_conversations` 是目录名，不是项目 id），但按"取
+ * marker 后第一段"会把它当成项目 `_conversations`。主进程那边同样会
+ * 落到这个歧义上 —— 两边的拒绝规则必须一致，否则侧栏会把一个不存在的
+ * 项目显示成有会话。
+ */
+const IMPLICIT_CONV_DIR = "_conversations";
+
+/**
+ * 从会话目录路径反推项目 id。
+ *
+ * 抽成独立函数（而不是内联在分组里）的原因：侧栏与项目页都要用它
+ * 判断"这个会话属于哪个项目"，两处各写一份必然漂移。
+ */
+export function projectIdFromPath(tenantId: string, convPath: string): string | null {
+  const t = String(tenantId ?? "").trim();
+  if (!t || !convPath) return null;
+  /* 统一分隔符：Windows 的 path 可能带反斜杠 */
+  const norm = String(convPath).replace(/\\/g, "/").replace(/\/+$/, "");
+  const marker = `/${t}/${PROJECTS_DIRNAME}/`;
+  const at = norm.lastIndexOf(marker);
+  if (at < 0) return null;
+  const rest = norm.slice(at + marker.length).split("/")[0];
+  /**
+   * 两个必要条件：
+   *   1. `_conversations` 是目录名不是项目 id —— 排除
+   *   2. 字符集与主进程的 id 规范一致（只允许 [A-Za-z0-9_-]，不允许点）
+   */
+  if (!rest || rest === IMPLICIT_CONV_DIR) return null;
+  if (!/^[A-Za-z0-9_-]+$/.test(rest)) return null;
+  return rest;
+}
+
+export interface ProjectGroups<T> {
+  /** 项目 id → 会话（保持输入顺序）。 */
+  byProject: Map<string, T[]>;
+  /** 不属于任何项目的会话。 */
+  loose: T[];
+}
+
+/**
+ * 按项目分组，**保持输入顺序**。
+ *
+ * 顺序很重要：调用方已经按"固定置顶 + 更新时间倒序"排过序，
+ * 这里重排会把用户的固定操作冲掉。分组是纯粹的视图层切分。
+ */
+export function groupByProjectPath<T>(
+  tenantId: string,
+  convs: T[],
+  pathOf: (c: T) => string,
+): ProjectGroups<T> {
+  const byProject = new Map<string, T[]>();
+  const loose: T[] = [];
+  for (const c of convs) {
+    const pid = projectIdFromPath(tenantId, pathOf(c));
+    if (!pid) {
+      loose.push(c);
+      continue;
+    }
+    const arr = byProject.get(pid);
+    if (arr) arr.push(c);
+    else byProject.set(pid, [c]);
+  }
+  return { byProject, loose };
+}
