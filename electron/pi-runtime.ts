@@ -150,6 +150,7 @@ import {
   pruneMessages,
   shouldPrune,
   estimateTokensFromChars,
+  toolResultOverBudget,
   DEFAULT_PRUNE_OPTIONS,
   type PruneOptions,
   type PruneResult,
@@ -692,10 +693,10 @@ export class PiRuntime {
     turnPrefix: MessageContentStats[];
   } | null = null;
   /**
-   * L1 修剪配置。null = 关闭（默认关闭，理由见 shouldPrune 的注释：
-   * 无判据地修剪在实测数据里全是净亏损）。
+   * L1 修剪配置。null = 用户显式关闭。
+   * 缺省开启：每次请求前清旧工具结果，缓存账不再当门。
    */
-  private pruneOptions: PruneOptions | null = null;
+  private pruneOptions: PruneOptions | null = { ...DEFAULT_PRUNE_OPTIONS };
   /** 最近一次 L1 修剪的结果（仅供观测，不参与任何决策）。 */
   private lastPrune: {
     at: string;
@@ -1150,20 +1151,19 @@ export class PiRuntime {
      * ## 这是"重启不丢设置"的唯一位置
      *
      * 界面点开关走 `cerebro:context:prune` 即时改运行时字段；但
-     * `pi:start` 每次**新建** runtime，不在这里读回就必然回到默认关闭。
+     * `pi:start` 每次**新建** runtime，不在这里读回就会丢掉用户改过的参数。
      * 症状是"我明明开了，重启后没生效" —— 而界面上还显示开着，
      * 因为界面读的是 settings 落盘值。**两边数据源不一致**才是这类
      * bug 的根源，所以这里必须与界面同源。
      *
      * 放在 start() 最前面（早于任何 LLM 调用），保证第一轮就生效。
      */
-    if (this.opts.sessionPrune?.enabled) {
+    const pruneOpts = this.opts.sessionPrune;
+    if (pruneOpts?.enabled !== false) {
       this.setSessionPrune(true, {
-        ...(typeof this.opts.sessionPrune.keepRecent === "number"
-          ? { keepRecent: this.opts.sessionPrune.keepRecent }
-          : {}),
-        ...(typeof this.opts.sessionPrune.maxCharsPerResult === "number"
-          ? { maxCharsPerResult: this.opts.sessionPrune.maxCharsPerResult }
+        ...(typeof pruneOpts?.keepRecent === "number" ? { keepRecent: pruneOpts.keepRecent } : {}),
+        ...(typeof pruneOpts?.maxCharsPerResult === "number"
+          ? { maxCharsPerResult: pruneOpts.maxCharsPerResult }
           : {}),
       });
     }
@@ -2239,15 +2239,11 @@ export class PiRuntime {
        * 等于做字符串手术 —— 也正是它现在被用来做 developer→system 那种
        * 字段级替换的原因（只能做小改动）。
        *
-       * ## 为什么默认关闭
+       * ## 为什么不再用缓存账当门
        *
-       * 实测（`scripts/analyze-prune.mjs`，97 个真实会话）：
-       *   可省总量 15,935 tok，但单会话最多只省 7,870；
-       *   而缓存单次命中常达 13,000 tok，打破缓存需省 ≥19,500。
-       *   **满足门槛的会话：0 / 97。**
-       *
-       * 也就是说无脑修剪每一次都亏。所以这里必须由 `shouldPrune` 把关，
-       * 且**默认整个关闭**，只在用户显式开启后、且判据认为划算时才动手。
+       * 97 个真实会话里，缓存省钱判据一次都不会放行。那次命中的前缀里
+       * 就含着这些工具结果：保住缓存等于保住膨胀。对齐 WorkBuddy 的
+       * performMicrocompact：每次 LLM 调用前清旧结果，缓存账只写进 reason。
        *
        * ## 不改磁盘
        *
@@ -2301,18 +2297,21 @@ export class PiRuntime {
 
           const savedTokens = estimateTokensFromChars(dry.savedChars);
           const snap = this.lastUsageSnapshot;
-          const decision = shouldPrune(savedTokens, {
+          const cacheDecision = shouldPrune(savedTokens, {
             lastCacheRead: snap?.cacheRead ?? 0,
             msSinceLastResponse: snap ? Date.now() - snap.at : null,
-            /*
-             * TTL 取模型的 promptCache 配置。我们的网关是 OpenAI 兼容的
-             * 隐式缓存，SDK 的 model.promptCache 对它通常是未设置（未知）。
-             * 未知时 shouldPrune 会按"可能仍有效"保守处理 —— 这是对的：
-             * 宁可少修剪，也不要白丢一次缓存命中。
-             */
             ttlMs: this.promptCacheTtlMs(),
             contextTokens: 0,
           });
+          const usageNow = this.session?.getContextUsage?.();
+          const window = usageNow?.contextWindow ?? this.session?.model?.contextWindow ?? 0;
+          const budget = toolResultOverBudget(estimateTokensFromChars(dry.beforeChars), window);
+          const decision = {
+            prune: true,
+            reason: budget.over
+              ? budget.reason
+              : `每轮请求前清理旧工具结果（缓存判据：${cacheDecision.reason}）`,
+          };
 
           if (!decision.prune) {
             /* 不修剪也要留痕：否则用户会以为功能没生效 */
@@ -6117,6 +6116,40 @@ export class PiRuntime {
      * 那条规则就成了摆设。所以只拦 deny，ask 一律放行（本人即时确认
      * 比事后弹窗更有力）。
      */
+    /**
+     * ★ 策略的 `exec: deny` 对 `!` 命令同样生效。
+     *
+     * ## 为什么这条必须加（实测抓到）
+     *
+     * 早先 `runShell` 只过安全中心 + 语义闸，**完全不看策略**。结果是
+     * 用户在「仅规划」档（明确设了 exec=deny）敲 `!rm x`，命令照跑。
+     * 用户在界面上看到"执行被拒绝"，实际能被 `!` 绕过 —— 这和在
+     * `permission-hook.ts` 头部记录的那次偏差是同一类错误：
+     * **策略只覆盖了一条路径，另一条路径不受约束**。
+     *
+     * ## 为什么只拦 deny，不拦 ask
+     *
+     * `!` 是用户本人知情地敲下的命令，弹"要不要执行你刚敲的命令"是荒谬的
+     * （同上方安全中心的取舍）。但 `deny` 是用户**明确表达的禁止**，
+     * 若 `!` 能绕过，那一档就形同虚设。
+     *
+     * 这与安全中心规则的处置保持一致：只拦 deny，ask 放行。
+     */
+    if (this.policy.exec === "deny") {
+      this.securityAudit({
+        ts: Date.now(), kind: "命令安全", action: "blocked", tool: "bash",
+        detail: `${command.slice(0, 200)}｜自治度档位禁止执行（exec=deny）`,
+      });
+      return {
+        ok: false,
+        output:
+          `当前自治度档位不允许执行命令（exec = 拒绝），命令**未执行**。\n\n` +
+          `这一档（如「仅规划」）的意义就是只读 —— 要执行请先切到\n` +
+          `「逐项确认」或更松的档位。`,
+        exitCode: null, truncated: false, durationMs: Date.now() - started,
+      };
+    }
+
     const denyCheck = decideCommand(command, this.securityCfg);
     if (denyCheck.action === "deny") {
       this.securityAudit({
@@ -6178,6 +6211,97 @@ export class PiRuntime {
      * 静默回落宿主会让用户以为有隔离，这是最坏的安全态。
      */
     const sbx = this.securityCfg.sandbox;
+
+    /**
+     * ★「少问」档下 bash 默认走 seatbelt。
+     *
+     * ## 为什么只在「少问」档自动启用
+     *
+     * 那是最松的一档：用户已经说"会话内读、写、执行都别问我"。
+     * 这时候**唯一的保护就只剩沙箱** —— 若此时命令裸跑在宿主，
+     * "少问"就等于"完全无保护"。所以这一档必须补上沙箱。
+     *
+     * 其他三档不自动开：`逐项确认` / `工作区自主` 还有审批卡兜底，
+     * 而 `仅规划` 根本不让执行。seatbelt 会挡住宿主工具链（npm/cargo
+     * 的缓存目录不在白名单里），不该替用户打开 —— 那是他的选择。
+     *
+     * ## 为什么 apply 失败要退回询问，而不是静默落回宿主
+     *
+     * 静默回落是最坏的安全态：用户以为"少问 + 沙箱"，实际是
+     * "少问 + 零隔离"，而且日志里看不出区别。所以：
+     *   · seatbelt 可用 → 在沙箱里跑
+     *   · 不可用 → **拒绝并把原因说清楚**，让用户决定要不要换模式
+     *
+     * 实测环境事实：能否 apply 取决于父进程是否已在沙箱内。
+     * 从 GUI 主进程启动稳定可用；从受限 shell 启动一律 126。
+     */
+    const autonomousMode = this.policy.exec === "allow";
+    const wantSeatbeltAuto =
+      autonomousMode &&
+      process.platform === "darwin" &&
+      sbx?.mode !== "docker" &&   // 显式选了 docker 就尊重它
+      sbx?.mode !== "seatbelt";   // 已经是 seatbelt 就别重复
+
+    let effectiveSbx = sbx;
+    if (wantSeatbeltAuto) {
+      /**
+       * 探测一次。**必须实际执行 `--check`**，不能靠"二进制存在"判断 ——
+       * 存在但环境受限时 apply 仍会失败（126），那两者对用户是不同的事。
+       */
+      let probeOk = false;
+      let probeErr = "";
+      try {
+        const { probeSeatbelt } = await import("./cerebro/seatbelt-exec.js");
+        const p = probeSeatbelt();
+        probeOk = p.ok;
+        probeErr = p.error ?? "";
+      } catch (e) {
+        probeErr = (e as Error).message;
+      }
+
+      if (!probeOk) {
+        this.securityAudit({
+          ts: Date.now(), kind: "沙箱执行", action: "blocked", tool: "bash",
+          detail: `${command.slice(0, 140)}｜少问档要求 seatbelt 但不可用，退回询问：${probeErr.slice(0, 120)}`,
+        });
+        /**
+         * 退回"询问"的落地方式：直接拒绝本次 + 给出可操作指引。
+         *
+         * 为什么不真的弹一张审批卡：`!` 命令路径没有审批卡通道
+         * （用户敲 `!cmd` 期待立刻有结果）。在这里弹卡会让命令悬挂，
+         * 和"退回询问"的语义反而对不上。明确拒绝 + 告诉用户怎么改
+         * 设置，是这条路径上能做到的最诚实的行为。
+         */
+        return {
+          ok: false,
+          output:
+            `「少问」档下 bash 应走 seatbelt，但当前环境无法应用沙盒，命令**未执行**。\n\n` +
+            `原因：${probeErr || "未知"}\n\n` +
+            `这不是"命令跑挂了"，而是隔离没能建立 —— 在无隔离的前提下执行命令，\n` +
+            `正是「少问」档最不该发生的事。\n\n` +
+            `可选：\n` +
+            `  · 切换到「工作区自主」或更严的档（会有审批卡兜底）\n` +
+            `  · 或在设置 → 安全中心 → 沙箱执行里显式选择 docker / off`,
+          exitCode: null, truncated: false, durationMs: Date.now() - started,
+        };
+      }
+
+      // 探测通过：构造一份 seatbelt 配置，工作区可读写删（少问档语义）
+      effectiveSbx = {
+        ...DEFAULT_SANDBOX_CONFIG,
+        ...sbx,
+        mode: "seatbelt",
+        // 少问档 = 会话内执行放行，所以不额外掐网？不 —— 断网是沙箱的默认姿态，
+        // 出网要走 egress 代理裁决。这里保持 sbx 原值，不擅自放开。
+        allowNetwork: sbx?.allowNetwork === true,
+        failClosed: true, // 自动启用时一律 fail-closed，不允许静默回落
+      };
+      this.securityAudit({
+        ts: Date.now(), kind: "沙箱执行", action: "allowed", tool: "bash",
+        detail: `${command.slice(0, 140)}｜少问档自动启用 seatbelt`,
+      });
+    }
+
     /**
      * 两种沙箱模式都走 runInSandbox：docker（容器隔离）与 seatbelt
      * （macOS 原生沙盒）。具体实现由 runInSandbox 按 cfg.mode 分发。
@@ -6187,12 +6311,13 @@ export class PiRuntime {
      * 加新模式时必须同步这一行（类型检查不会报错，因为 mode 是联合类型，
      * 不匹配只是走了 else 分支）。
      */
-    if (sbx?.mode === "docker" || sbx?.mode === "seatbelt") {
+    if (effectiveSbx?.mode === "docker" || effectiveSbx?.mode === "seatbelt") {
       const r = await runInSandbox(command, cwd, {
         ...DEFAULT_SANDBOX_CONFIG,
-        ...sbx,
+        ...effectiveSbx,
       });
-      if (!r.sandboxed && sbx.failClosed) {
+      if (!r.sandboxed && effectiveSbx.failClosed) {
+       
         this.securityAudit({
           ts: Date.now(), kind: "沙箱执行", action: "blocked", tool: "bash",
           detail: `${command.slice(0, 160)}｜未执行：${r.reason ?? "sandbox-unavailable"}`,
