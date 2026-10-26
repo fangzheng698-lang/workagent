@@ -132,6 +132,26 @@ export function usePiRuntime() {
   const [error, setError] = useState("");
   const [workspace, setWorkspace] = useState("");
   const [blocks, setBlocks] = useState<ChatBlock[]>([]);
+  /**
+   * 「新建任务」的延迟创建。
+   *
+   * 点导航**不**建会话、**不**重启运行时 —— 那会卡几秒，而且用户只是
+   * 看一眼就走的话会留下一堆空会话目录。这里只记一个意图：
+   * 下一次 send() 先切到新会话再发。切走（switchConversation）或
+   * 再次点「新建任务」都会把它清掉。
+   */
+  const pendingNew = useRef<{ projectId?: string } | null>(null);
+  /**
+   * send() 定义在 switchConversation / newProjectConversation 之前，
+   * 闭包里直接调会拿到暂时性死区里的 const。用 ref 转发：
+   * 两者定义完后立刻写入，send 执行时读到的就是最新的。
+   */
+  const switchConversationRef = useRef<(id: string, projectId?: string) => Promise<boolean>>(
+    async () => false,
+  );
+  const newProjectConversationRef = useRef<
+    (projectId: string) => Promise<{ ok: boolean }>
+  >(async () => ({ ok: false }));
   const [ctx, setCtx] = useState<ContextState | null>(null);
   const [stats, setStats] = useState<StatsState | null>(null);
   const [streaming, setStreaming] = useState(false);
@@ -184,6 +204,10 @@ export function usePiRuntime() {
   /** 绕过审计发现（没有可提醒项时为空数组）。 */
   const [bypass, setBypass] = useState<Array<{
     ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string;
+  }>>([]);
+  /** 当前对话的任务清单（模型用 task_list 工具维护；空数组 = 这次对话没有多项任务）。 */
+  const [taskList, setTaskList] = useState<Array<{
+    id: string; text: string; status: "pending" | "doing" | "done";
   }>>([]);
   const [trust, setTrustState] = useState<TrustLevel>("partial");
   /**
@@ -390,6 +414,11 @@ export function usePiRuntime() {
         case "bypass-audit":
           // 主进程只在有可提醒项时才发，这里直接覆盖
           setBypass(e.findings);
+          return;
+
+        case "task-list":
+          // 整份替换：清单的真相在主进程，渲染层不自己合并
+          setTaskList(e.items);
           return;
 
         /**
@@ -790,6 +819,28 @@ export function usePiRuntime() {
   const send = useCallback(async (text: string) => {
     const b = bridge();
     if (!b || !text.trim()) return;
+    /**
+     * 延迟创建的新任务：第一条消息才真正建会话。
+     *
+     * 必须在 setBlocks 之前切 —— 切换会清空界面，先画再清会闪一下，
+     * 而且用户消息会丢。切失败就停在原地并报错，不把消息发进旧会话
+     * （那正是"点了新建、结果还在旧对话里办公"）。
+     */
+    if (pendingNew.current) {
+      const intent = pendingNew.current;
+      pendingNew.current = null;
+      const ok = intent.projectId
+        ? (await newProjectConversationRef.current(intent.projectId)).ok
+        : await switchConversationRef.current(`task-${Date.now()}`);
+      if (!ok) {
+        pendingNew.current = intent;
+        setBlocks((prev) => [...prev, {
+          id: nextId(), kind: "error", at: Date.now(),
+          text: "新建任务失败，消息未发送",
+        }]);
+        return;
+      }
+    }
     const clean = text.trim();
     setBlocks((prev) => [...prev, { id: nextId(), kind: "user", text: clean, at: Date.now() }]);
     /**
@@ -1064,6 +1115,8 @@ export function usePiRuntime() {
    * 表现为历史空白、文件工具写到错的地方。
    */
   const switchConversation = useCallback(async (conversationId: string, projectId?: string) => {
+    /* 用户主动去了别的会话 = 放弃那个还没开口的新任务 */
+    pendingNew.current = null;
     setBlocks([]);
     setTurnEndedAt(null);
     const b = bridge();
@@ -1076,10 +1129,23 @@ export function usePiRuntime() {
     }
     return ok;
   }, [start, refresh, hydrateHistory]);
+  switchConversationRef.current = switchConversation;
 
-  const newConversation = useCallback(async () => {
-    return switchConversation(`task-${Date.now()}`);
-  }, [switchConversation]);
+  /**
+   * 新建任务：**只登记意图，不建会话**。
+   *
+   * 会话在用户真正发出第一条消息时才创建（见 send()）。
+   * 点一下就建的后果有两个：运行时要整实例重启（界面卡住数秒），
+   * 以及没说一句话的空会话堆满侧栏。
+   *
+   * projectId 有值 = 这个新任务归到该项目下，发出时走项目会话。
+   */
+  const newConversation = useCallback((projectId?: string) => {
+    pendingNew.current = { projectId: projectId || undefined };
+    setBlocks([]);
+    setTurnEndedAt(null);
+    return true;
+  }, []);
 
   const readFile = useCallback(async (relPath: string) => {
     const b = bridge();
@@ -1308,6 +1374,7 @@ export function usePiRuntime() {
     }
     return ok ? { ok: true as const, conversationId: c.conversationId } : { ok: false as const, error: "切换会话失败" };
   }, [start, refresh, hydrateHistory]);
+  newProjectConversationRef.current = newProjectConversation;
 
   const projectMemory = useCallback(async (projectId: string) => {
     const b = bridge();
@@ -1633,7 +1700,7 @@ export function usePiRuntime() {
   return {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
-    start, send, abort, aborted, selfReview, gate, bypass, compact, setTrust, setTools, applyPreset, saveSettings,
+    start, send, abort, aborted, selfReview, gate, bypass, taskList, compact, setTrust, setTools, applyPreset, saveSettings,
     policy, setPolicy, syncPolicy,
     showThinking, setShowThinking,
     density, setDensity,

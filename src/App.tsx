@@ -181,21 +181,20 @@ export default function App() {
   };
 
   /**
-   * 新建任务 = 一个全新的空会话，停在欢迎页。
+   * 新建任务 = 进入空白页，**不建会话**。
    *
-   * homeByUser 必须置位：否则"有历史就进对话页"的不变式会在
-   * 新会话的 blocks 还没清干净时，把界面拽回上一个对话。
+   * 会话在用户真正发出第一条消息时才创建（usePiRuntime.send 里兑现）。
+   * 点一下就建有两个后果：运行时要整实例重启（界面卡数秒），
+   * 以及只看一眼就走的人会留下一堆空会话。
+   *
+   * homeByUser 必须置位：否则"有内容就进对话页"的不变式会在
+   * blocks 还没清干净时，把界面拽回上一个对话。
    */
-  const newConversation = async () => {
-    setBusy("new");
-    const ok = await rt.newConversation();
-    notify(ok ? "已新建任务" : `新建失败：${rt.error || "未知错误"}`);
-    if (ok) {
-      setIsHome(true);
-      setHomeByUser(true);
-      setPage("新建任务");
-    }
-    setBusy("");
+  const newConversation = () => {
+    rt.newConversation();
+    setIsHome(true);
+    setHomeByUser(true);
+    setPage("新建任务");
   };
 
   /**
@@ -373,7 +372,7 @@ export default function App() {
                     setPage("新建任务");
                     return;
                   }
-                  void newConversation();
+                  newConversation();
                   return;
                 }
                 setPage(label);
@@ -438,14 +437,14 @@ export default function App() {
                           用它数会出现"显示 3、展开 1"。
                         */}
                         <small className="proj-count">{p.conversationCount}</small>
-                        <button className="icon-button" title="在这个项目里新开会话"
+                        <button className="icon-button" title="在这个项目里新建任务（发出第一条消息时才创建会话）"
                           onClick={(e) => {
                             e.stopPropagation();
-                            void (async () => {
-                              const r = await rt.newProjectConversation(p.id);
-                              notify(r.ok ? "已在该项目下新建会话" : `失败：${r.error}`);
-                              if (r.ok) { setIsHome(true); setHomeByUser(true); setPage("新建任务"); }
-                            })();
+                            /* 只登记归属，不建目录：会话在第一条消息发出时创建，归到这个项目下 */
+                            rt.newConversation(p.id);
+                            setIsHome(true);
+                            setHomeByUser(true);
+                            setPage("新建任务");
                           }}>
                           <Plus size={12} />
                         </button>
@@ -483,7 +482,7 @@ export default function App() {
 
               <div className="section-label">
                 最近会话
-                <button className="icon-button" title="新建会话" onClick={() => void newConversation()}>
+                <button className="icon-button" title="新建任务（发出第一条消息时才创建会话）" onClick={() => newConversation()}>
                 <Plus size={14} />
               </button>
               {/*
