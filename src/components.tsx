@@ -245,7 +245,7 @@ function ProcessBlock({ text, done, hidden }: { text: string; done: boolean; hid
         }}
         title={indicatorOnly ? undefined : open ? "收起思考过程" : "展开查看完整思考过程"}
       >
-        {done ? <Check size={12} /> : <RefreshCw size={12} className="spin" />}
+        {done ? <Check size={12} /> : <span className="run-dot thinking" aria-hidden />}
         <span>
           {indicatorOnly
             ? "正在思考…"

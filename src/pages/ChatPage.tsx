@@ -1450,7 +1450,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
           </div>
         )}
         {rt.streaming && (
-          <div className="streaming-line"><RefreshCw size={12} className="spin" /> Cortex 正在处理…</div>
+          <div className="streaming-line"><span className="run-dot" aria-hidden /> Cortex 正在处理…</div>
         )}
         {/* 重新生成会丢内容时的确认条，紧贴操作发生处 */}
         {regenBanner}
