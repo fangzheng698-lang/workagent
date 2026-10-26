@@ -586,7 +586,14 @@ export function usePiRuntime() {
           approvalMeta.current.set(e.id, { tool: e.tool, target: e.target });
           setApprovals((prev) => [
             ...prev.filter((a) => a.id !== e.id),
-            { id: e.id, tool: e.tool, target: e.target, external: e.external },
+            {
+              id: e.id,
+              tool: e.tool,
+              target: e.target,
+              external: e.external,
+              timeoutMs: e.timeoutMs,
+              issuedAt: e.issuedAt,
+            },
           ]);
           return;
 
@@ -1604,7 +1611,7 @@ export function usePiRuntime() {
       setApprovals((prev) => prev.filter((a) => a.id !== id));
       setBlocks((prev) => [
         ...prev,
-        { id: nextId(), kind: "notice", at: Date.now(), text: "审批已超时失效（60s 无人确认），该次执行已按拒绝处理" },
+        { id: nextId(), kind: "notice", at: Date.now(), text: "这张审批已经超时失效，点击没有生效。该次执行已按拒绝处理，需要等模型重新发起后再点「允许本次」。" },
       ]);
     }
   }, []);

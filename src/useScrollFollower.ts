@@ -54,6 +54,15 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
   const pinnedRef = useRef(true);
   /** 最近一次真实手势的时间。**只有**手势事件会写它。 */
   const lastGestureAtRef = useRef(-Infinity);
+  /**
+   * 用户明确要求离开底部。
+   *
+   * 不能只靠 600ms 手势窗口：触控板惯性一停，窗口过期，但 pinned
+   * 可能还是 true（内容增高产生的 scroll 被判成 ignore）。下一帧
+   * ResizeObserver / 150ms 轮询就会把人拽回去，看起来就是抖动。
+   * 只有用户自己滚回底部附近，才清除这个标记。
+   */
+  const userScrolledAwayRef = useRef(false);
   /** 上一帧是否由我们自己发起滚动 —— 用于避免把程序滚动误判成手势。 */
   const rafRef = useRef(0);
   const lastConvRef = useRef("");
@@ -77,6 +86,15 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
     const apply = () => {
       const cur = scrollRef.current;
       if (!cur) return;
+      /**
+       * 手势窗口内、以及用户已经解除跟随时，一律不再改 scrollTop。
+       *
+       * 只看 600ms 不够：惯性滚动结束后窗口过期，但 pinned 还没被
+       * scroll 事件写成 false（内容增高触发的 scroll 被判成 ignore）。
+       * 下一帧 ResizeObserver 又把人拽回底部，于是"刚滑上去又被弹回来"。
+       * userScrolledAway 比 pinned 更硬：惯性结束后 pinned 可能还是 true。
+       */
+      if (!pinnedRef.current || userScrolledAwayRef.current) return;
       if (Date.now() - lastGestureAtRef.current <= 600) return;
       const cs = cur.children;
       const le = cs.length > 0 ? (cs[cs.length - 1] as HTMLElement) : null;
@@ -92,6 +110,8 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
   }, []);
 
   const jumpToLatest = useCallback(() => {
+    userScrolledAwayRef.current = false;
+    lastGestureAtRef.current = -Infinity;
     setPinnedBoth(true);
     pinToBottom();
   }, [pinToBottom, setPinnedBoth]);
@@ -122,14 +142,24 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
+    const dist = distanceFromBottom(el);
     const verdict = reduceScroll({
       lastGestureAt: lastGestureAtRef.current,
       now: Date.now(),
-      distanceFromBottom: distanceFromBottom(el),
+      distanceFromBottom: dist,
       pinned: pinnedRef.current,
     });
-    if (verdict === "release") setPinnedBoth(false);
-    else if (verdict === "reclaim") setPinnedBoth(true);
+    if (verdict === "release") {
+      userScrolledAwayRef.current = true;
+      setPinnedBoth(false);
+    } else if (verdict === "reclaim") {
+      userScrolledAwayRef.current = false;
+      setPinnedBoth(true);
+    } else if (userScrolledAwayRef.current && dist <= 24) {
+      /* 惯性把人带回底部：恢复跟随，否则他得再点一次「回到最新」。 */
+      userScrolledAwayRef.current = false;
+      setPinnedBoth(true);
+    }
   }, [setPinnedBoth]);
 
   /** 会话切换：无条件回底。用户切过去就该看最新消息。 */
@@ -137,6 +167,7 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
     if (resetKey === lastConvRef.current) return;
     lastConvRef.current = resetKey;
     lastGestureAtRef.current = -Infinity;
+    userScrolledAwayRef.current = false;
     setPinnedBoth(true);
     pinToBottom();
   }, [resetKey, pinToBottom, setPinnedBoth]);
@@ -162,8 +193,9 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
     if (!el) return;
 
     const ro = new ResizeObserver(() => {
+      if (!pinnedRef.current || userScrolledAwayRef.current) return;
       if (Date.now() - lastGestureAtRef.current <= 600) return;
-      if (pinnedRef.current) pinToBottom();
+      pinToBottom();
     });
     ro.observe(el);
 
@@ -180,8 +212,9 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
 
     const mo = new MutationObserver(() => {
       observeChildren();
+      if (!pinnedRef.current || userScrolledAwayRef.current) return;
       if (Date.now() - lastGestureAtRef.current <= 600) return;
-      if (pinnedRef.current) pinToBottom();
+      pinToBottom();
     });
     mo.observe(el, { childList: true, subtree: false });
 
@@ -238,7 +271,7 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
       const cur = scrollRef.current;
       if (!cur) return;
       /** 用户上翻 / 超时 → 停手，不抢他的滚动 */
-      if (!pinnedRef.current || Date.now() - started > 30_000) {
+      if (!pinnedRef.current || userScrolledAwayRef.current || Date.now() - started > 30_000) {
         window.clearInterval(timer);
         return;
       }

@@ -32,7 +32,15 @@
  */
 
 /** 真实手势事件种类。`scroll` 故意不在其中。 */
-export const GESTURE_EVENTS = ["wheel", "touchstart", "touchmove", "pointerdown"] as const;
+/**
+ * pointerdown 不能算"用户要离开底部"。
+ *
+ * 点对话里的折叠、复制、代码块都会产生 pointerdown。若把它记成手势，
+ * 紧接着的程序贴底会被 600ms 窗口拦住，scroll 事件又把 pinned 设成 false，
+ * 下一帧内容增高再贴底 —— 视图就在两个位置之间抖。
+ * 真正表示"我要往上翻"的只有滚轮、触控板和触摸。
+ */
+export const GESTURE_EVENTS = ["wheel", "touchstart", "touchmove"] as const;
 export type GestureEventName = (typeof GESTURE_EVENTS)[number];
 
 /**

@@ -310,11 +310,15 @@ type ApprovalDecision = "allow" | "always" | "deny" | "timeout";
 /**
  * 审批等待上限。
  *
- * 60s 是个折中：短于这个值，用户去接杯水回来就超时了；
- * 长于它，一旦用户离开，模型会长时间挂在那里把整个 turn 拖死。
- * 超时按**拒绝**处理（fail-closed）—— 审批的意义是"没人确认就不动"。
+ * 3 分钟而不是 60 秒：审批卡以前插在对话流里，用户往上翻看命令时
+ * 卡已经滚出视野，60 秒一到就按"无人确认"拒绝。用户回来点「允许」
+ * 时 id 已失效，于是出现"我明明点了允许，界面却说审批失败"。
+ *
+ * 窗口拉长只是兜底。真正让点击来得及的是：卡钉在输入框上方、
+ * 倒计时可见、超时前闪一下窗口。超时仍然按**拒绝**处理（fail-closed）
+ * —— 审批的意义是"没人确认就不动"，不是"等够了就放行"。
  */
-const APPROVAL_TIMEOUT_MS = 60_000;
+const APPROVAL_TIMEOUT_MS = 180_000;
 
 /**
  * 历史消息（从 session 文件回读，用于切换会话后重建界面）。
@@ -406,7 +410,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; timeoutMs: number; issuedAt: number }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   /** 网络/网关失败后的自动重试状态。Pi 内置指数退避，这里只负责让它可见。 */
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
@@ -2922,7 +2926,7 @@ export class PiRuntime {
 
     const reason =
       reply === "timeout"
-        ? `审批超时（${APPROVAL_TIMEOUT_MS / 1000}s 无人确认），为保证安全已拒绝执行 ${tool}。\n` +
+        ? `审批超时（${Math.round(APPROVAL_TIMEOUT_MS / 1000)}s 无人确认），为保证安全已拒绝执行 ${tool}。\n` +
           `如果这确实是你要做的操作，请重新发起，并在弹出的审批卡上点「允许本次」。`
         : `用户拒绝执行该 ${tool} 调用（${decision.reason}）。\n` +
           `请改用只读工具（read / ls / grep / find）或文件编辑工具完成同样的工作 —— ` +
@@ -2965,6 +2969,12 @@ export class PiRuntime {
         target: req.command,
         /** 会话外路径的审批要让用户一眼看出"这不是会话内的文件"。 */
         external: req.external,
+        /**
+         * 倒计时的唯一时钟在主进程。渲染层用 issuedAt + timeoutMs 自己算剩余，
+         * 不另起一个会和这里的 setTimeout 漂移的计时器。
+         */
+        timeoutMs: APPROVAL_TIMEOUT_MS,
+        issuedAt: Date.now(),
       });
     });
   }

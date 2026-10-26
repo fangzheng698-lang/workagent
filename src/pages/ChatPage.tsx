@@ -1568,21 +1568,6 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
             </>
           );
         })()}
-        {/*
-          只渲染真"询问"的请求。
-
-          主进程已按策略在**发卡之前**裁决（allow/deny 根本不会 emit），
-          所以这里的过滤只处理"改策略瞬间的在途卡"。不过滤的话，那些卡
-          会闪一帧完整界面再消失，用户会以为"刚才是不是错过了什么"。
-        */}
-        {askedApprovals.map((a) => (
-          <ApprovalCard
-            key={a.id}
-            req={a}
-            busy={rt.approvalBusy === a.id}
-            onDecide={(d) => void rt.decideApproval(a.id, d)}
-          />
-        ))}
         {rt.retry && (
           <div className="retry-line">
             <RefreshCw size={12} className="spin" />
@@ -1630,6 +1615,29 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
           <ArrowDown size={14} />
         </button>
       )}
+      {/*
+        审批卡必须画在滚动容器外面，紧贴输入框上方。
+
+        上次放进 composer 内部，和计划清单、队列、附件挤在同一块里，
+        卡片被顶出视口，用户看不到任何弹窗。主进程仍在等，60 秒后按
+        "无人确认"拒绝。安全中心的删除确认走同一条发卡事件，所以
+        `rm` 也会静默超时。
+
+        钉在输入框上方、滚动容器之外：往上翻不会把卡带走。
+        多张卡各自倒计时，点了一张不等于另外几张也放行。
+      */}
+      {askedApprovals.length > 0 ? (
+        <div className="approval-dock" aria-label="待确认的操作">
+          {askedApprovals.map((a) => (
+            <ApprovalCard
+              key={a.id}
+              req={a}
+              busy={rt.approvalBusy === a.id}
+              onDecide={(d) => void rt.decideApproval(a.id, d)}
+            />
+          ))}
+        </div>
+      ) : null}
       {composer}
     </div>
   );
