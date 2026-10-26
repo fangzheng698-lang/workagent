@@ -2661,3 +2661,216 @@ test("损失核算：真实的 session 文件形态下账目仍自洽（端到�
   );
   assert.equal(r.verbatim.tokens, 1_000);
 });
+
+/* ── 28. L1 轻量清理（electron/cerebro/session-prune.ts） ──
+ *
+ * 守的是「清理而不是遗忘」这条线：
+ *   · 只动 toolResult，绝不碰 user / assistant 文本
+ *   · 绝不删除消息、不改顺序（toolCall 配对不能断）
+ *   · 保留最近 N 条（模型正在用的不能清）
+ *   · 短结果不清（省不了空间却可能正好有用）
+ *   · 写/改类工具的结果不清（那是"事实"不是"过程"）
+ *   · 缓存有效时默认**不修剪**（省的不如打破缓存亏的多）
+ */
+const {
+  pruneMessages,
+  shouldPrune,
+  estimateTokensFromChars,
+  CLEARED_TOOL_RESULT,
+  NEVER_PRUNABLE_TOOLS,
+  DEFAULT_PRUNE_OPTIONS,
+} = await import("../dist-electron/cerebro/session-prune.js");
+
+const toolResult = (name, len, id = "tc1") => ({
+  role: "toolResult",
+  toolCallId: id,
+  toolName: name,
+  content: [{ type: "text", text: "x".repeat(len) }],
+  isError: false,
+});
+
+const userMsg = (text) => ({ role: "user", content: [{ type: "text", text }] });
+const assistantMsg = (text) => ({ role: "assistant", content: [{ type: "text", text }] });
+
+test("L1：清理大工具结果，但保留最近 N 条", () => {
+  /* 造 10 条超长 read 结果，keepRecent=3 → 应清掉前 7 条 */
+  const msgs = Array.from({ length: 10 }, (_, i) => toolResult("read", 9_000, `tc${i}`));
+  const r = pruneMessages(msgs, { keepRecent: 3, maxCharsPerResult: 1_500 });
+
+  assert.equal(r.cleared + r.softTrimmed, 7, "应处理前 7 条");
+  assert.ok(r.savedChars > 0);
+  /* 后 3 条必须原样 */
+  for (let i = 7; i < 10; i++) {
+    assert.equal(msgs[i].content[0].text.length, 9_000, `第 ${i} 条不该被动`);
+    assert.equal(r.messages[i], msgs[i], "未改动的应是同一个引用");
+  }
+});
+
+test("L1：绝不碰 user / assistant 的文本", () => {
+  const longText = "用户说过的话".repeat(3_000);
+  const msgs = [
+    userMsg(longText),
+    assistantMsg(longText),
+    toolResult("read", 9_000),
+    toolResult("read", 9_000),
+  ];
+  const r = pruneMessages(msgs, { keepRecent: 1, maxCharsPerResult: 1_500 });
+
+  assert.equal(r.messages[0], msgs[0], "user 消息必须原样（同引用）");
+  assert.equal(r.messages[1], msgs[1], "assistant 消息必须原样");
+  assert.equal(r.messages[0].content[0].text.length, longText.length);
+});
+
+test("L1：不删除消息、不改顺序（toolCall 配对不能断）", () => {
+  /**
+   * 这是最硬的一条：provider 要求 toolCall 与 toolResult 的 id 必须对上。
+   * 删掉一条 = 整个请求被拒。
+   */
+  const msgs = [
+    { role: "assistant", content: [{ type: "toolCall", id: "tc1", name: "read", arguments: {} }] },
+    toolResult("read", 9_000, "tc1"),
+    { role: "assistant", content: [{ type: "toolCall", id: "tc2", name: "read", arguments: {} }] },
+    toolResult("read", 9_000, "tc2"),
+  ];
+  const r = pruneMessages(msgs, { keepRecent: 0, maxCharsPerResult: 1_500 });
+
+  assert.equal(r.messages.length, msgs.length, "长度不能变");
+  assert.equal(r.messages[0].role, "assistant");
+  assert.equal(r.messages[1].toolCallId, "tc1", "toolCallId 必须保留");
+  assert.equal(r.messages[3].toolCallId, "tc2");
+  /* 配对仍完整 */
+  const ids = r.messages.filter((m) => m.role === "toolResult").map((m) => m.toolCallId);
+  assert.deepEqual(ids, ["tc1", "tc2"]);
+});
+
+test("L1：写/改类工具的结果不清（那是事实不是过程）", () => {
+  const msgs = [
+    toolResult("write", 9_000),
+    toolResult("edit", 9_000),
+    toolResult("MultiEdit", 9_000),
+    toolResult("read", 9_000),
+  ];
+  const r = pruneMessages(msgs, { keepRecent: 0, maxCharsPerResult: 1_500 });
+  /* 只有 read 那条被处理 */
+  assert.equal(r.cleared + r.softTrimmed, 1);
+  for (const bad of NEVER_PRUNABLE_TOOLS) {
+    const idx = msgs.findIndex((m) => m.toolName === bad);
+    if (idx >= 0) assert.equal(r.messages[idx], msgs[idx], `${bad} 结果不该被动`);
+  }
+});
+
+test("L1：短结果不清（省不了空间却可能正好有用）", () => {
+  const msgs = [toolResult("ls", 200), toolResult("ls", 300), toolResult("ls", 9_000)];
+  const r = pruneMessages(msgs, { keepRecent: 0, maxCharsPerResult: 1_500 });
+  /* 前两条 ≤1500 保持原样，只有第三条被处理 */
+  assert.equal(r.messages[0], msgs[0]);
+  assert.equal(r.messages[1], msgs[1]);
+  assert.equal(r.cleared + r.softTrimmed, 1);
+});
+
+test("L1：软修剪保留首尾（结论通常在尾部）", () => {
+  const head = "HEAD-MARK".padEnd(50, "a");
+  const mid = "M".repeat(10_000);
+  const tail = "TAIL-CONCLUSION-MARK";
+  const msgs = [toolResult("grep", 0, "tc1")];
+  msgs[0].content = [{ type: "text", text: `${head}${mid}${tail}` }];
+
+  const r = pruneMessages([...msgs, ...Array(1).fill(toolResult("read", 10))], {
+    keepRecent: 0,
+    maxCharsPerResult: 1_500,
+  });
+  const out = r.messages[0].content[0].text;
+  assert.ok(out.length <= 1_600, `实际 ${out.length}`);
+  assert.ok(out.startsWith("HEAD"), "开头要保留（定位信息）");
+  assert.ok(out.includes("TAIL-CONCLUSION"), "结尾必须保留 —— 结论在那");
+});
+
+test("L1：无可清理内容时返回原数组（不做无谓重建）", () => {
+  const msgs = [userMsg("hi"), assistantMsg("hello")];
+  const r = pruneMessages(msgs);
+  assert.equal(r.changed, false);
+  assert.equal(r.messages, msgs, "应返回同一引用");
+});
+
+test("缓存判据：缓存已过期时直接修剪（不额外损失）", () => {
+  const d = shouldPrune(5_000, {
+    lastCacheRead: 13_000,
+    msSinceLastResponse: 600_000, // 10 分钟
+    ttlMs: 300_000, // 5 分钟
+    contextTokens: 100_000,
+  });
+  assert.equal(d.prune, true);
+  assert.match(d.reason, /过期/);
+});
+
+test("缓存判据：缓存仍有效且省得少时**不修剪**（否则净亏）", () => {
+  /**
+   * 这是本模块最重要的判断：实测命中率 97%、单次 cacheRead 常达 1.3 万 tok。
+   * 只省 5000 tok 就去修剪，等于丢掉 1.3 万 tok 的缓存命中。
+   */
+  const d = shouldPrune(5_000, {
+    lastCacheRead: 13_000,
+    msSinceLastResponse: 10_000, // 10 秒，缓存还热
+    ttlMs: 300_000,
+    contextTokens: 100_000,
+  });
+  assert.equal(d.prune, false, "省 5000 < 成本 19500，不该修剪");
+  assert.match(d.reason, /不足/);
+});
+
+test("缓存判据：缓存仍有效但省得足够多时可以修剪", () => {
+  const d = shouldPrune(30_000, {
+    lastCacheRead: 13_000,
+    msSinceLastResponse: 10_000,
+    ttlMs: 300_000,
+    contextTokens: 100_000,
+  });
+  assert.equal(d.prune, true, "省 30000 ≥ 13000×1.5，值得打破缓存");
+});
+
+test("缓存判据：TTL 未知时按「可能有效」保守处理（不假定过期）", () => {
+  const d = shouldPrune(5_000, {
+    lastCacheRead: 13_000,
+    msSinceLastResponse: 9_999_999,
+    ttlMs: null, // 未知
+    contextTokens: 100_000,
+  });
+  assert.equal(d.prune, false, "TTL 未知不能假定过期 —— 那会白丢缓存");
+});
+
+test("缓存判据：没有缓存命中时修剪无损失", () => {
+  const d = shouldPrune(500, {
+    lastCacheRead: 0,
+    msSinceLastResponse: 1_000,
+    ttlMs: 300_000,
+    contextTokens: 50_000,
+  });
+  assert.equal(d.prune, true);
+  assert.match(d.reason, /未建立/);
+});
+
+test("缓存判据：没有可清理内容时不修剪", () => {
+  const d = shouldPrune(0, {
+    lastCacheRead: 13_000,
+    msSinceLastResponse: 1_000,
+    ttlMs: 300_000,
+    contextTokens: 50_000,
+  });
+  assert.equal(d.prune, false);
+});
+
+test("L1：token 估算与 SDK 同口径（chars/4）", () => {
+  assert.equal(estimateTokensFromChars(4), 1);
+  assert.equal(estimateTokensFromChars(5), 2);
+  assert.equal(estimateTokensFromChars(0), 0);
+  assert.equal(estimateTokensFromChars(-10), 0);
+});
+
+test("L1：占位文本明确说明是清理而非丢失", () => {
+  /**
+   * 这条守的是「模型能理解发生了什么」。如果占位符写成 "null" 或空，
+   * 模型可能以为工具返回了空内容，从而重跑一遍工具。
+   */
+  assert.match(CLEARED_TOOL_RESULT, /清理/);
+  assert.ok(CLEARED_TOOL_RESULT.length > 5);
+});

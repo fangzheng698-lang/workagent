@@ -117,6 +117,17 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 压缩净收益（单次 + 跨压缩趋势）。 */
   contextPayoff: () => ipcRenderer.invoke("cerebro:context:payoff"),
 
+  /**
+   * L1 轻量清理开关（默认关闭）。
+   *
+   * 关闭是有意的：实测无判据修剪每次都亏（省的不如打破缓存丢掉的多）。
+   */
+  setContextPrune: (payload: { enabled: boolean; keepRecent?: number; maxCharsPerResult?: number }) =>
+    ipcRenderer.invoke("cerebro:context:prune", payload),
+
+  /** L1 状态：上次清理了什么、为什么没清理。 */
+  contextPruneInfo: () => ipcRenderer.invoke("cerebro:context:prune:info"),
+
   /** 日记（agent_end 自动落盘的轮次记录）。 */
   diary: () => ipcRenderer.invoke("cerebro:diary"),
 

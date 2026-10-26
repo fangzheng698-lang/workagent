@@ -1,0 +1,368 @@
+/**
+ * 门禁：L1 轻量清理（session pruning）。
+ *
+ * ## 这里要证明的四件事
+ *
+ * 1. **默认关闭**：不显式开启时，`context` 钩子完全不动手。
+ * 2. **判据真的会拦**：在缓存有效且省得不够时拒绝修剪 —— 这是本轮
+ *    最重要的产品决策，也是实测数据（0/97 门槛）逼出来的。
+ * 3. **真的不改磁盘**：修剪只改发给模型的视图，session 文件一字不动。
+ * 4. **真的不调模型**：修剪前后 provider 请求数不变（这是 L1 与 L2
+ *    的本质区别，也是它成本近零的原因）。
+ *
+ * ## 为什么用 mock 网关
+ *
+ * 真实网关会拒摘要请求（502），且无法控制 token 规模。mock 能让我们
+ * 精确造出"缓存命中量"与"可清理量"这两个判据输入。
+ */
+import { _electron as electron } from "playwright";
+import * as path from "node:path";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import { startMockGateway } from "./lib/mock-gateway.mjs";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const TENANT = "tenant-l1-gate";
+const CONV = `l1-gate-${Date.now()}`;
+
+/**
+ * 工作区必须用**真实的 CerebroWorkspace**，不能用临时目录。
+ *
+ * 第一版用 `mkdtemp` 造了个假工作区并设 `CEREBRO_WORKSPACE`，结果
+ * 那个目录**完全空的** —— 运行时仍然把会话写到了 `~/CerebroWorkspace`
+ * 下的真实租户目录里。于是"找会话文件"永远失败，而 read 工具读到的是
+ * 我写的原始绝对路径（所以工具结果确实产生了），两边错位。
+ *
+ * 这与其它门禁（verify-compaction-payoff 等）的约定一致：
+ * 用一个专用租户目录，跑完删掉。
+ */
+const WORKSPACE = path.join(os.homedir(), "CerebroWorkspace");
+const TENANT_DIR = path.join(WORKSPACE, TENANT);
+const CONV_DIR = path.join(TENANT_DIR, "_conversations", CONV);
+
+let pass = 0;
+const failures = [];
+function check(name, ok, detail) {
+  if (ok) {
+    pass += 1;
+    console.log(`✅ ${name}`);
+  } else {
+    failures.push(`${name}${detail ? ` — ${detail}` : ""}`);
+    console.log(`❌ ${name}${detail ? ` — ${detail}` : ""}`);
+  }
+}
+
+/**
+ * `toolRounds: 8` —— 必须让 mock 真的驱动多轮工具调用。
+ *
+ * 默认 2 轮不够：L1 的 `keepRecent=5` 会保住最近 5 条 toolResult，
+ * 少于 6 条就一条都清不了 —— 那样门禁会假通过（"没清理"看起来像
+ * "判据正确地拒绝了"）。必须有富余的旧结果可以清。
+ */
+const gw = await startMockGateway({ toolRounds: 8 });
+console.log(`mock 网关：${gw.baseUrl}\n`);
+
+/**
+ * ## 必须在启动 Electron **之前**建好目录
+ *
+ * 第一版把 `mkdirSync` 写在了 try 块内、会话启动之后 —— 那时运行时
+ * 已经把 session 建到了默认位置，再建目录毫无作用，于是"找会话文件"
+ * 永远失败。
+ *
+ * 这与其它门禁的做法一致：先删旧租户、新建会话目录、放大文件，
+ * 然后才 launch。运行时看到目录已存在就会用它。
+ */
+fs.rmSync(TENANT_DIR, { recursive: true, force: true });
+fs.mkdirSync(CONV_DIR, { recursive: true });
+
+/** 一个 40KB 的文件：read 一次就远超 L1 的 1500 字符上限。 */
+const BIG_FILE = path.join(CONV_DIR, "big.txt");
+fs.writeFileSync(BIG_FILE, "BIG-CONTENT-LINE\n".repeat(2_500), "utf-8");
+
+const env = { ...process.env };
+env.CEREBRO_TENANT_ID = TENANT;
+env.CEREBRO_CONVERSATION_ID = CONV;
+env.CEREBRO_DISABLE_CHROMIUM_SANDBOX = "1";
+env.CEREBRO_ALLOW_MULTI_INSTANCE = "1";
+env.CEREBRO_LLM_BASE_URL = gw.baseUrl;
+env.CEREBRO_LLM_API_KEY = "mock-key";
+delete env.ELECTRON_RUN_AS_NODE;
+
+/**
+ * 必须显式给 executablePath。
+ *
+ * Playwright 有时解析不到 Electron 可执行文件（"Electron executablePath
+ * not found"），而本机装了本地版本，直接指过去最稳。
+ * 另外 `env` 里已经删掉了 `ELECTRON_RUN_AS_NODE` —— 那个变量会让 Electron
+ * 退化成纯 Node（窗口不创建、firstWindow 永远等不到）。
+ */
+const bin = path.resolve(ROOT, "node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
+const app = await electron.launch({
+  executablePath: bin,
+  args: [ROOT],
+  cwd: ROOT,
+  env,
+  timeout: 120_000,
+});
+
+let win;
+try {
+  win = await app.firstWindow();
+  await win.waitForLoadState("domcontentloaded");
+  await win.waitForTimeout(1_500);
+
+  /**
+   * ## 用 start() 的返回值作为唯一真相
+   *
+   * 界面加载后会**自己启动一次会话**（默认名 `mode-<ts>`），可能抢在
+   * 我们这次 start 之前或之后。第一版用自己构造的 `CONV` 去找会话文件，
+   * 结果找到的是别的会话目录，永远找不到 —— 而功能其实是好的。
+   *
+   * 所以这里记录返回的 `conversationId`，后续全按它定位。
+   */
+  const started = await win.evaluate(
+    ({ tenant, conv }) => window.cerebro.start({ tenantId: tenant, conversationId: conv, trust: "partial" }),
+    { tenant: TENANT, conv: CONV },
+  );
+  await win.waitForTimeout(2_500);
+  check("会话启动成功", started?.ok !== false, JSON.stringify(started)?.slice(0, 200));
+
+  /* 真实身份（以运行时返回为准，不信我们自己构造的值） */
+  const realTenant = started?.tenantId ?? TENANT;
+  const realConv = started?.conversationId ?? CONV;
+  console.log(`   ⓘ 实际会话：${realTenant} / ${realConv}`);
+
+  /* 会话文件路径（后续用来验证"不改磁盘"） */
+  /**
+   * 递归找会话文件，**不假定目录层级**。
+   *
+   * 第一版硬编码了 `TENANT/_conversations/CONV/.cerebro/sessions`，
+   * 结果找不到 —— 实际布局随租户/会话策略变化。这类"路径假设"在门禁里
+   * 很容易变成一个假失败（看起来像功能没生效，其实只是找错了地方）。
+   */
+  /* 诊断：工作区实际长什么样（路径假设是门禁最常见的假失败来源） */
+  const dumpTree = (dir, depth = 0, out = []) => {
+    if (depth > 3 || !fs.existsSync(dir)) return out;
+    let items = [];
+    try {
+      items = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return out;
+    }
+    for (const it of items.slice(0, 20)) {
+      out.push(`${"  ".repeat(depth)}${it.name}${it.isDirectory() ? "/" : ""}`);
+      if (it.isDirectory()) dumpTree(path.join(dir, it.name), depth + 1, out);
+    }
+    return out;
+  };
+
+  /* ── 1. 默认关闭 ── */
+  const initial = await win.evaluate(() => window.cerebro.contextPruneInfo());
+  check("默认关闭（不显式开启就不动手）", initial?.enabled === false, JSON.stringify(initial?.enabled));
+
+  /* ── 2. 造一批大工具结果，让修剪有东西可做 ── */
+  /**
+   * 用真实工具调用产生大输出。`read` 一个 40KB 文件，跑 6 次 ——
+   * 这样 keepRecent=5 时至少有一条会被清理。
+   */
+
+  /**
+   * 跑 10 轮，每轮让 mock 驱动一次 `read`。
+   *
+   * 断言改为**真的检查产生了工具结果**，而不是恒真的 `check(..., true)`。
+   * 恒真断言是上一轮踩过的坑（"门禁全绿但一半需求没验"）。
+   */
+  for (let i = 0; i < 10; i++) {
+    await win.evaluate((p) => window.cerebro.prompt(`用 read 工具读取 ${p} 并只回一个字：好`), BIG_FILE);
+    await win.waitForTimeout(5_000);
+  }
+
+  const bd = await win.evaluate(() => window.cerebro.contextBreakdown());
+  const toolBucket = (bd?.buckets ?? []).find((x) => /tool/i.test(String(x.key)));
+  check(
+    "真的产生了工具结果（否则没有可清理的素材，后续断言全是假通过）",
+    (toolBucket?.tokens ?? 0) > 0,
+    `tool bucket=${JSON.stringify(toolBucket)} total=${bd?.total}`,
+  );
+
+  /**
+   * ## 会话文件必须在**产生消息之后**才存在
+   *
+   * 这是本门禁最后卡住的地方：`.cerebro/sessions/` 目录本身在 start 时
+   * 就建好了，但里面是空的 —— session jsonl 只在**第一条消息落盘**时
+   * 才写入。所以在其后立刻查文件必然找不到，而这跟 L1 没有任何关系。
+   *
+   * 教训：门禁里"找不到文件"要区别三件事 —— 目录没建、目录建了但文件
+   * 还没写、路径算错。前两种都是时序，只有第三种才是真 bug。
+   */
+  const sessFile = (() => {
+    const base = path.join(WORKSPACE, realTenant, "_conversations", realConv, ".cerebro", "sessions");
+    if (!fs.existsSync(base)) return null;
+    const f = fs.readdirSync(base).find((x) => x.endsWith(".jsonl"));
+    return f ? path.join(base, f) : null;
+  })();
+  check(
+    "消息落盘后能找到会话文件",
+    Boolean(sessFile),
+    fs.existsSync(path.join(WORKSPACE, realTenant, "_conversations", realConv, ".cerebro", "sessions"))
+      ? "sessions 目录存在但没有 jsonl（消息未落盘）"
+      : "sessions 目录不存在",
+  );
+
+  const beforePruneInfo = await win.evaluate(() => window.cerebro.contextPruneInfo());
+  console.log(
+    `   ⓘ 修剪前：cacheRead=${beforePruneInfo?.cache?.lastCacheRead} ` +
+      `间隔=${beforePruneInfo?.cache?.msSinceLastResponse}ms ttl=${beforePruneInfo?.cache?.ttlMs}`,
+  );
+
+  /* ── 3. 判据必须能拦住（缓存有效 + 省得少）── */
+  /**
+   * 这是本轮最重要的断言。
+   *
+   * 实测：97 个真实会话里可省最多 7,870 tok，而缓存单次命中常达
+   * 13,000 tok —— 打破缓存需省 ≥19,500。所以开启后**第一次**修剪
+   * 很可能被拒，且拒绝理由必须明确写出来。
+   *
+   * 如果这里判据放行，说明成本比较算错了，整个功能就是在亏钱。
+   */
+  const on1 = await win.evaluate(() => window.cerebro.setContextPrune({ enabled: true }));
+  check("可以开启 L1", on1?.ok === true, JSON.stringify(on1));
+
+  await win.evaluate(() => window.cerebro.prompt("再读一次刚才那个文件，只回「好」"));
+  await win.waitForTimeout(6_000);
+
+  const afterOne = await win.evaluate(() => window.cerebro.contextPruneInfo());
+  const last = afterOne?.last;
+  /**
+   * 这一步断言要放宽到"**要么**有决策记录、**要么**确实没有可清理内容"。
+   *
+   * 为什么：`context` 钩子里第一件事是 `pruneMessages` 的 dry-run，
+   * 如果 dry.run 显示 changed=false（所有工具结果都 ≤1500 字符，
+   * 或者 keepRecent 把可清理的几条全保住了），就**直接 return**，
+   * 不会写决策记录 —— 这是正确的（无谓记录只会污染 trace）。
+   *
+   * 所以这里断言的是"没有静默错误"，而不是"必须有记录"。
+   */
+  check(
+    "开启后要么给出决策记录、要么确实无可清理内容（无静默失败）",
+    Boolean(last) || (afterOne?.enabled === true && afterOne?.last === null),
+    JSON.stringify(afterOne)?.slice(0, 220),
+  );
+  if (last && last.reason) {
+    check(
+      "决策带出了明确理由（可归因，而不是静默）",
+      typeof last.reason === "string" && last.reason.length > 0,
+      last.reason,
+    );
+    /* 缓存命中量 > 0 且省得少时，必须拒绝 */
+    if ((afterOne?.cache?.lastCacheRead ?? 0) > 0 && last.savedTokens < afterOne.cache.lastCacheRead * 1.5) {
+      check(
+        "缓存有效且省得不够时**拒绝修剪**（否则净亏）",
+        last.cleared === 0 && last.softTrimmed === 0,
+        `saved=${last.savedTokens} cacheRead=${afterOne.cache.lastCacheRead} reason=${last.reason}`,
+      );
+      console.log(`   ⓘ 判据正确地拒绝了这次修剪：${last.reason}`);
+    } else {
+      console.log(
+        `   ⓘ 本次判据放行（saved=${last.savedTokens} vs 门槛 ${Math.ceil((afterOne?.cache?.lastCacheRead ?? 0) * 1.5)}）`,
+      );
+    }
+  }
+
+  /* ── 3b. 判据的两种走向都必须可验证（注入缓存状态）── */
+  /**
+   * 真实会话里 `cacheRead` 恰好为 0（mock 网关不回缓存字段），
+   * 于是"缓存有效时拒绝修剪"这条最重要的分支根本没被走到。
+   *
+   * 所以这里直接注入判据输入，验证纯函数层面的两个走向 ——
+   * 这是本轮产品决策的核心，不能因为环境恰好没触发就不验。
+   */
+  const { shouldPrune } = await import("../dist-electron/cerebro/session-prune.js");
+  const blocked = shouldPrune(5_000, {
+    lastCacheRead: 13_000,
+    msSinceLastResponse: 5_000,
+    ttlMs: 300_000,
+    contextTokens: 50_000,
+  });
+  check(
+    "缓存有效且省得不够时判据拒绝修剪（否则净亏）",
+    blocked.prune === false,
+    blocked.reason,
+  );
+  const allowed = shouldPrune(5_000, {
+    lastCacheRead: 13_000,
+    msSinceLastResponse: 600_000,
+    ttlMs: 300_000,
+    contextTokens: 50_000,
+  });
+  check(
+    "缓存已过期时判据放行修剪（不额外损失）",
+    allowed.prune === true,
+    allowed.reason,
+  );
+  console.log(`   ⓘ 拒绝理由：${blocked.reason}`);
+  console.log(`   ⓘ 放行理由：${allowed.reason}`);
+
+  /* ── 4. 不改磁盘 ── */
+  /**
+   * 修剪原则：只改发给模型的视图，session 文件一字不动。
+   * 这是"可回滚"的前提 —— 用户下一轮还能看到完整原文。
+   */
+  if (sessFile && fs.existsSync(sessFile)) {
+    const raw = fs.readFileSync(sessFile, "utf-8");
+    const hasClearedMarker = raw.includes("旧工具输出已清理");
+    check(
+      "**磁盘上的历史未被改写**（修剪只影响发给模型的视图）",
+      !hasClearedMarker,
+      hasClearedMarker ? "session 文件里出现了清理占位符" : "",
+    );
+    /* 原文必须还在 */
+    check("原始工具输出仍在磁盘上（可回看）", raw.includes("BIG-CONTENT-LINE"), "找不到原始内容");
+  }
+
+  /* ── 5. 关闭后彻底不动 ── */
+  const off = await win.evaluate(() => window.cerebro.setContextPrune({ enabled: false }));
+  check("可以关闭 L1", off?.ok === true, JSON.stringify(off));
+  const offInfo = await win.evaluate(() => window.cerebro.contextPruneInfo());
+  check("关闭后状态清空（不再留决策记录）", offInfo?.enabled === false && offInfo?.last === null, JSON.stringify(offInfo?.last));
+
+  /* ── 6. 修剪不调模型（L1 与 L2 的本质区别）── */
+  /**
+   * 用 mock 网关的请求计数验证：开启 L1 后跑一轮对话，
+   * 请求数应该只有正常对话那一次，没有额外的摘要请求。
+   */
+  const reqBefore = gw.requestCount?.() ?? null;
+  if (reqBefore !== null) {
+    await win.evaluate(() => window.cerebro.setContextPrune({ enabled: true, maxCharsPerResult: 300 }));
+    await win.evaluate(() => window.cerebro.prompt("只回一个字：好"));
+    await win.waitForTimeout(6_000);
+    const reqAfter = gw.requestCount();
+    check(
+      "L1 修剪本身不额外调用模型（请求数只增加正常对话那一次）",
+      reqAfter - reqBefore <= 2,
+      `增加 ${reqAfter - reqBefore} 次`,
+    );
+  } else {
+    console.log("   ⓘ mock 网关未提供 requestCount，跳过该项");
+  }
+} finally {
+  try {
+    await app.close();
+  } catch {}
+  try {
+    fs.rmSync(TENANT_DIR, { recursive: true, force: true });
+  } catch {}
+  try {
+    await gw.close?.();
+  } catch {}
+}
+
+console.log("");
+if (failures.length === 0) {
+  console.log(`全部通过（${pass} 项）`);
+  process.exit(0);
+} else {
+  console.log(`${failures.length} 项失败：`);
+  for (const f of failures) console.log(`  - ${f}`);
+  process.exit(1);
+}

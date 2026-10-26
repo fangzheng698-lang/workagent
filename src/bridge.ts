@@ -407,6 +407,28 @@ export interface CompressionLoss {
   };
 }
 
+/**
+ * L1 修剪的可观测状态。
+ *
+ * `last.reason` 是这里最重要的一项：它回答"为什么这次没清理"。
+ * 少了它，用户开了开关发现没变化会以为坏了 —— 而实际是判据
+ * 正确地拒绝了亏本的修剪。
+ */
+export interface PruneInfo {
+  enabled: boolean;
+  options: { keepRecent: number; maxCharsPerResult: number } | null;
+  last: {
+    at: string;
+    cleared: number;
+    softTrimmed: number;
+    savedTokens: number;
+    reason: string;
+    messageCount: number;
+  } | null;
+  cache: { lastCacheRead: number; msSinceLastResponse: number | null; ttlMs: number | null };
+  error?: string;
+}
+
 export interface PayoffItem {
   /** 压缩原因（manual / threshold / overflow …）。 */
   reason: string;
@@ -743,6 +765,22 @@ export interface CerebroBridge {
     | { ok: true; path: string; backup: string; removed: string }
     | { ok: false; error: string; matchCount?: number }
   >;
+  /**
+   * L1 轻量清理开关（默认关闭）。
+   *
+   * 关闭是有意的：实测无判据修剪每次都亏 —— 97 个真实会话里
+   * 可省总量 15,935 tok，单会话最多 7,870，而缓存单次命中常达 13,000，
+   * 打破缓存需省 ≥19,500，**满足门槛的会话 0 个**。
+   */
+  setContextPrune(payload: {
+    enabled: boolean;
+    keepRecent?: number;
+    maxCharsPerResult?: number;
+  }): Promise<{ ok: boolean; info?: PruneInfo; error?: string }>;
+
+  /** L1 状态：上次清理了什么、为什么没清理。 */
+  contextPruneInfo(): Promise<PruneInfo>;
+
   /**
    * 上下文预算：压缩阈值 + 压缩后重读预算。
    *
