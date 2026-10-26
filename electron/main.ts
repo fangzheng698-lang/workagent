@@ -696,6 +696,21 @@ app.whenReady().then(() => {
     return runtime.memoryDelete(payload?.text ?? "");
   });
 
+  /**
+   * 上下文预算的可解释状态（压缩阈值 + 重读预算）。
+   *
+   * 存在的理由：这两个数字原本完全不可见。换模型后压缩频率变了，
+   * 用户只能觉得"这模型怎么老在压缩"，无法归因到阈值算错。
+   */
+  ipcMain.handle("cerebro:context:budget", () => {
+    if (!runtime) return { window: 0, compaction: null, recall: null };
+    try {
+      return runtime.contextBudgetInfo();
+    } catch (e) {
+      return { window: 0, compaction: null, recall: null, error: (e as Error).message };
+    }
+  });
+
   /* ─────────── 技能沉淀（对话里的做法 → 可复用的 /技能） ─────────── */
 
   ipcMain.handle("cerebro:skill:create", (_e, payload: { name: string; description: string }) => {

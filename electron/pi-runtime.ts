@@ -117,6 +117,16 @@ import {
   type RecallOptions,
 } from "./cerebro/recall-plan.js";
 import {
+  planCompactionSettings,
+  compactionTriggerTokens,
+  type CompactionSettingsPlan,
+} from "./cerebro/context-budget.js";
+import {
+  planAdaptiveRecall,
+  toRecallOptions,
+  type AdaptiveBudgetPlan,
+} from "./cerebro/recall-budget.js";
+import {
   factFingerprint,
   freshnessNote,
   freshnessOf,
@@ -516,8 +526,17 @@ export class PiRuntime {
     injected: boolean;
     error?: string;
   } | null = null;
-  /** 压缩后重读的预算参数（可运行期热更）。 */
-  private recallOptions: RecallOptions = { ...DEFAULT_RECALL_OPTIONS };
+  /**
+   * 压缩后重读的**显式覆盖**（用户设置）。null = 不做覆盖，走自适应。
+   *
+   * 语义从"预算参数"改成了"覆盖参数"，因为预算现在按窗口算。
+   * 保留这个字段是为了不掐断显式配置这条路 —— 自适应只是默认值。
+   */
+  private recallOptionsOverride: RecallOptions | null = null;
+  /** 最近一次使用的压缩阈值（start 时按模型窗口算的；供界面解释）。 */
+  private lastCompactionBudget: CompactionSettingsPlan | null = null;
+  /** 最近一次重读用的自适应预算（每次压缩后更新；供界面与门禁取证）。 */
+  private lastRecallBudget: AdaptiveBudgetPlan | null = null;
   /** 技能名 → 域 的手工索引（用户可在设置页覆盖 frontmatter 的分类）。 */
   private skillDomainIndex: Record<string, string> = mergeSkillDomainIndex();
   /**
@@ -1038,10 +1057,57 @@ export class PiRuntime {
     // 记住"这是恢复的会话"：首轮能力通知要显式作废 transcript 里的陈旧结论
     this.resumedWithHistory = resumed;
 
+    /**
+     * 压缩阈值：按模型窗口缩放，而不是用 SDK 的绝对值。
+     *
+     * ## 为什么必须在这里做（不动用户全局设置）
+     *
+     * Pi 默认 `reserveTokens: 16384` / `keepRecentTokens: 20000` 是绝对值，
+     * 与窗口大小无关。触发条件是 `contextTokens > window - reserveTokens`：
+     *
+     *   · 32k 窗口 → 15616 就触发，即 **48% 开始压缩**，压得过于频繁；
+     *   · 16k 窗口 → 阈值 **-384**，任何正数都大于它 → **刚开新会话就压缩**，
+     *     而会话里没内容 → "Nothing to compact (session too small)"。
+     *     这个报错看起来像内容不够，实际是阈值算错了。
+     *
+     * 换大窗口也不对：200k 下 reserve 只占 8%，模型回复被截断的风险上升。
+     *
+     * 所以按窗口等比缩放（见 context-budget.ts）。**128k 时结果精确等于
+     * SDK 默认值**，对现有配置行为零变化 —— 这点很重要，否则"顺手改了
+     * 现有表现"很难被察觉。
+     *
+     * ## 为什么用 inMemory 而不是改设置文件
+     *
+     * `SettingsManager.create()` 会读写 `~/.pi/agent/settings.json`（或
+     * agentDir 下的同名文件），那是**用户自己的全局配置**。为了一个
+     * 按模型算的派生值去改用户的文件，副作用远超收益：用户在别处打开
+     * Pi 也会受影响，而且换回大模型时值还是旧的。
+     *
+     * `inMemory()` 只在本进程内存里生效，天然跟随"当前这个会话用哪个模型"。
+     */
+    const modelWindow = pinnedModel?.contextWindow ?? 0;
+    const compactionPlan = planCompactionSettings(modelWindow);
+    this.lastCompactionBudget = compactionPlan;
+    if (compactionPlan.window > 0 && compactionPlan.scaled) {
+      console.log(
+        `[cerebro] 压缩阈值按窗口 ${compactionPlan.window} 缩放：` +
+          `reserve ${compactionPlan.reserveTokens} / keepRecent ${compactionPlan.keepRecentTokens}` +
+          `（触发点 ${compactionTriggerTokens(compactionPlan)} tok）`,
+      );
+    }
+    const settingsManager = SettingsManager.inMemory({
+      compaction: {
+        enabled: true,
+        reserveTokens: compactionPlan.reserveTokens,
+        keepRecentTokens: compactionPlan.keepRecentTokens,
+      },
+    });
+
     const { session } = await createAgentSession({
       cwd: ws,
       agentDir,
       sessionManager,
+      settingsManager,
       resourceLoader: loader,
       // 钉死模型：不传则 Pi 自己挑"第一个可用"，可能不是配置里指定的
       ...(modelRuntime ? { modelRuntime } : {}),
@@ -3571,6 +3637,80 @@ export class PiRuntime {
     }
   }
 
+  /**
+   * 上下文预算的可解释状态（界面 + 门禁取证）。
+   *
+   * ## 为什么必须暴露
+   *
+   * "什么时候会压缩""压缩后能读回多少"这两个数字原本完全不可见：
+   * 模型窗口变了、用户换了模型，行为就变了，但界面上什么都看不出来。
+   * 一旦压缩变频繁，用户只会觉得"这模型怎么老在压缩"，无法归因。
+   *
+   * 有了这个入口，至少能回答三件事：
+   *   · 当前模型的窗口是多少；
+   *   · 到多少 token 会触发压缩（而不是让用户猜）；
+   *   · 最近一次压缩后重读花了多少预算、依据是什么。
+   */
+  contextBudgetInfo(): {
+    window: number;
+    compaction: {
+      reserveTokens: number;
+      keepRecentTokens: number;
+      triggerTokens: number;
+      scaled: boolean;
+      reason: string;
+    } | null;
+    /** SDK 自己读到的压缩设置 —— 用来证明注入真的被采纳（null = 读不到）。 */
+    sdk: { enabled: boolean; reserveTokens: number; keepRecentTokens: number } | null;
+    recall: AdaptiveBudgetPlan | null;
+  } {
+    const liveWindow =
+      this.session?.model?.contextWindow ?? this.lastCompactionBudget?.window ?? 0;
+    const plan = this.lastCompactionBudget ?? planCompactionSettings(liveWindow);
+    /**
+     * SDK 侧实测值。
+     *
+     * ## 为什么要多读一遍（而不是只报告自己算的）
+     *
+     * `getCompactionSettings()` 就是 SDK 判定压缩时调用的**同一个方法**。
+     * 把自己算的值和它的返回值并列暴露，才能回答"注入到底生效了没有"。
+     *
+     * 少了这一项，界面上显示的永远是"我打算用多少"，而实际可能因为
+     * 注入失败仍在用 SDK 默认值 —— 两者在界面上完全一样，无法区分。
+     * 这正是这类"配置类"改动最容易出现的假通过。
+     */
+    let sdk: { enabled: boolean; reserveTokens: number; keepRecentTokens: number } | null = null;
+    try {
+      const s = this.session;
+      if (s) {
+        const got = s.settingsManager.getCompactionSettings(s.model);
+        sdk = {
+          enabled: got.enabled,
+          reserveTokens: got.reserveTokens,
+          keepRecentTokens: got.keepRecentTokens,
+        };
+      }
+    } catch {
+      /* 读不到就报 null，不猜 */
+    }
+
+    return {
+      window: liveWindow || plan.window,
+      compaction:
+        plan.window > 0
+          ? {
+              reserveTokens: plan.reserveTokens,
+              keepRecentTokens: plan.keepRecentTokens,
+              triggerTokens: compactionTriggerTokens(plan),
+              scaled: plan.scaled,
+              reason: plan.reason,
+            }
+          : null,
+      sdk,
+      recall: this.lastRecallBudget,
+    };
+  }
+
   /* ─────────────── 记忆清理（逐条确认） ─────────────── */
 
   /**
@@ -5488,10 +5628,33 @@ export class PiRuntime {
    * 会凭空多烧一轮 token，而模型很可能只回一句"已读取"。
    */
   private async recallAfterCompaction(
-    result?: { details?: unknown } | undefined,
+    result?: { details?: unknown; estimatedTokensAfter?: number; tokensBefore?: number } | undefined,
   ): Promise<void> {
     if (!this.session) return;
     if (this.opts.compactionRecallEnabled === false) return;
+
+    /**
+     * 预算自适应：先看压缩后还剩多少空间，再决定花多少 token 重读。
+     *
+     * ## 为什么不能沿用固定的 8k
+     *
+     * 固定值在不同窗口上含义完全不同：8k 在 200k 窗口是 4%（偏保守），
+     * 在 32k 窗口是 25%（吃掉四分之一），在 16k 窗口直接 50%。
+     * 更要紧的是**每次压缩腾出的空间差别极大**：可能腾出 80%，也可能
+     * 只腾出 5%。固定预算在后者会把刚腾出的空间又填回去 —— 压缩白做。
+     *
+     * 所以按 `estimatedTokensAfter` 算余量，取其中一个很小的比例（10%）。
+     * 数据缺失时退回固定预算（fail-open），不让功能在旧事件上静默失效。
+     *
+     * ## 窗口从哪来
+     *
+     * 用 `session.model.contextWindow`（`getContextUsage` 用的同一个来源）。
+     * 不能读 `lastCompactionBudget.window`：那个是 start() 时的值，
+     * 而模型可能在会话中途被切换（Ctrl+P / 路由），旧窗口会让余量算错。
+     */
+    const liveWindow = this.session.model?.contextWindow ?? this.lastCompactionBudget?.window ?? 0;
+    const budgetPlan = planAdaptiveRecall(liveWindow, result?.estimatedTokensAfter);
+    this.lastRecallBudget = budgetPlan;
 
     const details = result?.details as
       | { readFiles?: unknown; modifiedFiles?: unknown }
@@ -5508,7 +5671,7 @@ export class PiRuntime {
         picked: [],
         skipped: [],
         estimatedTokens: 0,
-        budgetTokens: this.recallOptions.budgetTokens ?? DEFAULT_RECALL_OPTIONS.budgetTokens,
+        budgetTokens: budgetPlan.budgetTokens,
         injected: false,
         error: "本次压缩没有记录任何文件操作",
       };
@@ -5528,14 +5691,23 @@ export class PiRuntime {
       },
     );
 
-    const plan = planFileRecall(candidates, this.recallOptions);
+    /**
+     * 合并优先级：用户显式配置 > 自适应结果。
+     *
+     * 为什么要留这个口子：自适应是"按窗口算的建议值"，而用户可能在
+     * 设置里明确要求"别读太多"或"多读几个"。显式意图永远优先 ——
+     * 否则用户改了设置发现没生效，会以为是 bug。
+     */
+    const recallOpts = toRecallOptions(budgetPlan, this.recallOptionsOverride);
+    const plan = planFileRecall(candidates, recallOpts);
+    const perFileLimit = recallOpts.perFileTokens ?? DEFAULT_RECALL_OPTIONS.perFileTokens;
     const parts: string[] = [];
     for (const f of plan.picked) {
       try {
         /* 再读一次而不复用 stat 的 size：两次之间文件可能变过，以实际读到的为准。 */
         const text = fs.readFileSync(f.path, "utf-8");
         /** 防御：读出来的内容若明显超出按大小估的量（比如被替换成巨大文件），跳过。 */
-        if (conservativeTokens(Buffer.byteLength(text, "utf8")) > (this.recallOptions.perFileTokens ?? DEFAULT_RECALL_OPTIONS.perFileTokens)) {
+        if (conservativeTokens(Buffer.byteLength(text, "utf8")) > perFileLimit) {
           plan.skipped.push({ path: f.path, reason: "读到的内容超出单文件上限，已放弃" });
           continue;
         }
@@ -5553,11 +5725,11 @@ export class PiRuntime {
         estimatedTokens: 0,
         budgetTokens: plan.budgetTokens,
         injected: false,
-        error: plan.summary,
+        error: `${plan.summary}｜${budgetPlan.reason}`,
       };
       this.appendTrace({
         type: "compaction",
-        message: `压缩后未重读文件：${plan.summary}`,
+        message: `压缩后未重读文件：${plan.summary}｜${budgetPlan.reason}`,
       });
       return;
     }
@@ -5595,7 +5767,15 @@ export class PiRuntime {
         budgetTokens: plan.budgetTokens,
         injected: true,
       };
-      this.appendTrace({ type: "compaction", message: `压缩后重读：${plan.summary}` });
+      /*
+       * trace 里带上预算来源。
+       * 没有这句时，"重读变少了"到底是预算自适应在起作用、还是文件被跳过，
+       * 事后完全分不清 —— 而这两者的处理方式完全不同。
+       */
+      this.appendTrace({
+        type: "compaction",
+        message: `压缩后重读：${plan.summary}｜${budgetPlan.reason}`,
+      });
       this.emit({ type: "post-compaction-recall", ...this.lastRecall });
     } catch (e) {
       this.lastRecall = {

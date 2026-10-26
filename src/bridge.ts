@@ -302,6 +302,17 @@ export interface SandboxConfigView {
     default: "deny" | "allow";
     rules: SecurityRuleView[];
   };
+  /** 会话目录之外的附加挂载（per-op 授权）。 */
+  mounts: Array<{
+    path: string;
+    target?: string;
+    read: boolean;
+    write: boolean;
+    delete: boolean;
+    note?: string;
+  }>;
+  /** 进程策略（环境裁剪，非调用拦截）。 */
+  process: { enabled: boolean; allowed: string[]; denied: string[] };
   memoryMB: number;
   cpus: number;
   pidsLimit: number;
@@ -649,6 +660,32 @@ export interface CerebroBridge {
     | { ok: true; path: string; backup: string; removed: string }
     | { ok: false; error: string; matchCount?: number }
   >;
+  /**
+   * 上下文预算：压缩阈值 + 压缩后重读预算。
+   *
+   * 两者都随模型窗口变化 —— 暴露出来是为了让"为什么压缩这么频繁"
+   * "为什么只读回两个文件"能被解释，而不是让用户猜。
+   */
+  contextBudget(): Promise<{
+    window: number;
+    compaction: {
+      reserveTokens: number;
+      keepRecentTokens: number;
+      triggerTokens: number;
+      scaled: boolean;
+      reason: string;
+    } | null;
+    /** SDK 自己读到的压缩设置（证明注入被采纳；null = 读不到）。 */
+    sdk: { enabled: boolean; reserveTokens: number; keepRecentTokens: number } | null;
+    recall: {
+      budgetTokens: number;
+      perFileTokens: number;
+      maxFiles: number;
+      spareTokens: number | null;
+      adaptive: boolean;
+      reason: string;
+    } | null;
+  }>;
   diary(): Promise<{ path: string; exists: boolean; content: string }>;
   deleteConversation(id: string): Promise<{ ok: boolean; error?: string }>;
 

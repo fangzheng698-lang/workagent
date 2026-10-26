@@ -1068,6 +1068,17 @@ export function usePiRuntime() {
     return b.memoryCuration();
   }, []);
 
+  /**
+   * 上下文预算（压缩阈值 + 重读预算）。
+   *
+   * 按需查询，不常驻轮询：它只在"用户想知道为什么压缩/读得少"时才需要。
+   */
+  const contextBudget = useCallback(async () => {
+    const b = bridge();
+    if (!b) return null;
+    return b.contextBudget();
+  }, []);
+
   /** 确认一条记忆仍然成立（重置新鲜度时钟，不改事实文本）。 */
   const memoryConfirm = useCallback(async (payload: { text: string }) => {
     const b = bridge();
@@ -1443,7 +1454,7 @@ export function usePiRuntime() {
     toolSecrets, setToolSecret, credentialStoreSecure,
     installSkill, uninstallSkill, scanSkillRepo,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
-    memoryCuration, memoryConfirm, memoryDelete,
+    memoryCuration, memoryConfirm, memoryDelete, contextBudget,
     skillCreate, diary, deleteConversation, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,
     securityAuditList, securityAuditClear, securityAuditExport, openBackupDir, sandboxProbe,

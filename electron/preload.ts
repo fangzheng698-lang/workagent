@@ -102,6 +102,14 @@ contextBridge.exposeInMainWorld("cerebro", {
   memoryDelete: (payload: { text: string }) =>
     ipcRenderer.invoke("cerebro:memory:delete", payload),
 
+  /**
+   * 上下文预算（压缩阈值 + 重读预算）。
+   *
+   * 让"多少 token 会压缩""压缩后能读回多少"变成可查的数字，
+   * 而不是让用户去猜。
+   */
+  contextBudget: () => ipcRenderer.invoke("cerebro:context:budget"),
+
   /** 日记（agent_end 自动落盘的轮次记录）。 */
   diary: () => ipcRenderer.invoke("cerebro:diary"),
 
