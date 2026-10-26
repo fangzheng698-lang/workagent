@@ -64,7 +64,22 @@ export type RuntimeEvent =
       delta?: string;
     }
   | { type: "turn-end" }
-  | { type: "compaction"; phase: "start" | "end"; reason: string; tokensBefore?: number; tokensAfter?: number }
+  /**
+   * 压缩事件。
+   *
+   * `failed` 必须与主进程同步（`electron/pi-runtime.ts` 的同名联合类型）——
+   * 两处各写一份是既有约定，漏一处会让类型检查放过、运行时拿到 undefined，
+   * 于是失败压缩在界面上仍显示"已压缩"。
+   */
+  | {
+      type: "compaction";
+      phase: "start" | "end";
+      reason: string;
+      tokensBefore?: number;
+      tokensAfter?: number;
+      failed?: boolean;
+      errorMessage?: string;
+    }
   | { type: "context"; tokens: number | null; window: number; percent: number | null }
   | { type: "stats"; userMessages: number; assistantMessages: number; toolCalls: number }
   | { type: "error"; message: string };

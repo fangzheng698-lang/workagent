@@ -701,7 +701,17 @@ export function usePiRuntime() {
                 id: nextId(),
                 kind: "compaction",
                 at: Date.now(),
-                text: `上下文已压缩（${reasonLabel(e.reason)}）${e.tokensBefore != null && e.tokensAfter != null ? `：${e.tokensBefore} → ${e.tokensAfter} tok` : ""}`,
+                /**
+                 * 失败与成功必须说不同的话。
+                 *
+                 * SDK 在失败时也发 `compaction_end`，只是 `result` 为
+                 * undefined。旧代码不区分，于是失败也显示"上下文已压缩"
+                 * —— 而实际上下文一点没变，用户会以为压过了、继续聊。
+                 * 本机 30 条失败压缩全都这样显示过。
+                 */
+                text: e.failed
+                  ? `压缩未完成（${reasonLabel(e.reason)}）：${e.errorMessage ?? "原因未知"}`
+                  : `上下文已压缩（${reasonLabel(e.reason)}）${e.tokensBefore != null && e.tokensAfter != null ? `：${e.tokensBefore} → ${e.tokensAfter} tok` : ""}`,
               },
             ]);
           }

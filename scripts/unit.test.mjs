@@ -2433,3 +2433,54 @@ test("趋势：腾出量为 0 时提示检查设置", () => {
   const t = summarizeTrend(items);
   assert.match(t.verdict, /keepRecent/);
 });
+
+/* ── 25. 压缩失败不得被当成成功（回归，2026-10-26 实测发现） ──
+ *
+ * ## 背景（真实数据）
+ *
+ * 本机 57 个租户 / 97 个会话的 trace 里有 **30 条压缩记录，全部 `? → ? tok`**，
+ * 且这些会话的 session 文件里**没有任何 compaction 条目** —— 全是失败压缩
+ * （网关对摘要请求一律 502，见 d1e28b0）。
+ *
+ * SDK 失败时 `result` 是 undefined，但 `compaction_end` 事件照样发。
+ * 旧代码只做 `e.result?.xxx ?? "?"`，于是失败会：
+ *   · 在 trace 里留下看起来"压缩过"的记录；
+ *   · 照样注入"上下文刚被压缩"（主动误导）；
+ *   · 照样记一条全 null 的净收益（污染趋势）。
+ *
+ * 这里守的是纯逻辑层：净收益在缺少 before/after 时**不得**给出 worthIt=true，
+ * 也不得编造任何数字。
+ */
+test("压缩失败（无 tokensBefore/After）时净收益绝不判为值得", () => {
+  const r = computeCompactionPayoff({
+    reason: "manual",
+    tokensBefore: null,
+    tokensAfter: null,
+    summaryText: null,
+    summaryUsage: null,
+    recallTokens: null,
+    compressedChars: null,
+    durationMs: null,
+  });
+  assert.equal(r.worthIt, false, "失败必须判为不值得，不能绿灯");
+  assert.equal(r.reclaimedTokens, null);
+  assert.equal(r.netTokens, null);
+  assert.equal(r.netRatio, null);
+  assert.match(r.summary, /无法计算净收益/);
+});
+
+test("压缩失败进入趋势时不贡献任何腾出量（不能污染累计）", () => {
+  const fail = computeCompactionPayoff({
+    reason: "manual",
+    tokensBefore: null,
+    tokensAfter: null,
+    summaryText: null,
+    summaryUsage: null,
+    recallTokens: null,
+    compressedChars: null,
+    durationMs: null,
+  });
+  const t = summarizeTrend([fail]);
+  assert.equal(t.count, 0, "无 before/after 的记录不该计入趋势样本");
+  assert.match(t.verdict, /还没有/);
+});

@@ -33,6 +33,7 @@
     "verify:rename": "node scripts/verify-rename.mjs",
     "verify:rename:mut": "node scripts/verify-rename-mutation.mjs",
     "verify:chat": "node scripts/verify-chat-ux.mjs && node scripts/verify-chat-scroll.mjs",
+    "verify:avatar": "node scripts/verify-avatar-states.mjs",
     "verify:compact": "node scripts/verify-compact.mjs",
     "verify:path": "node scripts/verify-path-approval.mjs && node scripts/verify-external-path.mjs",
     "verify:security": "node scripts/verify-security-center.mjs",

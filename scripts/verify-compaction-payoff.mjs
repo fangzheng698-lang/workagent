@@ -249,7 +249,56 @@ try {
     );
   }
 
-  /* ── 6. 早期返回路径也要记账（没有文件操作的压缩） ── */
+  /* ── 6. 压缩失败不得被当成成功（本次实测发现的真 bug） ── */
+  /**
+   * ## 为什么会漏掉这条
+   *
+   * 我最初只验了"压缩成功时账目对不对"，完全没考虑失败路径。
+   * 而真实数据（57 租户 / 97 会话）里 **30 条压缩记录全是失败**、
+   * 且 token 全是 `? → ?` —— 说明这条路径以前从没被验证过。
+   *
+   * SDK 失败时会发 `compaction_end`，但 `result` 是 undefined。旧代码：
+   *   · trace 写一条看起来"压缩过"的记录；
+   *   · 照样注入"上下文刚被压缩"（主动误导）；
+   *   · 照样记一条全 null 的净收益（污染趋势）。
+   *
+   * 这里造一个无可压缩内容的会话，触发真实的失败，然后检查三件事。
+   */
+  const beforeFailCount = (await win.evaluate(() => window.cerebro.contextPayoff()))?.trend?.count ?? 0;
+  /* 新会话：几乎没有内容，compact() 必然失败（"Nothing to compact"） */
+  const FAIL_CONV = `payoff-fail-${Date.now()}`;
+  await win.evaluate(
+    ({ tenant, conv }) => window.cerebro.start({ tenantId: tenant, conversationId: conv, trust: "partial" }),
+    { tenant: TENANT, conv: FAIL_CONV },
+  );
+  await win.waitForTimeout(2000);
+  await win.evaluate(() => window.cerebro.prompt("只回两个字：收到"));
+  await win.waitForTimeout(8000);
+
+  const failCompact = await win.evaluate(() => window.cerebro.compact());
+  console.log(`   ⓘ 空白会话压缩返回：${JSON.stringify(failCompact).slice(0, 160)}`);
+  await win.waitForTimeout(3000);
+
+  if (failCompact?.ok === false) {
+    const failPay = await win.evaluate(() => window.cerebro.contextPayoff());
+    check(
+      "压缩失败时不产生净收益记录（不污染趋势）",
+      (failPay?.trend?.count ?? 0) === 0,
+      `趋势条数 ${failPay?.trend?.count}`,
+    );
+  } else {
+    console.log("   ⓘ 这次压缩居然成功了（内容够压），失败路径未触发，跳过该项");
+  }
+
+  /* 回到原会话继续后续断言 */
+  await win.evaluate(
+    ({ tenant, conv }) => window.cerebro.start({ tenantId: tenant, conversationId: conv, trust: "partial" }),
+    { tenant: TENANT, conv: CONV },
+  );
+  await win.waitForTimeout(2000);
+  void beforeFailCount;
+
+  /* ── 7. 早期返回路径也要记账（没有文件操作的压缩） ── */
   /**
    * 这是本方法最容易漏的一条：`recallAfterCompaction` 有多条提前返回，
    * 若只在成功路径末尾记账，纯对话压缩就完全没有收益数据 —— 而它们
