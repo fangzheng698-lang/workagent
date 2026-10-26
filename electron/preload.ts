@@ -73,6 +73,8 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   /** 长期记忆（租户级 MEMORY.md）。 */
   memory: () => ipcRenderer.invoke("cerebro:memory"),
+  /** 本轮**实际**注入给模型的记忆正文（收集→去重→预算→渲染之后）。 */
+  memoryInjection: () => ipcRenderer.invoke("cerebro:memory:injection"),
   /** 记忆分域迁移：默认只出计划（dryRun），确认后才落盘。 */
   memoryMigrate: (payload?: { dryRun?: boolean }) =>
     ipcRenderer.invoke("cerebro:memory:migrate", payload),
