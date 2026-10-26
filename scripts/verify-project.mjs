@@ -411,15 +411,17 @@ await check("★ 首页有工作空间选择器，且只在首页渲染", () => 
   assert.ok(/openPath\(/.test(picker), "打开本地文件夹没有真实落到 openPath");
   /* 当前归属必须由会话路径反推（_projects/{id}/...），不能查表 */
   assert.ok(/projectIdFromPath\(/.test(picker), "当前工作空间不是从会话路径反推的");
-  /* ChatPage 只在 isHome 分支渲染 children（children 出现在 composer 之后的首页分支） */
+  /* 选择器必须贴在输入卡片正下方：children 渲染在 composer-wrap **内部**，
+     且由 `isHome ?` 守卫。放在 composer-wrap 外面会被它的下边距隔出一条缝，
+     变回悬浮按钮 —— 那正是用户指出的错误样式。 */
   const chat = fs.readFileSync(path.join(ROOT, "src/pages/ChatPage.tsx"), "utf-8");
+  const iWrap = chat.indexOf("composer-wrap");
+  const iGuard = chat.indexOf("{isHome ? children : null}");
+  assert.ok(iWrap > 0 && iGuard > iWrap, "选择器没有贴在 composer-wrap 内部（会脱离输入卡片）");
+  /* 首页分支不得再渲染一次（否则出现两条工作空间条） */
   const iHome = chat.indexOf("if (isHome) {");
-  const iChildren = chat.indexOf("{children}", iHome);
-  assert.ok(iHome > 0 && iChildren > iHome, "选择器没有渲染在首页分支");
-  /* 非首页分支不得再渲染一次（否则对话中也弹选择器） */
-  const iConv = chat.indexOf("conversation-page");
-  assert.ok(iConv < 0 || chat.indexOf("{children}", iConv) < 0,
-    "children 在对话分支又被渲染了一次");
+  assert.ok(iHome > 0 && chat.indexOf("{children}", iHome) < 0,
+    "children 在首页分支又被渲染了一次（会出现两条工作空间条）");
 });
 
 await check("项目面板嵌在「工作区」页，数据来源都是真实 IPC", () => {

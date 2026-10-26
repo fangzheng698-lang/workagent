@@ -19,7 +19,7 @@
  * 当前归属由会话路径反推（_projects/{id}/_conversations/...）。
  */
 import { useMemo, useRef, useState, useEffect } from "react";
-import { Check, ChevronUp, Folder, FolderOpen, FolderPlus, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Folder, FolderOpen, FolderPlus, Search } from "lucide-react";
 import type { ProjectInfo } from "./bridge";
 import type { usePiRuntime } from "./usePiRuntime";
 import { projectIdFromPath } from "./project-group";
@@ -75,7 +75,8 @@ export default function WorkspacePicker({
         {currentId && (
           <em className="ws-current">{projects.find((p) => p.id === currentId)?.name ?? currentId}</em>
         )}
-        <ChevronUp size={13} />
+        {/* 收起时朝下（与 WorkBuddy 一致）、展开时朝上：弹层向上打开 */}
+        {open ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
       </button>
 
       {open && (
