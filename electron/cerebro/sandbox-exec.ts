@@ -45,7 +45,7 @@ import {
   startEgressProxy,
   type EgressProxyHandle,
 } from "./egress-proxy.js";
-import { SANDBOX_WORKDIR, type MountRule, type SandboxConfig } from "./sandbox-policy.js";
+import { SANDBOX_WORKDIR, type MountRule, type ProcessPolicy, type SandboxConfig } from "./sandbox-policy.js";
 
 /**
  * 向后兼容再导出。
@@ -120,6 +120,81 @@ export function buildMountArgs(
   });
 
   return { args, degraded, active };
+}
+
+/**
+ * 探测镜像里存在哪些程序（在容器内跑 `command -v`）。
+ *
+ * 为什么在容器里探而不是在宿主查：宿主有 curl/git 不代表镜像里有，
+ * 反过来镜像里有裸 busybox 工具宿主也可能没有。**必须以容器内为准**。
+ */
+export function probeBinaries(
+  image: string,
+  names: string[],
+  timeoutSec = 30,
+): { present: string[]; absent: string[] } {
+  const list = names.filter((n) => /^[A-Za-z0-9._+-]+$/.test(n)); // 防注入：只允许普通命令名
+  if (list.length === 0) return { present: [], absent: [] };
+  const script = list.map((n) => `command -v ${n} >/dev/null 2>&1 && echo "HAS:${n}" || echo "MISS:${n}"`).join("; ");
+  try {
+    const out = execFileSync(
+      "docker",
+      ["run", "--rm", "--network", "none", "--entrypoint", "/bin/sh", image, "-c", script],
+      { encoding: "utf8", timeout: timeoutSec * 1000, stdio: ["ignore", "pipe", "ignore"] },
+    );
+    const present: string[] = [];
+    const absent: string[] = [];
+    for (const line of out.split("\n")) {
+      const t = line.trim();
+      if (t.startsWith("HAS:")) present.push(t.slice(4));
+      else if (t.startsWith("MISS:")) absent.push(t.slice(5));
+    }
+    return { present, absent };
+  } catch {
+    return { present: [], absent: [] };
+  }
+}
+
+/**
+ * 进程策略校验。
+ *
+ * ## 这里到底能强制什么
+ *
+ * · `denied` 命中（镜像里**真有**那个程序）→ **拒绝执行**，并说明原因。
+ *   这是能强制的：不是在拦它调用，而是拒绝在"具备该能力"的环境里跑。
+ * · `allowed` 缺失（镜像里没有）→ 只告警，不阻断。用户可能只是还没装。
+ *
+ * ## 不能强制什么（写清楚，避免虚假安全感）
+ *
+ * "不许运行某个已存在的程序"在容器内**做不到可靠强制**：wrapper 检查
+ * 首词会被 `a; b` 复合命令绕过（实测），seccomp 无法比较 execve 的
+ * 字符串参数，noexec 只管挂载点。所以这里绝不宣称"已禁止运行 xxx"，
+ * 只做环境裁剪。真要彻底禁用某个程序，正确做法是换镜像。
+ */
+export function checkProcessPolicy(
+  image: string,
+  policy: ProcessPolicy,
+): { ok: boolean; reason?: string; warnings: string[] } {
+  if (!policy.enabled) return { ok: true, warnings: [] };
+  const names = [...new Set([...policy.allowed, ...policy.denied].filter(Boolean))];
+  if (names.length === 0) return { ok: true, warnings: [] };
+
+  const { present, absent } = probeBinaries(image, names);
+  const hit = policy.denied.filter((n) => present.includes(n));
+  const warnings = policy.allowed
+    .filter((n) => absent.includes(n))
+    .map((n) => `镜像里没有 ${n}（声明要用，但缺失）`);
+
+  if (hit.length > 0) {
+    return {
+      ok: false,
+      reason:
+        `进程策略拒绝执行：镜像 ${image} 里存在被声明为不应存在的程序 ${hit.join("、")}。` +
+        `请换一个不含这些程序的镜像（环境裁剪是唯一可靠手段）。`,
+      warnings,
+    };
+  }
+  return { ok: true, warnings };
 }
 
 /**
@@ -331,6 +406,22 @@ export async function runInSandbox(
     };
   }
 
+  /**
+   * 进程策略：在容器起来之前校验。
+   *
+   * 放在这里而不是事后检查 —— 一旦"具备不该有的能力"的环境跑起来，
+   * 第一秒钟就可能已经用它干了事。宁可拒绝启动。
+   */
+  const proc = checkProcessPolicy(cfg.image, cfg.process ?? { enabled: false, allowed: [], denied: [] });
+  if (!proc.ok) {
+    return {
+      ok: false,
+      output: proc.reason ?? "进程策略拒绝执行",
+      exitCode: null, sandboxed: false, reason: "process-policy",
+      durationMs: Date.now() - started, truncated: false,
+    };
+  }
+
   const name = `cortex-sbx-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
   const timeoutMs = Math.max(1, cfg.timeoutSec) * 1000;
 
@@ -367,9 +458,10 @@ export async function runInSandbox(
   /** 收尾：容器结束必须先关代理，避免端口与 socket 泄漏。 */
   const finish = (r: SandboxRunResult): SandboxRunResult => {
     if (proxy) void proxy.close();
-    if (mountInfo.degraded.length > 0) {
-      r.degraded = mountInfo.degraded;
-      r.output = `${r.output}\n\n[挂载降级] ${mountInfo.degraded.join("；")}`.trim();
+    const notes = [...(mountInfo.degraded ?? []), ...proc.warnings];
+    if (notes.length > 0) {
+      r.degraded = notes;
+      r.output = `${r.output}\n\n[策略说明] ${notes.join("；")}`.trim();
     }
     if (needEgress) {
       r.egress = egressLog;

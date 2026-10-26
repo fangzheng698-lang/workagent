@@ -84,7 +84,16 @@ const app = await electron.launch({
 
 try {
   const page = await app.firstWindow();
-  await page.waitForLoadState("domcontentloaded");
+  /**
+   * 不等 loadState：页面可能在 launch 返回前就 complete，事件已经错过，
+   * 再 waitForLoadState("domcontentloaded") 会白等到超时（实测 30s 超时，
+   * 而同一时刻 #root 里已有 2 万字符内容）。
+   * 等"渲染真的出内容"这个可观测条件，既稳又更贴近真实可用状态。
+   */
+  await page.waitForFunction(
+    () => (document.getElementById("root")?.childElementCount ?? 0) > 0,
+    { timeout: 60000 },
+  );
   await page.waitForTimeout(7000);
 
   /* 0. 探测结果必须真实反映 docker 可用 */

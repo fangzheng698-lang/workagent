@@ -50,6 +50,8 @@ const DEFAULT_SBX_VIEW = {
   shell: "sh" as const,
   allowNetwork: false,
   egress: { enabled: false, default: "deny" as const, rules: [] },
+  mounts: [] as Array<{ path: string; target?: string; read: boolean; write: boolean; delete: boolean; note?: string }>,
+  process: { enabled: false, allowed: [] as string[], denied: [] as string[] },
   memoryMB: 1024,
   cpus: 2,
   pidsLimit: 256,
@@ -962,6 +964,126 @@ export default function SettingsPage({
                     默认 <code>node:22-alpine</code> 只带 node/npm/sh，<strong>没有 bash 和 git</strong> ——
                     需要它们在容器里可用时，请换一个自带这些工具的镜像。
                   </p>
+
+                  <h3 style={{ marginTop: 24 }}>附加挂载（读写删分别授权）</h3>
+                  <p className="muted-text">
+                    会话目录恒为可读写。这里按<strong>最小权限</strong>把外部目录挂进容器：
+                    只给读就不给写，给了写才谈删。
+                    注意 —— 写与删同属目录项变更，<strong>无法只给其一</strong>：
+                    只给其一时会降级为只读（取更严一侧），执行输出里会写明。
+                  </p>
+                  {(sec.sandbox?.mounts ?? []).map((m, i) => (
+                    <div className="sec-rule-row" key={`mnt-${i}`}>
+                      <input value={m.path} placeholder="~/docs 或 /绝对路径" style={{ flex: 2, minWidth: 0 }}
+                        onChange={(e) => {
+                          const next = [...(sec.sandbox?.mounts ?? [])];
+                          next[i] = { ...next[i], path: e.target.value };
+                          void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mounts: next } });
+                        }} />
+                      <label style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 11.5 }}>
+                        <input type="checkbox" checked={m.read}
+                          onChange={(e) => {
+                            const next = [...(sec.sandbox?.mounts ?? [])];
+                            next[i] = { ...next[i], read: e.target.checked };
+                            void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mounts: next } });
+                          }} />读
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 11.5 }}>
+                        <input type="checkbox" checked={m.write}
+                          onChange={(e) => {
+                            const next = [...(sec.sandbox?.mounts ?? [])];
+                            next[i] = { ...next[i], write: e.target.checked };
+                            void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mounts: next } });
+                          }} />写
+                      </label>
+                      <label style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 11.5 }}>
+                        <input type="checkbox" checked={m.delete}
+                          onChange={(e) => {
+                            const next = [...(sec.sandbox?.mounts ?? [])];
+                            next[i] = { ...next[i], delete: e.target.checked };
+                            void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mounts: next } });
+                          }} />删
+                      </label>
+                      <button className="icon-button" title="移除" style={{ flex: "none" }}
+                        onClick={() => void saveSec({
+                          ...sec,
+                          sandbox: {
+                            ...(sec.sandbox ?? DEFAULT_SBX_VIEW),
+                            mounts: (sec.sandbox?.mounts ?? []).filter((_, j) => j !== i),
+                          },
+                        })}>
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  ))}
+                  <button className="secondary-button small" style={{ alignSelf: "flex-start" }}
+                    onClick={() => void saveSec({
+                      ...sec,
+                      sandbox: {
+                        ...(sec.sandbox ?? DEFAULT_SBX_VIEW),
+                        mounts: [...(sec.sandbox?.mounts ?? []), { path: "", read: true, write: false, delete: false }],
+                      },
+                    })}>
+                    <Plus size={12} /> 添加挂载
+                  </button>
+
+                  <h3 style={{ marginTop: 24 }}>进程策略（环境裁剪）</h3>
+                  <p className="muted-text">
+                    容器里<strong>没有</strong>某个程序，就真的无法调用它 —— 这是内核级事实。
+                    但<strong>「不许运行某个已存在的程序」无法在容器内可靠强制</strong>
+                    （外层包装只检查首个命令词，会被 <code>a; b</code> 复合命令绕过；实测）。
+                    所以这里只做两件能真正生效的事：声明不该存在的程序 → 存在就拒绝执行；声明要用的 → 缺失时告警。
+                  </p>
+                  <div className="setting-row">
+                    <div>
+                      <b>启用进程策略</b>
+                      <small>拒绝在"具备不该有能力"的镜像里执行命令（换镜像才是根本手段）</small>
+                    </div>
+                    <button className={`switch ${sec.sandbox?.process?.enabled ? "on" : ""}`}
+                      onClick={() => void saveSec({
+                        ...sec,
+                        sandbox: {
+                          ...(sec.sandbox ?? DEFAULT_SBX_VIEW),
+                          process: { ...(sec.sandbox?.process ?? DEFAULT_SBX_VIEW.process), enabled: !sec.sandbox?.process?.enabled },
+                        },
+                      })}>
+                      {sec.sandbox?.process?.enabled ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
+                  <div className="gateway-grid">
+                    <div className="field-row">
+                      <label>不应存在（逗号分隔，命中即拒绝执行）</label>
+                      <input
+                        defaultValue={(sec.sandbox?.process?.denied ?? []).join(", ")}
+                        placeholder="curl, nc, git"
+                        onBlur={(e) => void saveSec({
+                          ...sec,
+                          sandbox: {
+                            ...(sec.sandbox ?? DEFAULT_SBX_VIEW),
+                            process: {
+                              ...(sec.sandbox?.process ?? DEFAULT_SBX_VIEW.process),
+                              denied: e.target.value.split(",").map((x) => x.trim()).filter(Boolean),
+                            },
+                          },
+                        })} />
+                    </div>
+                    <div className="field-row">
+                      <label>预期要用（缺失只告警）</label>
+                      <input
+                        defaultValue={(sec.sandbox?.process?.allowed ?? []).join(", ")}
+                        placeholder="node, npm"
+                        onBlur={(e) => void saveSec({
+                          ...sec,
+                          sandbox: {
+                            ...(sec.sandbox ?? DEFAULT_SBX_VIEW),
+                            process: {
+                              ...(sec.sandbox?.process ?? DEFAULT_SBX_VIEW.process),
+                              allowed: e.target.value.split(",").map((x) => x.trim()).filter(Boolean),
+                            },
+                          },
+                        })} />
+                    </div>
+                  </div>
 
                   <h3 style={{ marginTop: 24 }}>信任与路径守卫</h3>
                   <div className="setting-row">
