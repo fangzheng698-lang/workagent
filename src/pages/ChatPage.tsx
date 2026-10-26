@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import {
   Activity, AlertTriangle, ArrowDown, Clock3, FolderOpen, GitBranch, ListChecks, Network,
   RefreshCw, Send, ShieldAlert, ShieldCheck, ShieldHalf, Sparkles, SquareTerminal, Target, Wrench, ChevronDown,
@@ -510,6 +510,53 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         setDisclosure((prev) => setReading(prev, key, false));
       }, 2600);
     }
+  };
+
+
+  /* ── P1-6：对话阅读宽度可拖拽（对齐 pi-desktop 的 ConversationWidthHandles） ──
+   * 默认仍撑满（尊重「内容占满、不留白」的既定决定）；用户可拖右缘把手把
+   * 阅读列收窄做聚焦阅读。输入框始终占满整页宽度，宽度把手不会挤掉输入控件
+   * （即「最小宽度预留」）。宽度持久化到 localStorage，重开恢复。 */
+  const widthDrag = useRef<{ startX: number; startW: number; pageW: number } | null>(null);
+  useEffect(() => {
+    const saved = localStorage.getItem("cortex:content-width");
+    if (saved) {
+      const n = Number(saved);
+      if (Number.isFinite(n) && n > 0) {
+        document.documentElement.style.setProperty("--conv-max", `${n}px`);
+      }
+    }
+  }, []);
+  const onWidthDown = (e: PointerEvent<HTMLDivElement>) => {
+    const conv = follower.scrollRef.current;
+    const page = conv?.parentElement;
+    if (!conv || !page) return;
+    widthDrag.current = { startX: e.clientX, startW: conv.clientWidth, pageW: page.clientWidth };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    document.body.classList.add("col-resizing");
+  };
+  const onWidthMove = (e: PointerEvent<HTMLDivElement>) => {
+    const s = widthDrag.current;
+    if (!s) return;
+    let w = s.startW + (e.clientX - s.startX);
+    w = Math.max(560, Math.min(s.pageW, w));
+    const root = document.documentElement.style;
+    if (w >= s.pageW - 4) {
+      root.removeProperty("--conv-max");
+      localStorage.removeItem("cortex:content-width");
+    } else {
+      root.setProperty("--conv-max", `${Math.round(w)}px`);
+      localStorage.setItem("cortex:content-width", String(Math.round(w)));
+    }
+  };
+  const onWidthUp = (e: PointerEvent<HTMLDivElement>) => {
+    widthDrag.current = null;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
+    document.body.classList.remove("col-resizing");
+  };
+  const resetWidth = () => {
+    document.documentElement.style.removeProperty("--conv-max");
+    localStorage.removeItem("cortex:content-width");
   };
 
 
@@ -1276,6 +1323,23 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
 
   return (
     <div className="chat-page conversation-page">
+      {/*
+        P1-6 拖拽把手：放在对话区右缘，拖拽调整阅读列宽度（双击恢复撑满）。
+        绝对定位于对话页右缘，不随消息滚动；与右上角的搜索开关（right:14px）
+        错开，不冲突。
+      */}
+      <div
+        className="conv-width-handle"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="拖拽调整对话阅读宽度"
+        title="拖拽调整阅读宽度（双击恢复撑满）"
+        onPointerDown={onWidthDown}
+        onPointerMove={onWidthMove}
+        onPointerUp={onWidthUp}
+        onPointerCancel={onWidthUp}
+        onDoubleClick={resetWidth}
+      />
       {/*
         会话内搜索面板。⌘F 打开。
 

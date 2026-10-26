@@ -38,6 +38,39 @@ export interface EgressPolicy {
 
 export const DEFAULT_EGRESS_POLICY: EgressPolicy = { enabled: false, default: "deny", rules: [] };
 
+/**
+ * 挂载授权 —— 对齐 WorkBuddy `tsbx_rules.json` 的 per-op 语义。
+ *
+ * WorkBuddy 每条文件规则长这样：
+ *   `"action": "read=deny|write=deny|delete=deny"`
+ * 即**读、写、删三个操作分别授权**。
+ *
+ * ## Docker 能表达多少
+ *
+ * 实测（2026-10-26）：
+ *   · 不挂载            → 读否/写否/删否         （最严，路径根本不存在）
+ *   · `-v p:/p:ro`      → 读是/写否/删否         （内核 EROFS 拒绝）
+ *   · `-v p:/p:rw`      → 读是/写是/删是
+ *
+ * 因此「可读不可写」天然支持（ro），「可读可写可删」也支持（rw）；
+ * 而「可写不可删」在 mount 层面**表达不出来** —— 写与删同属目录项变更，
+ * 同一挂载点必然同时允许或同时禁止。这种组合如实降级成 ro，并在
+ * `degraded` 里回报真实生效的语义，绝不假装满足。
+ *
+ * 另一条路是容器内文件 broker（每个 syscall 过一层），代价是所有 IO
+ * 都变慢，且需要 ptrace/seccomp 级别的实现 —— 超出本次范围。
+ */
+export interface MountRule {
+  /** 宿主绝对路径。支持 `~` 前缀（运行时展开）。 */
+  path: string;
+  /** 容器内挂载点；留空按 `/mnt/<序号>` 生成。 */
+  target?: string;
+  read: boolean;
+  write: boolean;
+  delete: boolean;
+  note?: string;
+}
+
 export interface SandboxConfig {
   mode: SandboxMode;
   /** 容器镜像（需自带 shell；node:22-alpine 有 node/npm/sh，无 bash/git）。 */
@@ -53,6 +86,13 @@ export interface SandboxConfig {
    * 默认 default:"deny" —— 开了网也不等于把整个互联网交给它。
    */
   egress: EgressPolicy;
+  /**
+   * 额外的只读/只写挂载（会话目录之外）。
+   *
+   * 会话目录恒为 rw（工作区）；这里用于把依赖缓存、文档库之类
+   * **按最小权限**挂进来：给读就不给写，给写就不顺带给删。
+   */
+  mounts: MountRule[];
   /** 内存上限（MB）。 */
   memoryMB: number;
   /** CPU 上限（核数，可为小数）。 */
@@ -76,6 +116,7 @@ export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
   shell: "sh",
   allowNetwork: false,
   egress: structuredClone(DEFAULT_EGRESS_POLICY),
+  mounts: [],
   memoryMB: 1024,
   cpus: 2,
   pidsLimit: 256,

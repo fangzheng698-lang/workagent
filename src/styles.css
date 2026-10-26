@@ -26,7 +26,7 @@
   --mono: "SF Mono", Menlo, Consolas, monospace;
 }
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 1100px; min-height: 700px; }
+body { margin: 0; min-width: 860px; min-height: 700px; }
 button, textarea { font: inherit; }
 button { cursor: pointer; }
 button:focus-visible, textarea:focus-visible { outline: 3px solid #b9d1ff; outline-offset: 2px; }
@@ -1451,11 +1451,29 @@ td b { color: #405372; font-weight: 600; }
 .conversation-page { overflow: hidden; }
 .conversation-page .conversation {
   flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 14px;
+  /* P1-6：默认撑满（--conv-max 未设）；用户拖拽收窄后居中限宽做聚焦阅读。
+     输入框在对话页里始终占满整页宽度，宽度把手不会挤掉输入控件。 */
+  max-width: var(--conv-max, none);
+  margin-inline: auto;
   /* 不用 scrollbar-gutter: stable —— 它会永久预留滚动条宽度，
      在内容不足一屏时右侧就是一条突兀的空白。滚动条改为 overlay，
      出现时才占位（见全局 ::-webkit-scrollbar）。 */
 }
 .conversation-page .composer-wrap { flex-shrink: 0; margin-bottom: 14px; }
+
+/* P1-6 对话阅读宽度拖拽把手：绝对定位于对话页右缘，不随消息滚动。
+ * 仅在 hover/拖拽时显形，避免常驻干扰阅读。 */
+.conv-width-handle {
+  position: absolute; top: 0; right: 0; width: 8px; height: 100%;
+  cursor: col-resize; z-index: 4; background: transparent; touch-action: none;
+}
+.conv-width-handle::after {
+  content: ""; position: absolute; top: 0; right: 3px; width: 2px; height: 100%;
+  background: transparent; transition: background 0.15s ease;
+}
+.conv-width-handle:hover::after,
+body.col-resizing .conv-width-handle::after { background: #9cc2f3; }
+body.col-resizing { cursor: col-resize; user-select: none; }
 
 /* ══════════════ 二级页面通用件（空态 / 表单 / 开关） ══════════════ */
 .empty-state {

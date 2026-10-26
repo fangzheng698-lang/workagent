@@ -21,7 +21,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DEFAULT_SECURITY_CONFIG, type SecurityConfig, type SecurityRule, type UnmatchedDelete } from "./security-center.js";
-import { DEFAULT_EGRESS_POLICY, type EgressPolicy } from "./sandbox-policy.js";
+import { DEFAULT_EGRESS_POLICY, type EgressPolicy, type MountRule } from "./sandbox-policy.js";
 
 export type TrustLevel = "partial" | "full";
 
@@ -430,6 +430,41 @@ function normalizeSecurity(raw: unknown): SecurityConfig {
     if (typeof ab.totalCapMB === "number" && Number.isFinite(ab.totalCapMB)) base.autoBackup.totalCapMB = Math.max(0, ab.totalCapMB);
     if (typeof ab.fileCapMB === "number" && Number.isFinite(ab.fileCapMB)) base.autoBackup.fileCapMB = Math.max(0, ab.fileCapMB);
   }
+/**
+ * 挂载授权清洗。
+ *
+ * 三条硬规则：
+ *   1. path 必须非空且是绝对路径或 `~/` 开头 —— 相对路径会被 docker 按
+ *      当前目录解析，等于挂载点随命令漂移，不可接受。
+ *   2. target 必须是容器内绝对路径且不以 `/ws` 开头（会话目录已被占用，
+ *      覆盖它会让工作区突然变成只读）。
+ *   3. read 缺省为 true（挂进去就必然可读），write/delete 缺省 false。
+ *      默认最严，需要才开 —— 与沙箱整体姿态一致。
+ */
+function normalizeMounts(raw: unknown): MountRule[] {
+  if (!Array.isArray(raw)) return [];
+  const out: MountRule[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const m = item as Partial<MountRule>;
+    const p = typeof m.path === "string" ? m.path.trim() : "";
+    if (!p) continue;
+    if (!(p.startsWith("/") || p.startsWith("~/"))) continue;
+    const target = typeof m.target === "string" ? m.target.trim() : "";
+    if (target && (!target.startsWith("/") || target === "/" || target.startsWith("/ws"))) continue;
+    out.push({
+      path: p,
+      target: target || undefined,
+      read: m.read !== false,
+      write: m.write === true,
+      delete: m.delete === true,
+      note: typeof m.note === "string" ? m.note : undefined,
+    });
+    if (out.length >= 16) break; // 上限：防止一屏外的配置把命令行撑爆
+  }
+  return out;
+}
+
 /** 出网策略清洗：缺省 = 默认拒绝（fail-closed 姿态，不因为配置缺失而放行）。 */
 function normalizeEgress(raw: unknown): EgressPolicy {
   const base = structuredClone(DEFAULT_EGRESS_POLICY);
@@ -465,6 +500,7 @@ function normalizeEgress(raw: unknown): EgressPolicy {
       timeoutSec: num(sb.timeoutSec, 1, 120),
       failClosed: sb.failClosed !== false,
       egress: normalizeEgress(sb.egress),
+      mounts: normalizeMounts(sb.mounts),
     };
   }
   return base;
