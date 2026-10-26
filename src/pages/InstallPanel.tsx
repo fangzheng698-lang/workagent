@@ -250,7 +250,7 @@ export default function InstallPanel({
           <b><Download size={15} /> 安装工具</b>
           <small>审查通过 → 真实探活 → 才写入配置。跳过任何一步都不会产出一个能用的工具。</small>
         </div>
-        <button className="icon-btn" onClick={onClose}><X size={15} /></button>
+        <button className="icon-button" onClick={onClose}><X size={15} /></button>
       </header>
 
       {secureStore === false && (
