@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import {
-  Activity, AlertTriangle, ArrowDown, Clock3, FolderOpen, GitBranch, ListChecks, Network,
+  Activity, AlertTriangle, ArrowDown, CheckCircle2, Circle, Clock3, FolderOpen, GitBranch, ListChecks, Loader2, Network,
   RefreshCw, Send, ShieldAlert, ShieldCheck, ShieldHalf, Sparkles, SquareTerminal, Target, Wrench, ChevronDown,
   ChevronUp, Bot, Square, Search, X,
 } from "lucide-react";
@@ -928,6 +928,35 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
 
         它就是用来"一眼看到进度"的。收起来的清单等于没有。
       */}
+      {/*
+        会话内任务清单（任意模式，模型用 task_list 工具维护）。
+
+        与上面的计划清单不同：那份是从计划正文里抽出、人手勾选；
+        这份的每一项状态都来自模型的真实工具调用，所以进行中的项
+        可以转圈、完成的项可以打勾，而不是用户自己记。
+      */}
+      {rt.taskList.length > 0 ? (
+        <div className="task-float" aria-label="任务进度" data-task-count={rt.taskList.length}>
+          <ol>
+            {rt.taskList.map((it) => (
+              <li key={it.id} className={it.status} data-task-status={it.status}>
+                {it.status === "done"
+                  ? <CheckCircle2 size={14} />
+                  : it.status === "doing"
+                    ? <Loader2 size={14} className="spin" />
+                    : <Circle size={14} />}
+                <span>{it.text}</span>
+              </li>
+            ))}
+          </ol>
+          <div className="tf-sum">
+            <Loader2 size={13} />
+            <span>
+              完成 {rt.taskList.filter((it) => it.status === "done").length} / {rt.taskList.length}
+            </span>
+          </div>
+        </div>
+      ) : null}
       {planSteps.length > 0 ? (
         <div className="plan-dock" aria-label="计划清单">
           <div className="pd-head">
