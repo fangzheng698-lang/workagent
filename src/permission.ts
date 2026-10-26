@@ -58,29 +58,47 @@ export interface AutonomyPreset {
 }
 
 /**
- * 三档自治度预设。
+ * 四档自治度预设 —— **对外只有这四个名字**。
  *
- * 为什么 external 在三档里都是 ask：见规则 2。用户真想放行会话外，
- * 在审批卡上点「总是允许该目录」——那是**一次显式的、有范围的**授权，
- * 和"这个会话我懒得管了"是两回事。
+ * ## 为什么从三档加到四档，且这一档必须叫「仅规划」
+ *
+ * 原先"计划模式"（`modes.ts` 的 `plan`）声称"不动文件"，但它的 `canMutate`
+ * 只活在 UI 文案里 —— 后端零约束（实测：全项目 `canMutate` 只有定义与
+ * 一处显示）。于是用户看到"不会修改文件"，实际模型照样能写。
+ *
+ * 现在把"只读"这件事**下沉成一档策略**，而不是留一个只有文案的空开关：
+ *   · 写、执行、会话外全部 `deny`（不是 ask —— 问都不问，直接拒）
+ *   · 用户切到这一档时，看到的就是真实生效的约束
+ *
+ * ## 为什么 external 在所有档位都是 ask
+ *
+ * 见规则 2。用户真想放行会话外，在审批卡上点「总是允许该目录」——
+ * 那是**一次显式的、有范围的**授权，和"这个会话我懒得管了"是两回事。
+ * `sanitize` 会强制写回 ask，改存储也绕不过。
  */
 export const AUTONOMY_PRESETS: AutonomyPreset[] = [
   {
+    id: "plan-only",
+    label: "仅规划",
+    hint: "只读放行；写、执行、会话外一律拒绝（不是询问）",
+    policy: { read: "allow", write: "deny", exec: "deny", external: "ask" },
+  },
+  {
     id: "cautious",
-    label: "谨慎",
+    label: "逐项确认",
     hint: "只读自动放行；写、执行、会话外都要问",
     policy: { read: "allow", write: "ask", exec: "ask", external: "ask" },
   },
   {
     id: "balanced",
-    label: "均衡",
+    label: "工作区自主",
     hint: "会话内读写自动放行；执行、会话外要问",
     policy: { read: "allow", write: "allow", exec: "ask", external: "ask" },
   },
   {
     id: "autonomous",
-    label: "自主",
-    hint: "会话内全部放行；仅会话外路径要问",
+    label: "少问",
+    hint: "会话内读、写、执行都放行；会话外仍要问",
     policy: { read: "allow", write: "allow", exec: "allow", external: "ask" },
   },
 ];

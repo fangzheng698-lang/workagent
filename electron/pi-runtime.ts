@@ -186,6 +186,7 @@ import {
   type SecurityAuditKind,
 } from "./cerebro/security-center.js";
 import { appendSecurityAudit } from "./cerebro/security-audit.js";
+import { decideCommandSemantics } from "./cerebro/command-semantics.js";
 import { backupFileBeforeModify, backupRoot } from "./cerebro/auto-backup.js";
 import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation } from "./cerebro/sandbox-exec.js";
 import { selfReview } from "./cerebro/self-review.js";
@@ -6125,6 +6126,41 @@ export class PiRuntime {
       return {
         ok: false,
         output: `安全中心已拒绝：${denyCheck.reason}。该命令命中你配置的拒绝规则，未执行。`,
+        exitCode: null,
+        truncated: false,
+        durationMs: Date.now() - started,
+      };
+    }
+
+    /**
+     * ★ 命令语义闸（内建，不可配置、不可被信任档短路）。
+     *
+     * 补的是"路径守卫管不住 bash"这个洞：`PATH_TOOLS` 不含 bash，所以
+     * 文件类隔离对 bash 完全不成立。而安全中心是**用户写的规则**（前缀
+     * 匹配），实测挡不住 `\sudo` / `/usr/bin/sudo` / `SUDO` / `bash -c` /
+     * `find -delete` / `git clean`。
+     *
+     * 两层分工：
+     *   · 安全中心 = 用户可配置的显式意图
+     *   · 本闸     = 内建语义判据（提权/磁盘/关机/灾难删除一律 deny）
+     *
+     * 对 `!` 用户命令同样生效：用户敲了 `sudo`，不该因为"是他自己敲的"
+     * 就把提权放过去 —— 提权之后所有规则都会失效，那不是他一个人的事。
+     */
+    const sem = decideCommandSemantics(command, {
+      workspace: cwd,
+      relaxed: this.opts.trust === "full",
+    });
+    if (sem.verdict !== "pass") {
+      this.securityAudit({
+        ts: Date.now(), kind: "命令语义", action: sem.verdict === "deny" ? "blocked" : "allowed",
+        tool: "bash", detail: `${command.slice(0, 160)}｜${sem.rule}：${sem.reason}`,
+      });
+    }
+    if (sem.verdict === "deny") {
+      return {
+        ok: false,
+        output: `命令语义闸已拒绝（${sem.rule}）：${sem.reason}\n该判断为内建规则，不受信任档或自治度影响。`,
         exitCode: null,
         truncated: false,
         durationMs: Date.now() - started,

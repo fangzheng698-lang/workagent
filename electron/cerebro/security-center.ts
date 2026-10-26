@@ -119,6 +119,13 @@ export type SecurityAuditKind =
   | "模型行为审查"
   | "敏感保护"
   | "注入防护"
+  /**
+   * 命令语义闸（内建判据，见 `command-semantics.ts`）。
+   *
+   * 与「命令安全」分开记：后者是**用户写的规则**命中，前者是**内建语义**
+   * 命中。审计里混在一起会让人以为是自己配的规则生效了，实际不是。
+   */
+  | "命令语义"
   | "沙箱执行";
 
 export interface SecurityAuditEntry {

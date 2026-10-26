@@ -27,7 +27,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 let pass = 0;
@@ -381,6 +381,169 @@ await check("渲染层不再持有事后补答的裁决 effect", () => {
   const loop = /for\s*\(\s*const\s+a\s+of\s+rt\.approvals\s*\)[\s\S]{0,240}decideApproval/.exec(chat);
   assert.equal(loop, null, "渲染层仍在事后补答审批（策略必须由主进程裁决）");
   assert.ok(/rt\.setPolicy\(|pushPolicy\(/.test(chat), "渲染层应把策略下发主进程");
+});
+
+/* ══════════════ 四档归一：两侧必须逐项相同 ══════════════ */
+
+/**
+ * ## 为什么这组断言是安全断言而不是风格检查
+ *
+ * 四档策略在**两个进程里各存一份**（renderer 不能 import main 的代码）。
+ * 改一边忘了另一边的后果是：UI 显示「仅规划」而主进程按「少问」执行 ——
+ * 用户以为设了最严的档，实际拿到最松的。这比没有档位更糟。
+ *
+ * 必须验的：
+ *   1. 两侧档位 id / label / 四项策略值逐项相同
+ *   2. 对外恰好四档（不是三个也不是五个）
+ *   3. 「仅规划」的 write/exec 是 **deny 不是 ask**（否则退化成逐项确认）
+ *   4. 任何档位都不能把 external 设成 allow
+ */
+
+const { AUTONOMY_PRESETS: MAIN_PRESETS } = await import(
+  pathToFileURL(path.join(ROOT, "dist-electron/cerebro/permission-hook.js")).href
+);
+
+/** 从渲染层源码提取预设（不依赖 vite chunk 命名）。 */
+function readRendererPresets() {
+  const src = fs.readFileSync(path.join(ROOT, "src/permission.ts"), "utf-8");
+  const i = src.indexOf("export const AUTONOMY_PRESETS");
+  const body = src.slice(i, src.indexOf("];", i));
+  const out = [];
+  const re = /id:\s*"([^"]+)"[\s\S]*?label:\s*"([^"]+)"[\s\S]*?policy:\s*\{\s*read:\s*"([^"]+)",\s*write:\s*"([^"]+)",\s*exec:\s*"([^"]+)",\s*external:\s*"([^"]+)"\s*\}/g;
+  let m;
+  while ((m = re.exec(body))) {
+    out.push({ id: m[1], label: m[2], policy: { read: m[3], write: m[4], exec: m[5], external: m[6] } });
+  }
+  return out;
+}
+
+const R_PRESETS = readRendererPresets();
+
+/** 取主进程默认策略（同模块，避免重复 import 的 lint 噪音）。 */
+const MAIN_HOOK = await import(
+  pathToFileURL(path.join(ROOT, "dist-electron/cerebro/permission-hook.js")).href
+);
+
+/** 直接调真实的 decideGate（不是重写一份逻辑）。 */
+const TOOL_POLICY = await import(
+  pathToFileURL(path.join(ROOT, "dist-electron/cerebro/tool-policy.js")).href
+);
+const decideGateForTest = (input) => TOOL_POLICY.decideGate(input);
+
+/** 取主进程默认策略（同模块，避免重复 import 的 lint 噪音）。 */
+function require_default() {
+  return MAIN_HOOK;
+}
+
+await check("★ 两侧预设数量一致", () => {
+  assert.equal(R_PRESETS.length, MAIN_PRESETS.length,
+    `渲染层 ${R_PRESETS.length} 个，主进程 ${MAIN_PRESETS.length} 个`);
+  assert.ok(R_PRESETS.length > 0, "渲染层预设解析失败（正则或格式变了）");
+});
+
+await check("★ 两侧档位 id 顺序一致", () => {
+  assert.equal(
+    R_PRESETS.map((p) => p.id).join(","),
+    MAIN_PRESETS.map((p) => p.id).join(","),
+    `渲染层 ${R_PRESETS.map((p) => p.id)} / 主进程 ${MAIN_PRESETS.map((p) => p.id)}`,
+  );
+});
+
+await check("★ 两侧每档四项策略值完全相同", () => {
+  for (const rp of R_PRESETS) {
+    const mp = MAIN_PRESETS.find((p) => p.id === rp.id);
+    assert.ok(mp, `主进程缺档位 ${rp.id}`);
+    for (const k of ["read", "write", "exec", "external"]) {
+      assert.equal(mp.policy[k], rp.policy[k],
+        `档位 ${rp.id} 的 ${k} 不一致：渲染层=${rp.policy[k]} 主进程=${mp.policy[k]}`);
+    }
+  }
+});
+
+await check("★ 两侧 label 一致（用户看到的名字必须相同）", () => {
+  for (const rp of R_PRESETS) {
+    const mp = MAIN_PRESETS.find((p) => p.id === rp.id);
+    assert.equal(mp.label, rp.label, `${rp.id}：渲染层「${rp.label}」主进程「${mp.label}」`);
+  }
+});
+
+await check("★ 对外恰好四档", () => {
+  assert.equal(MAIN_PRESETS.length, 4, `实际 ${MAIN_PRESETS.length} 档：${MAIN_PRESETS.map((p) => p.label)}`);
+});
+
+await check("★「仅规划」的 write/exec 是 deny 不是 ask", () => {
+  const p = MAIN_PRESETS.find((x) => x.id === "plan-only");
+  assert.ok(p, "缺 plan-only 档");
+  assert.equal(p.policy.write, "deny", `write=${p.policy.write}（ask 会退化成逐项确认）`);
+  assert.equal(p.policy.exec, "deny", `exec=${p.policy.exec}（ask 会退化成逐项确认）`);
+});
+
+await check("★ 没有任何档位把 external 设成 allow", () => {
+  for (const p of MAIN_PRESETS) {
+    assert.equal(p.policy.external, "ask", `档位 ${p.id} 把会话外设成了 ${p.policy.external}`);
+  }
+});
+
+await check("★ 档位严格程度单调递增（顺序不能乱）", () => {
+  const rank = { deny: 0, ask: 1, allow: 2 };
+  for (let i = 1; i < MAIN_PRESETS.length; i++) {
+    for (const k of ["write", "exec"]) {
+      const prev = MAIN_PRESETS[i - 1].policy[k];
+      const cur = MAIN_PRESETS[i].policy[k];
+      assert.ok(rank[cur] >= rank[prev],
+        `档位 ${MAIN_PRESETS[i].id} 的 ${k}（${cur}）比上一档（${prev}）更严，顺序错了`);
+    }
+  }
+});
+
+await check("★ 默认策略是「逐项确认」而不是最松的档", () => {
+  assert.deepEqual(MAIN_HOOK.DEFAULT_POLICY, { read: "allow", write: "ask", exec: "ask", external: "ask" });
+});
+
+await check("★ trust=full 不跳过只读判定，只把 approve 降级成 allow", () => {
+  /**
+   * ## 为什么验"行为"而不是验"行号顺序"
+   *
+   * 早先这笔断言查的是 `trust === "full"` 出现在只读判定之后。但那是
+   * 实现细节：把 `const fullTrust = ...` 提到函数开头（更清晰）就会
+   * 误报，而实际行为完全正确。
+   *
+   * 真正要守的是**语义**：只读工具必须仍然命中"只读放行"那条分支
+   * （reason 是只读的理由，不是"完全信任"），full 只在非只读路径上
+   * 把 approve 降成 allow。
+   */
+  const cls = { name: "read", source: "builtin", capability: "readonly", openWorld: false, isolated: true, server: undefined };
+
+  const asFull = decideGateForTest({ tool: cls, trust: "full" });
+  const asPartial = decideGateForTest({ tool: cls, trust: "partial" });
+
+  assert.equal(asFull.action, "allow");
+  assert.equal(asPartial.action, "allow");
+  assert.equal(
+    asFull.reason, asPartial.reason,
+    `只读工具在 full 与 partial 下理由不同（full=${asFull.reason} / partial=${asPartial.reason}）—— ` +
+    `说明 full 走了另一条短路分支，而不是与 partial 共用只读判定`,
+  );
+  assert.ok(!/完全信任/.test(asFull.reason), `只读工具不该被标成"完全信任"：${asFull.reason}`);
+});
+
+await check("★★ full 不能把非只读工具变成跳过判定（仍要过策略 deny）", () => {
+  /**
+   * full 之后仍必须经过 `runPolicyHook`。pi-runtime 的 full 分支里
+   * 如果 `runPolicyHook` 缺失或结果没被检查，策略 deny 就被掀掉了。
+   */
+  const rt = strip(fs.readFileSync(path.join(ROOT, "electron/pi-runtime.ts"), "utf-8"));
+  const fullIdx = rt.indexOf('this.opts.trust === "full"');
+  assert.ok(fullIdx > 0, "找不到 full 分支");
+
+  // full 分支到 partial 分支之间
+  const partialIdx = rt.indexOf("const decision = decideGate(", fullIdx);
+  assert.ok(partialIdx > fullIdx, "找不到 full 分支的结束位置");
+  const fullBranch = rt.slice(fullIdx, partialIdx);
+
+  assert.ok(/runPolicyHook/.test(fullBranch), "full 分支里没有调用 runPolicyHook —— 策略 deny 会被绕过");
+  assert.ok(/gateFull\.action === "deny"/.test(fullBranch), "full 分支里没检查 deny 结果");
+  assert.ok(/block: true/.test(fullBranch), "full 分支里 deny 没有真的 return block");
 });
 
 fs.rmSync(tmp, { recursive: true, force: true });
