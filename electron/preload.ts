@@ -110,6 +110,9 @@ contextBridge.exposeInMainWorld("cerebro", {
    */
   contextBudget: () => ipcRenderer.invoke("cerebro:context:budget"),
 
+  /** 压缩净收益（单次 + 跨压缩趋势）。 */
+  contextPayoff: () => ipcRenderer.invoke("cerebro:context:payoff"),
+
   /** 日记（agent_end 自动落盘的轮次记录）。 */
   diary: () => ipcRenderer.invoke("cerebro:diary"),
 

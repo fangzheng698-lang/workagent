@@ -21,7 +21,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DEFAULT_SECURITY_CONFIG, type SecurityConfig, type SecurityRule, type UnmatchedDelete } from "./security-center.js";
-import { DEFAULT_EGRESS_POLICY, type EgressPolicy, type MountRule } from "./sandbox-policy.js";
+import {
+  DEFAULT_EGRESS_POLICY, DEFAULT_PROCESS_POLICY,
+  type EgressPolicy, type MountRule, type ProcessPolicy,
+} from "./sandbox-policy.js";
 
 export type TrustLevel = "partial" | "full";
 
@@ -431,6 +434,24 @@ function normalizeSecurity(raw: unknown): SecurityConfig {
     if (typeof ab.fileCapMB === "number" && Number.isFinite(ab.fileCapMB)) base.autoBackup.fileCapMB = Math.max(0, ab.fileCapMB);
   }
 /**
+ * 进程策略清洗。
+ *
+ * 程序名只允许 `[A-Za-z0-9._+-]`：这些名字会被拼进容器内的 shell 命令
+ * （`command -v <name>`），带空格/分号/反引号的名字等于注入。
+ * 与 sandbox-exec 的 probeBinaries 保持同一套字符集，两道都拦。
+ */
+function normalizeProcess(raw: unknown): ProcessPolicy {
+  const base = structuredClone(DEFAULT_PROCESS_POLICY);
+  if (!raw || typeof raw !== "object") return base;
+  const p = raw as Partial<ProcessPolicy>;
+  const ok = (n: unknown): n is string => typeof n === "string" && /^[A-Za-z0-9._+-]{1,64}$/.test(n);
+  base.enabled = p.enabled === true;
+  base.allowed = Array.isArray(p.allowed) ? [...new Set(p.allowed.filter(ok))].slice(0, 32) : [];
+  base.denied = Array.isArray(p.denied) ? [...new Set(p.denied.filter(ok))].slice(0, 32) : [];
+  return base;
+}
+
+/**
  * 挂载授权清洗。
  *
  * 三条硬规则：
@@ -501,6 +522,7 @@ function normalizeEgress(raw: unknown): EgressPolicy {
       failClosed: sb.failClosed !== false,
       egress: normalizeEgress(sb.egress),
       mounts: normalizeMounts(sb.mounts),
+      process: normalizeProcess(sb.process),
     };
   }
   return base;

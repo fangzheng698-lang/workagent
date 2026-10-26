@@ -359,6 +359,31 @@ export interface SecurityConfigView {
  * 仍然会出现在列表里（它确实在过期，用户有权知道），但按钮必须置灰：
  * 点了才报错会让用户以为是网络问题，反复点。
  */
+/**
+ * 一次压缩的净收益（与 compaction-payoff.ts 的 CompactionPayoff 对应）。
+ *
+ * 全部来自真实事件与落盘条目，不做估算。拿不到的项为 null。
+ */
+export interface PayoffItem {
+  /** 账面腾出的 token。 */
+  reclaimedTokens: number | null;
+  /** 摘要请求花掉的 token（这笔开销原本完全不可见）。 */
+  summaryCostTokens: number | null;
+  /** 重读填回去的 token。 */
+  recallCostTokens: number | null;
+  /** 净收益 = 腾出 − 摘要成本 − 重读成本。 */
+  netTokens: number | null;
+  /** 净收益占腾出量的比例（负值 = 得不偿失）。 */
+  netRatio: number | null;
+  /** 保留率参考值（**不是质量指标**，只用于发现极端异常）。 */
+  retentionRef: number | null;
+  durationMs: number | null;
+  worthIt: boolean;
+  summary: string;
+  /** 明确写出的"无法测量"清单。 */
+  notMeasurable: string[];
+}
+
 export interface CurationItem {
   text: string;
   domain: string;
@@ -685,6 +710,25 @@ export interface CerebroBridge {
       adaptive: boolean;
       reason: string;
     } | null;
+  }>;
+
+  /**
+   * 压缩净收益（单次 + 跨压缩趋势）。
+   *
+   * `notMeasurable` 里明确列出算不出来的东西（信息损失、质量）——
+   * 不给"保留率分数"，因为那会给出错误的确定性。
+   */
+  contextPayoff(): Promise<{
+    last: PayoffItem | null;
+    trend: {
+      count: number;
+      totalReclaimed: number;
+      totalNet: number;
+      avgNet: number | null;
+      summaryCostShare: number | null;
+      verdict: string;
+    } | null;
+    history: PayoffItem[];
   }>;
   diary(): Promise<{ path: string; exists: boolean; content: string }>;
   deleteConversation(id: string): Promise<{ ok: boolean; error?: string }>;

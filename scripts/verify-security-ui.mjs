@@ -52,7 +52,16 @@ const app = await electron.launch({
 
 try {
   const page = await app.firstWindow();
-  await page.waitForLoadState("domcontentloaded");
+  /**
+   * 不等 loadState：页面可能在 launch 返回前就 complete，事件已经错过，
+   * 再 waitForLoadState("domcontentloaded") 会白等到超时（实测 30s 超时，
+   * 而同一时刻 #root 里已有 2 万字符内容）。
+   * 等"渲染真的出内容"这个可观测条件，既稳又更贴近真实可用状态。
+   */
+  await page.waitForFunction(
+    () => (document.getElementById("root")?.childElementCount ?? 0) > 0,
+    { timeout: 60000 },
+  );
   await page.waitForTimeout(6000);
 
   /* 进入 设置 → 安全中心 */
@@ -81,6 +90,11 @@ try {
     panel.includes("域名级出网裁决") && panel.includes("未命中域名规则时"), "");
   check("出网默认姿态有拒绝/允许两档", panel.includes("默认拒绝") && panel.includes("默认允许"));
   check("出网域名规则编辑器", panel.includes("出网域名"));
+  check("附加挂载分区（读写删分别授权）",
+    panel.includes("附加挂载") && panel.includes("读写删分别授权"));
+  check("进程策略分区且写明边界",
+    panel.includes("进程策略") && panel.includes("无法在容器内可靠强制"),
+    "必须如实说明这不是调用拦截");
   check("审计中心（导出/清空）", panel.includes("审计中心") && panel.includes("导出日志") && panel.includes("清空记录"));
   check("信任级别仍在（完整信任下规则也生效的说明）", panel.includes("完全信任"));
 
