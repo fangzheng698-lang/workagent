@@ -228,16 +228,28 @@ code { font-family: var(--mono); }
  * 高光和玻璃面罩，所以改用用户给的图本身。阴影挂在**图**上而不是容器上：
  * 圆外的像素是透明的，box-shadow 会贴着圆的轮廓走，不会出现一圈方形阴影。
  */
+/*
+ * 底色是**纯色深海军蓝**，取自机器人自己的面罩。
+ *
+ * 为什么是深色而不是浅色：机器人主体是白壳 + 深蓝面罩 + 橙色小件，
+ * 浅底（白/浅灰蓝）下壳与底只差 1.1~1.2 倍对比，圆的边界会糊掉；
+ * 深底把白壳推成 12.2 倍、橙件 4.4 倍、青色眼 7.5 倍，脸的轮廓自己会发光。
+ *
+ * 为什么不用品牌蓝（#2F5FD0）：它和面罩的深蓝只差 2 倍，整张脸会和底
+ * 融成一块蓝斑，眼睛也不再"亮"。用面罩同族但更深的 #16324F，底和脸是
+ * 同一套色，却又明确分层。
+ */
 .cortex-avatar {
   display: block; border-radius: 50%; object-fit: cover;
-  box-shadow: 0 8px 20px #5f7ba81f, 0 2px 6px #5f7ba814;
+  background: #16324f;
+  box-shadow: 0 6px 16px #16324f33;
 }
 
 /*
- * 欢迎页头像的底座：只负责居中与间距，**不再有底色**。
+ * 欢迎页头像的底座：只负责居中与间距，**没有底色**。
  *
- * 之前这里是一层淡蓝径向渐变，本意是给手绘头像垫一圈"悬浮光晕"。换成
- * 真实的照片式头像后，那层渐变变成了"白圈套灰圈"的双环，反而脏。
+ * 底色由头像自己带（见 `.cortex-avatar`）。底座再加一层就会被读成
+ * "圆外面还有一个圆" —— 深蓝头像套淡蓝浅圈，正是用户要去掉的那种脏感。
  */
 .orb {
   width: 92px; height: 92px; margin: 0 auto 14px; display: grid; place-items: center;
@@ -1294,6 +1306,19 @@ td b { color: #405372; font-weight: 600; }
 
 .spin { animation: spin 1.1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* 运行时状态点：静态可读文字 + 小标记，不靠旋转（对应 pi-desktop ADR 0149）。
+ * 运行中用 1s 透明度脉冲的圆点；done 用静态对勾，无动效。思考态用紫色点。 */
+.run-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0;
+  background: var(--blue, #4e78e8);
+  animation: run-dot-pulse 1s ease-in-out infinite;
+}
+.run-dot.thinking { background: #9b8cf0; }
+@keyframes run-dot-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
 
 /* 工具结果 —— 现在是单行工具块展开后的内容，不再是卡片内嵌区域 */
 .tool-result {
@@ -2675,6 +2700,8 @@ body { min-width: 0; min-height: 560px; }
 @media (prefers-reduced-motion: reduce) {
   .tp-spin,
   .spin,
+  .run-dot,
+  .run-dot.thinking,
   .streaming-line svg,
   .retry-line svg,
   .agent-worker-dot svg,
