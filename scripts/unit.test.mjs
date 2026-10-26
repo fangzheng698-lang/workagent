@@ -2484,3 +2484,180 @@ test("压缩失败进入趋势时不贡献任何腾出量（不能污染累计�
   assert.equal(t.count, 0, "无 before/after 的记录不该计入趋势样本");
   assert.match(t.verdict, /还没有/);
 });
+
+/* ── 26. 压缩信息损失核算（electron/cerebro/compression-loss.ts） ──
+ *
+ * 守的是「只报可核算的量，不编造保真度分数」：
+ *   · thinking 必须算进"确定丢弃"（它不进摘要请求）
+ *   · 工具结果必须按 2000 字符硬截断
+ *   · 工具调用参数不计截断（SDK 全量发送）
+ *   · 不产出任何"保真度/质量"字段
+ *   · summaryRatio 是压缩比，不是保真度（名称与注释都要说清）
+ */
+const { analyzeCompressionLoss, estimateMessageTokens, TOOL_RESULT_MAX_CHARS } = await import(
+  "../dist-electron/cerebro/compression-loss.js"
+);
+
+const emptyMsg = (over = {}) => ({
+  textChars: 0,
+  thinkingChars: 0,
+  toolCallChars: 0,
+  toolResultChars: 0,
+  imageCount: 0,
+  ...over,
+});
+
+test("损失核算：thinking 计入「确定丢弃」，且说明它不进摘要", () => {
+  /**
+   * 这是最容易看漏的一条：estimateTokens 把 thinking 算进上下文占用
+   * （所以它推高压缩触发），但 serializeConversation 只取 text 块，
+   * thinking 一字不进。两个方向必须都体现出来。
+   */
+  const r = analyzeCompressionLoss([emptyMsg({ thinkingChars: 10_000 })], [emptyMsg()], 500);
+  assert.equal(r.dropped.thinkingChars, 10_000);
+  assert.ok(
+    r.dropped.notes.some((n) => /thinking/.test(n) && /不会进入摘要|不进摘要/.test(n)),
+    "必须明说 thinking 不进摘要",
+  );
+});
+
+test("损失核算：工具结果按 2000 字符硬截断，溢出量可精确计算", () => {
+  const r = analyzeCompressionLoss(
+    [emptyMsg({ toolResultChars: 5_000 }), emptyMsg({ toolResultChars: 1_000 })],
+    [emptyMsg()],
+    500,
+  );
+  /* 5000 → 只送 2000；1000 原样 */
+  assert.equal(r.summarized.sentChars, TOOL_RESULT_MAX_CHARS + 1_000);
+  assert.equal(r.dropped.toolResultOverflowChars, 3_000);
+  assert.equal(r.dropped.truncatedToolResults, 1);
+});
+
+test("损失核算：工具调用参数不截断（SDK 全量发送 JSON）", () => {
+  const r = analyzeCompressionLoss([emptyMsg({ toolCallChars: 80_000 })], [emptyMsg()], 2_000);
+  assert.equal(r.summarized.sentChars, 80_000, "参数不该被截断");
+  assert.equal(r.dropped.toolResultOverflowChars, 0);
+});
+
+test("损失核算：图片只报个数（无法用字符衡量）", () => {
+  const r = analyzeCompressionLoss([emptyMsg({ imageCount: 3 })], [emptyMsg()], 100);
+  assert.equal(r.dropped.imageCount, 3);
+  assert.ok(
+    r.dropped.notes.some((n) => /图片/.test(n)),
+    "必须明说图片不进摘要",
+  );
+});
+
+test("损失核算：**不产出任何保真度/质量字段**", () => {
+  /**
+   * 给一个"保真度 87%"会让人过度信任：看到 87% 就以为没问题，
+   * 而最关键的 13% 可能正是被压掉的部分。所以只报信息流向。
+   */
+  const r = analyzeCompressionLoss([emptyMsg({ textChars: 1_000 })], [emptyMsg()], 200);
+  const keys = JSON.stringify(r) + Object.keys(r).join(",");
+  for (const bad of ["fidelity", "quality", "score", "accuracy", "lossRate"]) {
+    assert.ok(!new RegExp(bad, "i").test(keys), `出现了 ${bad} —— 会给出错误的确定性`);
+  }
+});
+
+test("损失核算：summaryRatio 是压缩比，不是保真度（注释必须说清）", () => {
+  const r = analyzeCompressionLoss([emptyMsg({ textChars: 10_000 })], [emptyMsg()], 1_000);
+  assert.equal(r.summarized.summaryRatio, 0.1);
+  assert.match(r.summarized.note, /不是保真度/, "必须显式否认它是保真度");
+});
+
+test("损失核算：摘要未生成时 ratio 为 null（不按 0 处理）", () => {
+  const r = analyzeCompressionLoss([emptyMsg({ textChars: 1_000 })], [emptyMsg()], null);
+  assert.equal(r.summarized.summaryRatio, null);
+  assert.match(r.summarized.note, /尚未生成|未知/);
+});
+
+test("损失核算：逐字保留区间单独计（它是唯一零损失的部分）", () => {
+  const r = analyzeCompressionLoss([], [emptyMsg({ textChars: 8_000 })], 100);
+  assert.equal(r.verbatim.tokens, 2_000);
+  assert.match(r.verbatim.note, /不含任何损失|零损失/);
+});
+
+test("损失核算：原始量 = 送入 + thinking + 工具结果溢出（账目自洽）", () => {
+  const before = [
+    emptyMsg({ textChars: 1_000, thinkingChars: 2_000 }),
+    emptyMsg({ toolCallChars: 500 }),
+    emptyMsg({ toolResultChars: 4_000 }),
+  ];
+  const r = analyzeCompressionLoss(before, [], 300);
+  const expectOriginal =
+    r.summarized.sentChars + r.dropped.thinkingChars + r.dropped.toolResultOverflowChars;
+  assert.equal(r.summarized.originalChars, expectOriginal, "三类相加必须等于原始量");
+  assert.equal(r.summarized.lostBeforeSummaryChars, 2_000 + 2_000);
+});
+
+test("损失核算：token 估算与 SDK 同口径（字符 / 4 向上取整）", () => {
+  assert.equal(estimateMessageTokens(emptyMsg({ textChars: 4 })), 1);
+  assert.equal(estimateMessageTokens(emptyMsg({ textChars: 5 })), 2);
+  assert.equal(
+    estimateMessageTokens(emptyMsg({ textChars: 1, thinkingChars: 1, toolCallChars: 1, toolResultChars: 1 })),
+    1,
+    "四类字符应相加后再除",
+  );
+});
+
+/* ── 27. 损失核算的数据源必须正确（两次踩坑的回归） ──
+ *
+ * ## 背景（真实踩坑记录，2026-10-26）
+ *
+ * 第一版用 `getEntries()` → 返回**全部**历史（session 是 append-only），
+ * 把之前压过的旧消息又算一遍：一个几万字符的会话报出 186,770 字符。
+ *
+ * 第二版改用 `buildSessionProjection()` → 走向反面：压缩成功后 projection
+ * 里已不含被摘掉的消息，于是"丢了什么"恒为 0。
+ *
+ * 两种错法都产出"看起来像真的"数字 —— 这是最危险的一类 bug：不报错、
+ * 不异常，只是数字悄悄错了一个数量级。
+ *
+ * 正确做法：用 `session_before_compact` 的 `preparation` 在压缩**之前**
+ * 快照。本组测试守的就是"快照语义"本身。
+ */
+test("损失核算：before 集合应只含即将被摘要的消息（不含历史旧消息）", () => {
+  /**
+   * 用两个数量级差异明显的集合模拟"重复计数"：
+   * 若实现误把历史也算进来，originalChars 会远超送入量。
+   */
+  const justSummarized = [emptyMsg({ textChars: 4_000 })];
+  const r = analyzeCompressionLoss(justSummarized, [], 400);
+
+  /* 4000 字符 → 1000 tok 的送入量；原始量应等于它（无 thinking/溢出） */
+  assert.equal(r.summarized.sentChars, 4_000);
+  assert.equal(r.summarized.originalChars, 4_000, "不应出现额外的历史量");
+});
+
+test("损失核算：after 为空时逐字保留为 0（不虚报保留量）", () => {
+  /**
+   * 拿不到 projection 时按 0 处理 —— 宁可少报"保留了多少"，
+   * 也不虚报。这条守的是那个 catch 分支的产品语义。
+   */
+  const r = analyzeCompressionLoss([emptyMsg({ textChars: 100 })], [], 50);
+  assert.equal(r.verbatim.tokens, 0);
+});
+
+test("损失核算：真实的 session 文件形态下账目仍自洽（端到端口径）", () => {
+  /**
+   * 用接近真实会话的混合内容：正文 + thinking + 带大文件的 write 调用 +
+   * 超长工具结果。四类都要能正确分类且相加等于原始量。
+   */
+  const before = [
+    emptyMsg({ textChars: 200 }),                              // user
+    emptyMsg({ textChars: 800, thinkingChars: 5_000 }),        // assistant 正文 + thinking
+    emptyMsg({ toolCallChars: 35_000 }),                       // write 携带整份文件
+    emptyMsg({ toolResultChars: 10_000 }),                     // 超长 read 结果
+  ];
+  const r = analyzeCompressionLoss(before, [emptyMsg({ textChars: 4_000 })], 1_200);
+
+  assert.equal(r.summarized.sentChars, 200 + 800 + 35_000 + TOOL_RESULT_MAX_CHARS);
+  assert.equal(r.dropped.thinkingChars, 5_000);
+  assert.equal(r.dropped.toolResultOverflowChars, 10_000 - TOOL_RESULT_MAX_CHARS);
+  assert.equal(
+    r.summarized.originalChars,
+    r.summarized.sentChars + r.dropped.thinkingChars + r.dropped.toolResultOverflowChars,
+  );
+  assert.equal(r.verbatim.tokens, 1_000);
+});

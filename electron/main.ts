@@ -403,6 +403,13 @@ app.whenReady().then(() => {
             memoryAutoExtract: settings.memoryAutoExtract === true,
             // 安全中心：配置 + 审计/备份落盘根
             security: settings.security,
+            /**
+             * 自治度策略：从 settings 读回，**不接收渲染层在 pi:start 里传的值**。
+             * 理由同 memoryBudget —— pi:start 每次新建 runtime，
+             * 只放运行时字段的话一次重启就回默认值。运行期改动走
+             * `pi:policy`（setPolicy）并同步写回 settings。
+             */
+            policy: settings.policy,
             userDataDir: app.getPath("userData"),
           },
           push,
@@ -508,6 +515,28 @@ app.whenReady().then(() => {
     settings = saveSettings(app.getPath("userData"), { ...settings, trust });
     return { ok: true as const };
   });
+
+  /**
+   * 自治度策略热更。
+   *
+   * 与 pi:trust 同一条路径：**先改运行时（当下生效）、再落盘（下次还在）**。
+   * 顺序不能反 —— 反了的话磁盘写成功但运行时拒绝（脏值）就会出现
+   * "设置显示已保存、实际没生效"，这是本项目最讨厌的失败形态。
+   * 这里以运行时 sanitize 后的结果为唯一真相，把它写回磁盘。
+   */
+  ipcMain.handle("pi:policy", (_e, policy: unknown) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    const applied = runtime.setPolicy(policy);
+    settings = saveSettings(app.getPath("userData"), { ...settings, policy: applied });
+    return { ok: true as const, policy: applied };
+  });
+
+  /** 当前策略（重开/切页后回读，避免 UI 与主进程各存一份）。 */
+  ipcMain.handle("pi:policy:get", () => ({
+    policy: runtime?.currentPolicy() ?? settings.policy,
+    summary: runtime?.policySummaryText() ?? "",
+    allowed: runtime?.policyAllowStats() ?? [],
+  }));
 
   ipcMain.handle("pi:fork-points", () => runtime?.getUserMessages() ?? []);
 
@@ -718,11 +747,11 @@ app.whenReady().then(() => {
    * 而它可能只是为换话题而手动压。
    */
   ipcMain.handle("cerebro:context:payoff", () => {
-    if (!runtime) return { last: null, trend: null, history: [] };
+    if (!runtime) return { last: null, trend: null, history: [], loss: null };
     try {
       return runtime.compactionPayoff();
     } catch (e) {
-      return { last: null, trend: null, history: [], error: (e as Error).message };
+      return { last: null, trend: null, history: [], loss: null, error: (e as Error).message };
     }
   });
 

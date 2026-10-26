@@ -61,6 +61,14 @@ import {
   type ToolAnnotations,
 } from "./cerebro/tool-policy.js";
 import {
+  DEFAULT_POLICY,
+  runPolicyHook,
+  sanitizePolicy,
+  policySummary,
+  type SessionPolicy,
+  type PolicyClass,
+} from "./cerebro/permission-hook.js";
+import {
   auditContent,
   auditPackageSpec,
   mergeAudits,
@@ -133,6 +141,11 @@ import {
   type CompactionPayoff,
   type CompactionTrend,
 } from "./cerebro/compaction-payoff.js";
+import {
+  analyzeCompressionLoss,
+  type CompressionLoss,
+  type MessageContentStats,
+} from "./cerebro/compression-loss.js";
 import {
   factFingerprint,
   freshnessNote,
@@ -470,6 +483,15 @@ export interface RuntimeOptions {
    */
   security?: SecurityConfig;
   /**
+   * 会话自治度策略（四档：读/写/执行/会话外）。
+   *
+   * **主进程侧生效**（2026-10-26 修改）：此前策略只在渲染层，靠"收到
+   * 审批卡后自动作答"实现，等于先弹卡再补一句同意。现在策略在准入
+   * 路径上先于审批卡裁决，allow 不弹卡、deny 直接拦、ask 才等人。
+   * 见 cerebro/permission-hook.ts 顶部的缺陷说明。
+   */
+  policy?: SessionPolicy;
+  /**
    * userData 目录：安全审计（security-audit.jsonl）与自动备份（backups/）
    * 的落盘根。未传（如单测环境）则审计与备份静默跳过。
    */
@@ -489,6 +511,25 @@ export class PiRuntime {
   private unsubscribe: (() => void) | null = null;
   private opts: RuntimeOptions;
   private emit: (e: RuntimeEvent) => void;
+  /**
+   * 会话自治度策略（主进程侧的唯一真相）。
+   *
+   * 与 `opts.policy` 的关系：opts 是启动时的快照，这里是运行期当前值，
+   * `setPolicy` 热更它。所有准入判定读**这个字段**而不是 opts ——
+   * 否则策略改动要等重启才生效（与 setTrust 同样的坑）。
+   */
+  private policy: SessionPolicy;
+  /**
+   * 本会话内策略自动放行过的工具 → 次数。
+   *
+   * ## 为什么要单独记账（而不是不记）
+   *
+   * 策略 allow 是**静默放行**：用户看不到卡、模型也不会收到任何提示。
+   * 如果不记账，事后完全无法回答"它凭什么能跑这条命令"。
+   * 这份计数只用于审计/快照展示，**不参与授权判定** —— 它绝不能
+   * 变成隐含的 `alwaysAllow`（那正是本次修复的缺陷之一）。
+   */
+  private policyAllowed = new Map<string, number>();
   /** 安全中心配置（运行期可热更，见 setSecurityConfig）。 */
   private securityCfg: SecurityConfig;
   private toolSeq = 0;
@@ -568,6 +609,25 @@ export class PiRuntime {
   private lastPayoff: CompactionPayoff | null = null;
   /** 历史净收益（跨压缩累计，用于判断阈值是否合适）。落盘在会话目录。 */
   private payoffHistory: CompactionPayoff[] = [];
+  /**
+   * 最近一次压缩的信息损失构成（按 SDK 真实序列化规则核算）。
+   *
+   * 与 `lastPayoff` 分开存：收益回答"值不值"，损失回答"丢了什么"。
+   * 合成一个结构会让两个问题的边界变模糊 —— 而"丢了什么"是用户
+   * 唯一真正关心的（token 账他可以不看，丢的细节他必须知道）。
+   */
+  private lastLoss: CompressionLoss | null = null;
+  /**
+   * 压缩**之前**的快照（即将被摘要的消息）。
+   *
+   * 只在 `session_before_compact` 时写入 —— 那是唯一能拿到"将被摘要
+   * 的精确集合"的时机。压缩之后既无法从 projection 取（已被摘掉），
+   * 也不能从 getEntries 取（含全部历史，会重复计数）。
+   */
+  private preCompactSnapshot: {
+    summarize: MessageContentStats[];
+    turnPrefix: MessageContentStats[];
+  } | null = null;
   /** 技能名 → 域 的手工索引（用户可在设置页覆盖 frontmatter 的分类）。 */
   private skillDomainIndex: Record<string, string> = mergeSkillDomainIndex();
   /**
@@ -701,6 +761,12 @@ export class PiRuntime {
   constructor(opts: RuntimeOptions, emit: (e: RuntimeEvent) => void) {
     this.opts = opts;
     this.emit = emit;
+    /**
+     * 策略先过一遍 sanitize：启动参数来自 IPC，可能是脏的。
+     * sanitizePolicy 会把 external 强制写回 ask（会话外只能人点），
+     * 并保证"缺项就整体回退默认"而不是半套生效。
+     */
+    this.policy = sanitizePolicy(opts.policy ?? DEFAULT_POLICY);
     this.securityCfg = opts.security ?? structuredClone(DEFAULT_SECURITY_CONFIG);
     /**
      * 项目根 = 会话目录上溯到含 package.json 的目录。
@@ -813,6 +879,40 @@ export class PiRuntime {
   setTrust(trust: TrustLevel): void {
     this.opts = { ...this.opts, trust };
     this.pushSnapshot();
+  }
+
+  /**
+   * 运行期热更自治度策略（设置面板改档即生效，不用重启 Runtime）。
+   *
+   * 与 setTrust 同一条路径。为什么必须热更而不是重启：
+   * `pi:start` 会 dispose 并重建 runtime —— 会话历史/待审批/授权全部丢。
+   * 用户只是想"这个会话别拿写文件烦我"，不该付出重启对话的代价。
+   *
+   * 入参再次 sanitize：这是 IPC 边界，不能信任渲染层传来的结构。
+   */
+  setPolicy(raw: unknown): SessionPolicy {
+    this.policy = sanitizePolicy(raw);
+    // 策略变了，上一档的静默放行账不再是"当前策略下的事实"——清掉，避免误读
+    this.policyAllowed.clear();
+    this.pushSnapshot();
+    return this.policy;
+  }
+
+  /** 当前策略（快照/门禁/UI 回读用）。 */
+  currentPolicy(): SessionPolicy {
+    return this.policy;
+  }
+
+  /** 当前策略下每个档位的一句话摘要。 */
+  policySummaryText(): string {
+    return policySummary(this.policy);
+  }
+
+  /** 策略在本会话静默放行过的工具与次数（审计用，不参与授权）。 */
+  policyAllowStats(): Array<{ tool: string; count: number }> {
+    return [...this.policyAllowed.entries()]
+      .map(([tool, count]) => ({ tool, count }))
+      .sort((a, b) => b.count - a.count || a.tool.localeCompare(b.tool));
   }
 
   /**
@@ -1931,6 +2031,46 @@ export class PiRuntime {
         };
       });
 
+      /**
+       * 压缩前快照：这是**唯一**能拿到"将被摘要的内容"的时机。
+       *
+       * ## 为什么不能事后算
+       *
+       * 压缩成功后，`buildSessionProjection()` 里已经不含被摘掉的消息
+       * （session 是 append-only，但 projection 只留当前生效的部分）。
+       * 事后再去数，只能数到"压缩后剩下什么"，永远算不出"丢了多少"。
+       *
+       * 而 `getEntries()` 又走向另一个极端：它返回**全部**历史，包括
+       * 之前几次压缩留下的旧消息。用它统计会把早已压过的内容再算一遍
+       * —— 实测第一版就是这样，一个几万字符的会话报出 186,770 字符。
+       *
+       * 两种错法都得出"看起来像真的"数字，这是最危险的。正确做法只有
+       * 一个：压缩**之前**用 SDK 自己准备的 `preparation` 快照。
+       *
+       * ## 不阻断压缩
+       *
+       * 这个钩子只做记录，不返回任何东西（不 cancel、不提供 compaction），
+       * 因此压缩流程完全不受影响。统计失败也只打日志。
+       */
+      pi.on("session_before_compact", async (event) => {
+        try {
+          const prep = event?.preparation as
+            | { messagesToSummarize?: unknown[]; turnPrefixMessages?: unknown[] }
+            | undefined;
+          if (!prep) return;
+          const stats = (list: unknown[] | undefined) =>
+            (list ?? []).map((m) => this.messageStats(m as Record<string, unknown>));
+          this.preCompactSnapshot = {
+            summarize: stats(prep.messagesToSummarize),
+            turnPrefix: stats(prep.turnPrefixMessages),
+          };
+        } catch (e) {
+          /* 统计失败不能影响压缩本身 */
+          this.preCompactSnapshot = null;
+          console.warn(`[cerebro] 压缩前快照失败（损失将无法核算）：${(e as Error).message}`);
+        }
+      });
+
       pi.on("tool_call", async (event) => {
         /**
          * ★ 顺序很重要：**先路径归一，再过审批闸**。
@@ -1942,6 +2082,59 @@ export class PiRuntime {
         const input = event.input as Record<string, unknown>;
         const requested = typeof input.path === "string" ? input.path : "";
         const decision = decidePath(event.toolName, input, this.wctx);
+
+        /**
+         * ★ 策略 deny 的**前置硬否决** —— 放在所有审批卡之前。
+         *
+         * ## 为什么需要这一层（不是重复）
+         *
+         * `gateShell` 里的策略裁决在**安全中心闸之后**。于是用户在 exec
+         * 档设了「拒绝」时，实际流程是：
+         *   安全中心判定危险 → 弹卡问用户 → 用户点了允许 → gateShell 说"策略拒绝"
+         * 也就是**先白问一次再拒**。这不只是体验问题：用户会以为
+         * "我点了允许它却不听"，而真实原因是策略早就拒绝了，只是问得太早。
+         *
+         * 前置否决保证"策略说不行"在整条链路上**最早**成立，任何弹卡
+         * 都不会发生。它只处理 deny —— allow 绝不在这一层放行，
+         * 因为这里还没过路径归一与安全中心，提前放行就是绕过守卫。
+         */
+        const preCls = classifyTool({
+          name: event.toolName,
+          annotations: builtinAnnotations(event.toolName) ?? null,
+          exposure: "direct",
+          isolated: PATH_TOOLS.has(event.toolName),
+        });
+        const preVerdict = await runPolicyHook({
+          tool: preCls,
+          external: decision.kind === "approval",
+          policy: this.policy,
+          /**
+           * 这里**不传 sessionAllowed**：会话内授权是"允许执行"，
+           * 不能让它在 deny 前置层被解释成"策略可以放行"。授权只用于
+           * 越过审批，不用于越过策略拒绝。
+           */
+        });
+        if (preVerdict.action === "deny") {
+          this.turnAudit.shellBlocked++;
+          this.emit({
+            type: "shell-blocked",
+            tool: event.toolName,
+            command: summarizeArgs(input),
+            reason: preVerdict.reason,
+          });
+          this.appendTrace({
+            type: "blocked", tool: event.toolName, requested: requested || summarizeArgs(input),
+            blocked: true, reason: preVerdict.reason,
+          });
+          this.pushSnapshot();
+          return {
+            block: true,
+            reason:
+              `${preVerdict.reason}\n` +
+              `该操作在进入审批之前已被会话自治度策略否决（档位「${preVerdict.cls ?? "未知"}」= 拒绝），` +
+              `不会弹出审批卡。如确需执行，请先在输入框上方的自治度选择器里放宽这一档。`,
+          };
+        }
 
         if (decision.kind === "block") {
           this.turnAudit.pathBlocked++;
@@ -1975,6 +2168,36 @@ export class PiRuntime {
          */
         if (decision.kind === "approval") {
           const target = decision.path;
+
+          /**
+           * 会话外路径也过策略 hook —— 但**只接受 deny**。
+           *
+           * `classifyByPolicy` 对 external 恒返回 "external"，而
+           * sanitizePolicy 强制 external=ask，所以这里不会出现 allow。
+           * 仍走一遍 hook 是为了让"策略能否决会话外访问"这条语义
+           * 与 shell 路径一致，而不是两条路径两套规则。
+           */
+          const clsExt = classifyTool({
+            name: event.toolName,
+            annotations: builtinAnnotations(event.toolName) ?? null,
+            exposure: "direct",
+            isolated: PATH_TOOLS.has(event.toolName),
+          });
+          const hookedExt = await runPolicyHook({
+            tool: clsExt,
+            external: true,
+            policy: this.policy,
+          });
+          if (hookedExt.action === "deny") {
+            this.turnAudit.pathBlocked++;
+            const why = `会话策略拒绝访问会话外路径 ${target}（${hookedExt.reason}）。`;
+            this.emit({ type: "path-blocked", tool: event.toolName, requested, reason: why });
+            this.appendTrace({
+              type: "blocked", tool: event.toolName, requested, blocked: true, reason: why,
+            });
+            this.pushSnapshot();
+            return { block: true, reason: why };
+          }
 
           /** 「始终允许」按**目录**记：同目录后续调用不再反复打扰。 */
           if (this.alwaysAllowExtPaths.some((p) => target === p || target.startsWith(`${p}/`))) {
@@ -2129,7 +2352,46 @@ export class PiRuntime {
     input: unknown,
     callId: string,
   ): Promise<{ block: true; reason: string } | undefined> {
-    if (this.opts.trust === "full") return undefined;
+    /**
+     * full 信任 → 不弹卡。但**策略的 deny 仍然生效**。
+     *
+     * ## 为什么不能直接 return undefined
+     *
+     * 旧实现这里无条件放行，于是"完全信任"把策略也一起关掉了：
+     * 用户在有策略的会话里明确设了"执行 = 拒绝"，只要切到完全信任，
+     * deny 就静默失效 —— 严格档位被更宽的档位覆盖，方向是错的。
+     *
+     * 现在的语义分开：
+     *   · trust=full  → **不需要人确认**（不弹卡）
+     *   · policy=deny → **明确禁止**（谁都不能推翻）
+     * 两者不冲突：full 管"要不要打扰人"，deny 管"允不允许做"。
+     */
+    if (this.opts.trust === "full") {
+      const clsFull = classifyTool({
+        name: tool,
+        annotations: builtinAnnotations(tool) ?? null,
+        exposure: "direct",
+        isolated: PATH_TOOLS.has(tool),
+      });
+      const gateFull = await runPolicyHook({ tool: clsFull, policy: this.policy });
+      if (gateFull.action === "deny") {
+        this.turnAudit.shellBlocked++;
+        this.emit({ type: "shell-blocked", tool, command: summarizeArgs(input), reason: gateFull.reason });
+        this.appendTrace({
+          type: "blocked", tool, requested: summarizeArgs(input) || "(无参数)",
+          blocked: true, reason: gateFull.reason,
+        });
+        this.pushSnapshot();
+        return {
+          block: true,
+          reason:
+            `${gateFull.reason}\n` +
+            `即使完全信任模式也不会绕过自治度策略里的「拒绝」档。` +
+            `要执行请先把该档改成「询问」或「放行」。`,
+        };
+      }
+      return undefined;
+    }
 
     /**
      * ★ fail-closed：以前这里是 `if (!SHELL_TOOLS.has(tool)) return undefined;`
@@ -2154,6 +2416,76 @@ export class PiRuntime {
       trust: "partial",
       sessionAllowed: this.alwaysAllow.has(tool),
     });
+
+    /**
+     * ★ 策略 hook —— 在 decideGate **之后**、审批卡**之前**。
+     *
+     * ## 为什么必须在 decideGate 之后
+     *
+     * `decideGate` 的 block 是硬底线（越界/无法证明只读且明知危险），
+     * 策略**不能**推翻它 —— 否则"调到自主档"就等于关掉守卫，
+     * 而用户对自主档的理解只是"少问我几次"。
+     *
+     * ## 为什么必须在这里而不是渲染层（本次修复的核心）
+     *
+     * 旧实现是"decideGate → 弹卡 → 渲染层 effect 按策略自动作答"，
+     * 也就是**先弹卡再补一句同意**。现在改成本函数内直接裁决：
+     * allow 不弹卡、deny 不弹卡、ask 才真的去等用户。
+     *
+     * ## 为什么策略能收紧 decideGate 的 allow
+     *
+     * `decideGate` 对 `isolated` 的 write/edit 直接放行（理由：破坏面被
+     * path-guard 限死在会话内）。所以策略的 `write: "ask"` 在旧实现里
+     * **完全没生效** —— 用户设了"写要问"，写却从来不问。
+     * 现在策略可以在 allow 之上收紧，这才是"策略层"该有的语义：
+     * 底线由守卫定，松紧由用户定。
+     */
+    const hooked = await runPolicyHook({
+      tool: cls,
+      policy: this.policy,
+      sessionAllowed: this.alwaysAllow.has(tool),
+    });
+
+    if (hooked.action === "deny") {
+      this.turnAudit.shellBlocked++;
+      this.emit({ type: "shell-blocked", tool, command: summarizeArgs(input), reason: hooked.reason });
+      this.appendTrace({
+        type: "blocked", tool, requested: summarizeArgs(input) || "(无参数)",
+        blocked: true, reason: hooked.reason,
+      });
+      this.pushSnapshot();
+      return {
+        block: true,
+        reason:
+          `${hooked.reason}\n` +
+          `当前会话自治度策略不允许该类操作。如果确实需要执行，请在输入框上方的自治度选择器里` +
+          `放宽「${hooked.cls ?? "未知"}」档，或改用只读方式完成。`,
+      };
+    }
+
+    /**
+     * 策略放行 —— 注意**不写 alwaysAllow**。
+     *
+     * 规则 3：策略 allow 只是"本次不打扰"，不是永久授权。
+     * 旧实现把渲染层 answered 的 allow 映射成 "always"，于是
+     * `alwaysAllow` 里长出了用户从未亲手点过的条目（bypass-audit
+     * 规则 1 报的就是这个）。用户下次切回"谨慎"档时，那条记录
+     * 仍在放行 —— 策略看起来"没生效"。现在 allow 一律只此一次。
+     */
+    if (hooked.action === "allow") {
+      this.policyAllowed.set(tool, (this.policyAllowed.get(tool) ?? 0) + 1);
+      /**
+       * 只有"策略从 approve 降到 allow"才值得留痕；decideGate 本来就
+       * allow 的（只读）不必刷屏 —— 那和没有策略时一模一样。
+       */
+      if (decision.action !== "allow") {
+        this.appendTrace({
+          type: "tool", tool, requested: summarizeArgs(input) || "(无参数)",
+          ok: true, reason: hooked.reason,
+        });
+      }
+      return undefined;
+    }
 
     if (decision.action === "allow") {
       // 只读工具：静默放行，但破坏性工具被"会话内已授权"跳过时仍要留痕
@@ -3855,6 +4187,26 @@ export class PiRuntime {
     this.lastPayoff = payoff;
     this.compactionStartedAt = null;
 
+    /*
+     * 信息损失：用**会话条目**按 SDK 的切点规则切分后核算。
+     *
+     * ## 为什么不复用 compressedChars
+     *
+     * `compressedChars` 是 `(before - after) × 4` 反推的总量，它只能
+     * 说明"少了多少"，完全无法区分"少了什么"：thinking 被丢弃、工具
+     * 结果被截断、正文被摘要，这三种在总量上混在一起，处理方式却
+     * 完全不同（前两种是确定的、后一种是模型判断的）。
+     *
+     * 所以重新扫一遍条目，按角色分类统计。代价是 O(n)，压缩本身就是
+     * O(n) 的操作，可以接受。
+     */
+    try {
+      this.lastLoss = this.analyzeLossFromSnapshot(summaryText?.length ?? null);
+    } catch (e) {
+      console.warn(`[cerebro] 信息损失核算失败（fail-open）：${(e as Error).message}`);
+      this.lastLoss = null;
+    }
+
     /* 历史累计：只保留最近 50 条，避免长会话无限增长 */
     this.payoffHistory.push(payoff);
     if (this.payoffHistory.length > 50) this.payoffHistory = this.payoffHistory.slice(-50);
@@ -3865,6 +4217,126 @@ export class PiRuntime {
     });
     this.persistPayoffHistory();
     return payoff;
+  }
+
+  /**
+   * 按 SDK 的切点规则核算一次压缩的信息损失。
+   *
+   * ## 切点怎么定（与 SDK 同思路，不是自己发明）
+   *
+   * `findProjectedCutPoint` 的做法是：从末尾往前累加 token，累到
+   * `keepRecentTokens` 就停，切点只能落在 user / assistant 上
+   * （`isCutPointMessage` 明确排除 toolResult）。
+   *
+   * 这里用同一套规则重算，理由是**没有别的数据源**：SDK 不把切点
+   * （`firstKeptEntryId`）暴露到事件里，而 compaction 条目里也没有。
+   * 若要等 SDK 给，这个功能就永远做不了；自己按同一规则算，结果
+   * 与 SDK 一致（同口径、同常量、同判定）。
+   *
+   * ## 算不准的地方宁可报不出来
+   *
+   * 若最后一条消息就是 compaction（说明刚压过、条目还没写完），或者
+   * 找不到有效切点，就返回 null —— 界面显示"无法核算"，而不是给一个
+   * 可能错位的数字。错位的损失账比没有更糟：它会让人以为某段内容
+   * 被摘要了，而实际被摘要的是另一段。
+   */
+  /**
+   * 抽出一条消息的文本构成（供压缩前快照与损失核算共用）。
+   *
+   * ## 口径必须与 SDK 一致
+   *
+   * 这里刻意照抄 `serializeConversation` / `estimateTokens` 的分类：
+   *   · text     → 全文进摘要
+   *   · thinking → 完全不进摘要（但计入 token 占用）
+   *   · toolCall → name + JSON.stringify(arguments) 全量进摘要
+   *   · toolResult → 只取 text 块，且送摘要时截断到 2000 字符
+   *
+   * 自己另发明一套分类会让"损失"这个数失去意义 —— 它必须回答
+   * "SDK 会怎么处理"，而不是"我觉得应该怎么算"。
+   */
+  private messageStats(m: Record<string, unknown>): MessageContentStats {
+    const role = String(m?.role ?? "");
+    const content = m?.content;
+    const st: MessageContentStats = {
+      textChars: 0,
+      thinkingChars: 0,
+      toolCallChars: 0,
+      toolResultChars: 0,
+      imageCount: 0,
+    };
+
+    const textOf = (c: unknown): string => {
+      if (typeof c === "string") return c;
+      if (!Array.isArray(c)) return "";
+      return c
+        .filter((b): b is { type: string; text?: string } => Boolean(b) && typeof b === "object")
+        .filter((b) => b.type === "text")
+        .map((b) => b.text ?? "")
+        .join("\n");
+    };
+
+    if (role === "toolResult") {
+      st.toolResultChars = textOf(content).length;
+      return st;
+    }
+    if (typeof content === "string") {
+      st.textChars = content.length;
+      return st;
+    }
+    for (const b of Array.isArray(content) ? content : []) {
+      if (!b || typeof b !== "object") continue;
+      const blk = b as { type?: string; text?: string; thinking?: string; name?: string; arguments?: unknown };
+      if (blk.type === "text") st.textChars += (blk.text ?? "").length;
+      else if (blk.type === "thinking") st.thinkingChars += (blk.thinking ?? "").length;
+      else if (blk.type === "toolCall") {
+        st.toolCallChars += (blk.name ?? "").length + JSON.stringify(blk.arguments ?? {}).length;
+      } else if (blk.type === "image") st.imageCount += 1;
+    }
+    return st;
+  }
+
+  /**
+   * 用**压缩前快照**核算信息损失。
+   *
+   * ## 为什么必须用快照（两次踩坑记录）
+   *
+   * 第一版用 `getEntries()` → 返回全部历史，把之前压过的旧消息又算一遍，
+   * 一个几万字符的会话报出 **186,770 字符**。
+   *
+   * 第二版改用 `buildSessionProjection()` → 走向反面：压缩成功后
+   * projection 里**已经不含被摘掉的消息**，于是"丢了什么"永远是 0。
+   *
+   * 两种错法都会得出"看起来像真的"数字。唯一可靠的时机是压缩**之前**
+   * ——`session_before_compact` 的 `preparation` 里，SDK 已经算好了
+   * `messagesToSummarize` / `turnPrefixMessages`，那就是即将被摘要的
+   * 精确集合，不需要我重新推导切点。
+   *
+   * 没有快照（例如压缩在 hook 之外发起、或快照失败）时返回 null，
+   * 界面显示"无法核算" —— 错位的损失账比没有更糟，它会让人以为
+   * 某段内容被摘要了，而实际被摘要的是另一段。
+   */
+  private analyzeLossFromSnapshot(summaryChars: number | null): CompressionLoss | null {
+    const snap = this.preCompactSnapshot;
+    if (!snap) return null;
+
+    const before = [...snap.summarize, ...snap.turnPrefix];
+
+    /*
+     * 压缩后仍逐字保留的部分：从 projection 里取。
+     * 此刻 projection 已经是压缩后的状态，正好等于"留在上下文里的"。
+     */
+    let after: MessageContentStats[] = [];
+    try {
+      const p = this.session?.sessionManager?.buildSessionProjection();
+      after = ((p?.entries ?? []) as Array<{ messages?: unknown[] }>).flatMap((e) =>
+        (e.messages ?? []).map((m) => this.messageStats(m as Record<string, unknown>)),
+      );
+    } catch {
+      /* 取不到就按 0 处理：宁可少报"保留了多少"，也不虚报 */
+      after = [];
+    }
+
+    return analyzeCompressionLoss(before, after, summaryChars);
   }
 
   /** 净收益历史文件路径（会话目录内，与会话同生命周期）。 */
@@ -3921,11 +4393,19 @@ export class PiRuntime {
     last: CompactionPayoff | null;
     trend: CompactionTrend;
     history: CompactionPayoff[];
+    /**
+     * 最近一次压缩的信息损失构成。
+     *
+     * 与 `last` 并列而不是嵌进去：收益回答"值不值"，损失回答"丢了什么"。
+     * 用户真正关心的是后者 —— token 账可以不看，丢掉的细节必须知道。
+     */
+    loss: CompressionLoss | null;
   } {
     return {
       last: this.lastPayoff,
       trend: summarizeTrend(this.payoffHistory),
       history: this.payoffHistory.slice(-10),
+      loss: this.lastLoss,
     };
   }
 
