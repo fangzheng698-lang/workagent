@@ -2063,3 +2063,202 @@ test("清理清单：归一化撞车的条目在列表里就标成不可操作�
   assert.equal(items.length, 2);
   assert.ok(items.every((i) => i.canAct === false), "两条都无法唯一定位，都该置灰");
 });
+
+/* ── 23. 上下文预算自适应（context-budget.ts + recall-budget.ts） ──
+ *
+ * 守的是「压缩与重读必须跟模型匹配」这件事真的落到了数字上：
+ *   · 128k 时必须精确等于 SDK 默认值（不能顺手改了现有行为）
+ *   · 小窗口不能出现"负数阈值"（那会让第 0 个 token 就触发压缩）
+ *   · keepRecent + reserve 不能逼近窗口（否则压缩死循环）
+ *   · 重读预算随压缩后余量变化，而不是固定 8k
+ *   · 数据缺失时退回固定预算（fail-open，不在旧事件上静默失效）
+ */
+const {
+  planCompactionSettings,
+  compactionTriggerTokens,
+  BASELINE_WINDOW,
+  DEFAULT_RESERVE_TOKENS,
+  DEFAULT_KEEP_RECENT_TOKENS,
+} = await import("../dist-electron/cerebro/context-budget.js");
+const { planAdaptiveRecall, toRecallOptions, DEFAULT_ADAPTIVE_RECALL } = await import(
+  "../dist-electron/cerebro/recall-budget.js"
+);
+
+test("压缩阈值：128k 时精确等于 SDK 默认值（现有行为零变化）", () => {
+  /**
+   * 这是本模块最重要的断言。如果 128k 下算出来的值不是 16384/20000，
+   * 说明我"顺手改了现有表现" —— 而当前注册的模型就是 128000，
+   * 那等于立刻影响了所有用户会话。
+   */
+  const p = planCompactionSettings(BASELINE_WINDOW);
+  assert.equal(p.reserveTokens, DEFAULT_RESERVE_TOKENS, `实际 ${p.reserveTokens}`);
+  assert.equal(p.keepRecentTokens, DEFAULT_KEEP_RECENT_TOKENS, `实际 ${p.keepRecentTokens}`);
+});
+
+test("压缩阈值：小窗口不再出现负数触发点（第 0 个 token 就压缩）", () => {
+  /**
+   * 原实现：16k 窗口下 16000 - 16384 = -384，任何正数都大于它
+   * → 新会话立刻触发压缩 → "Nothing to compact"。
+   */
+  for (const w of [8_000, 16_000, 32_000]) {
+    const p = planCompactionSettings(w);
+    const trigger = compactionTriggerTokens(p);
+    assert.ok(trigger > 0, `窗口 ${w} 触发点 ${trigger}，必须为正`);
+    assert.ok(trigger < w, `窗口 ${w} 触发点 ${trigger} 不该 >= 窗口`);
+  }
+});
+
+test("压缩阈值：触发点比例随窗口稳定（不会小窗口 48% 就压）", () => {
+  const ratios = [32_000, 64_000, 128_000, 200_000].map((w) => {
+    const p = planCompactionSettings(w);
+    return compactionTriggerTokens(p) / w;
+  });
+  /* 允许下限钳制带来的偏差，但整体应落在 80%~90% 这个合理带内 */
+  for (const r of ratios) {
+    assert.ok(r > 0.75 && r <= 0.9, `触发比例 ${(r * 100).toFixed(1)}% 不合理`);
+  }
+});
+
+test("压缩阈值：keepRecent + reserve 不逼近窗口（防压缩死循环）", () => {
+  /**
+   * 若两者之和接近窗口，压缩后仍高于阈值 → 立刻又压 → 没内容可压。
+   * 检查各档窗口下两者之和都留有足够空间。
+   */
+  for (const w of [8_000, 16_384, 32_000, 64_000, 128_000]) {
+    const p = planCompactionSettings(w);
+    const fixed = p.reserveTokens + p.keepRecentTokens;
+    assert.ok(fixed < w, `窗口 ${w}：reserve+keepRecent=${fixed} 不该 >= 窗口`);
+  }
+});
+
+test("压缩阈值：窗口未知时原样返回 SDK 默认值（不猜）", () => {
+  for (const bad of [0, -1, NaN, Infinity]) {
+    const p = planCompactionSettings(bad);
+    assert.equal(p.reserveTokens, DEFAULT_RESERVE_TOKENS);
+    assert.equal(p.keepRecentTokens, DEFAULT_KEEP_RECENT_TOKENS);
+    assert.equal(p.scaled, false, `窗口=${bad} 不该声称按窗口缩放过`);
+  }
+});
+
+test("压缩阈值：reason 说清依据（不让数字凭空出现）", () => {
+  assert.match(planCompactionSettings(8_000).reason, /窗口/);
+  assert.match(planCompactionSettings(0).reason, /未知/);
+});
+
+test("重读预算：余量小则预算小（不再固定 8k 填满刚腾出的空间）", () => {
+  /**
+   * 32k 窗口、压缩后剩 30k（只腾出 2k）：按 10% 给 200 tok，
+   * 被下限抬到 2000。关键是**远小于**固定 8k —— 否则等于把压缩白做。
+   */
+  const tight = planAdaptiveRecall(32_000, 30_000);
+  assert.ok(tight.adaptive);
+  assert.equal(tight.spareTokens, 2_000);
+  assert.ok(tight.budgetTokens < 8_000, `余量 2000 却给了 ${tight.budgetTokens}`);
+
+  /* 余量很大时预算才放大 */
+  const loose = planAdaptiveRecall(128_000, 20_000);
+  assert.equal(loose.spareTokens, 108_000);
+  assert.ok(loose.budgetTokens > tight.budgetTokens, "余量大的预算应更大");
+});
+
+test("重读预算：同一余量在不同窗口下占比不同，但预算相同（按绝对余量算）", () => {
+  /**
+   * 预算是按"还剩多少 token"算的，不是按窗口百分比 —— 这才是对的：
+   * 32k 窗口剩 20k 与 128k 窗口剩 20k，能塞的内容是一样的。
+   */
+  const a = planAdaptiveRecall(32_000, 12_000);
+  const b = planAdaptiveRecall(128_000, 108_000);
+  assert.equal(a.spareTokens, 20_000);
+  assert.equal(b.spareTokens, 20_000);
+  assert.equal(a.budgetTokens, b.budgetTokens);
+});
+
+test("重读预算：大窗口不会无限重读（有绝对上限）", () => {
+  const p = planAdaptiveRecall(1_000_000, 100_000);
+  assert.ok(p.budgetTokens <= DEFAULT_ADAPTIVE_RECALL.maxBudgetTokens, `实际 ${p.budgetTokens}`);
+});
+
+test("重读预算：余量极小时抬到下限（不能因为余量小就完全不读）", () => {
+  /* 压缩后几乎没余量：按比例算会得到 0，必须抬到下限才有意义 */
+  const p = planAdaptiveRecall(32_000, 32_000);
+  assert.equal(p.spareTokens, 0);
+  assert.ok(p.budgetTokens >= DEFAULT_ADAPTIVE_RECALL.minBudgetTokens, `实际 ${p.budgetTokens}`);
+});
+
+test("重读预算：单文件上限跟着总预算走（小预算下不出现永远读不到）", () => {
+  /**
+   * 若单文件固定 4k 而总预算只有 2k，则每个文件都超单文件上限 →
+   * 一个都读不到。下限设了等于没设。
+   */
+  const p = planAdaptiveRecall(16_000, 15_900);
+  assert.ok(p.perFileTokens < 4_000, `预算 ${p.budgetTokens} 但单文件上限 ${p.perFileTokens}`);
+  assert.ok(p.perFileTokens <= p.budgetTokens, "单文件上限不该超过总预算");
+});
+
+test("重读预算：文件数按预算分档（预算小就该少而精）", () => {
+  const small = planAdaptiveRecall(16_000, 15_900);
+  const large = planAdaptiveRecall(200_000, 20_000);
+  assert.ok(small.maxFiles <= large.maxFiles);
+  assert.ok(small.maxFiles >= 1, "至少要能读一个");
+  /* 保证 maxFiles × perFile 与总预算大致自洽 */
+  assert.ok(small.maxFiles * small.perFileTokens <= small.budgetTokens * 1.2, "分档与预算不自洽");
+});
+
+test("重读预算：拿不到压缩后 token 数时退回固定预算（fail-open）", () => {
+  for (const bad of [null, undefined, NaN]) {
+    const p = planAdaptiveRecall(128_000, bad);
+    assert.equal(p.adaptive, false);
+    assert.equal(p.budgetTokens, DEFAULT_ADAPTIVE_RECALL.fallbackBudgetTokens);
+    assert.match(p.reason, /固定预算/);
+  }
+});
+
+test("重读预算：窗口未知时也退回固定预算（不按 0 算成没余量）", () => {
+  const p = planAdaptiveRecall(0, 5_000);
+  assert.equal(p.adaptive, false);
+  assert.equal(p.budgetTokens, DEFAULT_ADAPTIVE_RECALL.fallbackBudgetTokens);
+});
+
+test("重读预算：reason 带出真实数字（可归因）", () => {
+  const p = planAdaptiveRecall(128_000, 20_000);
+  assert.match(p.reason, /108000|108,000/, "余量数字应出现在说明里");
+  assert.match(p.reason, /10%/);
+});
+
+test("合并：用户显式配置优先于自适应（显式意图不能被静默覆盖）", () => {
+  const plan = planAdaptiveRecall(128_000, 20_000);
+  const merged = toRecallOptions(plan, { budgetTokens: 3_000 });
+  assert.equal(merged.budgetTokens, 3_000, "用户明确要求 3k，就不该被自适应改回 10.8k");
+  assert.equal(merged.perFileTokens, plan.perFileTokens, "未指定的项仍走自适应");
+});
+
+test("合并：无显式配置时全用自适应", () => {
+  const plan = planAdaptiveRecall(128_000, 20_000);
+  for (const explicit of [null, undefined]) {
+    const merged = toRecallOptions(plan, explicit);
+    assert.equal(merged.budgetTokens, plan.budgetTokens);
+    assert.equal(merged.maxFiles, plan.maxFiles);
+  }
+});
+
+test("端到端：同一次压缩在 32k 与 128k 模型上给出不同预算", () => {
+  /**
+   * 这是"压缩跟大模型匹配"的整体体现：同样的压缩结果（都剩 3 万 token），
+   * 小窗口下余量少 → 少读；大窗口下余量大 → 多读。
+   */
+  const small = planAdaptiveRecall(32_000, 30_000);
+  const big = planAdaptiveRecall(128_000, 30_000);
+  assert.ok(big.budgetTokens > small.budgetTokens, `32k→${small.budgetTokens} vs 128k→${big.budgetTokens}`);
+});
+
+test("压缩阈值：超大窗口下 keepRecent 有绝对上限（压缩不能失去意义）", () => {
+  /**
+   * 100 万窗口按比例会算出「保留最近约 15.6 万原文」——那时一次压缩
+   * 只压掉顶部一小段，压缩耗时与收益严重不匹配。所以必须有绝对夹子。
+   */
+  const p = planCompactionSettings(1_000_000);
+  assert.ok(p.keepRecentTokens <= 100_000, `实际 ${p.keepRecentTokens}，压缩会失去意义`);
+  /* 同时触发点仍要为正、且留出足够空间 */
+  const trigger = compactionTriggerTokens(p);
+  assert.ok(trigger > 0 && trigger < 1_000_000, `触发点 ${trigger}`);
+});

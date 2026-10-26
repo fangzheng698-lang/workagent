@@ -32,10 +32,25 @@ export function ContextPopover({ rt, notify, onClose }: {
   const [compacting, setCompacting] = useState(false);
   /** 压缩结果就地显示：它是操作反馈，不该跑到聊天区当错误块。 */
   const [compactMsg, setCompactMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  /**
+   * 压缩阈值与重读预算。
+   *
+   * 为什么要显示：这两个数字原本完全不可见。用户看到"我才用了 6 万就压缩了"
+   * 会以为有问题，而其实是由 `窗口 - reserveTokens` 决定的；反过来若阈值
+   * 算错（小窗口下会算出负数、导致一开会话就压缩），界面上同样看不出来。
+   * 显示"到 N tok 会压缩"之后，这两类问题都能自己判断。
+   */
+  const [budget, setBudget] = useState<Awaited<ReturnType<Runtime["contextBudget"]>> | null>(null);
 
   const load = async () => {
     setBusy(true);
     setData(await rt.contextBreakdown());
+    /* 预算查询失败不该让弹层卡在 loading —— 它是解释性信息 */
+    try {
+      setBudget(await rt.contextBudget());
+    } catch {
+      setBudget(null);
+    }
     setBusy(false);
   };
 
@@ -141,6 +156,39 @@ export function ContextPopover({ rt, notify, onClose }: {
             <span>{data.toolResultCount} 个工具结果</span>
             <span>{data.compactionCount} 次压缩</span>
           </div>
+
+          {/*
+            压缩阈值随模型窗口缩放 —— 把它显示出来。
+            "为什么这么早就压缩"是最容易被误认为 bug 的现象，
+            而它其实由 窗口 - reserveTokens 决定。给出数字就能自证。
+          */}
+          {budget?.compaction && (
+            <p className="ctx-pop-note">
+              压缩阈值：
+              <b>{fmt(budget.compaction.triggerTokens)}</b> tok
+              （窗口 {fmt(budget.window)} − 预留 {fmt(budget.compaction.reserveTokens)}，
+              保留最近 {fmt(budget.compaction.keepRecentTokens)}）
+              {budget.compaction.scaled ? "" : "· 窗口未知，用默认值"}
+            </p>
+          )}
+          {/*
+            阈值与 SDK 实测不一致时必须显式报警。
+            这种不一致意味着"界面说的"和"实际会发生的"不同，
+            比不显示更危险 —— 用户会照着错的数字判断。
+          */}
+          {budget?.compaction && budget.sdk && budget.sdk.reserveTokens !== budget.compaction.reserveTokens && (
+            <p className={`ctx-compact-msg warn`}>
+              压缩阈值未生效：界面 {budget.compaction.reserveTokens}，
+              实际 {budget.sdk.reserveTokens}（注入未生效，将按后者压缩）
+            </p>
+          )}
+          {budget?.recall && (
+            <p className="ctx-pop-note">
+              压缩后重读预算：<b>{fmt(budget.recall.budgetTokens)}</b> tok
+              （最多 {budget.recall.maxFiles} 个文件，单文件 ≤ {fmt(budget.recall.perFileTokens)}）
+              {budget.recall.adaptive ? "" : "· 未取到压缩后用量，用固定值"}
+            </p>
+          )}
 
           {biggest && (
             <p className="ctx-pop-hint">
