@@ -21,6 +21,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DEFAULT_SECURITY_CONFIG, type SecurityConfig, type SecurityRule, type UnmatchedDelete } from "./security-center.js";
+import { DEFAULT_POLICY, sanitizePolicy, type SessionPolicy } from "./permission-hook.js";
 import {
   DEFAULT_EGRESS_POLICY, DEFAULT_PROCESS_POLICY,
   type EgressPolicy, type MountRule, type ProcessPolicy,
@@ -128,6 +129,17 @@ export interface Settings {
    * normalize 逐字段清洗：规则表里混进一个坏条目不能拖垮整个安全配置。
    */
   security?: SecurityConfig;
+  /**
+   * 会话自治度策略（四档：读/写/执行/会话外）。
+   *
+   * 为什么必须持久化：`pi:start` 每次新建 runtime，只放运行时字段的话
+   * 一次重启就回默认值 —— 用户改过的档位"看起来保存了、下次打开却失效"。
+   *
+   * 为什么存这里而不是渲染层 localStorage：策略必须在**主进程准入路径**
+   * 上生效（见 cerebro/permission-hook.ts）。存渲染层等于让 UI 的
+   * 生命周期决定安全策略的存活，窗口一关就只剩 60s 超时全拒。
+   */
+  policy?: SessionPolicy;
   ui: {
     navOpen: boolean;
     inspectorOpen: boolean;
@@ -202,6 +214,8 @@ export const DEFAULT_SETTINGS: Settings = {
     },
   ],
   ui: { navOpen: true, inspectorOpen: true, compact: false },
+  /** 自治度默认「谨慎」：只读放行，写/执行/会话外都问。 */
+  policy: structuredClone(DEFAULT_POLICY),
   /**
    * 安全中心默认配置。
    *
@@ -359,6 +373,15 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
 
   // 安全中心：逐字段清洗。规则条目缺 pattern/action 的直接丢弃。
   base.security = normalizeSecurity(raw.security);
+
+  /**
+   * 自治度策略：交给 permission-hook 的 sanitizePolicy 统一清洗。
+   *
+   * 为什么不在 normalize 里逐项写：清洗规则必须与运行时**完全同源**，
+   * 否则会出现"磁盘上存的是 A、运行时按 B 执行"的分裂。sanitizePolicy
+   * 保证 external 恒为 ask、缺项整体回退 —— 这里只调它，不复制逻辑。
+   */
+  base.policy = sanitizePolicy(raw.policy ?? DEFAULT_POLICY);
 
   // 自定义模型：逐项清洗，缺关键字段的条目直接丢弃（半截配置比没有更难查）
   if (Array.isArray(raw.models)) {

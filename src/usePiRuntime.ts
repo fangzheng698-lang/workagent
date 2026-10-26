@@ -15,6 +15,7 @@ import type {
   ModelSnapshot, RuntimeEvent, RuntimeSnapshot, Settings, TraceRecord, TrajectoryView, TrustLevel,
 } from "./bridge";
 import { DEFAULT_DENSITY, normalizeDensity, type TranscriptDensity } from "./density";
+import { DEFAULT_POLICY, type SessionPolicy } from "./permission";
 import { approvalOutcomeBlocks } from "./approval-note";
 
 export type ConnState = "idle" | "starting" | "ready" | "error" | "unavailable";
@@ -185,6 +186,15 @@ export function usePiRuntime() {
     ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string;
   }>>([]);
   const [trust, setTrustState] = useState<TrustLevel>("partial");
+  /**
+   * 自治度策略的镜像（**权威值在主进程**）。
+   *
+   * 这个 state 只用于渲染（选择器显示、审批卡过滤）。真正决定
+   * "放行/询问/拒绝"的是主进程 `PiRuntime.policy` —— 见 permission-hook.ts。
+   * 为什么还要镜像：UI 需要一个同步可读的当前档位，不能每帧 IPC。
+   * 写入路径只有 setPolicy（下发后回填主进程 sanitize 的结果）。
+   */
+  const [policy, setPolicyState] = useState<SessionPolicy>(DEFAULT_POLICY);
   /**
    * trust 的**权威当前值**（ref 镜像 state）。
    *
@@ -987,6 +997,33 @@ export function usePiRuntime() {
     await refresh();
   }, [refresh]);
 
+  /**
+   * 把自治度策略下发到**主进程**（唯一生效点）。
+   *
+   * ## 为什么不是"存 localStorage + effect 自动作答"
+   *
+   * 那是旧实现，本质是"先弹审批卡、再由 UI 补一句同意"—— 策略没有
+   * 参与准入判定，只是替用户点了按钮。三个真实后果见
+   * electron/cerebro/permission-hook.ts 顶部：IPC 往返翻倍、
+   * 渲染层一卸载策略就消失、以及 allow 被写成会话内永久授权。
+   *
+   * 现在策略只走这一条路：主进程 setPolicy → 准入路径上先裁决。
+   * 渲染层不再持有"权威策略"，只镜像显示。
+   */
+  const setPolicy = useCallback(async (p: SessionPolicy) => {
+    setPolicyState(p);
+    const r = await bridge()?.setPolicy(p);
+    if (r?.ok && r.policy) setPolicyState(r.policy as SessionPolicy);
+    return r ?? { ok: false as const, error: "无桥接" };
+  }, []);
+
+  /** 读回主进程当前策略（切会话/重开窗口后对齐，避免两边各存一份）。 */
+  const syncPolicy = useCallback(async () => {
+    const r = await bridge()?.getPolicy();
+    if (r?.policy) setPolicyState(r.policy as SessionPolicy);
+    return r ?? null;
+  }, []);
+
   /** 切换工具集：以主进程回传的 SDK 真实名单为准。 */
   const setTools = useCallback(async (names: string[]) => {
     const r = await bridge()?.setTools(names);
@@ -1460,6 +1497,7 @@ export function usePiRuntime() {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
     start, send, abort, aborted, selfReview, gate, bypass, compact, setTrust, setTools, applyPreset, saveSettings,
+    policy, setPolicy, syncPolicy,
     showThinking, setShowThinking,
     density, setDensity,
     copyText, regenerateTurn, branchFromTurn, resolveEntryId,
