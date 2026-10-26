@@ -213,13 +213,21 @@ export function projectMemoryRelPath(tenantId: string, projectId: string): strin
  * 与租户级完全同构，只是多一层 `_projects/{id}`。
  */
 export function projectIdOfPath(tenantId: string, convPath: string): string | null {
-  const t = String(tenantId ?? "").trim();
-  if (!t || !convPath) return null;
+  if (!convPath) return null;
   const norm = String(convPath).replace(/\\/g, "/").replace(/\/+$/, "");
-  /* 定位 `/{tenant}/_projects/`，其后第一段就是项目 id */
-  const marker = `/${t}/${PROJECTS_DIRNAME}/`;
+  /**
+   * 定位 `/_projects/`，其后第一段就是项目 id。
+   *
+   * 不把租户名编进 marker：调用方拿到的 tenantId 经常是空的
+   * （settings.tenantId 默认空串，真实租户在主进程 identity 里），
+   * 编进去会让所有项目内会话被判成"未归属"。
+   * `_projects/{id}/_conversations/` 这段结构自己就足够定位。
+   * 租户参数保留以维持签名稳定，不再参与判断。
+   */
+  const marker = `/${PROJECTS_DIRNAME}/`;
   const at = norm.lastIndexOf(marker);
   if (at < 0) return null;
+  void tenantId;
   const rest = norm.slice(at + marker.length).split("/")[0];
   /**
    * `_conversations` 是目录名不是项目 id。

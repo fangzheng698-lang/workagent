@@ -71,6 +71,8 @@ const app = await electron.launch({
   args: [
     path.resolve("."), "--enable-logging", "--disable-gpu",
     "--disable-software-rasterizer", "--disable-dev-shm-usage", "--no-sandbox",
+    /* view=1：切回对话页只看滚动位置，不触发「新建任务」的新开会话 */
+    "--view=1",
   ],
   env: {
     ...env,

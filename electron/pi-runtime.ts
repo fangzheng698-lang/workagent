@@ -3572,7 +3572,11 @@ export class PiRuntime {
    *
    * 三道防线：
    *   1. id 只允许 [A-Za-z0-9_-]（与 workspace.ts 的清洗规则一致），杜绝路径穿越
-   *   2. 路径必须恰好落在 <ws>/<tenant>/_conversations/<id>，父目录校验
+   *   2. 目标必须是 listConversations() 里真实存在的那一条目录
+   *      （租户级 `_conversations/{id}` **或** 项目内
+   *      `_projects/{pid}/_conversations/{id}`），且落在工作卷内。
+   *      按 id 反查而不是自己拼路径：同一 id 可能只存在于项目目录里，
+   *      拼租户级路径会得到"会话目录不存在"——侧栏看得见、删不掉。
    *   3. 当前活跃会话拒绝删 —— 正在用的目录删了运行时会错乱，
    *      先切走再删（UI 上提示）
    */
@@ -3583,9 +3587,15 @@ export class PiRuntime {
     if (id === this.opts.conversationId) {
       return { ok: false, error: "当前会话正在使用，先切换到其他会话再删除" };
     }
-    const root = path.join(CEREBRO_WORKSPACE, tenant, "_conversations");
-    const target = path.join(root, id);
-    if (path.dirname(target) !== root || !fs.existsSync(target)) {
+    const volume = path.resolve(CEREBRO_WORKSPACE);
+    const hit = this.listConversations().find((c) => c.id === id);
+    if (!hit) return { ok: false, error: "会话目录不存在" };
+    const target = path.resolve(hit.path);
+    /* 反查到的路径也要再验一次：必须是工作卷内的真实目录，防止清单被污染 */
+    if (target !== volume && !target.startsWith(volume + path.sep)) {
+      return { ok: false, error: "会话目录不在工作卷内，拒绝删除" };
+    }
+    if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
       return { ok: false, error: "会话目录不存在" };
     }
     try {

@@ -158,8 +158,23 @@ await check("★ 项目内会话能反推出项目 id", () => {
   assert.equal(M.projectIdOfPath("t1", "/ws/t1/_projects/p1/_conversations/c1"), "p1");
 });
 
-await check("跨前缀不串味：租户 t1 的路径不会被 t11 误判", () => {
-  assert.equal(M.projectIdOfPath("t1", "/ws/t11/_projects/p1/_conversations/c1"), null);
+/**
+ * 租户名不再参与判据。
+ *
+ * 2026-10-26 实测：settings.tenantId 是空串（真实租户在主进程 identity），
+ * 旧判据要求路径里出现 `/{tenant}/_projects/`，于是项目目录下的 3 个会话
+ * 全部被判成未归属 —— 项目展开写"还没有会话"，会话全堆在「最近会话」。
+ * 所以空租户也必须能从路径反推出项目 id。
+ */
+await check("★ 租户 id 为空时仍能从路径反推出项目（否则会话全掉进最近会话）", () => {
+  const p = "/ws/tenant-east-gov/_projects/pmvoz7wvp-e3rk/_conversations/pmvoz7wvp-e3rk-task-1";
+  assert.equal(M.projectIdOfPath("", p), "pmvoz7wvp-e3rk");
+  assert.equal(R.projectIdFromPath("", p), "pmvoz7wvp-e3rk");
+});
+
+await check("没有 _projects 段的路径不误判（含名字里带 _projects 的普通目录）", () => {
+  assert.equal(M.projectIdOfPath("t1", "/ws/t1/_conversations/c1"), null);
+  assert.equal(M.projectIdOfPath("", "/ws/my-_projects-notes/file"), null);
 });
 
 await check("Windows 反斜杠路径同样能判", () => {
@@ -181,12 +196,12 @@ await check("按项目分组、未归属进 loose、**顺序保持输入顺序**
   assert.deepEqual(g.byProject.get("p").map((c) => c.id), ["c2", "c3"]);
 });
 
-await check("空租户 → 全部落 loose（不瞎猜归属）", () => {
+await check("空租户不再把项目内会话丢进 loose（路径自己能说明归属）", () => {
   const g = M.groupConversationsByProject(
     "", [{ id: "c", path: "/ws/t/_projects/p/_conversations/c" }], (c) => c.path,
   );
-  assert.equal(g.loose.length, 1);
-  assert.equal(g.byProject.size, 0);
+  assert.equal(g.loose.length, 0);
+  assert.deepEqual((g.byProject.get("p") ?? []).map((c) => c.id), ["c"]);
 });
 
 console.log("\n== ★ 两边实现必须一致（进程边界导致的两份代码）==");
@@ -197,7 +212,7 @@ await check("主进程与渲染层对同一批路径判定完全一致", () => {
     "/ws/t1/_conversations/c1",
     "/ws/t1/_projects/p1/_conversations/c2",
     "/ws/t1/_projects/p1/nested/deep/c3",
-    "/ws/t11/_projects/p1/_conversations/c4",
+    "/ws/t11/_projects/p9/_conversations/c4",
     "/ws/t1/_projects/_conversations/c5",
     "/ws/t1/_projects/p-1_x/_conversations/c6",
     "C:\\ws\\t1\\_projects\\p2\\_conversations\\c7",
