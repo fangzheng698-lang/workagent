@@ -1165,7 +1165,14 @@ td b { color: #405372; font-weight: 600; }
 }
 .tool-symbol.danger { background: var(--amber-soft); color: #c58b2b; }
 .tool-card h3 { font-size: 12px; margin: 2px 0 6px; }
-.tool-card p { font-size: 10.5px; line-height: 1.7; color: var(--ink-4); margin: 0 0 8px; }
+/*
+ * 描述限 3 行：工具描述是英文长句（Pi 原样透传），不裁的话
+ * 一张卡 8 行、相邻卡 3 行，网格高低参差 —— 是"没排版"观感的另一半来源。
+ */
+.tool-card p {
+  font-size: 10.5px; line-height: 1.7; color: var(--ink-4); margin: 0 0 8px;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
 .tool-card code { font-size: 9.5px; color: #8c9ab0; background: #f3f5f9; padding: 3px 6px; border-radius: 4px; }
 
 /* 工作区 */
@@ -1739,11 +1746,24 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .seg button.selected { background: var(--blue-soft); border-color: #c3d7ff; color: #2f5fd0; font-weight: 600; }
 
+/*
+ * 工具开关（状态徽标，不是表单控件）。
+ * white-space + flex-shrink 必须钉死：tool-card 是 flex 行，右侧这列
+ * 不设收缩保护会被长描述挤到只剩两三个字宽，「已启用」就竖排成三行
+ * —— 用户截图里最刺眼的"草稿感"来源。
+ */
 .switch {
   border: 1px solid var(--line); background: #fff; color: #8996ac;
-  border-radius: 20px; padding: 5px 12px; font-size: 11px; display: inline-flex; align-items: center; gap: 5px;
+  border-radius: 20px; padding: 5px 12px; font-size: 11px;
+  display: inline-flex; align-items: center; gap: 5px;
+  white-space: nowrap; flex-shrink: 0; cursor: pointer;
+  transition: background .12s ease, border-color .12s ease;
 }
-.switch.on { background: var(--green-soft); border-color: #c6ecd9; color: #1c7d55; font-weight: 600; }
+.switch:hover { border-color: #c9d8f2; background: #f7faff; }
+.switch.on {
+  background: var(--green-soft); border-color: #c6ecd9; color: #1c7d55; font-weight: 600;
+}
+.switch.on:hover { background: #e9f8f0; }
 
 .editor-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
 .preset-editor {
@@ -1787,9 +1807,14 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .secondary-button.small { padding: 5px 9px; font-size: 10.5px; }
 
 /* ══════════════ 工具箱 ══════════════ */
-.tool-card { display: flex; align-items: flex-start; gap: 12px; }
+.tool-card {
+  display: flex; align-items: flex-start; gap: 12px;
+  transition: border-color .12s ease, box-shadow .12s ease, transform .12s ease;
+}
+/* 悬停轻微抬起：可交互的卡片要有"能点"的手感，但不能夸张 */
+.tool-card:hover { border-color: #c9dcfb; box-shadow: 0 6px 18px #3c6fef12; transform: translateY(-1px); }
 .tool-card.on { border-color: #c9dcfb; box-shadow: 0 4px 14px #3c6fef0a; }
-.tool-card-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-left: auto; }
+.tool-card-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; margin-left: auto; flex-shrink: 0; }
 .tool-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
 .tool-meta code { font-size: 10px; color: #7b899f; }
 .tool-meta span { font-size: 10px; color: #8b98b2; }
@@ -2763,6 +2788,28 @@ body { min-width: 0; min-height: 560px; }
 /* 组与组之间留出明显间距：来源不同 = 信任级别不同，视觉上必须分开 */
 .tool-group { margin-top: 18px; }
 .tool-group + .tool-group { border-top: 1px solid #eef1f6; padding-top: 16px; }
+
+/*
+ * 通用 .btn 体系 —— 专家页「安装工具/技能」入口与整个安装面板都在用，
+ * 但此前 styles.css 里**根本没有定义**，全部落到浏览器默认按钮
+ * （白底黑框直角），是页面看着像草稿的最大来源。
+ */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  height: 34px; padding: 0 15px;
+  border-radius: 9px; border: 1px solid transparent;
+  font-size: 12px; font-weight: 600; cursor: pointer;
+  transition: background .12s ease, border-color .12s ease, box-shadow .12s ease;
+  white-space: nowrap;
+}
+.btn:disabled { opacity: .55; cursor: default; }
+.btn.primary {
+  color: #fff; background: linear-gradient(110deg, #477fff, #655ff5);
+  box-shadow: 0 5px 12px #4b77f51c;
+}
+.btn.primary:hover:not(:disabled) { filter: brightness(1.05); }
+.btn.subtle { color: #3d4f6c; background: #fff; border-color: var(--line); }
+.btn.subtle:hover:not(:disabled) { background: #f5f8fd; border-color: #c9d8f2; }
 
 .tool-group-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 10px; }
 .tool-group-head b { font-size: 13px; color: var(--ink-2); }
