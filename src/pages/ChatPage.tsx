@@ -602,6 +602,21 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
       void rt.branchFromTurn(entryId).then((r) => notify(r.message));
     },
     /**
+     * 编辑并重发：从该轮 user 块分叉，把原始提问预填进输入框，
+     * 用户在跳转后的分叉点改写并发送。复用 branchFromTurn（已处理
+     * "丢弃后续轮次→折叠成摘要"），不另写一套导航。
+     */
+    onEditResend: (turn, entryId) => {
+      const text = (turn.user.text ?? "").trim();
+      void rt.branchFromTurn(entryId).then((r) => {
+        if (r.ok) {
+          setPrompt(text);
+          taRef.current?.focus();
+        }
+        notify(r.message);
+      });
+    },
+    /**
      * 只读缓存 —— **绝不在这里触发 setState**。
      *
      * 渲染期更新状态会在重挂载时无限循环（实测切页回来白屏）。

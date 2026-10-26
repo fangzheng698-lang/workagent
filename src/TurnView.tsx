@@ -222,6 +222,12 @@ export type TurnActions = {
   onCopy: (text: string) => void;
   onRegenerate: (turn: TurnGroup) => void;
   onBranch: (turn: TurnGroup, entryId: string) => void;
+  /**
+   * 编辑并重发：从该轮 user 块处分叉，把原始提问预填进输入框，
+   * 用户改写后发送即"从这一轮重新回答"。与分支的区别是**不丢弃后续轮次**
+   * 的可见性——分叉后后续内容折叠成摘要，用户改写的是"这一问"。
+   */
+  onEditResend: (turn: TurnGroup, entryId: string) => void;
   /** 该轮 user 块在 Pi 会话树里的真实入口 id（历史回填的块没有）。 */
   entryIdOf: (turn: TurnGroup) => string | undefined;
   /** 该轮之后还有几轮 —— 决定「重新生成会不会丢东西」。 */
@@ -282,6 +288,13 @@ export function TurnView({
     <div className="turn" data-turn-id={turn.turnId}>
       {/* 用户消息：右对齐带底色，不做 markdown 解释 —— 他敲什么就该看到什么 */}
       <div className="message user" data-block-id={turn.user.id}>
+        {actions && actions.entryIdOf(turn) ? (
+          <button
+            className="msg-edit"
+            title="编辑并重发：从该轮分叉后改写这条消息"
+            onClick={() => actions.onEditResend(turn, actions.entryIdOf(turn)!)}
+          >编辑</button>
+        ) : null}
         <div className="message-content">{turn.user.text}</div>
       </div>
 
