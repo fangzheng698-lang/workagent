@@ -229,27 +229,24 @@ code { font-family: var(--mono); }
  * 圆外的像素是透明的，box-shadow 会贴着圆的轮廓走，不会出现一圈方形阴影。
  */
 /*
- * 底色是**纯色深海军蓝**，取自机器人自己的面罩。
+ * 底色是**浅蓝白**，取参考图鉴自带的背景色。
  *
- * 为什么是深色而不是浅色：机器人主体是白壳 + 深蓝面罩 + 橙色小件，
- * 浅底（白/浅灰蓝）下壳与底只差 1.1~1.2 倍对比，圆的边界会糊掉；
- * 深底把白壳推成 12.2 倍、橙件 4.4 倍、青色眼 7.5 倍，脸的轮廓自己会发光。
- *
- * 为什么不用品牌蓝（#2F5FD0）：它和面罩的深蓝只差 2 倍，整张脸会和底
- * 融成一块蓝斑，眼睛也不再"亮"。用面罩同族但更深的 #16324F，底和脸是
- * 同一套色，却又明确分层。
+ * 这次机器人是深海军蓝玻璃主体（#0C215D）+ 青色发光眼，颜色几乎全暗；
+ * 上一版配深蓝底（#16324F）会让主体与底只差 1.15 倍对比、整张脸融成一团。
+ * 浅蓝白底把深蓝玻璃推成 11.6 倍对比，眼睛里的深色瞳孔弧仍清晰可辨 ——
+ * 与参考图鉴"深蓝玻璃机器人 + 浅蓝白背景"的原始搭配一致。
  */
 .cortex-avatar {
   display: block; border-radius: 50%; object-fit: cover;
-  background: #16324f;
-  box-shadow: 0 6px 16px #16324f33;
+  background: #d3e4f7;
+  box-shadow: 0 6px 16px #16324f1f;
 }
 
 /*
  * 欢迎页头像的底座：只负责居中与间距，**没有底色**。
  *
  * 底色由头像自己带（见 `.cortex-avatar`）。底座再加一层就会被读成
- * "圆外面还有一个圆" —— 深蓝头像套淡蓝浅圈，正是用户要去掉的那种脏感。
+ * "圆外面还有一个圆" —— 头像套一个淡蓝浅圈，正是用户要去掉的那种脏感。
  */
 .orb {
   width: 92px; height: 92px; margin: 0 auto 14px; display: grid; place-items: center;
@@ -2835,4 +2832,45 @@ body { min-width: 0; min-height: 560px; }
 }
 .danger-button:hover:not(:disabled) {
   background: color-mix(in srgb, var(--red) 14%, #fff);
+}
+
+/* ── 压缩净收益 ──
+ *
+ * 三类颜色有明确语义，不能混用：
+ *   绿 = 净收益为正；红 = 账面没赚（摘要成本吃掉腾出量）。
+ * 不用灰色表达负数 —— 那会让"得不偿失"看起来像"无关紧要"。
+ */
+.payoff-block {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 8px 10px;
+  margin: 6px 0;
+  background: #fbfcfe;
+}
+
+.payoff-good {
+  color: var(--green);
+}
+
+.payoff-bad {
+  color: var(--red);
+}
+
+/* 「还有哪些算不出来」默认折叠：它重要但不必占视线 */
+.payoff-details {
+  margin-top: 6px;
+  font-size: 10.5px;
+  color: var(--ink-4);
+}
+.payoff-details summary {
+  cursor: pointer;
+  color: var(--ink-4);
+}
+.payoff-details ul {
+  margin: 6px 0 0 0;
+  padding-left: 16px;
+  line-height: 1.7;
+}
+.payoff-details li {
+  margin-bottom: 2px;
 }

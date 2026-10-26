@@ -119,7 +119,18 @@ export function startMockGateway(opts = {}) {
        * Pi 用 usage.input 累计上下文占用，所以这里按请求体字符数 /4 折算
        * （与 SDK 的 estimateTokens 同一口径），让统计接近真实。
        */
-      const promptChars = reqText.length;
+      /**
+       * ## 用 messages 全文长度而不是整个请求体
+       *
+       * 请求体里包含 tools schema（约 20KB），若把它算进去，即使上下文
+       * 只有几百 token，usage 也会显示上万 —— 那会让 SDK 的
+       * `tokensBefore` 完全失真（实测：真实上下文 27k，却报 200 或 5 万）。
+       *
+       * `messages` 数组的序列化长度才对应"上下文占用"，与 SDK 的
+       * `estimateTokens`（chars/4，只算 message）同一口径。
+       */
+      const messagesText = JSON.stringify(parsed?.messages ?? []);
+      const promptChars = messagesText.length;
       const promptTokens = Math.max(50, Math.ceil(promptChars / 4));
       const usage = {
         prompt_tokens: promptTokens,

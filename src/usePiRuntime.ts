@@ -1079,6 +1079,13 @@ export function usePiRuntime() {
     return b.contextBudget();
   }, []);
 
+  /** 压缩净收益（单次 + 趋势）。按需查询，不常驻轮询。 */
+  const contextPayoff = useCallback(async () => {
+    const b = bridge();
+    if (!b) return null;
+    return b.contextPayoff();
+  }, []);
+
   /** 确认一条记忆仍然成立（重置新鲜度时钟，不改事实文本）。 */
   const memoryConfirm = useCallback(async (payload: { text: string }) => {
     const b = bridge();
@@ -1454,7 +1461,7 @@ export function usePiRuntime() {
     toolSecrets, setToolSecret, credentialStoreSecure,
     installSkill, uninstallSkill, scanSkillRepo,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
-    memoryCuration, memoryConfirm, memoryDelete, contextBudget,
+    memoryCuration, memoryConfirm, memoryDelete, contextBudget, contextPayoff,
     skillCreate, diary, deleteConversation, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,
     securityAuditList, securityAuditClear, securityAuditExport, openBackupDir, sandboxProbe,

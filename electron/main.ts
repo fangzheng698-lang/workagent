@@ -710,6 +710,22 @@ app.whenReady().then(() => {
       return { window: 0, compaction: null, recall: null, error: (e as Error).message };
     }
   });
+  /**
+   * 压缩净收益（单次 + 趋势）。
+   *
+   * 单次回答"这一次值不值"，趋势回答"阈值设对没" —— 后者才是有
+   * 判断价值的。只给单次的话，用户看到一次净收益为负会以为坏了，
+   * 而它可能只是为换话题而手动压。
+   */
+  ipcMain.handle("cerebro:context:payoff", () => {
+    if (!runtime) return { last: null, trend: null, history: [] };
+    try {
+      return runtime.compactionPayoff();
+    } catch (e) {
+      return { last: null, trend: null, history: [], error: (e as Error).message };
+    }
+  });
+
 
   /* ─────────── 技能沉淀（对话里的做法 → 可复用的 /技能） ─────────── */
 

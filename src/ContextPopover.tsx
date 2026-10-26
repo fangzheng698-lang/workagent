@@ -41,6 +41,13 @@ export function ContextPopover({ rt, notify, onClose }: {
    * 显示"到 N tok 会压缩"之后，这两类问题都能自己判断。
    */
   const [budget, setBudget] = useState<Awaited<ReturnType<Runtime["contextBudget"]>> | null>(null);
+  /**
+   * 压缩净收益（单次 + 趋势）。
+   *
+   * 为什么要显示摘要成本：那是一次**完整请求**（整段待压历史作为输入），
+   * 常常比压缩省下的空间还大。不显示它的话，"压缩有效"永远只是个感觉。
+   */
+  const [payoff, setPayoff] = useState<Awaited<ReturnType<Runtime["contextPayoff"]>> | null>(null);
 
   const load = async () => {
     setBusy(true);
@@ -50,6 +57,11 @@ export function ContextPopover({ rt, notify, onClose }: {
       setBudget(await rt.contextBudget());
     } catch {
       setBudget(null);
+    }
+    try {
+      setPayoff(await rt.contextPayoff());
+    } catch {
+      setPayoff(null);
     }
     setBusy(false);
   };
@@ -190,6 +202,61 @@ export function ContextPopover({ rt, notify, onClose }: {
             </p>
           )}
 
+          {/*
+            压缩净收益：把"账面腾出"与"真实成本"并列。
+            摘要请求是一次完整请求（整段历史作为输入），这笔开销原本
+            完全不可见 —— 只报"省了多少"会系统性高估收益。
+          */}
+          {payoff?.last && (
+            <div className="payoff-block">
+              <p className="ctx-pop-note">
+                上次压缩：腾出 <b>{fmtOr(payoff.last.reclaimedTokens)}</b>
+                {" − "}摘要 {payoff.last.summaryCostTokens === null ? "未提供" : fmt(payoff.last.summaryCostTokens)}
+                {" − "}重读 {fmtOr(payoff.last.recallCostTokens, "0")}
+                {" = "}净收益 <b className={payoff.last.netTokens !== null && payoff.last.netTokens < 0 ? "payoff-bad" : "payoff-good"}>
+                  {fmtOr(payoff.last.netTokens)}
+                </b> tok
+                {payoff.last.durationMs !== null ? `（耗时 ${(payoff.last.durationMs / 1000).toFixed(1)}s）` : ""}
+              </p>
+              {payoff.last.netTokens !== null && payoff.last.netTokens <= 0 && (
+                <p className="ctx-pop-note payoff-bad">
+                  这次压缩账面没赚：摘要请求本身的开销接近甚至超过腾出的空间。
+                  {payoff.last.reason === "manual" ? "手动压缩若不是为了换话题，收益通常在 token 账上不成立。" : ""}
+                </p>
+              )}
+              {/*
+                明确写出"算不出什么"。
+                不给信息损失分数，是因为摘要长度与信息量不成正比 ——
+                给个 87% 会让人以为没问题，而真实情况可能是最关键的 13% 丢了。
+              */}
+              <details className="payoff-details">
+                <summary>还有哪些算不出来</summary>
+                <ul>
+                  {payoff.last.notMeasurable.map((x) => (
+                    <li key={x}>{x}</li>
+                  ))}
+                </ul>
+              </details>
+            </div>
+          )}
+          {/*
+            趋势：单次回答"这一次如何"，趋势回答"阈值设对没"。
+            只给单次的话，用户看到一次负收益会以为坏了，而它可能正常。
+          */}
+          {payoff?.trend && payoff.trend.count > 0 && (
+            <p className="ctx-pop-note">
+              累计 {payoff.trend.count} 次压缩 · 腾出 {fmtOr(payoff.trend.totalReclaimed)} · 净收益{" "}
+              <b>{fmtOr(payoff.trend.totalNet)}</b>
+              {payoff.trend.summaryCostShare !== null
+                ? `（摘要成本占腾出量 ${Math.round(payoff.trend.summaryCostShare * 100)}%）`
+                : ""}
+              <br />
+              <span className={payoff.trend.summaryCostShare !== null && payoff.trend.summaryCostShare > 0.5 ? "payoff-bad" : ""}>
+                {payoff.trend.verdict}
+              </span>
+            </p>
+          )}
+
           {biggest && (
             <p className="ctx-pop-hint">
               占比最大的是<b>{biggest.label}</b>（{total > 0 ? Math.round((biggest.tokens / total) * 100) : 0}%）
@@ -233,6 +300,18 @@ export function ContextPopover({ rt, notify, onClose }: {
       )}
     </div>
   );
+}
+
+/**
+ * 可空数字的格式化。
+ *
+ * 净收益相关字段大量是 `number | null`（拿不到就是 null）。
+ * 不能直接传给 `fmt`，也不能显示 "null" —— 后者会让人以为是错误值，
+ * 而实际含义是"这次没取到数据"。
+ */
+function fmtOr(n: number | null | undefined, fallback = "—"): string {
+  if (n === null || n === undefined || !Number.isFinite(n)) return fallback;
+  return fmt(n);
 }
 
 function fmt(n: number): string {

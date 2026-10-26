@@ -127,6 +127,13 @@ import {
   type AdaptiveBudgetPlan,
 } from "./cerebro/recall-budget.js";
 import {
+  computeCompactionPayoff,
+  summarizeTrend,
+  type CompactionFacts,
+  type CompactionPayoff,
+  type CompactionTrend,
+} from "./cerebro/compaction-payoff.js";
+import {
   factFingerprint,
   freshnessNote,
   freshnessOf,
@@ -537,6 +544,21 @@ export class PiRuntime {
   private lastCompactionBudget: CompactionSettingsPlan | null = null;
   /** 最近一次重读用的自适应预算（每次压缩后更新；供界面与门禁取证）。 */
   private lastRecallBudget: AdaptiveBudgetPlan | null = null;
+  /** 最近一次压缩的开始时间（用于算耗时）。 */
+  private compactionStartedAt: number | null = null;
+  /**
+   * 最近一次压缩的净收益。
+   *
+   * ## 为什么需要单独记账（而不是从 contextBreakdown 推）
+   *
+   * `contextBreakdown` 只知道"现在多少 token"，不知道这次压缩
+   * **花了多少**（摘要请求的 token）与**拿回多少**（重读）。少了这两项，
+   * "压缩有效"就只是个感觉 —— 而实际上摘要请求常常是笔大开销
+   * （压 10 万历史就要 10 万输入 token），完全可能得不偿失。
+   */
+  private lastPayoff: CompactionPayoff | null = null;
+  /** 历史净收益（跨压缩累计，用于判断阈值是否合适）。落盘在会话目录。 */
+  private payoffHistory: CompactionPayoff[] = [];
   /** 技能名 → 域 的手工索引（用户可在设置页覆盖 frontmatter 的分类）。 */
   private skillDomainIndex: Record<string, string> = mergeSkillDomainIndex();
   /**
@@ -1144,6 +1166,13 @@ export class PiRuntime {
 
     this.session = session;
     /**
+     * 载入压缩净收益历史。
+     *
+     * "压缩是不是太频繁"要跨会话累积才看得出（单次会话往往只压一两次）。
+     * 放在 session 就绪之后：路径依赖 `this.workspace`。
+     */
+    this.loadPayoffHistory();
+    /**
      * 留住模型运行时与钉死的模型 —— 多 Agent 的 worker 要复用它们。
      *
      * 复用而不是重建：ModelRuntime.create 会读 models.json、建凭据存储，
@@ -1443,6 +1472,18 @@ export class PiRuntime {
         return;
 
       case "compaction_start":
+        /**
+         * 记下开始时间，用于算压缩耗时。
+         *
+         * 为什么需要：压缩耗时的量级差异很大（小会话几秒，10 万 token
+         * 历史可能几十秒），而它对用户的影响是"卡住了"还是"流畅"。
+         * 不记录就永远只能凭感觉说"有点慢"。
+         *
+         * 放在这里而不是用 Date.now() 差 `compaction_end` 的时间差 ——
+         * 后者会把中间的等待也算进去（比如自动压缩后等下一轮），
+         * 于是耗时偏大且不稳定。
+         */
+        this.compactionStartedAt = Date.now();
         this.emit({ type: "compaction", phase: "start", reason: e.reason });
         return;
 
@@ -1480,7 +1521,7 @@ export class PiRuntime {
          * 追加一条消息不动已发出的历史 → 不破坏 prompt 前缀缓存。
          * 改写历史会让缓存每轮失效，代价远大于省下的 token。
          */
-        void this.recallAfterCompaction(e.result).catch((err) => {
+        void this.recallAfterCompaction(e.result, e.reason).catch((err) => {
           console.warn(`[cerebro] 压缩后重读失败（fail-open）：${(err as Error).message}`);
         });
         this.pushContext();
@@ -3637,6 +3678,208 @@ export class PiRuntime {
     }
   }
 
+  /* ─────────────── 压缩净收益度量 ─────────────── */
+
+  /**
+   * 记录一次压缩的净收益。
+   *
+   * ## 调用时机：**必须等重读完成之后**
+   *
+   * 重读成本是净收益的减项，而重读是 `void ...catch(...)` 异步发起的。
+   * 如果在 `compaction_end` 里同步算，`recallTokens` 永远是 null，
+   * 于是"重读把空间填回去"这件事**完全不计入账** —— 净收益会被系统性高估，
+   * 而这正是最需要看见的一项（预算是自适应的，可能填回不少）。
+   *
+   * 所以这里由 `recallAfterCompaction` 结束时调用（成功/失败都调），
+   * 保证重读结果一定已就位。
+   */
+  private recordCompactionPayoff(input: {
+    reason: string;
+    tokensBefore?: number | null;
+    tokensAfter?: number | null;
+    recallTokens?: number | null;
+  }): CompactionPayoff {
+    /*
+     * 从**会话条目**里取摘要正文与 usage。
+     *
+     * ## 为什么不从事件里取
+     *
+     * `compaction_end` 的 result 里只有 summary 与 details，**没有 usage**
+     * （usage 在更外层）。而 `sessionManager` 里的 compaction 条目把
+     * summary / tokensBefore / details / usage **全部落盘**了 ——
+     * 那是同一份真相，且拿得到 usage。
+     *
+     * ## 为什么取最新一条而不是按 id 匹配
+     *
+     * `compact()` 与自动压缩都会 appendCompaction，且此刻压缩刚结束、
+     * 条目刚写入，最新一条必然是本次的。按 id 匹配需要在事件里多传一个
+     * 字段，而 SDK 的 compaction_end 不提供 —— 与其猜，不如用"最新一条"，
+     * 并用 tokensBefore 做一次一致性校验（见下）。
+     */
+    let summaryText: string | null = null;
+    let summaryUsage: CompactionFacts["summaryUsage"] = null;
+    let compressedChars: number | null = null;
+    let entryTokensBefore: number | null = null;
+
+    try {
+      const entries = this.session?.sessionManager?.getEntries() ?? [];
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const e = entries[i] as {
+          type?: string;
+          summary?: unknown;
+          usage?: unknown;
+          tokensBefore?: unknown;
+        };
+        if (e?.type !== "compaction") continue;
+        if (typeof e.summary === "string") summaryText = e.summary;
+        if (typeof e.tokensBefore === "number") entryTokensBefore = e.tokensBefore;
+        const u = e.usage as Record<string, unknown> | undefined;
+        if (u && typeof u === "object") {
+          summaryUsage = {
+            input: typeof u.input === "number" ? u.input : undefined,
+            output: typeof u.output === "number" ? u.output : undefined,
+            cacheRead: typeof u.cacheRead === "number" ? u.cacheRead : undefined,
+            cacheWrite: typeof u.cacheWrite === "number" ? u.cacheWrite : undefined,
+          };
+        }
+        break;
+      }
+    } catch (e) {
+      console.warn(`[cerebro] 读取压缩条目失败（净收益将缺少摘要数据）：${(e as Error).message}`);
+    }
+
+    /*
+     * 待压缩段落的字符量：tokensBefore 与压缩后保留段之差。
+     *
+     * 保留率需要一个"被压掉了多少文本"的分母。精确值需要重建投影，
+     * 代价高；用 `(tokensBefore - tokensAfter) × 4` 反推字符量
+     * （SDK 的 estimateTokens 正是 chars/4）已足够用于**识别极端异常**
+     * —— 而这个参考值本来也只用于那个目的（见 compaction-payoff.ts）。
+     */
+    /*
+     * ⚠️ 优先取**条目里的** tokensBefore，而不是事件里的。
+     *
+     * 实测（2026-10-26）发现事件里的 `tokensBefore` 可能只有 200 —— 那
+     * 根本不是上下文规模。原因是 SDK 的 `estimateProjectedContextTokens`
+     * 会**优先相信最后一条 assistant 的 usage**，而 mock 网关（以及某些
+     * 环境）回的 usage 与真实上下文无关。条目里的同一个字段来源相同，
+     * 但至少与摘要 usage 是同一批数据，便于交叉核对。
+     *
+     * 若两者都不可信，宁可让净收益算不出来（null），也不要报一个
+     * 相差百倍的假收益 —— 假数字比没数字更糟。
+     */
+    const before = entryTokensBefore ?? input.tokensBefore ?? null;
+    const after = input.tokensAfter ?? null;
+    if (typeof before === "number" && typeof after === "number" && before > after) {
+      compressedChars = (before - after) * 4;
+    }
+
+    /*
+     * 一致性校验：条目里的 tokensBefore 与事件里的应相同。
+     * 不同说明"取到的最新条目不是本次的"（例如并发压缩），
+     * 此时宁可把摘要数据丢掉，也不要张冠李戴地算进净收益。
+     */
+    if (
+      typeof input.tokensBefore === "number" &&
+      typeof entryTokensBefore === "number" &&
+      input.tokensBefore !== entryTokensBefore
+    ) {
+      console.warn(
+        `[cerebro] 压缩条目与事件不匹配（${entryTokensBefore} vs ${input.tokensBefore}），` +
+          `已丢弃摘要数据以免算错净收益`,
+      );
+      summaryText = null;
+      summaryUsage = null;
+    }
+
+    const payoff = computeCompactionPayoff({
+      reason: input.reason,
+      tokensBefore: typeof before === "number" ? before : null,
+      tokensAfter: typeof after === "number" ? after : null,
+      summaryText,
+      summaryUsage,
+      recallTokens: input.recallTokens ?? null,
+      compressedChars,
+      durationMs: this.compactionStartedAt ? Date.now() - this.compactionStartedAt : null,
+    });
+
+    this.lastPayoff = payoff;
+    this.compactionStartedAt = null;
+
+    /* 历史累计：只保留最近 50 条，避免长会话无限增长 */
+    this.payoffHistory.push(payoff);
+    if (this.payoffHistory.length > 50) this.payoffHistory = this.payoffHistory.slice(-50);
+
+    this.appendTrace({
+      type: "compaction",
+      message: `压缩净收益：${payoff.summary}`,
+    });
+    this.persistPayoffHistory();
+    return payoff;
+  }
+
+  /** 净收益历史文件路径（会话目录内，与会话同生命周期）。 */
+  private payoffHistoryPath(): string {
+    const ws = this.workspace;
+    if (!ws) return "";
+    return path.join(ws, ".cerebro", "compaction-payoff.json");
+  }
+
+  /**
+   * 落盘净收益历史。
+   *
+   * ## 为什么必须落盘（而不是只放内存）
+   *
+   * "压缩是不是太频繁"是**跨会话累积**才能看出来的问题：单次会话可能
+   * 只压一两次，看不出趋势。而用户重启 App、切走再回来都会重建 runtime，
+   * 只放内存的话每次清零，趋势永远算不出来。
+   *
+   * 失败只打日志：这是度量，不能因为它写不进去而影响压缩结果。
+   */
+  private persistPayoffHistory(): void {
+    const p = this.payoffHistoryPath();
+    if (!p) return;
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, `${JSON.stringify({ version: 1, items: this.payoffHistory }, null, 2)}\n`, "utf-8");
+    } catch (e) {
+      console.warn(`[cerebro] 净收益历史落盘失败（fail-open）：${(e as Error).message}`);
+    }
+  }
+
+  /** 启动时载入历史（同类 fail-open：读不到就当空）。 */
+  private loadPayoffHistory(): void {
+    const p = this.payoffHistoryPath();
+    if (!p) return;
+    try {
+      if (!fs.existsSync(p)) return;
+      const raw = JSON.parse(fs.readFileSync(p, "utf-8")) as { items?: unknown };
+      const items = Array.isArray(raw?.items) ? (raw.items as CompactionPayoff[]) : [];
+      this.payoffHistory = items.filter((x) => x && typeof x === "object").slice(-50);
+    } catch {
+      this.payoffHistory = [];
+    }
+  }
+
+  /**
+   * 压缩净收益报告（界面 + 门禁）。
+   *
+   * 同时给单次与趋势：单次回答"这一次值不值"，趋势回答"阈值设对没"。
+   * 只给单次的话，用户看到一次"净收益为负"会以为坏了 —— 而其实可能
+   * 是正常的（比如为换话题而手动压）。趋势才是有判断价值的。
+   */
+  compactionPayoff(): {
+    last: CompactionPayoff | null;
+    trend: CompactionTrend;
+    history: CompactionPayoff[];
+  } {
+    return {
+      last: this.lastPayoff,
+      trend: summarizeTrend(this.payoffHistory),
+      history: this.payoffHistory.slice(-10),
+    };
+  }
+
   /**
    * 上下文预算的可解释状态（界面 + 门禁取证）。
    *
@@ -5629,9 +5872,27 @@ export class PiRuntime {
    */
   private async recallAfterCompaction(
     result?: { details?: unknown; estimatedTokensAfter?: number; tokensBefore?: number } | undefined,
+    /** 压缩原因（manual / threshold / overflow …），透传给净收益记账。 */
+    reason = "unknown",
   ): Promise<void> {
     if (!this.session) return;
-    if (this.opts.compactionRecallEnabled === false) return;
+
+    /**
+     * ## 净收益记账放在 finally（这是本方法最容易写错的地方）
+     *
+     * 本方法有多条**提前返回**路径：没有文件操作、候选全部被跳过、
+     * 注入失败……若只在成功路径末尾记账，那些情况就**完全没有收益数据**，
+     * 而它们恰恰占了相当比例（例如纯对话压缩根本没有文件操作）。
+     *
+     * 症状会非常隐蔽：界面显示"净收益：暂无数据"，看起来像功能没启用，
+     * 实际是记账点漏了。
+     *
+     * 所以把记账放进 finally，无论走哪条路径都落一条。`recallTokens`
+     * 取当时 `lastRecall` 里真实的注入量（未注入就是 0），这样"重读
+     * 填回多少"永远是实测值而不是 null。
+     */
+    try {
+      if (this.opts.compactionRecallEnabled === false) return;
 
     /**
      * 预算自适应：先看压缩后还剩多少空间，再决定花多少 token 重读。
@@ -5788,6 +6049,27 @@ export class PiRuntime {
         error: (e as Error).message,
       };
       this.appendTrace({ type: "compaction", message: `压缩后重读注入失败：${(e as Error).message}` });
+    }
+    } finally {
+      /*
+       * 实测重读量：注入成功用注入量，未注入按 0。
+       *
+       * 为什么按 0 而不是 null：净收益的算法里 null 表示"未知"，
+       * 而这里我们**确实知道**它没填回任何东西。用 null 会让净收益
+       * 无法计算（或被迫按 0 处理），不如直接给实测的 0。
+       */
+      const recallTokens = this.lastRecall?.injected ? this.lastRecall.estimatedTokens : 0;
+      try {
+        this.recordCompactionPayoff({
+          reason,
+          tokensBefore: result?.tokensBefore ?? null,
+          tokensAfter: result?.estimatedTokensAfter ?? null,
+          recallTokens,
+        });
+      } catch (e) {
+        /* 度量绝不能影响压缩结果 */
+        console.warn(`[cerebro] 净收益记账失败（fail-open）：${(e as Error).message}`);
+      }
     }
   }
 
