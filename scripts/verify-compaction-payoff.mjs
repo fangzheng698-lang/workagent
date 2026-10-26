@@ -226,6 +226,69 @@ try {
     );
   }
 
+  /* ── 3f. 信息损失核算（按 SDK 真实规则，可精确计数） ── */
+  /**
+   * ## 为什么这部分必须单独验
+   *
+   * 净收益只回答"省了多少 token"，完全不涉及"丢了什么"。而用户真正
+   * 关心的是后者 —— 尤其 thinking 被整段丢弃这件事，从界面上原本
+   * 完全看不出来（它计入 token 占用、会触发压缩，却从不进摘要请求）。
+   *
+   * 这里验证三件可精确核算的事，不看任何主观判断：
+   *   1. 三类流向都有数据，且账目自洽（原始 = 送入 + thinking + 溢出）；
+   *   2. 逐字保留区间是真实从切点之后算出来的（非 0）；
+   *   3. 没有编造保真度分数（与上一段同样的原则）。
+   */
+  const loss = pay?.loss;
+  check("产出了信息损失核算（不再是不可见的黑盒）", Boolean(loss), JSON.stringify(pay)?.slice(0, 200));
+  if (loss) {
+    check(
+      "逐字保留区间非 0（切点之后确实有内容原样留下）",
+      typeof loss.verbatim?.tokens === "number" && loss.verbatim.tokens > 0,
+      JSON.stringify(loss.verbatim),
+    );
+    check(
+      "经摘要的送入量非 0（切点之前确实有内容被摘要）",
+      typeof loss.summarized?.sentChars === "number" && loss.summarized.sentChars > 0,
+      JSON.stringify({ sent: loss.summarized?.sentChars }),
+    );
+    /**
+     * 账目自洽：原始量 = 送入量 + thinking + 工具结果溢出。
+     * 这三类是**互斥且穷尽**的 —— 若对不上，说明分类有遗漏或重复计数，
+     * 那么界面上任何一个数字都不可信。
+     */
+    const expectOriginal =
+      loss.summarized.sentChars +
+      loss.dropped.thinkingChars +
+      loss.dropped.toolResultOverflowChars;
+    check(
+      "损失账目自洽（原始 = 送入 + thinking + 工具结果溢出）",
+      loss.summarized.originalChars === expectOriginal,
+      `${loss.summarized.originalChars} vs ${expectOriginal}`,
+    );
+    /**
+     * 不给保真度分数。这条与净收益那边的同名断言同样重要：
+     * 一个"保真度 87%"会让人过度信任，而最关键的 13% 可能正是被压掉的。
+     */
+    const lossKeys = JSON.stringify(loss);
+    for (const bad of ["fidelity", "qualityScore", "accuracy", "lossRate"]) {
+      check(
+        `损失核算里没有编造 ${bad}`,
+        !new RegExp(bad, "i").test(lossKeys),
+        bad,
+      );
+    }
+    console.log(
+      `   ⓘ 损失构成：逐字保留 ${loss.verbatim.tokens} tok ｜ 送摘要 ${loss.summarized.sentChars} 字符` +
+        ` ｜ 确定丢弃 thinking ${loss.dropped.thinkingChars} 字符 / 工具溢出 ${loss.dropped.toolResultOverflowChars} 字符`,
+    );
+    if (loss.summarized.summaryRatio !== null) {
+      console.log(
+        `   ⓘ 压缩比 ${(loss.summarized.summaryRatio * 100).toFixed(1)}%（注意：这不是保真度）`,
+      );
+    }
+  }
+
   /* ── 4. 趋势已更新 ── */
   check("趋势记录到 1 次压缩", pay?.trend?.count === 1, JSON.stringify(pay?.trend)?.slice(0, 200));
   check("趋势给出了结论", typeof pay?.trend?.verdict === "string" && pay.trend.verdict.length > 0);

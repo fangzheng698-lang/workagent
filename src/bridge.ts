@@ -379,6 +379,34 @@ export interface SecurityConfigView {
  *
  * 全部来自真实事件与落盘条目，不做估算。拿不到的项为 null。
  */
+/**
+ * 一次压缩的信息损失构成（与 compression-loss.ts 对应）。
+ *
+ * 全部可精确核算：三类信息流向分别统计字符数，不含任何主观评分。
+ */
+export interface CompressionLoss {
+  /** 切点之后原样保留（零损失）。 */
+  verbatim: { tokens: number; note: string };
+  /** 切点之前经摘要（会丢细节）。 */
+  summarized: {
+    sentChars: number;
+    originalChars: number;
+    lostBeforeSummaryChars: number;
+    summaryChars: number | null;
+    /** 压缩比。**不是保真度** —— 只说明压了多少，不说明丢得重不重要。 */
+    summaryRatio: number | null;
+    note: string;
+  };
+  /** 连摘要模型都看不到的内容（可精确计数）。 */
+  dropped: {
+    thinkingChars: number;
+    toolResultOverflowChars: number;
+    imageCount: number;
+    truncatedToolResults: number;
+    notes: string[];
+  };
+}
+
 export interface PayoffItem {
   /** 压缩原因（manual / threshold / overflow …）。 */
   reason: string;
@@ -615,6 +643,19 @@ export interface CerebroBridge {
     error?: string;
   } | null>;
   setTrust(trust: TrustLevel): Promise<{ ok: true }>;
+  /**
+   * 自治度策略热更 —— **主进程侧生效**。
+   *
+   * 返回值带 sanitize 后的策略：主进程是唯一真相，UI 用它覆盖本地状态。
+   * 保留 `ok:false` 分支是因为"运行时未启动"是真实可发生的（启动中/崩溃后）。
+   */
+  setPolicy(policy: unknown): Promise<{ ok: true; policy: unknown } | { ok: false; error: string }>;
+  /** 读回主进程当前策略（含策略静默放行的统计）。 */
+  getPolicy(): Promise<{
+    policy: unknown;
+    summary: string;
+    allowed: Array<{ tool: string; count: number }>;
+  }>;
 
   forkPoints(): Promise<Array<{ entryId: string; text: string }>>;
   navigate(entryId: string): Promise<{ ok: true } | { ok: false; error: string }>;
@@ -746,6 +787,8 @@ export interface CerebroBridge {
       verdict: string;
     } | null;
     history: PayoffItem[];
+    /** 最近一次压缩的信息损失（null = 尚未压缩或无法核算）。 */
+    loss: CompressionLoss | null;
   }>;
   diary(): Promise<{ path: string; exists: boolean; content: string }>;
   deleteConversation(id: string): Promise<{ ok: boolean; error?: string }>;

@@ -243,6 +243,63 @@ export function ContextPopover({ rt, notify, onClose }: {
             趋势：单次回答"这一次如何"，趋势回答"阈值设对没"。
             只给单次的话，用户看到一次负收益会以为坏了，而它可能正常。
           */}
+          {/*
+            压缩信息损失：按 SDK 的真实规则核算，三类流向分开列。
+
+            为什么不给一个「保真度」数字：摘要长度与信息量不成正比，
+            给 87% 会让人以为没问题，而最关键的 13% 可能正是被压掉的。
+            这里只报信息流向 —— 哪些字节逐字保留、哪些经摘要、
+            哪些确定丢弃（thinking / 图片 / 超长工具结果）。
+          */}
+          {payoff?.loss && (
+            <div className="payoff-block">
+              <p className="ctx-pop-note">
+                <b>这次压缩丢了什么</b>
+              </p>
+              <p className="ctx-pop-note">
+                · 逐字保留 <b>{fmt(payoff.loss.verbatim.tokens)}</b> tok（切点之后，零损失）
+              </p>
+              <p className="ctx-pop-note">
+                · 经摘要 {fmt(payoff.loss.summarized.sentChars)} 字符
+                {payoff.loss.summarized.summaryRatio !== null
+                  ? ` → 摘要 ${fmt(payoff.loss.summarized.summaryChars ?? 0)} 字符（压缩比 ${(payoff.loss.summarized.summaryRatio * 100).toFixed(1)}%）`
+                  : "（摘要长度未知）"}
+              </p>
+              {(payoff.loss.dropped.thinkingChars > 0 ||
+                payoff.loss.dropped.toolResultOverflowChars > 0 ||
+                payoff.loss.dropped.imageCount > 0) && (
+                <p className="ctx-pop-note payoff-bad">
+                  · 确定丢弃：
+                  {payoff.loss.dropped.thinkingChars > 0
+                    ? `thinking ${fmt(payoff.loss.dropped.thinkingChars)} 字符 `
+                    : ""}
+                  {payoff.loss.dropped.toolResultOverflowChars > 0
+                    ? `工具结果溢出 ${fmt(payoff.loss.dropped.toolResultOverflowChars)} 字符（${payoff.loss.dropped.truncatedToolResults} 条超限）`
+                    : ""}
+                  {payoff.loss.dropped.imageCount > 0 ? ` 图片 ${payoff.loss.dropped.imageCount} 个` : ""}
+                </p>
+              )}
+              {/*
+                把"压缩比 ≠ 保真度"写进界面，而不是只写在代码注释里。
+                用户看到 12% 会本能地当成"保住了 12%"，这个误解必须当场纠正。
+              */}
+              <p className="ctx-pop-note">
+                压缩比只说明压掉了多少，<b>不说明丢掉的部分重不重要</b>。
+                摘要 3000 字可能完整保住验收标准，也可能全是废话而漏掉关键决策 —— 代码无法判断。
+              </p>
+              {payoff.loss.dropped.notes.length > 0 && (
+                <details className="payoff-details">
+                  <summary>为什么 thinking 和部分工具结果完全没进摘要</summary>
+                  <ul>
+                    {payoff.loss.dropped.notes.map((x) => (
+                      <li key={x}>{x}</li>
+                    ))}
+                  </ul>
+                </details>
+              )}
+            </div>
+          )}
+
           {payoff?.trend && payoff.trend.count > 0 && (
             <p className="ctx-pop-note">
               累计 {payoff.trend.count} 次压缩 · 腾出 {fmtOr(payoff.trend.totalReclaimed)} · 净收益{" "}
