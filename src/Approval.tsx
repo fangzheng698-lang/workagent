@@ -17,6 +17,7 @@
  * 命令原文必须**最显眼**。审批的核心是"我看到我要放行什么"，
  * 把命令埋在灰字里等于让人闭眼签字。
  */
+import { useEffect, useState } from "react";
 import { AlertTriangle, Check, FolderOpen, ShieldCheck, ShieldX, Terminal } from "lucide-react";
 
 export interface ApprovalRequest {
@@ -31,6 +32,28 @@ export interface ApprovalRequest {
    * 否则用户以为自己只批准了"用 read 工具"这种无害的事。
    */
   external?: boolean;
+  /**
+   * 主进程发卡时刻与等待上限。
+   *
+   * 倒计时必须用这两个数，不能在渲染层另起一个 60s。
+   * 两套时钟会漂移：界面还显示"还剩 10 秒"，后端已经按超时拒绝了，
+   * 用户点「允许」得到的就是"我明明点了却失败"。
+   */
+  timeoutMs?: number;
+  issuedAt?: number;
+}
+
+/** 剩余毫秒。缺时钟时返回 null —— 不假装还剩多少。 */
+export function approvalRemainingMs(req: Pick<ApprovalRequest, "timeoutMs" | "issuedAt">, now = Date.now()): number | null {
+  if (!req.timeoutMs || !req.issuedAt) return null;
+  return Math.max(0, req.issuedAt + req.timeoutMs - now);
+}
+
+function formatRemain(ms: number): string {
+  const total = Math.ceil(ms / 1000);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m > 0 ? `${m}:${String(s).padStart(2, "0")}` : `${s}s`;
 }
 
 export function ApprovalCard({
@@ -42,8 +65,18 @@ export function ApprovalCard({
   onDecide: (decision: "allow" | "always" | "deny") => void;
   busy?: boolean;
 }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!req.issuedAt || !req.timeoutMs) return;
+    const t = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(t);
+  }, [req.issuedAt, req.timeoutMs]);
+  const remain = approvalRemainingMs(req, now);
+  const expired = remain === 0;
+  const urgent = remain != null && remain > 0 && remain <= 20_000;
+
   return (
-    <div className="approval-card" role="alertdialog" aria-label="命令执行审批">
+    <div className={`approval-card${urgent ? " urgent" : ""}${expired ? " expired" : ""}`} role="alertdialog" aria-label="命令执行审批">
       <div className="approval-head">
         <span className="approval-ic"><AlertTriangle size={16} /></span>
         <div>
@@ -65,20 +98,26 @@ export function ApprovalCard({
       </div>
 
       <div className="approval-actions">
-        <button className="approve-btn primary" disabled={busy} onClick={() => onDecide("allow")}>
+        <button className="approve-btn primary" disabled={busy || expired} onClick={() => onDecide("allow")}>
           <Check size={14} /> 允许本次
         </button>
-        <button className="approve-btn" disabled={busy} onClick={() => onDecide("always")}>
+        <button className="approve-btn" disabled={busy || expired} onClick={() => onDecide("always")}>
           <ShieldCheck size={14} />
           {req.external ? "本会话总是允许该目录" : `本会话总是允许 ${req.tool}`}
         </button>
-        <button className="approve-btn danger" disabled={busy} onClick={() => onDecide("deny")}>
+        <button className="approve-btn danger" disabled={busy || expired} onClick={() => onDecide("deny")}>
           <ShieldX size={14} /> 拒绝
         </button>
       </div>
 
-      <p className="approval-note">
-        60 秒内未确认将自动拒绝（fail-closed）。选择「总是允许」只对 <b>{req.tool}</b> 生效，切会话后失效。
+      <p className={`approval-note${urgent ? " urgent" : ""}`}>
+        {expired ? (
+          "这一张已经超时，正在按拒绝收尾。请等模型重新发起后再点「允许本次」。"
+        ) : remain != null ? (
+          <>还剩 <b>{formatRemain(remain)}</b> 未确认将自动拒绝。点「总是允许」只对 <b>{req.tool}</b> 生效，切会话后失效。</>
+        ) : (
+          <>未确认将自动拒绝。选择「总是允许」只对 <b>{req.tool}</b> 生效，切会话后失效。</>
+        )}
       </p>
     </div>
   );

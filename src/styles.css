@@ -1504,6 +1504,8 @@ td b { color: #405372; font-weight: 600; }
 .conversation-page { overflow: hidden; }
 .conversation-page .conversation {
   flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 14px;
+  /* 关掉滚动锚定：流式增高时浏览器会自己改 scrollTop，和程序贴底对着拉，视图就抖。 */
+  overflow-anchor: none;
   /* P1-6：默认撑满（--conv-max 未设）；用户拖拽收窄后居中限宽做聚焦阅读。
      输入框在对话页里始终占满整页宽度，宽度把手不会挤掉输入控件。 */
   max-width: var(--conv-max, none);
@@ -2228,6 +2230,14 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .approve-btn.danger { color: #b03a3a; border-color: #f0c9c9; }
 .approve-btn.danger:hover:not(:disabled) { background: #fdf2f2; }
 .approval-note { font-size: 10px; color: #a08060; margin: 8px 0 0; line-height: 1.5; }
+.approval-note.urgent { color: #b03a3a; font-weight: 500; }
+.approval-card.urgent { border-color: #e8a0a0; background: #fff8f6; }
+.approval-card.expired { opacity: .72; }
+/* 钉在输入框上方：对话怎么滚，这张卡都还在视野里。 */
+.approval-dock {
+  display: flex; flex-direction: column; gap: 8px;
+  max-height: 280px; overflow-y: auto; margin: 0 0 8px;
+}
 
 /* 自动重试提示：比"一直转圈"更能解释当前状态 */
 .retry-line {

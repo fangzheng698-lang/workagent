@@ -141,6 +141,17 @@ const identity = {
 
 function push(e: RuntimeEvent) {
   win?.webContents.send("pi:event", e);
+  /**
+   * 审批卡发出时把窗口拽回前台。
+   *
+   * 卡钉在输入框上方也救不了"人在另一个应用里"的情况：60s/3min 到了
+   * 照样按无人确认拒绝，用户回来只看到失败痕迹。flashFrame 在失焦时
+   * 闪 Dock / 任务栏，已聚焦时是空操作，不会打扰正在看这张卡的人。
+   */
+  if (e.type === "approval-request" && win && !win.isDestroyed() && !win.isFocused()) {
+    win.flashFrame(true);
+    win.once("focus", () => win?.flashFrame(false));
+  }
 }
 
 /**
