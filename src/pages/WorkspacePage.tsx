@@ -7,12 +7,20 @@ import type { Runtime } from "../usePiRuntime";
 /**
  * 工作区。
  *
- * 之前只有一棵只读文件树。现在补上三件真东西：
+ * 之前只有一棵只读文件树。现在补上四件真东西：
  *   · 点文件 → 预览（走主进程 `readFile`，同样过路径守卫，越界读不到）
  *   · 隔离边界 → 展示**这次运行真实跑出来**的路径裁决（guardProbe）
  *   · 上下文 → Pi 原生用量 + 立即压缩
+ *   · 项目面板（children 注入）→ 项目记忆与会话历史的管理入口
+ *
+ * 项目不再占用主导航（对齐 WorkBuddy），它的管理界面收进工作区页：
+ * 两者本来就是同一件事 —— 都是"磁盘上的目录怎么组织"。
  */
-export default function WorkspacePage({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
+export default function WorkspacePage({ rt, notify, children }: {
+  rt: Runtime; notify: (m: string) => void;
+  /** 项目面板（ProjectPanel）。由 App 注入，切换会话的回调集中在 App。 */
+  children?: React.ReactNode;
+}) {
   const [tree, setTree] = useState<FileNode[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ path: string; content: string; truncated: boolean; size: number } | null>(null);
@@ -157,6 +165,9 @@ export default function WorkspacePage({ rt, notify }: { rt: Runtime; notify: (m:
           </div>
         </div>
       </div>
+
+      {/* 项目面板：项目记忆 / 会话历史 / 删除项目的管理入口 */}
+      {children}
     </section>
   );
 }

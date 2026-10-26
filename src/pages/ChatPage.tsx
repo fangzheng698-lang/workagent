@@ -58,10 +58,15 @@ const SUGGESTIONS = [
   { icon: Clock3, tone: "gray", title: "继续上次会话", sub: "Cortex 的会话文件会自动恢复上下文" },
 ];
 
-export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettings }: {
+export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettings, children }: {
   rt: Runtime; notify: (m: string) => void; isHome: boolean; onLeaveHome: () => void;
   /** 打开设置页（模型菜单里的"更多设置"用）。 */
   onOpenSettings: () => void;
+  /**
+   * 首页附加区（工作空间选择器）。由 App 注入而不是 ChatPage 自己拉数据：
+   * 项目的清单/切换逻辑已经集中在 App（侧栏分组同源），传进来避免两处各拉一份。
+   */
+  children?: React.ReactNode;
 }) {
   const [prompt, setPrompt] = useState("");
   const [trustOpen, setTrustOpen] = useState(false);
@@ -1335,6 +1340,12 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         )}
 
         {composer}
+
+        {/*
+          工作空间选择器：紧跟输入框下方（对齐 WorkBuddy「选择工作空间」的位置）。
+          选择发生在"开始干活那一刻"，所以它属于首页，而不是主导航。
+        */}
+        {children}
 
         <div className="suggestions">
           <div className="section-title">你可以试试 <span>点击直接发送</span></div>
