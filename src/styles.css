@@ -222,24 +222,17 @@ code { font-family: var(--mono); }
 .chat-page { padding: 24px 28px 0; display: flex; flex-direction: column; overflow: auto; flex: 1; }
 .welcome { text-align: center; padding: 6px 0 18px; }
 /*
- * 头像本体 —— 位图（圆形，圆外透明）。
+ * 头像本体 —— 用户给的机器人图（透明背景，无圆形底座）。
  *
- * 上一版是手绘 SVG，矢量里没有材质，怎么画都还原不出那张渲染图的塑料
- * 高光和玻璃面罩，所以改用用户给的图本身。阴影挂在**图**上而不是容器上：
- * 圆外的像素是透明的，box-shadow 会贴着圆的轮廓走，不会出现一圈方形阴影。
- */
-/*
- * 底色是**浅蓝白**，取参考图鉴自带的背景色。
+ * 只显示机器人本身，四周透明。不再叠浅蓝白圆形底 —— 用户要的是
+ * "只留机器人"；深蓝玻璃在浅色页面上直接浮着，比套一圈浅蓝底更干净。
  *
- * 这次机器人是深海军蓝玻璃主体（#0C215D）+ 青色发光眼，颜色几乎全暗；
- * 上一版配深蓝底（#16324F）会让主体与底只差 1.15 倍对比、整张脸融成一团。
- * 浅蓝白底把深蓝玻璃推成 11.6 倍对比，眼睛里的深色瞳孔弧仍清晰可辨 ——
- * 与参考图鉴"深蓝玻璃机器人 + 浅蓝白背景"的原始搭配一致。
+ * 阴影也一起去掉：没有圆形轮廓后，box-shadow 会贴着方形 img 走出一圈
+ * 方形阴影，反而脏。
  */
 .cortex-avatar {
-  display: block; border-radius: 50%; object-fit: cover;
-  background: #d3e4f7;
-  box-shadow: 0 6px 16px #16324f1f;
+  display: block; object-fit: cover;
+  background: transparent;
 }
 
 /*

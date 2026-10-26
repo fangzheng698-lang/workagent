@@ -136,6 +136,10 @@ check("手势事件清单不含 scroll（scroll 无法区分用户与内容增�
  * 2026-10-26 之前头像是一坨手写 SVG（三版，越画越不像）。用户的要求是
  * "直接用我给的图"。所以判据写死为结构性事实：`.orb` 里是 `<img>`、
  * 加载的是一张 png、自然尺寸非零（真的加载成功，不是破图）。
+ *
+ * 2026-10-26 起用户进一步要求"只留机器人，不要圆形底座"：头像透明背景
+ * 直显，border-radius 必须是 0（不再是 50% 圆形裁切）。这条也一并守住，
+ * 防止有人又偷偷把浅蓝白圆底加回来。
  */
 console.log("");
 console.log("── 4. 头像用真实图（不许退回手绘 SVG）──");
@@ -164,7 +168,9 @@ check("头像确实加载成功（自然尺寸非零，不是破图）",
 check("头像方比例不被拉伸（宽高比 1.00 ± 0.05）",
   typeof avatar.ratio === "number" && Math.abs(avatar.ratio - 1) <= 0.05,
   `ratio=${avatar.ratio}`);
-check("头像裁成圆形（border-radius 50%）", avatar.radius === "50%", avatar.radius);
+check("头像透明背景、不套圆形底座（border-radius 0）",
+  avatar.radius === "0px" || avatar.radius === "0",
+  `radius=${avatar.radius}`);
 
 await app.close();
 console.log(fails === 0 ? "\n对话交互门禁通过" : `\n${fails} 项失败`);
