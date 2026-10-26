@@ -1644,17 +1644,20 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 
 /* ══════════ 工作空间选择器（对齐 WorkBuddy「选择工作空间」） ══════════
 
-   位置：首页输入框正下方靠左。不占主导航 —— 项目是会话的归属维度，
-   选择发生在"开始干活那一刻"，紧贴输入框才符合这个时序。 */
+   位置与形态：**贴在输入卡片正下方的通栏灰条**，不是悬浮的独立按钮 ——
+   WorkBuddy 的原样式就是输入框自带的一条底栏（红框区域），与输入卡片
+   共享宽度、圆角衔接，中间有一条细缝线。只出现在首页。 */
 
-.ws-picker { position: relative; align-self: flex-start; margin-top: 2px; z-index: 30; }
+.ws-picker { position: relative; z-index: 30; width: 100%; }
 .ws-trigger {
-  display: inline-flex; align-items: center; gap: 7px;
-  padding: 7px 12px; border-radius: 10px;
-  border: 1px solid var(--line); background: #fff;
-  font-size: 12px; color: #47536b; cursor: pointer;
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 9px 16px;
+  background: #f3f6fb;
+  border: 1px solid #dfe7f4; border-top: none;
+  border-radius: 0 0 15px 15px;
+  font-size: 12px; color: #5b6b88; cursor: pointer; text-align: left;
 }
-.ws-trigger:hover { background: #f5f8fd; border-color: #c9d8f2; }
+.ws-trigger:hover { background: #edf2fa; }
 .ws-current {
   font-style: normal; font-weight: 600; color: #2e4265;
   max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;

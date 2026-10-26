@@ -1288,6 +1288,13 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
           </div>
         </div>
       </div>
+      {/*
+        工作空间条：贴在输入卡片**正下方**的通栏（对齐 WorkBuddy），
+        不是悬浮的独立按钮。放在 composer-wrap 内部才贴得住 ——
+        放外面会被 composer-wrap 的下边距隔开一条缝。
+        只在首页出现；对话中不渲染。
+      */}
+      {isHome ? children : null}
       {trustOpen && (
         <TrustPopover
           trust={rt.trust}
@@ -1340,12 +1347,6 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         )}
 
         {composer}
-
-        {/*
-          工作空间选择器：紧跟输入框下方（对齐 WorkBuddy「选择工作空间」的位置）。
-          选择发生在"开始干活那一刻"，所以它属于首页，而不是主导航。
-        */}
-        {children}
 
         <div className="suggestions">
           <div className="section-title">你可以试试 <span>点击直接发送</span></div>
