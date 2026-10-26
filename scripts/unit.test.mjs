@@ -2262,3 +2262,174 @@ test("压缩阈值：超大窗口下 keepRecent 有绝对上限（压缩不能�
   const trigger = compactionTriggerTokens(p);
   assert.ok(trigger > 0 && trigger < 1_000_000, `触发点 ${trigger}`);
 });
+
+/* ── 24. 压缩净收益（electron/cerebro/compaction-payoff.ts） ──
+ *
+ * 守的是「不把账面数字当收益」：
+ *   · 摘要成本必须减掉（这笔开销原本完全不可见）
+ *   · 重读成本必须减掉（否则高估，而这正是最该看见的减项）
+ *   · 不编造"信息损失分数"（会给读者错误的确定性）
+ *   · 拿不到数据就说拿不到，不猜
+ *   · 趋势判断能指出"压缩太频繁"
+ */
+const { computeCompactionPayoff, summarizeTrend } = await import(
+  "../dist-electron/cerebro/compaction-payoff.js"
+);
+
+const baseFacts = (over = {}) => ({
+  reason: "manual",
+  tokensBefore: 120_000,
+  tokensAfter: 30_000,
+  summaryText: "## Goal\n做某件事\n## Progress\n- 完成 A",
+  summaryUsage: { input: 120_000, output: 2_000 },
+  recallTokens: 8_000,
+  compressedChars: 360_000,
+  durationMs: 12_000,
+  ...over,
+});
+
+test("净收益：摘要成本必须从腾出量里减掉（这笔开销原本完全不可见）", () => {
+  /**
+   * 压缩 12 万历史 → 摘要请求的输入就是 12 万 token。这笔开销从不出现在
+   * 任何界面上，不减掉会系统性高估收益。
+   */
+  const r = computeCompactionPayoff(baseFacts());
+  assert.equal(r.reclaimedTokens, 90_000);
+  assert.equal(r.summaryCostTokens, 122_000, "输入+输出应相加");
+  assert.equal(r.netTokens, 90_000 - 122_000 - 8_000);
+  assert.ok(r.netTokens < 0, "这个样例本身就该是负的——压 12 万只省 9 万");
+  assert.equal(r.worthIt, false);
+});
+
+test("净收益：重读成本必须减掉（否则高估，且这是最该看见的减项）", () => {
+  const withRecall = computeCompactionPayoff(
+    baseFacts({ summaryUsage: { input: 1_000, output: 500 }, recallTokens: 20_000 }),
+  );
+  const without = computeCompactionPayoff(
+    baseFacts({ summaryUsage: { input: 1_000, output: 500 }, recallTokens: 0 }),
+  );
+  assert.equal(withRecall.netTokens, without.netTokens - 20_000, "重读 2 万应让净收益少 2 万");
+});
+
+test("净收益：cheap 摘要时净收益为正，worthIt 为 true", () => {
+  const r = computeCompactionPayoff(
+    baseFacts({ summaryUsage: { input: 5_000, output: 1_000 }, recallTokens: 2_000 }),
+  );
+  assert.equal(r.netTokens, 90_000 - 6_000 - 2_000);
+  assert.equal(r.worthIt, true);
+});
+
+test("净收益：**不给信息损失分数**，且显式列出不可测量项", () => {
+  /**
+   * 这是本模块最重要的设计约束。给一个 0~100 的"保留率分数"会让人
+   * 过度信任：看到 87% 就以为没问题，而真实情况可能是最关键的 13% 丢了。
+   *
+   * 所以断言两件事：结果里没有这类字段；notMeasurable 里明确写了信息损失。
+   */
+  const r = computeCompactionPayoff(baseFacts());
+  const keys = Object.keys(r).join(",");
+  for (const bad of ["qualityScore", "informationScore", "lossScore", "fidelityScore"]) {
+    assert.ok(!keys.includes(bad), `出现了质量分数字段 ${bad} —— 会给出错误的确定性`);
+  }
+  assert.ok(
+    r.notMeasurable.some((x) => /信息损失/.test(x)),
+    "必须显式说明信息损失无法测量",
+  );
+  assert.ok(r.notMeasurable.some((x) => /质量/.test(x)));
+});
+
+test("净收益：保留率只作参考，且明确标注用途", () => {
+  const r = computeCompactionPayoff(baseFacts());
+  assert.ok(r.retentionRef !== null);
+  /* 摘要 30 字符 / 36 万字符 → 极小，应触发异常提示 */
+  assert.match(r.summary, /很可能漏掉关键内容/, "过短摘要必须提示，而非当成压缩效果好");
+});
+
+test("净收益：摘要比原文还长时提示压缩无意义", () => {
+  const r = computeCompactionPayoff(
+    baseFacts({ summaryText: "x".repeat(500_000), compressedChars: 360_000 }),
+  );
+  assert.match(r.summary, /压缩没有意义/);
+});
+
+test("净收益：拿不到 before/after 时不猜，明确说无法计算", () => {
+  for (const over of [{ tokensBefore: null }, { tokensAfter: null }, { tokensBefore: null, tokensAfter: null }]) {
+    const r = computeCompactionPayoff(baseFacts(over));
+    assert.equal(r.netTokens, null);
+    assert.equal(r.netRatio, null);
+    assert.match(r.summary, /无法计算净收益/);
+    assert.equal(r.worthIt, false, "数据不全时不能判为值得");
+  }
+});
+
+test("净收益：压缩后反而变大时必须报警（keepRecent 设错或没东西可压）", () => {
+  const r = computeCompactionPayoff(baseFacts({ tokensBefore: 30_000, tokensAfter: 35_000 }));
+  assert.equal(r.reclaimedTokens, -5_000);
+  assert.equal(r.worthIt, false);
+  assert.match(r.summary, /没有变小/);
+});
+
+test("净收益：usage 缺失时不计成本但明确说明（不假装知道）", () => {
+  const r = computeCompactionPayoff(baseFacts({ summaryUsage: null }));
+  assert.equal(r.summaryCostTokens, null);
+  /* 缺失时按 0 计入净收益，但要在不可测量里写清 */
+  assert.equal(r.netTokens, 90_000 - 0 - 8_000);
+  assert.ok(r.notMeasurable.some((x) => /摘要成本/.test(x)));
+});
+
+test("净收益：usage 全 0 视为未提供（避免把 0 当真实成本）", () => {
+  const r = computeCompactionPayoff(baseFacts({ summaryUsage: { input: 0, output: 0 } }));
+  assert.equal(r.summaryCostTokens, null);
+});
+
+test("净收益：缓存字段也计入输入量（不依赖 cache=none 的假设）", () => {
+  const r = computeCompactionPayoff(
+    baseFacts({ summaryUsage: { input: 100, cacheRead: 5_000, cacheWrite: 300, output: 200 } }),
+  );
+  assert.equal(r.summaryCostTokens, 100 + 5_000 + 300 + 200);
+});
+
+test("趋势：无记录时明确说没有数据", () => {
+  const t = summarizeTrend([]);
+  assert.equal(t.count, 0);
+  assert.equal(t.avgNet, null);
+  assert.match(t.verdict, /还没有/);
+});
+
+test("趋势：摘要成本占比过高时指出「压缩太频繁」", () => {
+  /**
+   * 这是趋势判断的核心价值：单次看不出问题，但"每次压都花掉一半以上的
+   * 腾出量"说明阈值偏低、压得太碎。
+   */
+  const items = [
+    computeCompactionPayoff(baseFacts({ summaryUsage: { input: 40_000, output: 10_000 } })),
+    computeCompactionPayoff(baseFacts({ summaryUsage: { input: 40_000, output: 10_000 } })),
+  ];
+  const t = summarizeTrend(items);
+  assert.equal(t.count, 2);
+  assert.ok(t.summaryCostShare > 0.5, `实际 ${t.summaryCostShare}`);
+  assert.match(t.verdict, /阈值偏低|压得太频繁/);
+});
+
+test("趋势：开销合理时给出中性结论", () => {
+  const items = [
+    computeCompactionPayoff(baseFacts({ summaryUsage: { input: 3_000, output: 1_000 }, recallTokens: 1_000 })),
+  ];
+  const t = summarizeTrend(items);
+  assert.ok(t.summaryCostShare < 0.1);
+  assert.match(t.verdict, /开销合理/);
+});
+
+test("趋势：没有一次报过 usage 时，不编造占比（null 而非 0%）", () => {
+  const items = [computeCompactionPayoff(baseFacts({ summaryUsage: null }))];
+  const t = summarizeTrend(items);
+  assert.equal(t.summaryCostShare, null, "没数据就该是 null，0% 会让人以为开销为零");
+});
+
+test("趋势：腾出量为 0 时提示检查设置", () => {
+  const items = [
+    computeCompactionPayoff(baseFacts({ tokensBefore: 30_000, tokensAfter: 30_000, summaryUsage: { input: 1, output: 1 } })),
+  ];
+  const t = summarizeTrend(items);
+  assert.match(t.verdict, /keepRecent/);
+});

@@ -365,6 +365,8 @@ export interface SecurityConfigView {
  * 全部来自真实事件与落盘条目，不做估算。拿不到的项为 null。
  */
 export interface PayoffItem {
+  /** 压缩原因（manual / threshold / overflow …）。 */
+  reason: string;
   /** 账面腾出的 token。 */
   reclaimedTokens: number | null;
   /** 摘要请求花掉的 token（这笔开销原本完全不可见）。 */
