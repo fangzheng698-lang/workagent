@@ -397,7 +397,16 @@ export type RuntimeEvent =
       delta?: string;
     }
   | { type: "turn-end" }
-  | { type: "compaction"; phase: "start" | "end"; reason: string; tokensBefore?: number; tokensAfter?: number }
+  | {
+      type: "compaction";
+      phase: "start" | "end";
+      reason: string;
+      tokensBefore?: number;
+      tokensAfter?: number;
+      /** 压缩失败（SDK 的 result 为 undefined）。此时 token 字段一律缺省。 */
+      failed?: boolean;
+      errorMessage?: string;
+    }
   /**
    * 压缩后重读关键文件的结果。
    *
@@ -1488,16 +1497,56 @@ export class PiRuntime {
         return;
 
       case "compaction_end":
+        /**
+         * ## ⚠️ 失败时 `result` 是 undefined，但事件照样发
+         *
+         * 实测（2026-10-26，本机 57 个租户 / 97 个会话）：trace 里有
+         * **30 条压缩记录，全部是 `? → ? tok`**，且这些会话的 session
+         * 文件里**没有任何 compaction 条目** —— 也就是说它们全是
+         * **失败的压缩**（本机网关对摘要请求一律 502，见 commit d1e28b0）。
+         *
+         * SDK 的失败路径是：
+         *     this._emit({ type: "compaction_end", result: undefined, errorMessage: "Compaction failed: …" })
+         *
+         * 旧代码只做 `e.result?.xxx ?? "?"`，于是：
+         *   1. trace 里写了一条看起来"压缩过"的记录（`? → ?`），
+         *      事后完全无法区分"压缩成功但没记 token"与"压缩失败"；
+         *   2. 照样去重读文件 —— 上下文根本没被压缩，却往里注入
+         *      "上下文刚被压缩，以下是压缩后的现状"，属于**主动误导**；
+         *   3. 照样记一条净收益 —— 数据全是 null 的垃圾记录，会污染趋势。
+         *
+         * 所以必须先判成败，失败路径只留一条明确的失败记录，不碰重读与记账。
+         */
+        if (!e.result) {
+          const why = e.errorMessage ?? (e.aborted ? "已取消" : "未提供原因");
+          this.emit({
+            type: "compaction",
+            phase: "end",
+            reason: e.reason,
+            failed: true,
+            errorMessage: why,
+          });
+          this.appendTrace({
+            type: "compaction",
+            message: `压缩失败（${e.reason}）：${why}`,
+          });
+          /* 清掉开始时间，避免下一次压缩误用这次的起点算出巨大耗时 */
+          this.compactionStartedAt = null;
+          this.pushContext();
+          this.pushSnapshot();
+          return;
+        }
+
         this.emit({
           type: "compaction",
           phase: "end",
           reason: e.reason,
-          tokensAfter: e.result?.estimatedTokensAfter,
-          tokensBefore: e.result?.tokensBefore,
+          tokensAfter: e.result.estimatedTokensAfter,
+          tokensBefore: e.result.tokensBefore,
         });
         this.appendTrace({
           type: "compaction",
-          message: `压缩（${e.reason}）：${e.result?.tokensBefore ?? "?"} → ${e.result?.estimatedTokensAfter ?? "?"} tok`,
+          message: `压缩（${e.reason}）：${e.result.tokensBefore ?? "?"} → ${e.result.estimatedTokensAfter ?? "?"} tok`,
         });
         /**
          * 压缩成功后把关键文件内容取回来。
