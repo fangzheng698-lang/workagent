@@ -80,6 +80,26 @@ const BIG_FILE = path.join(CONV_DIR, "big.txt");
 fs.writeFileSync(BIG_FILE, "BIG-CONTENT-LINE\n".repeat(2_500), "utf-8");
 
 const env = { ...process.env };
+/**
+ * ## userData 必须隔离（否则门禁会自我污染）
+ *
+ * 第一次跑把 `sessionPruneEnabled: true` 写进了真实的
+ * `~/Library/Application Support/cortex/cerebro-settings.json`；
+ * 第二次跑启动即读回 true，"默认关闭"那条断言直接失败。
+ *
+ * 这不是断言写错了 —— 恰恰说明**持久化真的生效了**。但门禁必须
+ * 从确定状态出发：用 `CEREBRO_USER_DATA` 每次指向一个全新目录，
+ * 才能稳定验证"默认是关"和"写盘后能读回"这两件事。
+ *
+ * 顺带的好处是不再污染用户的真实配置。
+ */
+/**
+ * 用系统临时目录下的独立 userData（不碰用户的真实配置）。
+ * 这里用 mkdtemp 造一个全新目录：每次运行都是干净起点，
+ * "默认关闭"那条断言才有确定语义。
+ */
+const USER_DATA = fs.mkdtempSync(path.join(os.tmpdir(), "cerebro-l1-ud-"));
+env.CEREBRO_USER_DATA = USER_DATA;
 env.CEREBRO_TENANT_ID = TENANT;
 env.CEREBRO_CONVERSATION_ID = CONV;
 env.CEREBRO_DISABLE_CHROMIUM_SANDBOX = "1";
@@ -227,6 +247,53 @@ try {
    */
   const on1 = await win.evaluate(() => window.cerebro.setContextPrune({ enabled: true }));
   check("可以开启 L1", on1?.ok === true, JSON.stringify(on1));
+
+  /**
+   * ## 持久化：这一条是本次修复的核心
+   *
+   * 第一版 L1 只有运行时字段，重启（= 新建 runtime）后静默回关闭，
+   * 而界面读的是 settings 落盘值、仍显示"开"—— 两边数据源不一致，
+   * 用户永远发现不了。
+   *
+   * 所以必须验证：开关写进了**持久化设置**，而不只是当前进程内存。
+   */
+  const persisted = await win.evaluate(() => window.cerebro.contextPruneSettings());
+  check(
+    "开关写入了持久化设置（重启后仍在，不是只改内存）",
+    persisted?.enabled === true,
+    JSON.stringify(persisted),
+  );
+
+  /**
+   * settings.json 落盘验证：直接读文件，不看接口自述。
+   *
+   * 为什么要看文件：接口返回的可能只是内存副本 —— 那种"接口说存了、
+   * 实际没写盘"最骗人。只有文件里真有这个键，才算持久化成立。
+   */
+  /**
+   * ⚠️ 文件名是 `cerebro-settings.json`，**不是** `settings.json`。
+   *
+   * 同目录下确实躺着一个 `settings.json`，但它是早期遗留的空 `{}` ——
+   * 读它永远读不到任何东西，而症状看起来像"持久化没生效"。
+   *
+   * 这个坑 main.ts 的 `migrateLegacyUserData` 里已经记录过一次
+   * （它把判据写成 settings.json 导致迁移永不执行），我这里又踩了一遍。
+   * 文件名必须与 settings-store.ts 的 `const FILE` 一致。
+   */
+  const settingsFile = path.join(USER_DATA, "cerebro-settings.json");
+  let onDisk = null;
+  try {
+    onDisk = JSON.parse(fs.readFileSync(settingsFile, "utf-8"));
+  } catch {
+    onDisk = null;
+  }
+  check(
+    "cerebro-settings.json 里真的有这个键（不是只活在内存里）",
+    onDisk?.sessionPruneEnabled === true,
+    onDisk
+      ? `sessionPruneEnabled=${onDisk.sessionPruneEnabled}`
+      : `读不到 ${settingsFile}`,
+  );
 
   await win.evaluate(() => window.cerebro.prompt("再读一次刚才那个文件，只回「好」"));
   await win.waitForTimeout(6_000);

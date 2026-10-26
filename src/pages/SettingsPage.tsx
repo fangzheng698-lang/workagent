@@ -168,6 +168,47 @@ export default function SettingsPage({
   const [memAuto, setMemAuto] = useState(false);
   const [memExtracting, setMemExtracting] = useState(false);
 
+  /* ── 上下文管理：L1 轻量清理（默认关） ── */
+  /**
+   * 开关初值取**持久化设置**，不取 runtime 状态。
+   *
+   * runtime 的 enabled 在未开会话时恒为 false，用它初始化会让用户
+   * 每次打开设置都看到"关闭"，误以为上次的设置丢了。
+   */
+  const [l1On, setL1On] = useState(false);
+  const [l1KeepRecent, setL1KeepRecent] = useState(5);
+  const [l1MaxChars, setL1MaxChars] = useState(1_500);
+  /** 上次清理的实际结果（含"为什么没清理"）—— 这个功能最需要看的就是它。 */
+  const [l1Last, setL1Last] = useState<{
+    at: string;
+    cleared: number;
+    softTrimmed: number;
+    savedTokens: number;
+    reason: string;
+    messageCount: number;
+  } | null>(null);
+  const [l1Cache, setL1Cache] = useState<{
+    lastCacheRead: number;
+    msSinceLastResponse: number | null;
+    ttlMs: number | null;
+  } | null>(null);
+
+  useEffect(() => {
+    if (tab !== "记忆与进化") return;
+    void (async () => {
+      const s = await rt.contextPruneSettings();
+      if (s) {
+        setL1On(s.enabled);
+        setL1KeepRecent(s.keepRecent);
+        setL1MaxChars(s.maxCharsPerResult);
+      }
+      const info = await rt.contextPruneInfo();
+      setL1Last(info?.last ?? null);
+      setL1Cache(info?.cache ?? null);
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
+
   /* ── 数据管理：工作区真实统计 ── */
   const [wsStats, setWsStats] = useState<{ root: string; totalBytes: number; totalFiles: number; buckets: { label: string; bytes: number; files: number; cleanable?: boolean }[] } | null>(null);
   useEffect(() => {
@@ -414,6 +455,83 @@ export default function SettingsPage({
                   {memAuto ? <><Check size={12} /> 开</> : "关"}
                 </button>
               </div>
+
+              {/* ── 上下文管理：L1 轻量清理 ── */}
+              <h3 style={{ marginTop: 28 }}>上下文管理</h3>
+              <p className="muted-text">
+                对话变长后，旧的工具输出（read/grep 的结果）会一直占着上下文。
+                轻量清理把这些旧结果换成占位符，<strong>不再调用模型</strong>，
+                所以比"整段压缩"便宜得多，也随时可回看（磁盘历史不动）。
+              </p>
+
+              <div className="setting-row">
+                <div>
+                  <b>轻量清理旧工具输出</b>
+                  <small>
+                    默认关闭。开启后<strong>不等于一定会清理</strong> ——
+                    只在缓存已过期、或省下的量足够抵消打破缓存的代价时才动手
+                  </small>
+                </div>
+                <button
+                  className={`switch ${l1On ? "on" : ""}`}
+                  onClick={() => void (async () => {
+                    const next = !l1On;
+                    setL1On(next);
+                    const r = await rt.setContextPrune({
+                      enabled: next,
+                      keepRecent: l1KeepRecent,
+                      maxCharsPerResult: l1MaxChars,
+                    });
+                    if (!r.ok) {
+                      setL1On(!next);
+                      notify(`切换失败：${r.error ?? "未知错误"}`);
+                      return;
+                    }
+                    setL1Last(r.info?.last ?? null);
+                    setL1Cache(r.info?.cache ?? null);
+                    notify(
+                      next
+                        ? "已开启轻量清理，下一轮请求前生效"
+                        : "已关闭轻量清理",
+                    );
+                  })()}
+                >
+                  {l1On ? <><Check size={12} /> 开</> : "关"}
+                </button>
+              </div>
+
+              {/* 上次决策：这一块是这个功能唯一有价值的观测面 */}
+              {l1On && (
+                <div
+                  className="setting-row"
+                  style={{ alignItems: "flex-start", flexDirection: "column", gap: 6 }}
+                >
+                  <b style={{ fontSize: 13 }}>上次决策</b>
+                  {l1Last ? (
+                    <small className="muted-text" style={{ lineHeight: 1.7 }}>
+                      {l1Last.cleared === 0 && l1Last.softTrimmed === 0
+                        ? "本轮未清理"
+                        : `清理 ${l1Last.cleared} 条 / 软修剪 ${l1Last.softTrimmed} 条，约省 ${l1Last.savedTokens.toLocaleString()} tok`}
+                      <br />
+                      原因：{l1Last.reason}
+                      {l1Cache && l1Cache.lastCacheRead > 0 && (
+                        <>
+                          <br />
+                          上次缓存命中 {l1Cache.lastCacheRead.toLocaleString()} tok
+                          {l1Cache.msSinceLastResponse !== null &&
+                            `，距今 ${Math.round(l1Cache.msSinceLastResponse / 1000)} 秒`}
+                          {l1Cache.ttlMs === null && "（TTL 未知，按「仍有效」保守处理）"}
+                        </>
+                      )}
+                    </small>
+                  ) : (
+                    <small className="muted-text">
+                      还没有决策记录。发一轮带工具调用的对话后再回来查看 ——
+                      如果一直显示"未清理"，下面的原因会说明是缓存还热还是没东西可清。
+                    </small>
+                  )}
+                </div>
+              )}
 
               {/* ── 用户画像层（USER.md） ── */}
               <div className="field-row">

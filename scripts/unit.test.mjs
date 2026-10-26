@@ -2874,3 +2874,76 @@ test("L1：占位文本明确说明是清理而非丢失", () => {
   assert.match(CLEARED_TOOL_RESULT, /清理/);
   assert.ok(CLEARED_TOOL_RESULT.length > 5);
 });
+
+/* ── 29. L1 开关必须持久化（"重启就丢设置"的回归） ──
+ *
+ * ## 背景
+ *
+ * 第一版 L1 只有运行时字段 `pruneOptions = null`，加上一个 IPC。
+ * 症状：界面点开 → 生效；重启应用 → 静默回到关闭，而界面读的是
+ * settings 落盘值、仍显示"开"。两边数据源不一致，用户无法察觉。
+ *
+ * 这一组守的是"设置层"本身：字段被 normalize 接受、脏值被清洗、
+ * 默认值真的是关。
+ */
+/**
+ * 这个模块在更早处已经导入过 `normalizeSettingsForTest`（第 920 行）。
+ * ESM 的顶层 const 不能重复声明，所以这里只补 `DEFAULT_SETTINGS`，
+ * 复用已有的那个绑定。
+ */
+const { DEFAULT_SETTINGS } = await import("../dist-electron/cerebro/settings-store.js");
+
+test("L1 开关默认关闭（不是'忘了开'，是有意的）", () => {
+  assert.equal(DEFAULT_SETTINGS.sessionPruneEnabled, false);
+  assert.equal(DEFAULT_SETTINGS.sessionPruneKeepRecent, 5);
+  assert.equal(DEFAULT_SETTINGS.sessionPruneMaxChars, 1_500);
+});
+
+test("L1 开关能被 normalize 接受（否则落盘了也读不回）", () => {
+  /**
+   * 这条是关键：normalize 会逐字段清洗，漏一个字段就等于
+   * "配置文件里有、运行时读不到"。而界面读的是配置文件，
+   * 于是开关显示开着、实际不生效。
+   */
+  const r = normalizeSettingsForTest({
+    sessionPruneEnabled: true,
+    sessionPruneKeepRecent: 8,
+    sessionPruneMaxChars: 2_000,
+  });
+  assert.equal(r.sessionPruneEnabled, true);
+  assert.equal(r.sessionPruneKeepRecent, 8);
+  assert.equal(r.sessionPruneMaxChars, 2_000);
+});
+
+test("L1 参数：脏值被清洗而不是照搬", () => {
+  /**
+   * keepRecent 上限 100：用户误设一个 10000，等于一条都不清，
+   * 功能静默失效而界面显示"开"。上限把它挡在合理范围。
+   */
+  assert.equal(normalizeSettingsForTest({ sessionPruneKeepRecent: 10_000 }).sessionPruneKeepRecent, 100);
+  assert.equal(normalizeSettingsForTest({ sessionPruneKeepRecent: -5 }).sessionPruneKeepRecent, 0);
+
+  /**
+   * maxChars 下限 200：再小就等于把所有工具结果换成占位符，
+   * 模型会失去全部细节 —— 那不是"清理"，是"抹掉"。
+   */
+  assert.equal(normalizeSettingsForTest({ sessionPruneMaxChars: 50 }).sessionPruneMaxChars, 200);
+});
+
+test("L1 参数：非数字/NaN 回落到默认，不产生 NaN 参数", () => {
+  /**
+   * NaN 传进 pruneMessages 会让所有比较都返回 false，
+   * 表现为"什么都不清"或"什么都清"—— 两种都是静默错误。
+   */
+  const r = normalizeSettingsForTest({
+    sessionPruneKeepRecent: "abc",
+    sessionPruneMaxChars: Number.NaN,
+  });
+  assert.equal(r.sessionPruneKeepRecent, 5);
+  assert.equal(r.sessionPruneMaxChars, 1_500);
+});
+
+test("L1 开关：非布尔值不被接受（防止字符串 'false' 被当成真）", () => {
+  const r = normalizeSettingsForTest({ sessionPruneEnabled: "false" });
+  assert.equal(r.sessionPruneEnabled, false);
+});

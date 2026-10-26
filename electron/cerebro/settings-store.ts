@@ -123,6 +123,36 @@ export interface Settings {
    */
   memoryBudgetBytes?: number;
   /**
+   * L1 轻量清理开关（默认关）。
+   *
+   * ## 为什么必须持久化
+   *
+   * `pi:start` 每次都会**新建** runtime。只写在运行时字段里，一次重启
+   * 就回到默认值 —— 用户会在界面上看到"已开启"，实际下一轮完全没生效。
+   * 这类"设置看起来保存了、实际没用"是最难排查的一类 bug，因为界面
+   * 显示永远是对的。所以开关必须落盘，再由 `pi:start` 读回。
+   *
+   * ## 为什么默认关
+   *
+   * 实测（97 个真实会话）：可清理量单会话最多省 7,870 tok，
+   * 而缓存单次命中常达 13,000 tok，打破缓存需省 ≥19,500 ——
+   * **满足门槛的会话 0 个**。无判据地开着它，每一次都在亏。
+   *
+   * 判据（`shouldPrune`）会在缓存有效且省得不够时**主动拒绝**，
+   * 所以开启不等于一定会清理 —— 它等于"允许在划算时清理"。
+   */
+  sessionPruneEnabled?: boolean;
+  /**
+   * L1 保留最近多少条工具结果不动（默认 5，取自 WorkBuddy 的
+   * `performMicrocompact(input, { keepRecent: 5 })`）。
+   */
+  sessionPruneKeepRecent?: number;
+  /**
+   * L1 单条工具结果的保留字符上限（默认 1500，同上出处）。
+   * 超过则软修剪（保留头 60% / 尾 40%）。
+   */
+  sessionPruneMaxChars?: number;
+  /**
    * 安全中心配置（对齐 WorkBuddy「安全中心」）。
    *
    * 决策逻辑在 security-center.ts（纯函数），这里只负责持久化。
@@ -180,6 +210,10 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryAutoExtract: false,
   // 24KB：足以容纳 120+ 条事实，作用是兜住异常增长，不是压榨正常用量
   memoryBudgetBytes: 24 * 1024,
+  /* L1 默认关：无判据修剪在实测里全是净亏损，见 Settings 里的注释 */
+  sessionPruneEnabled: false,
+  sessionPruneKeepRecent: 5,
+  sessionPruneMaxChars: 1_500,
   agents: [
     {
       id: "coding",
@@ -369,6 +403,18 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
    */
   if (typeof raw.memoryBudgetBytes === "number" && Number.isFinite(raw.memoryBudgetBytes)) {
     base.memoryBudgetBytes = Math.floor(raw.memoryBudgetBytes);
+  }
+
+  if (typeof raw.sessionPruneEnabled === "boolean") {
+    base.sessionPruneEnabled = raw.sessionPruneEnabled;
+  }
+  if (typeof raw.sessionPruneKeepRecent === "number" && Number.isFinite(raw.sessionPruneKeepRecent)) {
+    /* 下限 0 = 允许清理全部旧结果；上限 100 防止用户误设一个大到没意义的数 */
+    base.sessionPruneKeepRecent = Math.max(0, Math.min(100, Math.floor(raw.sessionPruneKeepRecent)));
+  }
+  if (typeof raw.sessionPruneMaxChars === "number" && Number.isFinite(raw.sessionPruneMaxChars)) {
+    /* 不低于 200：再小就等于把所有工具结果换成占位符，模型会失去全部细节 */
+    base.sessionPruneMaxChars = Math.max(200, Math.floor(raw.sessionPruneMaxChars));
   }
 
   // 安全中心：逐字段清洗。规则条目缺 pattern/action 的直接丢弃。
