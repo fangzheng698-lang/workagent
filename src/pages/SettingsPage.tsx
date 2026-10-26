@@ -109,8 +109,9 @@ function RuleEditor({
             onChange={(e) => commit(rows.map((x, j) => (j === i ? { ...x, pattern: e.target.value } : x)))}
           />
           <select
+            className="form-select"
             value={r.action}
-            style={{ width: 76, border: "1px solid var(--line)", borderRadius: 8, padding: "7px 6px", fontSize: 11.5, color: "#2e4265", background: "#fff" }}
+            style={{ width: 76 }}
             onChange={(e) => commit(rows.map((x, j) => (j === i ? { ...x, action: e.target.value as SecurityRuleView["action"] } : x)))}
           >
             <option value="deny">{ACTION_LABEL.deny}</option>
@@ -123,7 +124,7 @@ function RuleEditor({
           </button>
         </div>
       ))}
-      <button className="secondary-button small" style={{ alignSelf: "flex-start" }}
+      <button className="secondary-button small"
         onClick={() => setExtra((e) => [...e, { id: `rule-${Date.now()}`, action: "ask", pattern: "" }])}>
         <Plus size={12} /> 添加规则
       </button>
@@ -457,7 +458,7 @@ export default function SettingsPage({
               </div>
 
               {/* ── 上下文管理：L1 轻量清理 ── */}
-              <h3 style={{ marginTop: 28 }}>上下文管理</h3>
+              <h3 className="sub">上下文管理</h3>
               <p className="muted-text">
                 对话变长后，旧的工具输出（read/grep 的结果）会一直占着上下文。
                 轻量清理把这些旧结果换成占位符，<strong>不再调用模型</strong>，
@@ -809,7 +810,7 @@ export default function SettingsPage({
                     </button>
                   </div>
 
-                  <h3 style={{ marginTop: 24 }}>沙箱安全</h3>
+                  <h3 className="sub">沙箱安全</h3>
                   <div className="setting-row">
                     <div>
                       <b>沙箱安全</b>
@@ -858,7 +859,7 @@ export default function SettingsPage({
                     </button>
                   </div>
 
-                  <h3 style={{ marginTop: 24 }}>数据安全</h3>
+                  <h3 className="sub">数据安全</h3>
                   <div className="setting-row">
                     <div>
                       <b>敏感保护</b>
@@ -893,8 +894,9 @@ export default function SettingsPage({
                       <small>删除文件时优先匹配文件规则；未匹配规则时，按此设置处理。</small>
                     </div>
                     <select
+                      className="form-select"
                       value={sec.unmatchedDelete}
-                      style={{ width: 90, border: "1px solid var(--line)", borderRadius: 8, padding: "7px 8px", fontSize: 11.5, color: "#2e4265", background: "#fff" }}
+                      style={{ width: 90 }}
                       onChange={(e) => void saveSec({ ...sec, unmatchedDelete: e.target.value as typeof sec.unmatchedDelete })}>
                       <option value="ask">询问</option>
                       <option value="allow">允许</option>
@@ -902,7 +904,7 @@ export default function SettingsPage({
                     </select>
                   </div>
 
-                  <h3 style={{ marginTop: 24 }}>审计中心</h3>
+                  <h3 className="sub">审计中心</h3>
                   <div className="editor-actions" style={{ justifyContent: "flex-start", gap: 8 }}>
                     <button className="secondary-button small" onClick={() => void (async () => {
                       await rt.securityAuditExport();
@@ -924,16 +926,14 @@ export default function SettingsPage({
                   {audit.length === 0 ? (
                     <p className="muted-text">暂无拦截 / 放行记录。安全中心生效后，这里的每一条决策都可追溯。</p>
                   ) : (
-                    <div style={{ display: "flex", flexDirection: "column", gap: 4, margin: "8px 0 4px", maxHeight: 260, overflowY: "auto" }}>
+                    <div className="audit-list">
                       {audit.map((a, i) => (
-                        <div key={`${a.ts}-${i}`} style={{ display: "flex", gap: 8, alignItems: "baseline", fontSize: 11.5 }}>
+                        <div className="audit-item" key={`${a.ts}-${i}`}>
                           <span className={`tag ${a.action === "blocked" ? "danger" : a.action === "backup" || a.action === "masked" ? "" : "ok"}`}>
                             {a.kind}
                           </span>
-                          <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "#4a5a75" }}>
-                            {a.detail}
-                          </span>
-                          <span style={{ color: "#96a3b8", fontSize: 10.5, flex: "none" }}>
+                          <span className="audit-detail">{a.detail}</span>
+                          <span className="audit-time">
                             {new Date(a.ts).toLocaleString("zh-CN", { hour12: false })}
                           </span>
                         </div>
@@ -941,7 +941,7 @@ export default function SettingsPage({
                     </div>
                   )}
 
-                  <h3 style={{ marginTop: 24 }}>沙箱执行</h3>
+                  <h3 className="sub">沙箱执行</h3>
                   <p className="muted-text">
                     上面的规则是<strong>策略</strong>（命令在宿主上跑、事前判定）；沙箱是<strong>强制</strong> ——
                     命令在容器里跑，看不到会话目录之外的任何路径，规则绕不过也不需要绕。
@@ -1083,7 +1083,7 @@ export default function SettingsPage({
                     需要它们在容器里可用时，请换一个自带这些工具的镜像。
                   </p>
 
-                  <h3 style={{ marginTop: 24 }}>附加挂载（读写删分别授权）</h3>
+                  <h3 className="sub">附加挂载（读写删分别授权）</h3>
                   <p className="muted-text">
                     会话目录恒为可读写。这里按<strong>最小权限</strong>把外部目录挂进容器：
                     只给读就不给写，给了写才谈删。
@@ -1092,13 +1092,13 @@ export default function SettingsPage({
                   </p>
                   {(sec.sandbox?.mounts ?? []).map((m, i) => (
                     <div className="sec-rule-row" key={`mnt-${i}`}>
-                      <input value={m.path} placeholder="~/docs 或 /绝对路径" style={{ flex: 2, minWidth: 0 }}
+                      <input value={m.path} placeholder="~/docs 或 /绝对路径" style={{ flex: 2 }}
                         onChange={(e) => {
                           const next = [...(sec.sandbox?.mounts ?? [])];
                           next[i] = { ...next[i], path: e.target.value };
                           void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mounts: next } });
                         }} />
-                      <label style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 11.5 }}>
+                      <label className="check-label">
                         <input type="checkbox" checked={m.read}
                           onChange={(e) => {
                             const next = [...(sec.sandbox?.mounts ?? [])];
@@ -1106,7 +1106,7 @@ export default function SettingsPage({
                             void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mounts: next } });
                           }} />读
                       </label>
-                      <label style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 11.5 }}>
+                      <label className="check-label">
                         <input type="checkbox" checked={m.write}
                           onChange={(e) => {
                             const next = [...(sec.sandbox?.mounts ?? [])];
@@ -1114,7 +1114,7 @@ export default function SettingsPage({
                             void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mounts: next } });
                           }} />写
                       </label>
-                      <label style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 11.5 }}>
+                      <label className="check-label">
                         <input type="checkbox" checked={m.delete}
                           onChange={(e) => {
                             const next = [...(sec.sandbox?.mounts ?? [])];
@@ -1122,7 +1122,7 @@ export default function SettingsPage({
                             void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mounts: next } });
                           }} />删
                       </label>
-                      <button className="icon-button" title="移除" style={{ flex: "none" }}
+                      <button className="icon-button" title="移除"
                         onClick={() => void saveSec({
                           ...sec,
                           sandbox: {
@@ -1134,7 +1134,7 @@ export default function SettingsPage({
                       </button>
                     </div>
                   ))}
-                  <button className="secondary-button small" style={{ alignSelf: "flex-start" }}
+                  <button className="secondary-button small"
                     onClick={() => void saveSec({
                       ...sec,
                       sandbox: {
@@ -1145,7 +1145,7 @@ export default function SettingsPage({
                     <Plus size={12} /> 添加挂载
                   </button>
 
-                  <h3 style={{ marginTop: 24 }}>进程策略（环境裁剪）</h3>
+                  <h3 className="sub">进程策略（环境裁剪）</h3>
                   <p className="muted-text">
                     容器里<strong>没有</strong>某个程序，就真的无法调用它 —— 这是内核级事实。
                     但<strong>「不许运行某个已存在的程序」无法在容器内可靠强制</strong>
@@ -1203,7 +1203,7 @@ export default function SettingsPage({
                     </div>
                   </div>
 
-                  <h3 style={{ marginTop: 24 }}>信任与路径守卫</h3>
+                  <h3 className="sub">信任与路径守卫</h3>
                   <div className="setting-row">
                     <div>
                       <b>信任级别</b>
@@ -1231,7 +1231,7 @@ export default function SettingsPage({
                     信任级别回答"工具要不要人确认"，安全规则回答"这件事用户明说了怎么处理"。
                   </p>
 
-                  <h4 style={{ margin: "18px 0 8px", fontSize: 12.5, color: "#2e4265" }}>路径守卫自检</h4>
+                  <h4>路径守卫自检</h4>
                   <p className="muted-text">
                     下面是本次运行对这几条路径真实调用 <code>decidePath()</code> 的结果 —— 换会话或换工作区，结果会跟着变。
                   </p>
