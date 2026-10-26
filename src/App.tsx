@@ -16,8 +16,9 @@ import {
   type SessionMeta,
 } from "./session-meta";
 import { groupByProjectPath } from "./project-group";
+import WorkspacePicker from "./WorkspacePicker";
 import ChatPage from "./pages/ChatPage";
-import ProjectsPage from "./pages/ProjectsPage";
+import ProjectPanel from "./ProjectPanel";
 import ExpertsPage from "./pages/ExpertsPage";
 import TreePage from "./pages/TreePage";
 import TasksPage from "./pages/TasksPage";
@@ -30,8 +31,11 @@ import SettingsPage from "./pages/SettingsPage";
  */
 const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
   { id: "chat", label: "对话", icon: MessageSquare },
-  /* 项目放在对话之后：它是"更粗一层的对话入口"，位置紧邻符合心智 */
-  { id: "projects", label: "项目", icon: FolderKanban },
+  /*
+   * 项目不进主导航（对齐 WorkBuddy）：它是会话的**归属维度**，
+   * 不是与"对话/任务"并列的功能页。入口在首页输入框下方的
+   * 「选择工作空间」弹层（ChatPage），项目详情在「工作区」页。
+   */
   { id: "experts", label: "专家·工具·技能", icon: Bot },
   { id: "tree", label: "会话树", icon: GitBranch },
   { id: "tasks", label: "任务中心", icon: ListTodo },
@@ -266,6 +270,27 @@ export default function App() {
     notify(ok ? `已切换到会话 ${convId}` : "切换失败");
     setIsHome(false);
     setHomeByUser(false);
+    setBusy("");
+  };
+
+  /**
+   * 「选择工作空间」弹层里点一个项目 = 进入它。
+   *
+   * 进的是该项目**最近的一个会话**（续上次的活，这是 WorkBuddy
+   * 工作空间的语义：选空间 = 回到那个上下文）；没有会话就建一个。
+   */
+  const pickProject = async (projectId: string) => {
+    const convs = (grouped.byProject.get(projectId) ?? [])
+      .slice()
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    setBusy("proj");
+    if (convs.length > 0) {
+      await openProjectConversation(convs[0].id, projectId);
+    } else {
+      const r = await rt.newProjectConversation(projectId);
+      notify(r.ok ? "已进入项目（新会话）" : `失败：${r.error}`);
+      if (r.ok) { setIsHome(false); setHomeByUser(false); }
+    }
     setBusy("");
   };
 
@@ -602,20 +627,35 @@ export default function App() {
         </header>
 
         {page === "对话" && (
-          <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => { setIsHome(false); setHomeByUser(false); }} onOpenSettings={() => setPage("设置")} />
-        )}
-        {page === "项目" && (
-          <ProjectsPage
-            rt={rt}
-            notify={notify}
-            onOpenConversation={(convId, projectId) => void openProjectConversation(convId, projectId)}
-            onCreateProject={() => void createProject()}
-          />
+          <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => { setIsHome(false); setHomeByUser(false); }} onOpenSettings={() => setPage("设置")}>
+            {/*
+              工作空间选择器（对齐 WorkBuddy「选择工作空间」）：
+              放首页输入框下方，不占主导航。
+            */}
+            <WorkspacePicker
+              rt={rt}
+              projects={projects}
+              tenantId={tenantId}
+              busy={busy === "proj"}
+              onPick={(pid) => void pickProject(pid)}
+              onCreate={() => void createProject()}
+              onOpenConversation={(cid, pid) => void openProjectConversation(cid, pid)}
+            />
+          </ChatPage>
         )}
         {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} />}
         {page === "会话树" && <TreePage rt={rt} notify={notify} />}
         {page === "任务中心" && <TasksPage rt={rt} notify={notify} />}
-        {page === "工作区" && <WorkspacePage rt={rt} notify={notify} />}
+        {page === "工作区" && (
+          <WorkspacePage rt={rt} notify={notify}>
+            <ProjectPanel
+              rt={rt}
+              notify={notify}
+              onOpenConversation={(convId, projectId) => void openProjectConversation(convId, projectId)}
+              onCreateProject={() => void createProject()}
+            />
+          </WorkspacePage>
+        )}
         {page === "设置" && <SettingsPage rt={rt} notify={notify} initialTab={settingsTab} />}
 
         <footer className="app-footer">

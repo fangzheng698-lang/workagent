@@ -1,9 +1,12 @@
 /**
- * 项目页 —— 「项目里的持续对话」的主界面。
+ * 项目面板 —— 「项目里的持续对话」的管理界面（嵌在「工作区」页）。
  *
- * ## 为什么需要一个整页（侧栏分组不够）
+ * ## 为什么项目不占主导航（对齐 WorkBuddy）
  *
- * 侧栏解决"找到那个会话"，但有两件事只有整页放得下：
+ * 项目是会话的**归属维度**，不是与"对话/任务"并列的功能页。入口分三层：
+ *   · 首页输入框下方的「选择工作空间」弹层 —— 开始干活那一刻选择；
+ *   · 侧栏的项目分组 —— 随时找到那个会话；
+ *   · 这里（工作区页）—— 两件只有整块面板放得下的事：
  *
  *   1. **会话历史带上下文**：每个会话是什么时候、动过几个文件、
  *      点进去还是原地续聊 —— 侧栏一行放不下这些，只能显示 id。
@@ -24,13 +27,19 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle, FolderKanban, FolderOpen, MessageSquare, Plus, Save, Trash2,
 } from "lucide-react";
-import type { ProjectInfo } from "../bridge";
-import type { usePiRuntime } from "../usePiRuntime";
-import { groupByProjectPath } from "../project-group";
+import type { ProjectInfo } from "./bridge";
+import type { usePiRuntime } from "./usePiRuntime";
+import { groupByProjectPath } from "./project-group";
 
 type Rt = ReturnType<typeof usePiRuntime>;
 
-export default function ProjectsPage({
+/**
+ * 项目面板：嵌在「工作区」页里的项目管理界面。
+ *
+ * 项目不占主导航（对齐 WorkBuddy），它的管理入口收在这里 ——
+ * 与文件树、隔离边界同属"磁盘上的目录怎么组织"这个主题。
+ */
+export default function ProjectPanel({
   rt, notify, onOpenConversation, onCreateProject,
 }: {
   rt: Rt;
@@ -116,16 +125,16 @@ export default function ProjectsPage({
   const dirty = active ? (drafts[active.id] ?? "") !== (saved[active.id] ?? "") : false;
 
   return (
-    <section className="content-page" data-page="projects">
-      <div className="page-title-row">
+    <section className="proj-panel" data-panel="projects">
+      <div className="proj-panel-head">
         <div>
-          <h2><FolderKanban size={18} /> 项目</h2>
+          <h3><FolderKanban size={16} /> 项目</h3>
           <p className="muted-text">
             一个项目 = 工作区里的一个目录 + 一份跨会话共享的记忆。
             同一项目下的多个会话彼此独立，但都读同一份项目记忆。
           </p>
         </div>
-        <button className="primary-button" onClick={onCreateProject}>
+        <button className="secondary-button" onClick={onCreateProject}>
           <Plus size={15} /> 新建项目
         </button>
       </div>
@@ -169,7 +178,15 @@ export default function ProjectsPage({
                     <Plus size={14} /> 新会话
                   </button>
                   <button className="ghost-button" title="在文件管理器中打开项目目录"
-                    onClick={() => void window.cerebro?.openPath(`${rt.workspace}`.replace(/\/[^/]*$/, ""))}>
+                    onClick={() => {
+                      /*
+                       * root 是**相对工作卷**的路径（{tenant}/_projects/{id}），
+                       * 拼上工作卷根才是磁盘绝对路径。工作卷未就绪时明确说，
+                       * 不做静默的错误跳转。
+                       */
+                      if (!rt.workspace) { notify("工作区未就绪，打不开项目目录"); return; }
+                      void window.cerebro?.openPath(`${rt.workspace}/${active.root}`);
+                    }}>
                     <FolderOpen size={14} /> 目录
                   </button>
                   <button className="ghost-button danger" disabled={busy === "del"}

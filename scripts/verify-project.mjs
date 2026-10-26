@@ -394,12 +394,47 @@ await check("项目 UI 不出现重复的会话条目（同一会话只能在预
     "最近会话仍在用 rt.conversations 全集（会重复显示项目内会话）");
 });
 
-await check("项目页与会话页各自的数据来源都是真实 IPC", () => {
-  const page = fs.readFileSync(path.join(ROOT, "src/pages/ProjectsPage.tsx"), "utf-8");
-  assert.ok(/rt\.projects\(\)/.test(page), "项目页未从 IPC 取项目清单");
-  assert.ok(/rt\.projectMemory\(/.test(page), "项目页未读项目记忆");
-  assert.ok(/rt\.saveProjectMemory\(/.test(page), "项目页不能保存项目记忆");
-  assert.ok(/rt\.newProjectConversation\(/.test(page), "项目页不能新建会话");
+await check("★ 项目不占主导航（对齐 WorkBuddy：入口在首页工作空间弹层）", () => {
+  const dataTs = fs.readFileSync(path.join(ROOT, "src/data.ts"), "utf-8");
+  assert.ok(!/export type Page = [^\n]*"项目"/.test(dataTs),
+    "Page 类型仍含「项目」——主导航会渲染出项目项");
+  assert.ok(!/\{ id: "projects"/.test(app), "NAV 里仍有 projects 项（用户明确要求撤掉）");
+  assert.ok(!/import ProjectsPage/.test(app), "App 仍引用 ProjectsPage（已改为工作区页内嵌面板）");
+  assert.ok(!/page === "项目"/.test(app), "仍有「项目」页路由");
+});
+
+await check("★ 首页有工作空间选择器，且只在首页渲染", () => {
+  const picker = fs.readFileSync(path.join(ROOT, "src/WorkspacePicker.tsx"), "utf-8");
+  assert.ok(/选择工作空间/.test(picker), "选择器缺「选择工作空间」文案");
+  assert.ok(/新建工作空间/.test(picker), "弹层缺「新建工作空间」入口");
+  assert.ok(/打开本地文件夹/.test(picker), "弹层缺「打开本地文件夹」入口");
+  assert.ok(/openPath\(/.test(picker), "打开本地文件夹没有真实落到 openPath");
+  /* 当前归属必须由会话路径反推（_projects/{id}/...），不能查表 */
+  assert.ok(/projectIdFromPath\(/.test(picker), "当前工作空间不是从会话路径反推的");
+  /* ChatPage 只在 isHome 分支渲染 children（children 出现在 composer 之后的首页分支） */
+  const chat = fs.readFileSync(path.join(ROOT, "src/pages/ChatPage.tsx"), "utf-8");
+  const iHome = chat.indexOf("if (isHome) {");
+  const iChildren = chat.indexOf("{children}", iHome);
+  assert.ok(iHome > 0 && iChildren > iHome, "选择器没有渲染在首页分支");
+  /* 非首页分支不得再渲染一次（否则对话中也弹选择器） */
+  const iConv = chat.indexOf("conversation-page");
+  assert.ok(iConv < 0 || chat.indexOf("{children}", iConv) < 0,
+    "children 在对话分支又被渲染了一次");
+});
+
+await check("项目面板嵌在「工作区」页，数据来源都是真实 IPC", () => {
+  const panel = fs.readFileSync(path.join(ROOT, "src/ProjectPanel.tsx"), "utf-8");
+  assert.ok(/rt\.projects\(\)/.test(panel), "项目面板未从 IPC 取项目清单");
+  assert.ok(/rt\.projectMemory\(/.test(panel), "项目面板未读项目记忆");
+  assert.ok(/rt\.saveProjectMemory\(/.test(panel), "项目面板不能保存项目记忆");
+  assert.ok(/rt\.newProjectConversation\(/.test(panel), "项目面板不能新建会话");
+  /* 面板必须真实嵌进工作区页，否则管理入口悬空 */
+  const ws = fs.readFileSync(path.join(ROOT, "src/pages/WorkspacePage.tsx"), "utf-8");
+  assert.ok(/\{children\}/.test(ws), "工作区页没有渲染 children（项目面板挂空）");
+  assert.ok(/ProjectPanel/.test(app), "App 没有把 ProjectPanel 注入工作区页");
+  /* 旧页面文件必须删除：留着就是死代码 + 第二份实现 */
+  assert.ok(!fs.existsSync(path.join(ROOT, "src/pages/ProjectsPage.tsx")),
+    "src/pages/ProjectsPage.tsx 还在（死代码）");
 });
 
 fs.rmSync(path.join(os.tmpdir(), "cerebro-proj-"), { recursive: true, force: true });

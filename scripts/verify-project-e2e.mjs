@@ -154,21 +154,49 @@ try {
   check("清单里已不含该项目", !after.some((p) => p.id === pid));
   check("★ 目录与产物仍然保留", fs.existsSync(projRoot) && fs.existsSync(memFile), projRoot);
 
-  /* ── ⑦ 侧栏与项目页真的渲染出项目区块 ── */
+  /* ── ⑦ 侧栏与首页选择器真的渲染出项目入口 ──
+   *
+   * 2026-10-26 起项目不再占主导航（对齐 WorkBuddy）：入口改成
+   * 首页输入框下方的「选择工作空间」弹层 + 侧栏分组 + 工作区页面板。
+   * 这里断言的是新结构：
+   *   · 首页有「选择工作空间」触发按钮；
+   *   · 点开弹层能看到「新建工作空间」（真实数据源渲染出的界面）；
+   *   · 导航里**没有** projects 项（防回归：主导航悄悄长回来）。
+   */
   const sidebarHasProjects = await page.evaluate(() => {
     const t = document.body.innerText || "";
     return t.includes("项目") && t.includes("最近会话");
   });
   check("侧栏同时有「项目」与「最近会话」区块", sidebarHasProjects);
 
+  check("★ 主导航没有「项目」项（不占主功能栏）",
+    await page.evaluate(() => !document.querySelector('[data-nav="projects"]')));
+
+  const homeHasPicker = await page.evaluate(() => {
+    const el = document.querySelector('[data-testid="ws-trigger"]');
+    return Boolean(el) && (document.body.innerText || "").includes("选择工作空间");
+  });
+  check("★ 首页有「选择工作空间」触发按钮", homeHasPicker);
+
+  /* 点开弹层：应看到新建入口与（若还有项目）工作空间列表 */
   await page.evaluate(() => {
-    const b = document.querySelector('[data-nav="projects"]');
+    const b = document.querySelector('[data-testid="ws-trigger"]');
+    if (b) b.click();
+  });
+  await page.waitForTimeout(400);
+  const popText = await page.evaluate(() => document.body.innerText || "");
+  check("弹层有「新建工作空间」入口", popText.includes("新建工作空间"));
+  check("弹层有「打开本地文件夹」入口", popText.includes("打开本地文件夹"));
+
+  /* 工作区页内嵌项目面板（记忆管理入口） */
+  await page.evaluate(() => {
+    const b = document.querySelector('[data-nav="workspace"]');
     if (b) b.click();
   });
   await page.waitForTimeout(1200);
   const pageText = await page.evaluate(() => document.body.innerText || "");
-  check("项目页可达", pageText.includes("新建项目"));
-  check("项目页说明了「共享记忆」", pageText.includes("共享") || pageText.includes("项目记忆"));
+  check("工作区页有项目管理入口", pageText.includes("新建项目"));
+  check("工作区页说明了「共享记忆」", pageText.includes("共享") || pageText.includes("项目记忆"));
 } finally {
   await app.close().catch(() => {});
   /* 只清自己的临时目录 */
