@@ -627,6 +627,26 @@ export interface SecretInfo {  owner: string;
   updatedAt: string;
 }
 
+/**
+ * 项目（会话的分组容器）。
+ *
+ * `root` 是**相对工作卷**的路径（`{tenant}/_projects/{id}`），不是绝对路径：
+ * 工作卷根会因环境变量或新旧目录切换而变化，存绝对路径会在换卷后失效。
+ *
+ * `linkedDirs` 是外部真实代码目录，**只作只读参考**，不进项目根 ——
+ * 否则等于给文件工具一条绕开会话隔离的捷径。
+ */
+export interface ProjectInfo {
+  id: string;
+  name: string;
+  root: string;
+  linkedDirs: string[];
+  createdAt: string;
+  updatedAt: string;
+  /** 该项目的会话数（主进程算，避免渲染层用截断后的列表计数）。 */
+  conversationCount: number;
+}
+
 export interface CerebroBridge {
   getAppVersion(): Promise<string>;
   env(): Promise<AppEnv>;
@@ -645,7 +665,7 @@ export interface CerebroBridge {
   /** 沙箱能力真实探测。 */
   sandboxProbe(): Promise<SandboxProbe>;
 
-  start(opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string }): Promise<
+  start(opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }): Promise<
     | { ok: true; workspace: string; tenantId: string; conversationId: string; model?: string }
     | { ok: false; error: string }
   >;
@@ -776,10 +796,23 @@ export interface CerebroBridge {
     enabled: boolean;
     keepRecent?: number;
     maxCharsPerResult?: number;
-  }): Promise<{ ok: boolean; info?: PruneInfo; error?: string }>;
+  }): Promise<{ ok: boolean; enabled?: boolean; info?: PruneInfo; error?: string }>;
 
   /** L1 状态：上次清理了什么、为什么没清理。 */
   contextPruneInfo(): Promise<PruneInfo>;
+
+  /**
+   * 读取 L1 的**持久化设置**（重启后仍在的那个值）。
+   *
+   * 为什么不能只看 `contextPruneInfo().enabled`：那个来自当前 runtime，
+   * 未启动会话时恒为 false。而界面要展示的是"用户的选择"，两者不同源
+   * 会让开关在未开会话时显示成关闭，用户以为丢了。
+   */
+  contextPruneSettings(): Promise<{
+    enabled: boolean;
+    keepRecent: number;
+    maxCharsPerResult: number;
+  }>;
 
   /**
    * 上下文预算：压缩阈值 + 压缩后重读预算。
@@ -933,6 +966,25 @@ export interface CerebroBridge {
   uninstallSkill(name: string): Promise<{ ok: boolean; error?: string }>;
   models(): Promise<ModelSnapshot[]>;
   conversations(): Promise<ConversationSnapshot[]>;
+
+  /* ── 项目（Project）── */
+  projects(): Promise<ProjectInfo[]>;
+  createProject(input: { name?: string; id?: string; linkedDirs?: string[] }): Promise<
+    { ok: true; project: ProjectInfo } | { ok: false; error: string }
+  >;
+  updateProject(id: string, patch: { name?: string; linkedDirs?: string[] }): Promise<
+    { ok: true; project: ProjectInfo } | { ok: false; error: string }
+  >;
+  /** 删项目：**只删记录不删目录**（目录里是用户真实产物）。 */
+  deleteProject(id: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** 在项目下新建会话：只建目录，返回会话 id 后由调用方走 start 切换。 */
+  newProjectConversation(projectId: string): Promise<
+    { ok: true; conversationId: string; path: string } | { ok: false; error: string }
+  >;
+  projectMemory(projectId: string): Promise<
+    { ok: true; text: string; path: string } | { ok: false; error: string }
+  >;
+  saveProjectMemory(projectId: string, text: string): Promise<{ ok: true } | { ok: false; error: string }>;
   setTools(names: string[]): Promise<{ ok: true; active: string[] } | { ok: false; error: string }>;
   applyPreset(preset: AgentPreset): Promise<
     { ok: true; activeTools: string[]; trust: TrustLevel; persona: string } | { ok: false; error: string }

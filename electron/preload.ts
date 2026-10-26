@@ -128,6 +128,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** L1 状态：上次清理了什么、为什么没清理。 */
   contextPruneInfo: () => ipcRenderer.invoke("cerebro:context:prune:info"),
 
+  /** L1 的持久化设置（重启后仍在的那个值，与运行时状态分开）。 */
+  contextPruneSettings: () => ipcRenderer.invoke("cerebro:context:prune:settings"),
+
   /** 日记（agent_end 自动落盘的轮次记录）。 */
   diary: () => ipcRenderer.invoke("cerebro:diary"),
 
@@ -228,6 +231,25 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   /** 磁盘上真实存在的会话目录。 */
   conversations: () => ipcRenderer.invoke("cerebro:conversations"),
+
+  /* ── 项目（Project）：会话的分组容器 ── */
+
+  /** 项目清单（含每个项目的会话数）。 */
+  projects: () => ipcRenderer.invoke("cerebro:projects"),
+  /** 建项目（真建目录 `_projects/{id}/_conversations`）。 */
+  createProject: (input: { name?: string; id?: string; linkedDirs?: string[] }) =>
+    ipcRenderer.invoke("cerebro:projects:create", input),
+  updateProject: (id: string, patch: { name?: string; linkedDirs?: string[] }) =>
+    ipcRenderer.invoke("cerebro:projects:update", id, patch),
+  /** 删项目：只删记录不删目录（目录里是用户真实产物）。 */
+  deleteProject: (id: string) => ipcRenderer.invoke("cerebro:projects:delete", id),
+  /** 在项目下新建会话（只建目录，切换走 start）。 */
+  newProjectConversation: (projectId: string) =>
+    ipcRenderer.invoke("cerebro:projects:new-conversation", projectId),
+  projectMemory: (projectId: string) =>
+    ipcRenderer.invoke("cerebro:projects:memory", projectId),
+  saveProjectMemory: (projectId: string, text: string) =>
+    ipcRenderer.invoke("cerebro:projects:memory:save", projectId, text),
 
   /** 设置工具集，返回 SDK 的真实 active 名单。 */
   setTools: (names: string[]) => ipcRenderer.invoke("pi:tools:set", names),

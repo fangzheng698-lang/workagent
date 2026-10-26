@@ -209,6 +209,19 @@ import {
   sessionWorkspace,
   type WorkspaceContext,
 } from "./cerebro/workspace.js";
+import {
+  groupConversationsByProject,
+  newConversationIdInProject,
+  newProjectId,
+  normalizeProjectId,
+  orderProjects,
+  projectMemoryRelPath,
+  projectRootOf,
+  sanitizeProject,
+  sanitizeStore,
+  type Project,
+  type ProjectStore,
+} from "./cerebro/project-model.js";
 
 /**
  * 一次工具调用的运行时视图。
@@ -486,10 +499,36 @@ export interface RuntimeOptions {
    */
   compactionRecallEnabled?: boolean;
   /**
+   * L1 轻量清理（每轮请求前修剪旧工具结果，不调模型）。
+   *
+   * ## 为什么由 opts 传入而不是运行时自己默认开
+   *
+   * `pi:start` 每次新建 runtime。若这里不给值、只靠界面点开关，
+   * 重启后就会静默失效 —— 而界面仍显示"已开启"。所以开关值
+   * 从 settings 读、经 opts 传进来，是所有持久化设置的统一口径。
+   */
+  sessionPrune?: {
+    enabled: boolean;
+    keepRecent?: number;
+    maxCharsPerResult?: number;
+  };
+  /**
    * 安全中心配置（对齐 WorkBuddy「安全中心」）。
    * 安全闸在 tool_call 里消费；setSecurityConfig 运行期热更。
    */
   security?: SecurityConfig;
+  /**
+   * 所属项目 id。
+   *
+   * 有值时 `projectRoot` 由项目清单推导（`{tenant}/_projects/{id}`），
+   * 会话目录落在项目内 `.../_projects/{id}/_conversations/{conv}`。
+   * 无值 = 未归属项目的普通会话（旧行为，完全兼容）。
+   *
+   * **只传 id 不传路径**：路径由主进程按清单算，避免渲染层传一个
+   * 能绕开工作卷约束的字符串进来（sessionWorkspace 虽然会校验，
+   * 但那道校验失败时是静默回落，用户会以为自己在项目里）。
+   */
+  projectId?: string;
   /**
    * 会话自治度策略（四档：读/写/执行/会话外）。
    *
@@ -861,8 +900,48 @@ export class PiRuntime {
     return {
       tenantId: this.opts.tenantId,
       conversationId: this.opts.conversationId,
-      projectRoot: this.opts.projectRoot,
+      projectRoot: this.resolveProjectRoot(),
     };
+  }
+
+  /**
+   * 解析本次会话的项目根（相对工作卷）。
+   *
+   * ## 为什么每次都从清单查，而不是缓存进 opts
+   *
+   * 项目可以在会话运行期间被改名/改关联目录，但 `root` 不可改
+   * （见 project-model：改名不搬目录）。所以这里查的是**固定值**，
+   * 缓存与否结果一样；不缓存反而能正确处理"项目被删掉"的情形 ——
+   * 项目没了就落回租户级会话目录，而不是继续往一个已注销的路径写。
+   *
+   * ## 为什么只认清单里的项目
+   *
+   * `opts.projectId` 来自 IPC。若直接拼 `{tenant}/_projects/{id}`，
+   * 一个不存在的 id 会指向不存在的目录 —— 而 `sessionWorkspace()`
+   * 对"显式项目根"不做存在性检查，文件工具会因此报错在很靠后的位置。
+   * 这里先查清单：查不到就当未归属（明确的旧行为），
+   * 并把这件事记进 trace 之外的一条启动日志，便于排查。
+   */
+  private resolveProjectRoot(): string | undefined {
+    const pid = String(this.opts.projectId ?? "").trim();
+    if (!pid) return undefined;
+    const tenant = String(this.opts.tenantId || "").trim();
+    if (!tenant) return undefined;
+    const store = this.loadStore();
+    const project = store.projects.find((p) => p.id === pid);
+    if (!project) {
+      console.log(`[cerebro] 项目 ${pid} 不存在于清单，按未归属会话处理`);
+      return undefined;
+    }
+    return project.root;
+  }
+
+  /** 当前会话所属项目（无则 undefined）。 */
+  get currentProjectId(): string | undefined {
+    const pid = String(this.opts.projectId ?? "").trim();
+    if (!pid) return undefined;
+    const store = this.loadStore();
+    return store.projects.some((p) => p.id === pid) ? pid : undefined;
   }
 
   /**
@@ -1043,6 +1122,30 @@ export class PiRuntime {
 
     // 会话目录由 Cerebro 侧创建；这里只确保存在，不静默吞掉配置错误。
     fs.mkdirSync(ws, { recursive: true });
+
+    /**
+     * L1 轻量清理：从 opts（即 settings 落盘值）恢复开关。
+     *
+     * ## 这是"重启不丢设置"的唯一位置
+     *
+     * 界面点开关走 `cerebro:context:prune` 即时改运行时字段；但
+     * `pi:start` 每次**新建** runtime，不在这里读回就必然回到默认关闭。
+     * 症状是"我明明开了，重启后没生效" —— 而界面上还显示开着，
+     * 因为界面读的是 settings 落盘值。**两边数据源不一致**才是这类
+     * bug 的根源，所以这里必须与界面同源。
+     *
+     * 放在 start() 最前面（早于任何 LLM 调用），保证第一轮就生效。
+     */
+    if (this.opts.sessionPrune?.enabled) {
+      this.setSessionPrune(true, {
+        ...(typeof this.opts.sessionPrune.keepRecent === "number"
+          ? { keepRecent: this.opts.sessionPrune.keepRecent }
+          : {}),
+        ...(typeof this.opts.sessionPrune.maxCharsPerResult === "number"
+          ? { maxCharsPerResult: this.opts.sessionPrune.maxCharsPerResult }
+          : {}),
+      });
+    }
 
     const agentDir = this.gateway ? path.join(app.getPath("userData"), "agent") : getAgentDir();
     fs.mkdirSync(agentDir, { recursive: true });
@@ -3182,39 +3285,287 @@ export class PiRuntime {
   /**
    * 磁盘上真实存在的会话目录。
    *
-   * 来源 = Cerebro 会话工作区（`~/CerebroWorkspace/{tenant}/_conversations/*`），
-   * 也就是 `sessionWorkspace()` 规则算出来的那棵树 —— 与文件落点是同一处，
-   * 不会出现"列表里有、点进去是另一个目录"。
+   * 来源 = Cerebro 会话工作区，**两个层级都要扫**：
+   *
+   *     {ws}/{tenant}/_conversations/{conv}                     ← 未归属项目
+   *     {ws}/{tenant}/_projects/{pid}/_conversations/{conv}     ← 项目内
+   *
+   * ## 为什么项目内会话也必须进这个列表
+   *
+   * 这是"侧栏能看到项目里的对话"的唯一数据源。如果只扫租户级，
+   * 项目建了、会话也建了，侧栏却空空如也 —— 用户会以为项目功能没生效。
+   *
+   * 归属判断不在这里做（`project-model.projectIdOfPath` 按路径反推），
+   * 本方法只负责**把所有真实存在的会话目录列出来**，
+   * 并让每个会话的 `path` 保留完整路径 —— 分组方靠 path 判断归属。
    */
   listConversations(): ConversationSnapshot[] {
     const tenant = String(this.opts.tenantId || "").trim();
     if (!tenant) return [];
-    const root = path.join(CEREBRO_WORKSPACE, tenant, "_conversations");
-    if (!fs.existsSync(root)) return [];
+    const tenantRoot = path.join(CEREBRO_WORKSPACE, tenant);
     const current = this.opts.conversationId;
-    const out: ConversationSnapshot[] = [];
-    for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
-      if (!ent.isDirectory()) continue;
-      const full = path.join(root, ent.name);
-      let files = 0;
-      let mtime = 0;
+
+    const collect = (dir: string, out: ConversationSnapshot[]) => {
+      if (!fs.existsSync(dir)) return;
+      let ents: fs.Dirent[];
       try {
-        const st = fs.statSync(full);
-        mtime = st.mtimeMs;
-        files = countFiles(full, 0);
+        ents = fs.readdirSync(dir, { withFileTypes: true });
       } catch {
-        /* 目录读不到就按 0 计，不影响其它会话 */
+        return;
       }
-      out.push({
-        id: ent.name,
-        path: full,
-        files,
-        updatedAt: new Date(mtime || Date.now()).toISOString(),
-        active: ent.name === current,
-      });
+      for (const ent of ents) {
+        if (!ent.isDirectory()) continue;
+        const full = path.join(dir, ent.name);
+        let files = 0;
+        let mtime = 0;
+        try {
+          const st = fs.statSync(full);
+          mtime = st.mtimeMs;
+          files = countFiles(full, 0);
+        } catch {
+          /* 目录读不到就按 0 计，不影响其它会话 */
+        }
+        out.push({
+          id: ent.name,
+          path: full,
+          files,
+          updatedAt: new Date(mtime || Date.now()).toISOString(),
+          active: ent.name === current,
+        });
+      }
+    };
+
+    const out: ConversationSnapshot[] = [];
+    /* ① 未归属项目的会话 */
+    collect(path.join(tenantRoot, "_conversations"), out);
+    /* ② 各项目下的会话 */
+    for (const proj of this.loadStore().projects) {
+      const projConvDir = path.join(CEREBRO_WORKSPACE, proj.root, "_conversations");
+      collect(projConvDir, out);
     }
     return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
+
+  /* ─────────── 项目（Project） ─────────── */
+
+  /** 项目清单落盘位置：`{ws}/{tenant}/_projects.json`（与 `_projects/` 同级）。 */
+  private projectsStorePath(): string {
+    const tenant = String(this.opts.tenantId || "").trim();
+    if (!tenant) return "";
+    return path.join(CEREBRO_WORKSPACE, tenant, "_projects.json");
+  }
+
+  /**
+   * 读项目存储。
+   *
+   * fail-open 到空列表而不是抛错：读不到项目不该让整个会话列表不可用
+   * （两者是独立能力）。但坏条目会被 sanitizeStore 逐条丢弃 ——
+   * 一个 root 坏掉的项目点进去会落到会话目录，那比"这个项目不见了"更糟。
+   */
+  private loadStore(): ProjectStore {
+    const p = this.projectsStorePath();
+    if (!p) return { version: 1, projects: [] };
+    try {
+      if (!fs.existsSync(p)) return { version: 1, projects: [] };
+      return sanitizeStore(JSON.parse(fs.readFileSync(p, "utf-8")));
+    } catch {
+      return { version: 1, projects: [] };
+    }
+  }
+
+  private saveStore(store: ProjectStore): { ok: true } | { ok: false; error: string } {
+    const p = this.projectsStorePath();
+    if (!p) return { ok: false, error: "租户未配置" };
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, JSON.stringify(store, null, 2), "utf-8");
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: `写入项目清单失败：${(e as Error).message}` };
+    }
+  }
+
+  /**
+   * 项目列表（带每个项目的会话计数，供侧栏显示）。
+   *
+   * 计数在这里算而不是让 UI 自己数：UI 拿到的 conversations 已经被
+   * 截断/过滤过，用它数会得到"项目显示 3 个会话、展开只有 1 个"。
+   */
+  listProjects(): Array<Project & { conversationCount: number }> {
+    const tenant = String(this.opts.tenantId || "").trim();
+    if (!tenant) return [];
+    const store = this.loadStore();
+    const convs = this.listConversations();
+    return orderProjects(store.projects).map((p) => {
+      const prefix = path.join(CEREBRO_WORKSPACE, p.root, "_conversations") + path.sep;
+      const count = convs.filter((c) => c.path.startsWith(prefix)).length;
+      return { ...p, conversationCount: count };
+    });
+  }
+
+  /**
+   * 建项目 —— **真建目录**，不是只写一条记录。
+   *
+   * 只写记录的话，第一次在里面建会话时 `sessionWorkspace()` 算出的
+   * 项目根指向一个不存在的目录，文件工具会失败（"目录不存在"），
+   * 而用户看到的是"项目建好了"。
+   */
+  createProject(input: {
+    name?: string;
+    id?: string;
+    linkedDirs?: string[];
+  }): { ok: true; project: Project } | { ok: false; error: string } {
+    const tenant = String(this.opts.tenantId || "").trim();
+    if (!tenant) return { ok: false, error: "租户未配置" };
+
+    const id = input.id ? normalizeProjectId(input.id) : newProjectId();
+    if (!id) return { ok: false, error: "项目 ID 非法（只允许字母、数字、- 和 _）" };
+
+    const store = this.loadStore();
+    if (store.projects.some((p) => p.id === id)) {
+      return { ok: false, error: `项目 ${id} 已存在` };
+    }
+
+    const root = projectRootOf(tenant, id);
+    if (!root) return { ok: false, error: "无法计算项目根" };
+
+    const now = new Date().toISOString();
+    const project = sanitizeProject({
+      id,
+      name: input.name ?? id,
+      root,
+      linkedDirs: input.linkedDirs ?? [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    if (!project) return { ok: false, error: "项目参数非法" };
+
+    /* 真的把目录建出来，连 _conversations 一起 —— 会话目录是后续一切的前提 */
+    try {
+      fs.mkdirSync(path.join(CEREBRO_WORKSPACE, root, "_conversations"), { recursive: true });
+    } catch (e) {
+      return { ok: false, error: `创建项目目录失败：${(e as Error).message}` };
+    }
+
+    store.projects.push(project);
+    const w = this.saveStore(store);
+    if (!w.ok) return { ok: false, error: w.error };
+    return { ok: true, project };
+  }
+
+  /** 改项目（改名 / 改关联目录）。id 与 root 不可改 —— 改名不该搬目录。 */
+  updateProject(
+    id: string,
+    patch: { name?: string; linkedDirs?: string[] },
+  ): { ok: true; project: Project } | { ok: false; error: string } {
+    const store = this.loadStore();
+    const i = store.projects.findIndex((p) => p.id === id);
+    if (i < 0) return { ok: false, error: "项目不存在" };
+    const merged = sanitizeProject({
+      ...store.projects[i],
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.linkedDirs !== undefined ? { linkedDirs: patch.linkedDirs } : {}),
+      updatedAt: new Date().toISOString(),
+    });
+    if (!merged) return { ok: false, error: "项目参数非法" };
+    store.projects[i] = merged;
+    const w = this.saveStore(store);
+    if (!w.ok) return { ok: false, error: w.error };
+    return { ok: true, project: merged };
+  }
+
+  /**
+   * 删项目。
+   *
+   * **只删记录，不删目录** —— 项目目录里是用户真实的产物，删记录可逆
+   * （重新建同名 id 就又能看到），删目录不可逆。要清磁盘走工作区页的
+   * 清理入口，那里有明确的容量与后果提示。
+   *
+   * 活跃会话在该项目下时拒绝：记录删了但会话还在跑，会出现
+   * "当前会话不属于任何项目"却仍在写该项目目录的矛盾状态。
+   */
+  deleteProject(id: string): { ok: true } | { ok: false; error: string } {
+    const store = this.loadStore();
+    const target = store.projects.find((p) => p.id === id);
+    if (!target) return { ok: false, error: "项目不存在" };
+
+    const current = this.opts.conversationId;
+    if (current) {
+      const curPath = sessionWorkspace(this.wctx);
+      const projPrefix = path.join(CEREBRO_WORKSPACE, target.root) + path.sep;
+      if (curPath.startsWith(projPrefix)) {
+        return { ok: false, error: "当前会话属于该项目，先切到其他会话再删除项目" };
+      }
+    }
+
+    store.projects = store.projects.filter((p) => p.id !== id);
+    const w = this.saveStore(store);
+    if (!w.ok) return { ok: false, error: w.error };
+    return { ok: true };
+  }
+
+  /**
+   * 在指定项目下新建会话：返回该会话的应用内 id，
+   * 由 Renderer 走既有的 `switchConversation` 完成真正切换。
+   *
+   * 这里**只负责建目录**，不负责重启 runtime —— 重启走 `pi:start`
+   * 那条既有路径（它已经处理了 dispose/预算/预设等一整套）。
+   */
+  createConversationInProject(
+    projectId: string,
+  ): { ok: true; conversationId: string; path: string } | { ok: false; error: string } {
+    const tenant = String(this.opts.tenantId || "").trim();
+    if (!tenant) return { ok: false, error: "租户未配置" };
+    const store = this.loadStore();
+    const project = store.projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: "项目不存在" };
+
+    const convId = newConversationIdInProject(projectId);
+    const dir = path.join(CEREBRO_WORKSPACE, project.root, "_conversations", convId);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+    } catch (e) {
+      return { ok: false, error: `创建会话目录失败：${(e as Error).message}` };
+    }
+
+    /* 项目的 updatedAt 跟着动：侧栏按"最近活动"排序才有意义 */
+    this.updateProject(projectId, {});
+    return { ok: true, conversationId: convId, path: dir };
+  }
+
+  /** 项目记忆文件（绝对路径）。 */
+  projectMemoryPath(projectId: string): string {
+    const tenant = String(this.opts.tenantId || "").trim();
+    if (!tenant) return "";
+    const store = this.loadStore();
+    const project = store.projects.find((p) => p.id === projectId);
+    if (!project) return "";
+    const rel = projectMemoryRelPath(tenant, projectId);
+    return rel ? path.join(CEREBRO_WORKSPACE, rel) : "";
+  }
+
+  /** 读项目记忆（不存在返回空串）。 */
+  readProjectMemory(projectId: string): string {
+    const p = this.projectMemoryPath(projectId);
+    return p ? this.readFileSafe(p) : "";
+  }
+
+  /** 写项目记忆（整体覆盖，与 MEMORY.md 的编辑语义一致）。 */
+  writeProjectMemory(
+    projectId: string,
+    text: string,
+  ): { ok: true } | { ok: false; error: string } {
+    const p = this.projectMemoryPath(projectId);
+    if (!p) return { ok: false, error: "项目不存在或租户未配置" };
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, String(text ?? ""), "utf-8");
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: `写入失败：${(e as Error).message}` };
+    }
+  }
+
 
   /**
    * 删除会话（连带整个会话目录）。
@@ -4000,6 +4351,45 @@ export class PiRuntime {
       const bullets = splitBullets(text).bullets;
       ownBullets.push(...bullets);
       for (const b of bullets) facts.push({ text: b, domain: d, path: fp, freshness: note(b) });
+    }
+
+    /**
+     * 项目层：`{ws}/{tenant}/_projects/{id}/MEMORY.md`。
+     *
+     * ## 为什么放在域层之后、通用层之前
+     *
+     * 模型对靠前内容权重更高。这个顺序表达的是"越具体越优先"：
+     *
+     *     域层（这个智能体管什么）
+     *     项目层（这件事的上下文）      ← 本轮真正需要的事实
+     *     通用层（跨域成立的治理边界）
+     *
+     * 项目层比通用层更贴近当前任务：同一个人可能同时在三个项目里干活，
+     * "my-app 用 pnpm 不用 npm" 这条只在这个项目成立，放进通用层会污染
+     * 另外两个项目。
+     *
+     * ## 为什么这是"项目里的持续对话"的核心
+     *
+     * 同一项目下的多个会话（修 bug → 补测试 → 重构）各自是独立的
+     * Pi 会话，历史不共享。但它们**共享这个文件** —— 上一轮会话沉淀的
+     * "这个项目的约定/踩过的坑/正在做的事"，下一轮会话一开就能读到。
+     * 不需要把旧会话的全部历史重新灌一遍（那会吃掉整个上下文窗口）。
+     *
+     * 失败即跳过：读不到项目记忆不该让整轮对话失败（与域层同样的
+     * fail-open 口径）。
+     */
+    const projId = this.currentProjectId;
+    if (projId) {
+      const pp = this.projectMemoryPath(projId);
+      if (pp) {
+        const text = this.readFileSafe(pp);
+        if (text.trim()) {
+          const bullets = splitBullets(text).bullets;
+          for (const b of bullets) {
+            facts.push({ text: b, domain: "project", path: pp, freshness: note(b) });
+          }
+        }
+      }
     }
 
     /**
