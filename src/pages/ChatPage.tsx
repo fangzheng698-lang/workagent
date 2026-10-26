@@ -101,12 +101,40 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
    *
    * 与信任等级的分工：信任是**全局档位**（后端门控的总开关），策略是
    * **本会话的细粒度规则**（哪类请求放行/询问/拒绝）。两者叠加：
-   * 策略说 allow 的请求自动放行，说 ask 的走审批卡，说 deny 的直接拒。
+   * 策略说 allow 的请求不弹卡、ask 的走审批卡、deny 的直接拒。
+   *
+   * ⚠️ 这里的 state 是**镜像**，不是权威。权威在主进程
+   * （`PiRuntime.policy`，见 cerebro/permission-hook.ts）：本组件只负责
+   * 采集用户选择并下发，以及用主进程回传的值渲染。所以不要在这里
+   * "先乐观改本地再调 IPC"就完事 —— setPolicy 的回填值是唯一显示源。
    */
   const [policy, setPolicy] = useState<SessionPolicy>(DEFAULT_POLICY);
+  /**
+   * 首次挂载时从主进程读回策略。
+   *
+   * 为什么必要：设置现在持久化在主进程（settings.policy），localStorage
+   * 那份只作离线兜底。不读回的话，重开窗口后 UI 显示默认档，而主进程
+   * 按磁盘上的真实档位裁决 —— 用户会看到"选择器写着谨慎，写文件却不问"。
+   */
+  useEffect(() => {
+    void rt.syncPolicy();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const taRef = useRef<HTMLTextAreaElement>(null);
 
   useAutoGrow(taRef, prompt);
+
+  /**
+   * 是否真有"在等我点头"的审批。
+   *
+   * 注意：主进程已经在发卡之前按策略裁决过了，所以这里收到的 approvals
+   * 基本都是真 ask。仍做一次过滤是因为**改策略的瞬间**可能有在途卡
+   * （旧策略下 emit、新策略下已不需要人工）—— 那些不该再顶着用户的注意力。
+   * 过滤用镜像策略（`policy`），与主进程同一套 classifyRequest 语义。
+   */
+  const askedApprovals = rt.approvals.filter(
+    (a) => policyLevel(policy, classifyRequest(a)) === "ask",
+  );
 
   /* 文件树 → @ 补全候选（真实目录，非示例路径） */
   useEffect(() => {
@@ -370,32 +398,31 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
   );
 
   /**
-   * 策略层自动作答。
+   * 把会话策略同步到主进程（**唯一生效点**）。
    *
-   * ## 为什么放行类映射成 "always" 而不是 "allow"
+   * ## 旧实现错在哪（2026-10-26 修复）
    *
-   * 逐次 allow 会让批量任务每一步都走一次 IPC 往返，而 always 正是
-   * 后端已有的语义（本会话对该工具放行）。用户选"均衡"档的意图就是
-   * "这个会话里别拿写文件烦我"，不是"每次都想一遍"。
+   * 之前这里是"遍历 rt.approvals，按策略自动调 decideApproval"，注释还
+   * 写着"放行类映射成 always 而不是 allow 以免每步一次 IPC"。那个取舍
+   * 本身就是缺陷的证据：**策略不在准入路径上，只能靠事后补答**。
    *
-   * ## 为什么 deny 也自动答
+   * 三个真实后果：
+   *   · allow 被映射成 `"always"` → 主进程塞进 alwaysAllow，用户拿到的是
+   *     **会话内永久免审**，而不是"这次别问"（bypass-audit 规则 1 报的就是它）；
+   *   · 渲染层一卸载（关窗/崩溃/切页），策略就消失，只剩 60s 超时全拒；
+   *   · 每条工具调用都要 emit → effect → IPC 回传，批处理时往返翻倍。
    *
-   * 策略说拒的请求，卡片只会闪一下就没——不如不渲染。模型的工具结果
-   * 里仍会拿到后端的拒绝理由，边界可解释。代价：用户看不到"策略刚刚
-   * 拒了什么"的即时反馈，只能从事后 transcript 里看到（后端留痕）。
+   * 现在策略直接下发主进程，在 gateShell 的准入路径上先于审批卡裁决
+   * （见 electron/cerebro/permission-hook.ts）。渲染层不再裁决、只镜像。
    *
-   * ## 运行中改策略怎么办
-   *
-   *  effect 依赖 rt.approvals 与 policy：在途请求会按**新策略**作答。
-   * 这是正确语义——策略在决策瞬间生效，用户提高自治度不应被在途请求卡住。
+   * ⚠️ 依赖必须是 `rt.setPolicy`（useCallback 空依赖，引用稳定）而不是
+   * `rt` —— `rt` 是每次渲染新建的对象字面量，把整个 `rt` 放进依赖会让
+   * 这个 effect 每帧跑一次，变成 IPC 风暴。
    */
+  const pushPolicy = rt.setPolicy;
   useEffect(() => {
-    for (const a of rt.approvals) {
-      const level = policyLevel(policy, classifyRequest(a));
-      if (level === "ask") continue;
-      void rt.decideApproval(a.id, level === "allow" ? "always" : "deny");
-    }
-  }, [rt.approvals, policy, rt]);
+    void pushPolicy(policy);
+  }, [policy, pushPolicy]);
 
   /**
    * 消息级操作。
@@ -1506,20 +1533,20 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
           );
         })()}
         {/*
-          审批卡只渲染"询问"类的请求——放行/拒绝类已被策略层自动作答
-          （见上方 effect）。不过滤的话，这两类会闪一帧完整的卡再消失，
-          用户会以为"刚才是不是错过了什么"。
+          只渲染真"询问"的请求。
+
+          主进程已按策略在**发卡之前**裁决（allow/deny 根本不会 emit），
+          所以这里的过滤只处理"改策略瞬间的在途卡"。不过滤的话，那些卡
+          会闪一帧完整界面再消失，用户会以为"刚才是不是错过了什么"。
         */}
-        {rt.approvals
-          .filter((a) => policyLevel(policy, classifyRequest(a)) === "ask")
-          .map((a) => (
-            <ApprovalCard
-              key={a.id}
-              req={a}
-              busy={rt.approvalBusy === a.id}
-              onDecide={(d) => void rt.decideApproval(a.id, d)}
-            />
-          ))}
+        {askedApprovals.map((a) => (
+          <ApprovalCard
+            key={a.id}
+            req={a}
+            busy={rt.approvalBusy === a.id}
+            onDecide={(d) => void rt.decideApproval(a.id, d)}
+          />
+        ))}
         {rt.retry && (
           <div className="retry-line">
             <RefreshCw size={12} className="spin" />

@@ -192,24 +192,45 @@ check("★ 存储里被写成 external=allow 也不认（规则 2 的兜底）",
 
 const chatSrc = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf8");
 
-check("自动作答 effect 存在（放行/拒绝类不等用户点卡）", () => {
+/**
+ * ⚠️ 这一节在 2026-10-26 反转了断言方向。
+ *
+ * 旧版这里断言的是「渲染层遍历 rt.approvals 按策略自动 decideApproval」
+ * 和「allow 映射成 always」—— 那是把**缺陷当契约**：策略只在审批卡弹出
+ * 之后补答，等于先问再答；allow→always 还把一次放行变成会话内永久免审。
+ *
+ * 现在策略的主战场在主进程（electron/cerebro/permission-hook.ts，由
+ * verify-policy-hook.mjs 详测）。这里只守渲染层的三件事：
+ *   1. 不再事后补答（有那个循环就是没修）
+ *   2. 策略被**下发**到主进程
+ *   3. 显示层仍按策略过滤（改档瞬间的在途卡不该顶着用户）
+ */
+
+check("★ 渲染层不再事后补答（策略必须由主进程裁决）", () => {
+  const loop = /for \(const a of rt\.approvals\) \{[\s\S]{0,240}?decideApproval/.exec(chatSrc);
+  assert.equal(loop, null, "仍在遍历 approvals 自动作答：策略没进准入路径，只是先问再答");
+});
+
+check("★ 策略下发主进程（唯一生效点）", () => {
   assert.ok(
-    /for \(const a of rt\.approvals\) \{[\s\S]*?policyLevel\(policy, classifyRequest\(a\)\)[\s\S]*?rt\.decideApproval/.test(chatSrc),
-    "应有遍历 rt.approvals 按策略自动 decideApproval 的 effect",
+    /rt\.setPolicy\(|pushPolicy\(/.test(chatSrc),
+    "ChatPage 必须把策略下发给主进程，否则策略只活在渲染层",
   );
 });
 
-check("★ 放行类映射成 always（不是逐次 allow）", () => {
+check("审批卡只渲染询问类（改档瞬间的在途卡不该顶着用户）", () => {
+  /**
+   * 现状是"先算出 askedApprovals 再 map"，不是内联 filter 链。
+   * 两种写法都合法，所以断言落在**过滤判据本身**：必须有一处
+   * policyLevel(...) === "ask" 用于渲染筛选。
+   */
   assert.ok(
-    /level === "allow" \? "always" : "deny"/.test(chatSrc),
-    "allow → always：逐次 allow 会让批量任务每步都走 IPC 往返",
-  );
-});
-
-check("审批卡只渲染询问类（放行/拒绝类不过滤会闪一帧）", () => {
-  assert.ok(
-    /rt\.approvals\s*\n?\s*\.filter\(\(a\) => policyLevel\(policy, classifyRequest\(a\)\) === "ask"\)/.test(chatSrc),
+    /policyLevel\(policy, classifyRequest\(a\)\) === "ask"/.test(chatSrc),
     "渲染列表必须按策略过滤",
+  );
+  assert.ok(
+    /askedApprovals|rt\.approvals[\s\S]{0,80}\.filter/.test(chatSrc),
+    "找不到用于渲染的审批列表（应来自按 ask 过滤后的结果）",
   );
 });
 
