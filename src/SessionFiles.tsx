@@ -1,0 +1,119 @@
+/**
+ * 右侧文件页。
+ *
+ * 展示当前会话目录里的真实文件，并标出本轮工具写过的路径。
+ * 不是完整编辑器：点文件只读预览，写操作仍走原来的审批。
+ */
+import { useEffect, useMemo, useState } from "react";
+import { FileText, FolderOpen, FolderTree, RefreshCw } from "lucide-react";
+import type { Runtime } from "./usePiRuntime";
+import type { FileNode } from "./data";
+import { flattenTree, touchedPaths } from "./session-files";
+
+export function SessionFiles({
+  rt,
+  owner = "conversation",
+}: {
+  rt: Runtime;
+  /** conversation：这次对话写出的文件。agent：某个智能体运行写出的文件。 */
+  owner?: "conversation" | "agent";
+}) {
+  const [tree, setTree] = useState<FileNode[]>([]);
+  const [selected, setSelected] = useState("");
+  const [preview, setPreview] = useState("");
+  const [error, setError] = useState("");
+
+  const load = async () => {
+    const r = await rt.filetree();
+    if (r.ok) {
+      setTree(r.tree as FileNode[]);
+      setError("");
+    } else {
+      setTree([]);
+      setError(r.error);
+    }
+  };
+
+  useEffect(() => {
+    if (rt.conn === "ready") void load();
+    // 工具块变化代表可能有新文件，重新扫一次真实目录。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rt.conn, rt.workspace, rt.blocks.length]);
+
+  const touched = useMemo(() => new Set(touchedPaths(
+    rt.blocks.flatMap((b) => {
+      const agentOwned = b.kind === "agent-run";
+      if (owner === "agent" && !agentOwned) return [];
+      if (owner === "conversation" && agentOwned) return [];
+      if (b.kind === "tool" && b.call) {
+        return [{ tool: b.call.tool, arg: b.call.arg, result: b.call.result }];
+      }
+      if (b.kind === "agent-run" && b.run) {
+        return Object.values(b.run.workers).flatMap((worker) => worker.steps.map((step) => ({
+          tool: step.tool,
+          arg: step.arg,
+        })));
+      }
+      return [];
+    }),
+    rt.workspace,
+  )), [owner, rt.blocks, rt.workspace]);
+
+  const rows = useMemo(() => flattenTree(tree), [tree]);
+  const root = rt.workspace || "";
+  const fullPath = (rel: string) => (root ? `${root}/${rel}` : rel);
+
+  const open = async (rel: string) => {
+    setSelected(rel);
+    setPreview("");
+    const r = await rt.readFile(rel);
+    setPreview(r.ok ? r.content : r.error);
+  };
+
+  return (
+    <div className="session-files">
+      <div className="sf-root" title={root || "工作区未就绪"}>
+        <FolderTree size={13} />
+        <code>{root || "工作区未就绪"}</code>
+        <button className="icon-button" title="在访达中打开这个目录" onClick={() => { if (root) void window.cerebro?.openPath(root); }}>
+          <FolderOpen size={13} />
+        </button>
+        <button className="icon-button" title="刷新目录" onClick={() => void load()}>
+          <RefreshCw size={13} />
+        </button>
+      </div>
+      {touched.size > 0 && (
+        <p className="sf-note">{owner === "agent" ? "智能体改过" : "对话改过"} {touched.size} 个路径</p>
+      )}
+      {error ? <p className="muted-text">{error}</p> : null}
+      {rows.length === 0 ? (
+        <p className="muted-text">目录还是空的。任务写出文件后会出现在这里。</p>
+      ) : (
+        <div className="sf-list">
+          {rows.map((row) => (
+            <button
+              key={row.path}
+              className={`sf-row ${selected === row.path ? "active" : ""} ${touched.has(row.path) ? "touched" : ""}`}
+              style={{ paddingLeft: 8 + row.depth * 12 }}
+              onClick={() => { if (row.kind === "file") void open(row.path); }}
+              title={fullPath(row.path)}
+            >
+              {row.kind === "dir" ? <FolderOpen size={12} /> : <FileText size={12} />}
+              <span>{row.path.split("/").at(-1)}</span>
+              {touched.has(row.path) ? <em>{owner === "agent" ? "智能体" : "对话"}</em> : null}
+            </button>
+          ))}
+        </div>
+      )}
+      {selected && (
+        <>
+          <button className="sf-where" title="在访达中显示这个文件" onClick={() => void window.cerebro?.openPath(fullPath(selected))}>
+            <FolderOpen size={12} />
+            <code>{fullPath(selected)}</code>
+          </button>
+          <pre className="sf-preview">{preview || "读取中…"}</pre>
+        </>
+      )}
+    </div>
+  );
+}

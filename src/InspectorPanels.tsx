@@ -11,6 +11,7 @@ import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, Refresh
 import { CortexAvatar } from "./CortexAvatar";
 import { fmtDuration } from "./components";
 import type { Runtime } from "./usePiRuntime";
+import { SessionFiles } from "./SessionFiles";
 import type { WorkspaceStats, TraceRecord, MemoryInfo, CurationItem } from "./bridge";
 
 /* ══════════════ 对话信息 ══════════════ */
@@ -223,6 +224,11 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
             })}
           </div>
         )}
+      </div>
+
+      <div className="inspector-section">
+        <div className="section-title">本次对话产出</div>
+        <SessionFiles rt={rt} owner="conversation" />
       </div>
 
     </>
@@ -744,6 +750,11 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
           {activeTools.length === 0 ? <span className="muted-text">无启用工具</span>
             : activeTools.map((t) => <code key={t}>{t}</code>)}
         </div>
+      </div>
+
+      <div className="inspector-section">
+        <div className="section-title">智能体产出</div>
+        <SessionFiles rt={rt} owner="agent" />
       </div>
     </>
   );
