@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import {
-  Bot, Brain, ChevronRight, Cpu, Database, FolderTree, GitBranch, Keyboard, LayoutGrid, ListTodo,
+  Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
   PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
   CircleHelp, Archive, ArchiveRestore, ChevronDown,
@@ -18,11 +18,7 @@ import {
 import { groupByProjectPath } from "./project-group";
 import WorkspacePicker from "./WorkspacePicker";
 import ChatPage from "./pages/ChatPage";
-import ProjectPanel from "./ProjectPanel";
 import ExpertsPage from "./pages/ExpertsPage";
-import TreePage from "./pages/TreePage";
-import TasksPage from "./pages/TasksPage";
-import WorkspacePage from "./pages/WorkspacePage";
 import SettingsPage from "./pages/SettingsPage";
 
 /**
@@ -32,14 +28,17 @@ import SettingsPage from "./pages/SettingsPage";
 const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
   { id: "chat", label: "新建任务", icon: MessageSquare },
   /*
-   * 项目不进主导航（对齐 WorkBuddy）：它是会话的**归属维度**，
-   * 不是与"对话/任务"并列的功能页。入口在首页输入框下方的
-   * 「选择工作空间」弹层（ChatPage），项目详情在「工作区」页。
+   * 不进主导航的几项，以及为什么（对齐 WorkBuddy，2026-10-27 再收一次）：
+   *
+   * · 项目 —— 会话的归属维度，不是功能页。入口在首页「选择工作空间」
+   *   和侧栏项目分组；项目记忆从对话页抽屉打开。
+   * · 会话树 / 任务中心 —— 都是**当前这一次对话**的视图（fork 点、
+   *   把提问再列成表）。空会话点进去只有空态，却占着和「新建任务」
+   *   同级的位置。收到对话页右上角，按需打开。
+   * · 工作区 —— 文件树与项目记忆。文件预览从对话页抽屉进；
+   *   项目记忆同一处。不再单独占一栏。
    */
   { id: "experts", label: "专家·工具·技能", icon: Bot },
-  { id: "tree", label: "会话树", icon: GitBranch },
-  { id: "tasks", label: "任务中心", icon: ListTodo },
-  { id: "workspace", label: "工作区", icon: FolderTree },
   { id: "settings", label: "设置", icon: Settings },
 ];
 
@@ -309,7 +308,7 @@ export default function App() {
 
   const connBadge = useMemo(() => {
     switch (rt.conn) {
-      case "ready": return { tone: "green", text: "Cortex 已连接" };
+      case "ready": return { tone: "green", text: "知僚 已连接" };
       case "starting": return { tone: "amber", text: "启动中" };
       case "error": return { tone: "red", text: "启动失败" };
       case "unavailable": return { tone: "gray", text: "非 Electron 环境" };
@@ -317,7 +316,6 @@ export default function App() {
     }
   }, [rt.conn]);
 
-  const bashBlocked = rt.snapshot?.bash === "blocked";
   const compact = rt.settings?.ui.compact ?? false;
 
   return (
@@ -344,7 +342,7 @@ export default function App() {
         </div>
         {navOpen && (
           <div className="brand-copy">
-            <div className="brand-name">Cortex</div>
+            <div className="brand-name">知僚</div>
             <div className="brand-sub">你的 AI 生产力伙伴</div>
           </div>
         )}
@@ -380,9 +378,6 @@ export default function App() {
               {/* 图标包在圆角底座里 —— 对照设计稿的图标风格（浅蓝方块 + 蓝色线性图标） */}
               <span className="nav-ic"><Icon size={15} /></span>
               {navOpen && <span>{label}</span>}
-              {navOpen && label === "任务中心" && rt.snapshot?.stats?.toolCalls ? (
-                <span className="nav-count">{rt.snapshot.stats.toolCalls}</span>
-              ) : null}
             </button>
           ))}
         </nav>
@@ -461,7 +456,7 @@ export default function App() {
                                 onClick={() => void openProjectConversation(c.id, p.id)}>
                                 <MessageSquare size={13} />
                                 <span>{c.id}</span>
-                                <small>{c.files} 个文件</small>
+                                {c.files > 0 && <small>{c.files} 个文件</small>}
                                 <RecentDeleteButton
                                   active={c.active}
                                   onDelete={() => void (async () => {
@@ -528,7 +523,7 @@ export default function App() {
                       <span>{c.id}</span>
                       {pinned && <Pin size={11} className="recent-pin-ic" />}
                       {archived && <span className="recent-tag">已归档</span>}
-                      <small>{c.files} 个文件</small>
+                      {c.files > 0 && <small>{c.files} 个文件</small>}
                       <span className="recent-actions">
                         <button
                           className="icon-button"
@@ -643,14 +638,16 @@ export default function App() {
       <main className="main-area">
         <header className="topbar">
           <div className="page-heading">
-            <span className="eyebrow">CORTEX WORKSPACE</span>
-            <h1>{page === "新建任务" ? (isHome ? "Cortex" : "对话") : page}</h1>
+            <span className="eyebrow">知僚</span>
+            <h1>{page === "新建任务" ? (isHome ? "知僚" : "对话") : page}</h1>
           </div>
           <div className="top-actions">
             {/*
-              顶栏状态 pill（模型 / 已连接 / 文件工具已隔离 / bash 未隔离）已移除
-              —— 用户反馈"显示没啥意义"。这些状态本就有各自的归宿：
-              连接状态 → 页脚；隔离边界 → 右栏底部；模型 → 输入框右下角模型选择器。
+              顶栏状态 pill、右栏底部「隔离边界」都已移除。
+              用户反馈那块红字一直亮着、看着像故障。它也确实是：
+              文案按 trust !== "full" 恒红，默认又是 partial，
+              而且它不读设置里真正的 Docker 沙箱开关。
+              连接状态在页脚，模型在输入框右下角，沙箱开关在设置 · 安全中心。
             */}
             <button className="icon-button" title="执行面板" onClick={() => setInspectorOpen(!inspectorOpen)}>
               {inspectorOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
@@ -659,7 +656,15 @@ export default function App() {
         </header>
 
         {page === "新建任务" && (
-          <ChatPage rt={rt} notify={notify} isHome={isHome} onLeaveHome={() => { setIsHome(false); setHomeByUser(false); }} onOpenSettings={() => setPage("设置")}>
+          <ChatPage
+            rt={rt}
+            notify={notify}
+            isHome={isHome}
+            onLeaveHome={() => { setIsHome(false); setHomeByUser(false); }}
+            onOpenSettings={() => setPage("设置")}
+            onOpenConversation={(convId, projectId) => void openProjectConversation(convId, projectId)}
+            onCreateProject={() => void createProject()}
+          >
             {/*
               工作空间选择器（对齐 WorkBuddy「选择工作空间」）：
               放首页输入框下方，不占主导航。
@@ -676,22 +681,10 @@ export default function App() {
           </ChatPage>
         )}
         {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} />}
-        {page === "会话树" && <TreePage rt={rt} notify={notify} />}
-        {page === "任务中心" && <TasksPage rt={rt} notify={notify} />}
-        {page === "工作区" && (
-          <WorkspacePage rt={rt} notify={notify}>
-            <ProjectPanel
-              rt={rt}
-              notify={notify}
-              onOpenConversation={(convId, projectId) => void openProjectConversation(convId, projectId)}
-              onCreateProject={() => void createProject()}
-            />
-          </WorkspacePage>
-        )}
         {page === "设置" && <SettingsPage rt={rt} notify={notify} initialTab={settingsTab} />}
 
         <footer className="app-footer">
-          <span><span className="footer-mark">C</span> Cortex <span className="footer-muted">· 让 AI 成为你的生产力伙伴</span></span>
+          <span><span className="footer-mark">知</span> 知僚 <span className="footer-muted">· 让 AI 成为你的生产力伙伴</span></span>
           <span>
             {rt.conn === "ready" ? "运行时已连接" : connBadge.text}
             {rt.snapshot ? ` · 证据 ${rt.snapshot.trace.count} 条` : ""} · Electron · React
@@ -718,16 +711,6 @@ export default function App() {
 
           {/* 空间管理：两个 tab 都需要的常驻信息，不随 tab 切换消失 */}
           <SpaceSection rt={rt} />
-
-          <div className="inspector-bottom">
-            <div className="security-title"><ShieldCheck size={16} /> 隔离边界</div>
-            <p>
-              文件工具受会话目录约束，越界拦截并给出纠正提示。<br />
-              <b className={bashBlocked ? "good" : "bad"}>
-                bash {bashBlocked ? "已按部分信任阻断" : "未接入 sandbox，可触达任意路径"}
-              </b>
-            </p>
-          </div>
         </aside>
       )}
 

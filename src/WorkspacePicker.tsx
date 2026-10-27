@@ -131,7 +131,7 @@ export default function WorkspacePicker({
                             title={c.path}
                             onClick={() => { setOpen(false); onOpenConversation(c.id, p.id); }}>
                             <span>{c.id}</span>
-                            <small>{c.files} 个文件</small>
+                            {c.files > 0 && <small>{c.files} 个文件</small>}
                           </button>
                         ))}
                       </div>

@@ -51,9 +51,10 @@ check(
   t.includes("非 Electron 环境") || t.includes("只在 Electron 窗口中可用"),
 );
 check("没有假装已连接", !t.includes("Cortex 已连接"));
-/* 顶栏状态 pill 已按用户要求移除；隔离状态改由右栏「隔离边界」承载 */
-check("隔离状态仍有真实归宿（右栏隔离边界）",
-  t.includes("隔离边界") && /未接入 sandbox|已按部分信任阻断/.test(t));
+/* 右栏底部那块恒红的「未接入 sandbox」已移除（2026-10-27）。
+   它按 trust !== full 永远亮红，默认又是 partial，而且不读真正的沙箱开关。
+   沙箱开关的归宿是设置 · 安全中心，这里只要求首页不再把那句当告警摆着。 */
+check("首页不再常驻 bash 未接入 sandbox 告警", !t.includes("未接入 sandbox"));
 
 /* ② 首页 */
 check("首页欢迎语", t.includes("你好，Cortex"));
@@ -76,9 +77,6 @@ check("无硬编码演示会话", !t.includes("修复 stats.py 平均分") && !t
 /* ⑤ 各页可达 */
 for (const [label, marker] of [
   ["专家·工具·技能", "专家 · 工具 · 技能"],
-  ["会话树", "会话树"],
-  ["任务中心", "工具调用"],
-  ["工作区", "会话目录"],
   ["设置", "会话工作区"],
 ]) {
   await nav(label);
@@ -102,16 +100,16 @@ check("隔离机制说明到位（路径约束 + 未声明只读要确认）",
   t.includes("path") && t.includes("未声明只读"));
 check("未连接时不给假开关", (await count(".switch")) === 0);
 
-/* ⑦ 假数据清零：这几个页面在无运行时时必须说清为什么是空的 */
-await nav("任务中心");
+/* ⑦ 假数据清零。
+   会话树 / 任务不再占主导航，入口在对话页右上角。首页没有当前对话，
+   所以这里只锁两件事：主导航里没有它们，旧的演示文本也不许出现在首页。 */
+check("主导航没有会话树 / 任务中心 / 工作区",
+  (await count('[data-nav="tree"]')) === 0
+  && (await count('[data-nav="tasks"]')) === 0
+  && (await count('[data-nav="workspace"]')) === 0);
 t = await text();
-check("任务中心无演示任务", !t.includes("重构 data_pipeline") && !t.includes("排查 test_import"));
-check("任务中心有空态说明", (await count(".empty-state")) >= 1);
-
-await nav("会话树");
-t = await text();
-check("会话树无假分叉", !t.includes("定位到第 12 行整数除法截断"));
-check("会话树有空态说明", (await count(".empty-state")) >= 1);
+check("首页无演示任务与假分叉",
+  !t.includes("重构 data_pipeline") && !t.includes("定位到第 12 行整数除法截断"));
 
 await nav("设置");
 const tabs = ["个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "应用管理"];
@@ -163,7 +161,7 @@ if ((await profileBtn.count()) === 1) {
 await nav("新建任务");
 check("执行面板存在", (await count(".inspector")) === 1);
 t = await text();
-check("面板写明 bash 未接 sandbox", t.includes("未接入 sandbox") || t.includes("未接 sandbox"));
+check("右栏不再常驻 bash 未接入 sandbox", !t.includes("未接入 sandbox"));
 check("面板有证据链区块", t.includes("证据链") || t.includes("证据"));
 
 /* ⑨ 专家页·技能 tab：MCP 与技能都必须有真实空态，不能画假服务器 */

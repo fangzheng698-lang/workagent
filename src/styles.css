@@ -591,6 +591,35 @@ code { font-family: var(--mono); }
 }
 .chat-search-toggle:hover { color: #4d6fa8; border-color: #c9d8ee; }
 
+/* 会话附属工具：会话树 / 任务 / 工作区。贴在搜索按钮左侧，不进主导航。 */
+.conv-tools {
+  position: absolute; top: 10px; right: 48px; z-index: 6;
+  display: flex; gap: 6px;
+}
+.conv-tools button {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 26px; padding: 0 8px; border-radius: 7px;
+  border: 1px solid #e2e9f4; background: #ffffffd9; color: #6d7d96;
+  font-size: 11px; cursor: pointer;
+}
+.conv-tools button:hover { color: #4d6fa8; border-color: #c9d8ee; }
+.conv-tools button.on { color: #416ed7; border-color: #c5d4f2; background: #eef3ff; }
+
+.conv-drawer {
+  border: 1px solid #e2e9f4; border-radius: 11px; background: #fff;
+  margin: 28px 0 8px; max-height: 46vh; display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.conv-drawer-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 12px; border-bottom: 1px solid #eef2f8; flex-shrink: 0;
+}
+.conv-drawer-bar b { font-size: 12px; font-weight: 500; color: #2e4265; }
+.conv-drawer-body { overflow: auto; padding: 4px 12px 12px; }
+.conv-drawer-body .content-page { padding: 0; }
+.conv-drawer-body .content-title { display: none; }
+.conv-drawer-body .proj-panel { margin-top: 12px; }
+
 .chat-search {
   border: 1px solid #e2e9f4; border-radius: 11px; background: #fff;
   box-shadow: 0 2px 10px #284a800f; overflow: hidden;
