@@ -1040,6 +1040,17 @@ export class PiRuntime {
   }
 
   /**
+   * 本轮用户消息是否还在执行。
+   *
+   * 切会话不能在这一刻拆 session：工具还在写当前工作区，拆掉等于
+   * 把半截结果留在旧目录、新会话又接不上。对齐 WorkBuddy 的做法是
+   * 拒绝这次切换，让用户先中止。
+   */
+  get isStreaming(): boolean {
+    return this.session?.isStreaming === true;
+  }
+
+  /**
    * 是否真的**启动完成**（session + 模型运行时都就绪）。
    *
    * ## 为什么不能用 workspace 判就绪
@@ -1614,6 +1625,139 @@ export class PiRuntime {
     this.pushStats();
     // 快照里含启动前就已存在的会话（历史 trace 会被读回来）
     this.pushSnapshot();
+  }
+
+  /**
+   * 同工作区换会话：只重建 AgentSession，不重扫模型 / 技能 / MCP。
+   *
+   * ## 对齐 WorkBuddy 的哪一层
+   *
+   * WorkBuddy 切最近会话不拆 agent 进程。进程（模型、MCP、技能）是
+   * 按 cwd 预热并常驻的，切换只发 `session/load`。Pi 没有这条热切换
+   * API，工具的 cwd 又是建会话时钉死的，所以不能「一个 session 换文件」。
+   *
+   * 能复用的是已经 `reload()` 过的 resourceLoader 和模型运行时。
+   * `createAgentSession` 收到现成 loader 时**不会再 reload**（见 SDK
+   * sdk.js：只有没传 loader 才 `await resourceLoader.reload()`）。
+   * 切会话的耗时就从「拆进程 + 重连 MCP + 重扫技能」变成「打开另一个
+   * 会话文件」。
+   *
+   * ## 什么时候必须拒绝，退回整段重建
+   *
+   * - 还没启动完：没有可复用的 loader / 模型。
+   * - 本轮还在执行：拆掉等于打断正在写文件的工具。
+   * - 工作区不同：工具 cwd、bash 沙箱都钉在旧目录，复用会把新会话的
+   *   文件写进旧目录。调用方此时必须走 `pi:start`。
+   */
+  async adoptConversation(next: {
+    tenantId: string;
+    conversationId: string;
+    projectId?: string;
+  }): Promise<{ ok: true; workspace: string } | { ok: false; error: string; reason: "not-ready" | "streaming" | "workspace-changed" }> {
+    if (!this.session || !this.resourceLoader || !this.modelRuntimeRef || !this.pinnedModelRef || !this.agentDirRef) {
+      return { ok: false, error: "运行时未就绪，无法复用", reason: "not-ready" };
+    }
+    if (this.session.isStreaming) {
+      return { ok: false, error: "当前会话还在执行，先中止再切换", reason: "streaming" };
+    }
+
+    const prevWs = this.workspace;
+    const prevProject = String(this.opts.projectId ?? "");
+    const nextProject = String(next.projectId ?? "");
+    /**
+     * 项目 id 变了就不能复用，哪怕算出的路径碰巧一样。
+     *
+     * 路径相同可能是旧项目已被删、新 id 又解析失败，两边都落回租户目录。
+     * 这时工具 cwd 还钉在旧会话上，复用会把新会话的文件写进旧目录。
+     * 先比 id，再比路径。
+     */
+    if (prevProject !== nextProject) {
+      return {
+        ok: false,
+        error: "项目变了，不能复用当前运行时",
+        reason: "workspace-changed",
+      };
+    }
+    this.opts = {
+      ...this.opts,
+      tenantId: next.tenantId,
+      conversationId: next.conversationId,
+      projectId: next.projectId,
+    };
+    const ws = this.workspace;
+    if (!ws || ws !== prevWs) {
+      /* 身份已经写进 opts。调用方必须立刻整段重建，不能留在这个半切换状态发消息。 */
+      return {
+        ok: false,
+        error: "工作区变了，不能复用当前运行时",
+        reason: "workspace-changed",
+      };
+    }
+
+    fs.mkdirSync(ws, { recursive: true });
+    const sessionDir = path.join(ws, ".cerebro", "sessions");
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const sessionManager = SessionManager.continueRecent(ws, sessionDir);
+    this.resumedWithHistory = sessionManager.getEntryCount() > 0;
+
+    const modelWindow = this.pinnedModelRef.contextWindow ?? 0;
+    const compactionPlan = planCompactionSettings(modelWindow);
+    this.lastCompactionBudget = compactionPlan;
+    const settingsManager = SettingsManager.inMemory({
+      compaction: {
+        enabled: true,
+        reserveTokens: compactionPlan.reserveTokens,
+        keepRecentTokens: compactionPlan.keepRecentTokens,
+      },
+    });
+
+    const { session } = await createAgentSession({
+      cwd: ws,
+      agentDir: this.agentDirRef,
+      sessionManager,
+      settingsManager,
+      resourceLoader: this.resourceLoader,
+      modelRuntime: this.modelRuntimeRef,
+      model: this.pinnedModelRef,
+      customTools: [
+        ...readOnlyExtras(ws, this.securityContentHooks()),
+        taskListToolFor(this),
+      ],
+      tools: [
+        "read", "write", "edit", "ls", "grep", "find",
+        "bash", "powershell",
+        "fetch", "web_search",
+        "task_list",
+      ],
+    });
+
+    this.unsubscribe?.();
+    try { this.session.dispose(); } catch { /* 旧会话已释放 */ }
+    this.session = session;
+    try {
+      session.setActiveToolsByName(session.getAllTools().map((t) => t.name));
+    } catch (e) {
+      console.warn(`[cerebro] 切换后激活工具失败：${(e as Error).message}`);
+    }
+    this.unsubscribe = session.subscribe((e) => this.onEvent(e));
+    this.outcomes = new OutcomeStore(ws);
+    this.skillUsage = new SkillUsageStore(ws, this.opts.userDataDir);
+    this.turnUserText = "";
+    this.turnToolCalls = [];
+    this.turnSkillHits = [];
+    this.turnAssistantText = "";
+    this.turnAborted = false;
+
+    this.emit({
+      type: "ready",
+      workspace: ws,
+      cwd: ws,
+      model: this.modelName,
+    });
+    this.pushContext();
+    this.pushStats();
+    this.pushSnapshot();
+    return { ok: true, workspace: ws };
   }
 
   /* ─────────────────── 事件归一 ─────────────────── */

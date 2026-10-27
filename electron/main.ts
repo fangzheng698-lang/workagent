@@ -109,6 +109,7 @@ import {
   type TraceRecord,
 } from "./pi-runtime.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
+import { canReuseRuntime } from "./cerebro/session-reuse.js";
 import {
   listSecurityAudit,
   clearSecurityAudit,
@@ -430,9 +431,44 @@ app.whenReady().then(() => {
     "pi:start",
     async (_e, opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }) => {
       try {
-        runtime?.dispose();
         const tenantId = opts.tenantId || identity.tenantId;
         const conversationId = opts.conversationId || identity.conversationId;
+
+        /**
+         * 同工作区切会话：复用已加载的模型 / 技能 / MCP。
+         *
+         * 对齐 WorkBuddy：agent 进程按 cwd 常驻，切最近会话只 loadSession，
+         * 不拆进程。Pi 没有热切换 API，所以这里只跳过「拆 runtime + 重扫」。
+         * 工作区变了、或本轮还在执行，adopt 会拒绝，下面照旧整段重建。
+         */
+        const current = runtime;
+        if (current && canReuseRuntime(
+          { ready: current.isReady, trust: current.currentTrust },
+          opts,
+        )) {
+          const adopted = await current.adoptConversation({
+            tenantId,
+            conversationId,
+            projectId: opts.projectId,
+          });
+          if (adopted.ok) {
+            current.setMemoryBudget(settings.memoryBudgetBytes ?? 24 * 1024);
+            return {
+              ok: true as const,
+              workspace: adopted.workspace,
+              tenantId,
+              conversationId,
+              model: current.modelName,
+              reused: true as const,
+            };
+          }
+          if (adopted.reason === "streaming") {
+            return { ok: false as const, error: adopted.error };
+          }
+          /* not-ready / workspace-changed：身份可能已写进 opts，必须整段重建。 */
+        }
+
+        runtime?.dispose();
 
         runtime = new PiRuntime(
           {
