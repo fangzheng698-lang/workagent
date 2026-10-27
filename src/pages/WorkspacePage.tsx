@@ -74,9 +74,9 @@ export default function WorkspacePage({ rt, notify, children }: {
         <div className="tree-card">
           <div className="phead">文件（真实目录）</div>
           {rt.conn !== "ready" ? (
-            <EmptyState title="等待运行时启动" hint="会话目录要在 Cortex 启动之后才存在。" />
+            <EmptyState title="等待运行时启动" hint="会话目录要在知僚启动之后才存在。" />
           ) : tree.length === 0 ? (
-            <EmptyState title="会话目录还是空的" hint="让 Cortex 干点活，文件就会出现在这里。" />
+            <EmptyState title="会话目录还是空的" hint="让知僚干点活，文件就会出现在这里。" />
           ) : (
             <div className="file-list">
               {tree.map((n) => (
@@ -105,7 +105,7 @@ export default function WorkspacePage({ rt, notify, children }: {
           <div className="pcard">
             <div className="phead">隔离边界（真实裁决）</div>
             {rt.guard.length === 0 ? (
-              <EmptyState title="未取到守卫结果" hint="需要 Cortex 就绪才能跑路径裁决。" />
+              <EmptyState title="未取到守卫结果" hint="需要知僚就绪才能跑路径裁决。" />
             ) : (
               <div className="guard-list">
                 {rt.guard.map((g, i) => (
