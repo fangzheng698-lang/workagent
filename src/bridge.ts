@@ -951,6 +951,8 @@ export interface CerebroBridge {
     topology?: "supervisor" | "peer" | "pipeline" | null;
     workerCount?: number;
     budgetMs?: number;
+    /** 用户显式要求多智能体（agents 模式下发送即为显式）。 */
+    explicitlyRequested?: boolean;
   }): Promise<{
     ok: boolean;
     summary: string;
@@ -959,6 +961,24 @@ export interface CerebroBridge {
     unfinished: Array<{ title: string; reason: string }>;
     messageCount: number;
     error?: string;
+    /**
+     * 执行形态判定结果。
+     *
+     * `kind === "single"` 表示**系统判定不该拆**，此时 ok=false 且
+     * topology=null —— UI 应改走普通对话，并把 reason 告诉用户。
+     * 不要把它当成失败重试：那是产品决策，不是错误。
+     */
+    shape?: {
+      kind: "single" | "subagent" | "multi-agent" | "peer";
+      /** 为什么是这个形态（可直接给用户看）。 */
+      reason: string;
+      /** 成本倍数，对照单智能体（如 "3–10×"）。 */
+      costFactor: string;
+      /** 判为可拆时的依据；说不出依据就不该拆。 */
+      basis?: string;
+      /** 被否决的更重形态及原因。 */
+      rejected?: Array<{ shape: string; why: string }>;
+    };
   }>;
   mcpServers(): Promise<McpServerInfo[]>;
   saveMcpServer(name: string, cfg: unknown | null): Promise<{ ok: boolean; servers?: number; error?: string }>;

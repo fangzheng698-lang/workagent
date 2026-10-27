@@ -885,11 +885,52 @@ export default function ChatPage({
           goal: withFiles,
           ...(topology ? { topology } : {}),
           workerCount: 3,
+          /**
+           * 何时算"用户显式要求多智能体"——**不**把 agents 模式本身算进去。
+           *
+           * ## 为什么这里刻意传 false（不按"模式"就放行）
+           *
+           * 第一版传的是 `true`（"用户切到 agents 模式就是显式要求"）。
+           * 那等于把闸门关死：只要用户在这个模式里发消息，形态判定永远走
+           * "显式要求"分支，默认拦截的启发式**一次都不会生效** ——
+           * 而"默认不拆"正是这次改动要落实的东西。
+           *
+           * 正确语义：**只有用户显式选了拓扑**（supervisor/pipeline/peer
+           * 选择器）才算显式要求拆分。仅仅处在 agents 模式里不算 ——
+           * 用户可以在这个模式里问一句小事，系统应当判 single 并用普通
+           * 对话完成（见下面 shape.kind === "single" 的分支）。
+           */
+          explicitlyRequested: Boolean(topology),
         });
         if (!r) { notify("多 Agent 入口不可用（需 Electron 窗口）"); return; }
+
+        /**
+         * 被形态判定拦下（shape === "single"）时，**改用普通对话完成**。
+         *
+         * ## 为什么不是只弹一句"建议单智能体"
+         *
+         * 用户已经按了发送，却什么都没发生 —— 那是最差的体验。
+         * 官方数据是多智能体要多花 3–10 倍 token，这类任务拆开纯亏，
+         * 所以正确动作是：**按单智能体真的把它做完**，并把"为什么没拆"
+         * 说清楚。用户既拿到了结果，也理解了系统的取舍。
+         *
+         * 注意不能静默重试：要先告诉用户发生了什么，避免"我按了 agents
+         * 模式，它却按普通模式跑"这种认知错位。
+         */
+        if (r.shape?.kind === "single") {
+          notify(`未拆分，按单智能体执行：${r.shape.reason.slice(0, 80)}`);
+          await rt.send(
+            `${withFiles}\n\n[执行形态：单智能体]\n` +
+            `系统判定本任务不需要拆成多个智能体（${r.shape.reason}）。` +
+            `请直接完成，不要假设有子任务分工。`,
+          );
+          return;
+        }
+
         notify(
           r.ok
-            ? `多 Agent 完成：${r.details.filter((d) => d.ok).length}/${r.details.length} 成功`
+            ? `多 Agent 完成：${r.details.filter((d) => d.ok).length}/${r.details.length} 成功` +
+              (r.shape?.costFactor ? `（成本约 ${r.shape.costFactor}）` : "")
             : `多 Agent 未全部完成：${r.error ?? r.summary.slice(0, 60)}`,
         );
       } catch (e) {

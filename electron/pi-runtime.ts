@@ -7570,6 +7570,11 @@ export class PiRuntime {
     topology?: "supervisor" | "peer" | "pipeline" | null;
     workerCount?: number;
     budgetMs?: number;
+    /**
+     * 用户是否**显式**要求多智能体（UI 的 agents 模式即视为显式）。
+     * 默认 false：调用方没说要拆，就不该拆。
+     */
+    explicitlyRequested?: boolean;
   }): Promise<{
     ok: boolean;
     summary: string;
@@ -7578,9 +7583,84 @@ export class PiRuntime {
     unfinished: Array<{ title: string; reason: string }>;
     messageCount: number;
     error?: string;
+    /**
+     * 形态判定的结论与理由。
+     *
+     * 为什么放进返回值：用户需要知道"系统为什么没帮我拆"或
+     * "这次要多花几倍 token"。静默按默认走是这类改动最容易的失误 ——
+     * 用户以为坏了，其实是被判定拦了。
+     */
+    shape?: {
+      kind: string;
+      reason: string;
+      costFactor: string;
+      basis?: string;
+      rejected?: Array<{ shape: string; why: string }>;
+    };
   }> {
     const ws = this.workspace;
     if (!ws) throw new Error("会话工作区未就绪，无法执行多 Agent 任务");
+
+    /**
+     * ★ 先判定该不该拆，再决定怎么拆。
+     *
+     * ## 为什么这个闸门必须在这里，不能只在 UI 或提示词里
+     *
+     * 本仓库此前是"能拆就拆"：prompt 写"可并行的必须拆开"，
+     * `looksUnderSplit` 还会把只拆 1 个的计划强制打回。
+     * 而官方把"随便拆"定为反模式 —— Anthropic 原文：
+     *   "Outside these situations, the coordination costs typically exceed
+     *    the benefits." / "multi-agent implementations typically use
+     *    3-10x more tokens than single-agent approaches"
+     * Codex 官方：`agents.max_depth` 默认 1，"Codex doesn't spawn
+     * subagents automatically"。
+     *
+     * 判定放主进程而不是渲染层：渲染层可以被绕过（IPC 直调就跳过了），
+     * 而"要不要多花 3-10 倍"是产品承诺，必须由唯一权威点决定。
+     *
+     * ## 判为 single 时为什么**直接返回**而不是降级悄悄跑
+     *
+     * 悄悄用 1 个 worker 跑完，用户看到"完成 1/1"，会以为多 Agent 生效了 ——
+     * 这正是本仓库反复踩的那类"假成功"。明确拒绝并给出理由与建议，
+     * 用户才知道该走普通对话（那才是单智能体的正确形态）。
+     */
+    const { decideShape } = await import("./agents/shape.js");
+    const shapeDecision = decideShape({
+      goal: req.goal,
+      /**
+       * 注意类型：`forced` 是**拓扑**（supervisor/pipeline/peer），
+       * 不是 shape。第一版这里写了 `as never`，把类型错误吞掉了，
+       * 导致强制拓扑时返回非法 shape 值。不要恢复那个断言。
+       */
+      forced: req.topology ?? null,
+      explicitlyRequested: req.explicitlyRequested ?? false,
+    });
+    const shapeDto = {
+      kind: shapeDecision.shape,
+      reason: shapeDecision.reason,
+      costFactor: shapeDecision.costFactor,
+      ...(shapeDecision.basis ? { basis: shapeDecision.basis } : {}),
+      ...(shapeDecision.rejected ? { rejected: shapeDecision.rejected } : {}),
+    };
+
+    if (shapeDecision.shape === "single") {
+      return {
+        ok: false,
+        summary: shapeDecision.reason,
+        topology: null,
+        details: [],
+        unfinished: [],
+        messageCount: 0,
+        shape: shapeDto,
+        error:
+          "本任务不需要拆成多个智能体。" +
+          `理由：${shapeDecision.reason}` +
+          "\n请改用普通对话直接完成（单智能体 + 工具集就够）。" +
+          "如确有多个彼此独立、可各自验收的交付物，请把要求写清楚后再试。",
+      };
+    }
+
+
     /**
      * 先用局部变量接住：TS 的收窄在下面的 async 闭包里不生效
      * （闭包可能在 await 之后执行，编译器不敢假设字段没变）。
@@ -7950,6 +8030,8 @@ export class PiRuntime {
       unfinished: result.unfinished,
       messageCount: result.messages.length,
       ...(result.error ? { error: result.error } : {}),
+      /** 形态与成本口径一并回传，UI 才能提示"这次多花了几倍"。 */
+      shape: shapeDto,
     };
   }
 

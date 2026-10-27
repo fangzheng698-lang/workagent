@@ -1095,6 +1095,7 @@ app.whenReady().then(() => {
     topology?: "supervisor" | "peer" | "pipeline" | null;
     workerCount?: number;
     budgetMs?: number;
+    explicitlyRequested?: boolean;
   }) => {
     if (!runtime) {
       return { ok: false, summary: "", topology: null, details: [], unfinished: [], messageCount: 0, error: "Pi Runtime 未启动" };
