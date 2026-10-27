@@ -8,6 +8,8 @@ import {
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
 import { ConvInfoPanel, ExpertInfoPanel, SpaceSection } from "./InspectorPanels";
+import { LivePreview } from "./LivePreview";
+import { extractPreviewUrl } from "./live-preview";
 import { shortenPath } from "./components";
 import { CortexAvatar } from "./CortexAvatar";
 import {
@@ -89,7 +91,8 @@ export default function App() {
   const [page, setPage] = useState<Page>("新建任务");
   const [navOpen, setNavOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [inspectorTab, setInspectorTab] = useState<"conv" | "expert">("conv");
+  const [inspectorTab, setInspectorTab] = useState<"conv" | "expert" | "preview">("conv");
+  const [previewDismissed, setPreviewDismissed] = useState("");
   const [toast, setToast] = useState("");
   const [isHome, setIsHome] = useState(true);
   const [avatarOpen, setAvatarOpen] = useState(false);
@@ -121,6 +124,22 @@ export default function App() {
   useEffect(() => {
     if (rt.blocks.length > 0 && !homeByUser) setIsHome(false);
   }, [rt.blocks.length, homeByUser]);
+
+  const previewUrl = useMemo(() => {
+    for (const block of [...rt.blocks].reverse()) {
+      const fromTool = extractPreviewUrl(block.call?.result) ?? extractPreviewUrl(block.call?.arg);
+      if (fromTool) return fromTool;
+      const fromText = extractPreviewUrl(block.text);
+      if (fromText) return fromText;
+    }
+    return "";
+  }, [rt.blocks]);
+
+  useEffect(() => {
+    if (!previewUrl || previewUrl === previewDismissed) return;
+    setInspectorOpen(true);
+    setInspectorTab("preview");
+  }, [previewUrl, previewDismissed]);
 
   const notify = (m: string) => {
     setToast(m);
@@ -697,11 +716,22 @@ export default function App() {
               <button className={inspectorTab === "expert" ? "active" : ""} onClick={() => setInspectorTab("expert")}>
                 专家信息
               </button>
+              {previewUrl && (
+                <button className={inspectorTab === "preview" ? "active" : ""} onClick={() => setInspectorTab("preview")}>
+                  预览
+                </button>
+              )}
             </div>
             <button className="icon-button" onClick={() => setInspectorOpen(false)}><X size={17} /></button>
           </div>
 
-          {inspectorTab === "conv" ? <ConvInfoPanel rt={rt} /> : <ExpertInfoPanel rt={rt} notify={notify} />}
+          {inspectorTab === "preview" && previewUrl ? (
+            <LivePreview url={previewUrl} onClose={() => { setPreviewDismissed(previewUrl); setInspectorTab("conv"); }} />
+          ) : inspectorTab === "conv" ? (
+            <ConvInfoPanel rt={rt} />
+          ) : (
+            <ExpertInfoPanel rt={rt} notify={notify} />
+          )}
 
           {/* 空间管理：两个 tab 都需要的常驻信息，不随 tab 切换消失 */}
           <SpaceSection rt={rt} />

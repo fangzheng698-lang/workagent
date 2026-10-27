@@ -3250,3 +3250,44 @@ body { min-width: 0; min-height: 560px; }
 .payoff-details li {
   margin-bottom: 2px;
 }
+
+/* 右侧文件与本地预览。窄栏只看目录和本机页面，不做成浏览器。 */
+.inspector-tabs { flex-wrap: wrap; }
+.session-files { min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+.sf-root, .sf-row {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
+.sf-root {
+  padding: 8px; border: 1px solid var(--line); border-radius: 9px; background: #fff;
+}
+.sf-root code, .sf-row span, .sf-where code {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sf-root code { flex: 1; font-size: 10px; color: #31445f; }
+.sf-where {
+  display: flex; align-items: center; gap: 5px; width: 100%;
+  border: 1px solid var(--line); border-radius: 8px; background: #fff;
+  color: #31445f; text-align: left; padding: 6px 8px;
+}
+.sf-note { margin: 0; color: var(--green); font-size: 10.5px; }
+.sf-list { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow: auto; }
+.sf-row {
+  border: 0; background: transparent; color: #4d5c74; text-align: left;
+  border-radius: 7px; padding: 5px 8px; font-size: 11px;
+}
+.sf-row.active, .sf-row:hover { background: #f3f7ff; }
+.sf-row.touched span { color: #1d6b4a; }
+.sf-row em { margin-left: auto; color: var(--green); font-style: normal; font-size: 9px; }
+.sf-preview {
+  max-height: 180px; overflow: auto; margin: 0; padding: 8px;
+  border-radius: 8px; background: #f7f9fd; color: #31445f;
+  font-size: 10px; white-space: pre-wrap;
+}
+.live-preview { min-height: 420px; display: flex; flex-direction: column; gap: 8px; }
+.lp-bar { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.lp-bar b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.lp-dot { width: 7px; height: 7px; border-radius: 50%; background: #c3cee0; }
+.lp-dot.up { background: var(--green); }
+.lp-dot.down { background: var(--red); }
+.lp-frame { flex: 1; min-height: 360px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+.lp-wait { padding: 28px 12px; text-align: center; color: #6d7c96; }
