@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, shell, screen } from "electron";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -220,6 +220,12 @@ function createWindow() {
     minWidth: 880,
     minHeight: 560,
     title: "Cortex",
+    /**
+     * 窗口图标。macOS Dock 由 bootstrap 里的 dock.setIcon 负责；
+     * 这里给 Windows / Linux 任务栏，以及开发态窗口本身。
+     * 文件必须是 PNG：Electron 的 icon 选项不吃 .icns。
+     */
+    icon: path.join(__dirname, "..", "build", "icon.png"),
     backgroundColor: "#f4f7fc",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: {
@@ -247,8 +253,21 @@ function createWindow() {
    */
   win.once("ready-to-show", () => {
     if (process.platform === "darwin") app.dock?.show();
+    // center() 在窗口落在已拔掉的外接屏时不会把它拉回来。
+    // 按当前主屏工作区重算坐标，保证出现在正在用的那块屏幕上。
+    const area = screen.getPrimaryDisplay().workArea;
+    const b = win?.getBounds();
+    if (win && b) {
+      win.setBounds({
+        x: Math.round(area.x + (area.width - b.width) / 2),
+        y: Math.round(area.y + (area.height - b.height) / 2),
+        width: b.width,
+        height: b.height,
+      });
+    }
     win?.show();
     win?.focus();
+    win?.moveTop();
     if (process.platform === "darwin") app.focus({ steal: true });
     logWindow("ready-to-show");
   });

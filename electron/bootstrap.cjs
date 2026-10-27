@@ -112,6 +112,21 @@ if (logSink) {
 }
 
 /**
+ * Dock 图标必须在窗口出现之前设。
+ *
+ * 开发态跑的是 node_modules 里的 Electron.app，它自带原子图标。
+ * 不调用 dock.setIcon 的话，Dock 永远显示那颗原子，build/icon.png
+ * 换多少次都不会出现。打包版靠 icon.icns，这条开发路径不走打包。
+ */
+try {
+  if (process.platform === "darwin" && app.dock) {
+    app.dock.setIcon(path.join(__dirname, "..", "build", "icon.png"));
+  }
+} catch {
+  /* 图标缺失不应挡住启动 */
+}
+
+/**
  * 单实例锁：多开会各自持有 Pi session，容易写坏同一会话目录。
  *
  * 但它依赖 Chromium 的 SingletonLock/Socket，在受限宿主（容器、CI、
