@@ -17,7 +17,99 @@
  * 不依赖 Electron 内部的 ESM 互操作实现。
  */
 const { app, dialog } = require("electron");
+const fs = require("node:fs");
 const path = require("node:path");
+
+/**
+ * stdout / stderr 的写失败守卫（EPIPE）。
+ *
+ * 症状（2026-10-27 实测）：被别的进程用**管道**拉起时 —— Playwright、
+ * CI、父 shell 都算 —— 对方一退出，fd 1 的读端就关了。此后主进程任何
+ * console.log 都会 EPIPE。
+ *
+ * ⚠️ 关键在于它**不是同步 throw**：Node 把写失败作为异步 'error' 事件
+ * 发给 process.stdout 流对象，所以调用点的 try/catch 完全兜不住
+ * （electron/main.ts 里 `pi:start` 的 try/catch 就是这么被穿透的），
+ * 一路冒泡到下面的 uncaughtException，用户看到的是误导性的
+ * 「Cerebro 启动失败」。
+ *
+ * 诊断日志写不出去顶多是看不到日志，不该让主进程崩。这里显式吃掉。
+ * 注意要在最前面装：任何时候的写失败都可能先于业务代码到达。
+ */
+const swallowStdioError = (stream) => {
+  stream?.on?.("error", () => {
+    /* 管道断了/流已销毁都属预期内的宿主环境，不做处理 */
+  });
+};
+swallowStdioError(process.stdout);
+swallowStdioError(process.stderr);
+
+/**
+ * `CEREBRO_LOG_FILE`：把主进程日志同时写进一个文件。
+ *
+ * 为什么需要它：上面的守卫修好的是"不崩"，但管道断掉之后日志就是
+ * **静默丢失** —— 排查问题时一个字都看不到。偏偏被 Playwright / CI /
+ * 父 shell 拉起的实例都逃不开这个处境，而这些正是最需要留证件的场景。
+ *
+ * 做法是在 stdout/stderr 的 write 上做 tee，而不是改各处 console.log：
+ * 主进程日志散在多个模块里，逐个改既漏又脆弱；tee 一次覆盖全部，
+ * 连 Node 自己写的东西（deprecation warning 等）也留得住。
+ *
+ * tee 用**追加**语义：同一次运行的重复启动不会把上一次的日志截掉。
+ * 写文件失败只警告一次并放弃 tee，绝不因为它挡住应用启动。
+ */
+const teeStdioToFile = (file) => {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+  } catch {
+    /* 目录建不出来时 createWriteStream 会再报一次，统一由 sink 的 error 兜 */
+  }
+  const sink = fs.createWriteStream(file, { flags: "a" });
+  let broken = false;
+  sink.on("error", () => {
+    if (broken) return;
+    broken = true;
+    /* 磁盘满 / 目录只读：只提示一次，之后不再往这个文件写 */
+    try {
+      process.stderr.write(`[cerebro] 日志文件写入失败，已停止落盘：${file}\n`);
+    } catch {
+      /* 连 stderr 也写不出去，那就确实没有输出渠道了 */
+    }
+  });
+
+  const tee = (stream) => {
+    const orig = stream.write.bind(stream);
+    stream.write = (chunk, encoding, cb) => {
+      if (!broken) {
+        try {
+          sink.write(chunk);
+        } catch {
+          /* 交给 sink 的 error 处理器，这里只保证不往外抛 */
+        }
+      }
+      return orig(chunk, encoding, cb);
+    };
+  };
+  tee(process.stdout);
+  tee(process.stderr);
+  return sink;
+};
+
+/** 绝对化：Playwright / CI 常从别处拉起，相对路径会落到意料之外的位置。 */
+const logFile = process.env.CEREBRO_LOG_FILE
+  ? path.resolve(process.env.CEREBRO_LOG_FILE)
+  : null;
+const logSink = logFile ? teeStdioToFile(logFile) : null;
+if (logSink) {
+  try {
+    process.stdout.write(
+      `\n===== Cortex 主进程启动 ${new Date().toISOString()} · pid ${process.pid} =====\n` +
+      `[cerebro] 日志落盘：${logFile}\n`,
+    );
+  } catch {
+    /* 启动横幅写不出去不影响后续 */
+  }
+}
 
 /**
  * 单实例锁：多开会各自持有 Pi session，容易写坏同一会话目录。
