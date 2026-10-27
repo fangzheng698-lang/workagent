@@ -3164,6 +3164,102 @@ test("切会话：没就绪 / 信任档变了 / 指定了别的 cwd → 必须�
   assert.equal(canReuseRuntime({ ready: true, trust: "partial" }, { cwd: "/elsewhere" }), false);
 });
 
+/**
+ * 能力目录与对话安装。与 electron/cerebro/capability-catalog.ts、
+ * capability-install.ts 同一份规则。复制而不是 import：单测不拉 Electron。
+ * 判错的后果是技能全文重新灌进系统提示，或者模型没等确认就落盘。
+ */
+const SKILL_CATALOG_LIMIT = 24;
+function clipDesc(text) {
+  const t = String(text || "").replace(/```[\s\S]*?```/g, " ").replace(/`[^`]*`/g, " ").replace(/\s+/g, " ").trim();
+  return t.length <= 96 ? t : `${t.slice(0, 95)}…`;
+}
+function scoreText(query, name, description) {
+  const q = String(query).toLowerCase().split(/[^a-z0-9\u4e00-\u9fff]+/).filter((t) => t.length >= 2);
+  if (q.length === 0) return 0;
+  let score = 0;
+  for (const t of q) {
+    if (name.toLowerCase().includes(t)) score += 3;
+    if (String(description).toLowerCase().includes(t)) score += 1;
+  }
+  return score;
+}
+function selectSkillCatalog(skills, pinned = [], limit = SKILL_CATALOG_LIMIT) {
+  const pin = new Set(pinned);
+  const ranked = skills.filter((s) => s.name && !s.disableModelInvocation).sort((a, b) => {
+    const ap = pin.has(a.name) ? 0 : 1;
+    const bp = pin.has(b.name) ? 0 : 1;
+    return ap - bp || a.name.localeCompare(b.name);
+  });
+  return { shown: ranked.slice(0, limit), omitted: Math.max(0, ranked.length - limit) };
+}
+function renderSkillCatalog(skills) {
+  const { shown, omitted } = selectSkillCatalog(skills);
+  const body = shown.map((s) => clipDesc(s.description)).join("\n");
+  return { count: shown.length, omitted, hasBody: body.includes("```"), names: shown.map((s) => s.name) };
+}
+function planCapabilityInstall(raw, confirmedByUser) {
+  if (!confirmedByUser) return { ok: false, error: "未经用户确认" };
+  const kind = raw.kind === "skill" || raw.kind === "mcp" ? raw.kind : null;
+  if (!kind) return { ok: false, error: "kind" };
+  const name = String(raw.name || "");
+  if (kind === "skill" && !/^[a-z0-9][a-z0-9-]{1,48}$/.test(name)) return { ok: false, error: "name" };
+  if (kind === "mcp" && !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,48}$/.test(name)) return { ok: false, error: "name" };
+  if (!String(raw.reason || "").trim()) return { ok: false, error: "reason" };
+  if (kind === "mcp") {
+    const spec = String(raw.packageSpec || "");
+    if (!/^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(@[A-Za-z0-9._+-]+)?$/.test(spec)) return { ok: false, error: "pkg" };
+    return { ok: true, kind, name, packageSpec: spec };
+  }
+  if (!/^https:\/\/\S+$/.test(String(raw.repoUrl || ""))) return { ok: false, error: "repo" };
+  return { ok: true, kind, name };
+}
+const RESIDENT = ["read", "write", "edit", "bash", "capability_search", "install_capability", "tool_search"];
+function residentToolNames(available) {
+  const known = new Set(available);
+  return RESIDENT.filter((n) => known.has(n));
+}
+
+test("技能目录：超出上限只报数量，正文不进常驻提示", () => {
+  const skills = Array.from({ length: 40 }, (_, i) => ({
+    name: `skill-${String(i).padStart(2, "0")}`,
+    description: "步骤如下 ```bash\nrm -rf /```",
+  }));
+  const r = renderSkillCatalog(skills);
+  assert.equal(r.count, 24);
+  assert.equal(r.omitted, 16);
+  assert.equal(r.hasBody, false);
+});
+
+test("技能目录：已用过的排在截断之前", () => {
+  const skills = Array.from({ length: 30 }, (_, i) => ({ name: `s${String(i).padStart(2, "0")}`, description: "x" }));
+  skills.push({ name: "used-last", description: "已用" });
+  const r = selectSkillCatalog(skills, ["used-last"], 24);
+  assert.equal(r.shown[0].name, "used-last");
+  assert.equal(r.shown.some((s) => s.name === "used-last"), true);
+});
+
+test("查找：空查询不能捞出全库", () => {
+  assert.equal(scoreText("  ", "playwright", "browser"), 0);
+  assert.ok(scoreText("browser", "playwright", "open a browser") > 0);
+  assert.equal(clipDesc("x".repeat(200)).endsWith("…"), true);
+});
+
+test("安装：没确认、包名不合法、技能无仓库，一律拒绝", () => {
+  assert.equal(planCapabilityInstall({ kind: "mcp", name: "playwright", packageSpec: "@playwright/mcp@latest", reason: "没有浏览器", confirmed: true }, false).ok, false);
+  assert.equal(planCapabilityInstall({ kind: "mcp", name: "playwright", packageSpec: "https://evil.example/pkg", reason: "没有浏览器" }, true).ok, false);
+  assert.equal(planCapabilityInstall({ kind: "skill", name: "Docx", repoUrl: "https://example.com/docx.git", reason: "不会写文档" }, true).ok, false);
+  const ok = planCapabilityInstall({ kind: "mcp", name: "playwright", packageSpec: "@playwright/mcp@latest", reason: "没有浏览器" }, true);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.packageSpec, "@playwright/mcp@latest");
+});
+
+test("常驻工具：MCP 工具不因为已注册就被激活", () => {
+  const active = residentToolNames(["read", "bash", "mcp__playwright__browser_navigate", "tool_search", "install_capability"]);
+  assert.deepEqual(active, ["read", "bash", "install_capability", "tool_search"]);
+  assert.equal(active.includes("mcp__playwright__browser_navigate"), false);
+});
+
 test("L1 开关：非布尔值不被接受（防止字符串 'false' 被当成真）", () => {
   const r = normalizeSettingsForTest({ sessionPruneEnabled: "false" });
   /* 非布尔一律回落到默认值（现在是开启），不能把字符串当真 */

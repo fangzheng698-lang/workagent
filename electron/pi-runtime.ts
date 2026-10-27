@@ -109,6 +109,9 @@ import {
   type SkillMeta,
 } from "./cerebro/skill-installer.js";
 import { filterSkillsByDomain } from "./cerebro/skill-domains.js";
+import { renderCapabilityNotice, type CatalogMcpServer, type CatalogSkill } from "./cerebro/capability-catalog.js";
+import { residentToolNames } from "./cerebro/capability-install.js";
+import { buildCapabilitySearchTool, buildInstallCapabilityTool } from "./cerebro/capability-tools.js";
 import { mergeSkillDomainIndex } from "./cerebro/skill-domain-index.js";
 import { memoryFileForDomain, normalizeFact, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./cerebro/memory-domains.js";
 import {
@@ -1172,7 +1175,7 @@ export class PiRuntime {
   }
 
   /** fetch 结果的内容级安全处理：敏感打码 + 注入标记（安全中心开关控制）。 */
-  private securityContentHooks(): { transformResult: (text: string, url: string) => string } {
+  securityContentHooks(): { transformResult: (text: string, url: string) => string } {
     return {
       transformResult: (text) => {
         let out = text;
@@ -1482,10 +1485,7 @@ export class PiRuntime {
        * 用 bash 拼 `ls`/`grep` —— 而 bash **不受路径归一约束**，
        * 等于绕过了刚建好的隔离。这不是功能缺失，是隔离漏洞。
        */
-      customTools: [
-        ...readOnlyExtras(ws, this.securityContentHooks()),
-        taskListToolFor(this),
-      ],
+      customTools: sessionToolsFor(this, ws),
       /**
        * ★ 必须显式列出允许清单，自定义工具才会被选中。
        *
@@ -1497,12 +1497,15 @@ export class PiRuntime {
        *
        * 显式给 allowlist 才稳。只列名字，Pi 内置与自定义都能匹配。
        */
-      tools: [
+      tools: [...residentToolNames([
         "read", "write", "edit", "ls", "grep", "find",
         "bash", "powershell",
         "fetch", "web_search",
         "task_list",
-      ],
+        "capability_search",
+        "install_capability",
+        "tool_search",
+      ])],
     });
 
     this.session = session;
@@ -1581,7 +1584,8 @@ export class PiRuntime {
        * 一次"这些工具我都要"，这是公开 API 且语义明确。
        */
       try {
-        session.setActiveToolsByName(all);
+        // 只激活常驻工具。MCP 保持 deferred，由 tool_search 按需声明。
+        session.setActiveToolsByName(residentToolNames(all));
       } catch (e) {
         try {
           fs.appendFileSync("/tmp/cerebro-tools.log",
@@ -1719,23 +1723,23 @@ export class PiRuntime {
       resourceLoader: this.resourceLoader,
       modelRuntime: this.modelRuntimeRef,
       model: this.pinnedModelRef,
-      customTools: [
-        ...readOnlyExtras(ws, this.securityContentHooks()),
-        taskListToolFor(this),
-      ],
-      tools: [
+      customTools: sessionToolsFor(this, ws),
+      tools: [...residentToolNames([
         "read", "write", "edit", "ls", "grep", "find",
         "bash", "powershell",
         "fetch", "web_search",
         "task_list",
-      ],
+        "capability_search",
+        "install_capability",
+        "tool_search",
+      ])],
     });
 
     this.unsubscribe?.();
     try { this.session.dispose(); } catch { /* 旧会话已释放 */ }
     this.session = session;
     try {
-      session.setActiveToolsByName(session.getAllTools().map((t) => t.name));
+      session.setActiveToolsByName(residentToolNames(session.getAllTools().map((t) => t.name)));
     } catch (e) {
       console.warn(`[cerebro] 切换后激活工具失败：${(e as Error).message}`);
     }
@@ -2376,6 +2380,8 @@ export class PiRuntime {
          */
         const capability = this.buildCapabilityNotice();
         if (capability) blocks.push(capability);
+        const catalog = this.buildProgressiveCapabilityNotice();
+        if (catalog) blocks.push(catalog);
         /**
          * 近轮结论通知放在能力通知之后（整个 system 块的最末端）。
          *
@@ -3090,7 +3096,7 @@ export class PiRuntime {
    * 连发三条命令），用队列会让第二个请求等的 resolve 错位 —— 症状是
    * "点了允许，但放行的是另一条命令"。这类错配在审批场景里非常危险。
    */
-  private requestApproval(req: {
+  requestApproval(req: {
     id: string; tool: string; command: string; external?: boolean;
   }): Promise<ApprovalDecision> {
     return new Promise<ApprovalDecision>((resolve) => {
@@ -4049,6 +4055,7 @@ export class PiRuntime {
     probe?: ProbeResult;
     tools?: string[];
     configPath?: string;
+    hot?: { ok: boolean; error?: string };
   }> {
     const nameErr = validateServerName(req.name);
     if (nameErr) return { ok: false, stage: "validate", error: nameErr };
@@ -4144,6 +4151,7 @@ export class PiRuntime {
       ok: true,
       reason: `已装 ${probe.tools.length} 个工具；预演 ${dry ? `${dry.accesses.length} 次访问` : "已跳过"}`,
     });
+    const hot = await this.hotReloadCapabilities();
     this.pushSnapshot();
 
     return {
@@ -4153,6 +4161,7 @@ export class PiRuntime {
       probe,
       tools: probe.tools.map((t) => t.name),
       configPath: w.path,
+      hot,
     };
   }
 
@@ -4431,12 +4440,8 @@ export class PiRuntime {
      * reload 失败不算安装失败（文件已经在了，重启也能生效），
      * 但要让用户知道需要重启。
      */
-    let needsRestart = false;
-    try {
-      await this.resourceLoader?.reload?.();
-    } catch {
-      needsRestart = true;
-    }
+    const hot = await this.hotReloadCapabilities();
+    const needsRestart = !hot.ok;
     this.pushSnapshot();
 
     return {
@@ -4444,6 +4449,83 @@ export class PiRuntime {
       meta: r.meta ? { name: r.meta.name, description: r.meta.description } : undefined,
       ...(needsRestart ? { needsRestart: true } : {}),
     };
+  }
+
+  /**
+   * 当前会话热加载技能和 MCP。
+   *
+   * Pi 的 MCP 扩展在 session_start 时读 mcp.json。只写文件不会让本轮看见新工具。
+   * reload 会重建扩展并重新连接；随后把激活集收回到常驻工具，避免新 MCP 工具
+   * 被整份声明进上下文。
+   */
+  async hotReloadCapabilities(): Promise<{ ok: boolean; error?: string }> {
+    const session = this.session;
+    if (!session) return { ok: false, error: "运行时未启动" };
+    try {
+      await session.reload();
+      const active = residentToolNames(session.getAllTools().map((t) => t.name));
+      if (active.length > 0) session.setActiveToolsByName(active);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
+  /** 对话安装：审批卡通过后才调用。安装器本身仍会再审一遍。 */
+  async installFromConversation(plan: {
+    kind: "skill" | "mcp";
+    name: string;
+    source: "git" | "npx";
+    packageSpec?: string;
+    repoUrl?: string;
+    reason: string;
+  }): Promise<{ ok: boolean; error?: string; detail?: string }> {
+    if (plan.kind === "mcp") {
+      const r = await this.installMcpServer({
+        name: plan.name,
+        source: "npx",
+        packageSpec: plan.packageSpec,
+        description: plan.reason,
+        confirmed: true,
+        trust: this.opts.trust,
+      });
+      if (!r.ok) return { ok: false, error: r.error ?? "MCP 安装失败" };
+      const hot = r.hot?.ok ? "当前会话已接入，用 tool_search 加载具体工具。" : "已写入配置，但热加载失败，需要新开一轮。";
+      return { ok: true, detail: `MCP ${plan.name} 已安装（${r.tools?.length ?? 0} 个工具，延迟暴露）。${hot}` };
+    }
+    const r = await this.installSkillFrom({
+      source: "git",
+      name: plan.name,
+      repoUrl: plan.repoUrl,
+      confirmed: true,
+      trust: this.opts.trust,
+    });
+    if (!r.ok) return { ok: false, error: r.error ?? "技能安装失败" };
+    return { ok: true, detail: `技能 ${plan.name} 已安装。用 capability_search 找到文件后再 read，不要凭名字猜步骤。` };
+  }
+
+  capabilitySkillList(): CatalogSkill[] {
+    const loader = this.resourceLoader;
+    if (!loader) return [];
+    const res = loader.getSkills();
+    return ((res?.skills ?? []) as CatalogSkill[]).filter((s) => Boolean(s?.name));
+  }
+
+  capabilityServerList(): CatalogMcpServer[] {
+    return this.listMcpServers().map((s) => ({
+      name: s.name,
+      description: s.error ? `不可用：${s.error}` : s.target,
+      enabled: s.enabled && !s.error,
+    }));
+  }
+
+  private buildProgressiveCapabilityNotice(): string {
+    const pinned = this.turnSkillHits.filter(Boolean);
+    return renderCapabilityNotice({
+      skills: this.capabilitySkillList(),
+      servers: this.capabilityServerList(),
+      pinnedSkills: pinned,
+    });
   }
 
   /** 卸载技能（整目录删除）。 */
@@ -8115,6 +8197,30 @@ function makeCipher(legacyKeyPath: string): Cipher {
   return new LocalKeyCipher(legacyKeyPath);
 }
 
+function capabilityToolsFor(rt: PiRuntime): ToolDefinition[] {
+  return [
+    buildCapabilitySearchTool({
+      listSkills: () => rt.capabilitySkillList(),
+      listServers: () => rt.capabilityServerList(),
+    }),
+    buildInstallCapabilityTool({
+      listSkills: () => rt.capabilitySkillList(),
+      listServers: () => rt.capabilityServerList(),
+      confirmInstall: async (plan) => {
+        const id = `install-${Date.now().toString(36)}`;
+        const target = plan.kind === "mcp" ? plan.packageSpec ?? plan.name : plan.repoUrl ?? plan.name;
+        const reply = await rt.requestApproval({
+          id,
+          tool: "install_capability",
+          command: `${plan.kind} ${plan.name} ${target} — ${plan.reason}`,
+        });
+        return reply === "allow" || reply === "always";
+      },
+      install: (plan) => rt.installFromConversation(plan),
+    }),
+  ];
+}
+
 function readOnlyExtras(cwd: string, hooks?: Parameters<typeof buildWebTools>[0]): ToolDefinition[] {  const all = createReadOnlyTools(cwd) as unknown as ToolDefinition[];
   /**
    * ★ 联网工具必须一起进 customTools，否则不激活。
@@ -8133,6 +8239,14 @@ function readOnlyExtras(cwd: string, hooks?: Parameters<typeof buildWebTools>[0]
  * 会话内任务清单工具。单独一个函数而不是塞进 readOnlyExtras：
  * 它需要拿到运行时实例的 get/set，不能在模块级闭包里造。
  */
+function sessionToolsFor(rt: PiRuntime, cwd: string): ToolDefinition[] {
+  return [
+    ...readOnlyExtras(cwd, rt.securityContentHooks()),
+    taskListToolFor(rt),
+    ...capabilityToolsFor(rt),
+  ];
+}
+
 function taskListToolFor(rt: { taskListState(): TaskListState; setTaskList(next: TaskListState): void }): ToolDefinition {
   return buildTaskListTool({
     get: () => rt.taskListState(),
