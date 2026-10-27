@@ -7594,6 +7594,7 @@ export class PiRuntime {
     const { runMultiAgent } = await import("./agents/runner.js");
     const { PiAgentRunner } = await import("./agents/pi-runner.js");
     const { createWorkerGuard } = await import("./agents/worker-guard.js");
+    const { buildSummaryText, pickBudgets } = await import("./agents/summarize.js");
     const { createAgentSession, DefaultResourceLoader } = await import("@earendil-works/pi-coding-agent");
 
     const agentDir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
@@ -7728,8 +7729,50 @@ export class PiRuntime {
       });
 
       return {
-        async prompt(text: string) {
-          await session.prompt(text);
+        /**
+         * ⚠️ `signal` 必须接受并**转换成真正的 abort**。
+         *
+         * ## 之前的真实缺陷（2026-10-28 修）
+         *
+         * 这里签名只有 `text`，而 `pi-runner` 调的是
+         * `prompt(instruction, signal)` —— 第二个参数被静默丢弃。
+         * 后果：调度器 5 分钟超时后 `AbortController.abort()` 只让
+         * `await` 那一侧 reject（上层看到 ok=false/超时），
+         * **worker 的模型轮次仍在后台烧 token 直到自己跑完**。
+         * 症状是"已超时但成本没停"，trace 里看不到任何异常。
+         *
+         * ## 为什么不用 `session.prompt(text, { signal })`
+         *
+         * 已核实 SDK 类型（`dist/core/agent-session.d.ts:176` 起）：
+         * `PromptOptions` 只有 `expandPromptTemplates` / `images` /
+         * `streamingBehavior` / `source` / `preflightResult`，
+         * **没有 signal**。传进去会被类型检查拒绝（或运行期无视），
+         * 写成"看起来对"的调用等于又制造一次静默失效。
+         *
+         * SDK 提供的正式入口是 `session.abort(): Promise<void>`
+         * ——"Abort current operation and wait for agent to become idle"。
+         * 所以这里监听 signal，触发时调 abort。
+         */
+        async prompt(text: string, signal?: AbortSignal) {
+          if (signal?.aborted) throw new Error("任务被中止（未开始执行）");
+
+          /** 监听中止：signal 触发时立刻 abort 当前 run。 */
+          const onAbort = () => {
+            void session.abort().catch(() => { /* 已结束 */ });
+          };
+          signal?.addEventListener("abort", onAbort, { once: true });
+          try {
+            await session.prompt(text);
+          } finally {
+            signal?.removeEventListener("abort", onAbort);
+          }
+
+          /**
+           * 已经中止的轮次不该被当成正常产出。
+           * 抛出去让 runner 走"被中止"分支，而不是返回半截文本当成功。
+           */
+          if (signal?.aborted) throw new Error("任务被中止");
+
           const msgs = (session.messages ?? []) as Array<{ role?: string; content?: unknown }>;
           const last = msgs.filter((m) => m?.role === "assistant").pop();
           if (!last) return "";
@@ -7815,20 +7858,95 @@ export class PiRuntime {
       },
     );
 
-    /** 把结果落进对话：一条 notice + 详细内容。 */
+    /**
+     * 把结果落成**有界摘要**，并把完整输出落盘。
+     *
+     * ## 为什么不直接拼 details 全文（外部证据）
+     *
+     * Anthropic《Effective context engineering for AI agents》：
+     * "Each subagent might explore extensively, using tens of thousands of
+     *  tokens or more, but returns only a condensed, distilled summary of
+     *  its work (often 1,000-2,000 tokens)."
+     *
+     * Codex subagents 文档把"Return summaries from subagents instead of raw
+     * intermediate output"列为子代理工作流的首要收益，并指出原始回传会导致
+     * context pollution（有用信息被噪声埋掉）与 context rot（越长越差）。
+     *
+     * 直接拼全文的代价随 worker 数线性放大：N 个 worker 各 5000 字，
+     * 一次多 1.5 万字过程叙述，而主模型要的是结论。
+     *
+     * ## 但 notice 其实不进模型上下文
+     *
+     * 已核实：`emit()` 只发 IPC 事件给渲染层，不写 session。
+     * 所以这条路径**当前并不会撑爆模型上下文** —— 它撑爆的是
+     * UI 和会话历史回放。真正的"回灌"缺口在别处（多 Agent 结果
+     * 模型完全看不到），那是架构决策，不在这里顺手改。
+     *
+     * 即便如此，摘要化仍然必要：notice 会进 UI 与会话记录，
+     * 用户回头看时需要的也是结论 + 产物路径，不是 worker 的试错过程。
+     *
+     * ## 原文不丢
+     *
+     * 完整输出写到 `<会话>/.cerebro/agent-outputs/<traceId>/`，
+     * 摘要里给路径。用户点得开，模型需要时能 read。
+     */
+    const outDir = path.join(ws, ".cerebro", "agent-outputs", traceId);
+    const savedPaths: string[] = [];
+    try {
+      fs.mkdirSync(outDir, { recursive: true });
+      result.details.forEach((d, i) => {
+        const name = `worker-${i + 1}.md`;
+        const body = d.ok ? (d.output ?? "") : (d.error ?? "");
+        if (!body) return;
+        fs.writeFileSync(
+          path.join(outDir, name),
+          `# ${d.title}\n\n状态：${d.ok ? "成功" : "失败"}\n\n${body}\n`,
+          "utf8",
+        );
+        savedPaths.push(path.relative(ws, path.join(outDir, name)));
+      });
+    } catch (e) {
+      /* 落盘失败不该让整个任务失败 —— 摘要仍然给，只是少了全文入口。 */
+      console.log(`[cerebro] 多 Agent 输出落盘失败：${(e as Error).message}`);
+    }
+
+    const budgets = pickBudgets(
+      result.details.map((d) => ({ ok: d.ok, output: d.output })),
+    );
     const detailText = result.details
-      .map((d, i) => `### ${i + 1}. ${d.title}${d.ok ? "" : "（失败）"}\n\n${d.ok ? (d.output ?? "") : (d.error ?? "")}`)
+      .map((d, i) =>
+        buildSummaryText(
+          {
+            title: d.title,
+            ok: d.ok,
+            output: d.output,
+            error: d.error,
+            fullOutputPath: savedPaths[i],
+          },
+          budgets[i],
+        ),
+      )
       .join("\n\n");
+
     this.emit({
       type: "notice",
       text: [`【多 Agent · ${result.topology ?? "未执行"}】`, result.summary, detailText].join("\n\n"),
     });
 
+    /**
+     * 返回值只带摘要 —— 它会被渲染层存进会话记录。
+     * 回传全文会让"切走再回来"这条路径也变慢。
+     */
     return {
       ok: result.ok,
       summary: result.summary,
       topology: result.topology,
-      details: result.details,
+      details: result.details.map((d, i) => ({
+        title: d.title,
+        ok: d.ok,
+        output: d.ok ? buildSummaryText({ title: d.title, ok: true, output: d.output }, budgets[i]) : undefined,
+        error: d.error,
+      })),
       unfinished: result.unfinished,
       messageCount: result.messages.length,
       ...(result.error ? { error: result.error } : {}),
