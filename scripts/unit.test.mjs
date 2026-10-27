@@ -3138,6 +3138,32 @@ test("L1 参数：非数字/NaN 回落到默认，不产生 NaN 参数", () => {
   assert.equal(r.sessionPruneMaxChars, 1_500);
 });
 
+/**
+ * 切会话复用判定。与 electron/cerebro/session-reuse.ts 同一份逻辑。
+ *
+ * 复制而不是 import：那个文件在 electron/ 下，单测不拉 Electron。
+ * 判错的后果是点最近会话又整段重扫 MCP，或者信任档变了还沿用旧审批。
+ */
+function canReuseRuntime(current, opts) {
+  if (!current?.ready) return false;
+  if (opts.cwd) return false;
+  if (opts.trust !== undefined && opts.trust !== current.trust) return false;
+  return true;
+}
+
+test("切会话：已就绪且信任档没变 → 复用，不拆 runtime", () => {
+  const current = { ready: true, trust: "partial" };
+  assert.equal(canReuseRuntime(current, {}), true);
+  assert.equal(canReuseRuntime(current, { trust: "partial" }), true);
+});
+
+test("切会话：没就绪 / 信任档变了 / 指定了别的 cwd → 必须重建", () => {
+  assert.equal(canReuseRuntime(null, { trust: "partial" }), false);
+  assert.equal(canReuseRuntime({ ready: false, trust: "partial" }, {}), false);
+  assert.equal(canReuseRuntime({ ready: true, trust: "partial" }, { trust: "full" }), false);
+  assert.equal(canReuseRuntime({ ready: true, trust: "partial" }, { cwd: "/elsewhere" }), false);
+});
+
 test("L1 开关：非布尔值不被接受（防止字符串 'false' 被当成真）", () => {
   const r = normalizeSettingsForTest({ sessionPruneEnabled: "false" });
   /* 非布尔一律回落到默认值（现在是开启），不能把字符串当真 */

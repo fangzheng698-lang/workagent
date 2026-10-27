@@ -130,6 +130,9 @@ export type Runtime = ReturnType<typeof usePiRuntime>;
 
 export function usePiRuntime() {
   const [conn, setConn] = useState<ConnState>("idle");
+  /** 给 start() 读，避免把 conn 放进依赖导致每次切会话重建回调。 */
+  const connRef = useRef<ConnState>("idle");
+  connRef.current = conn;
   const [error, setError] = useState("");
   const [workspace, setWorkspace] = useState("");
   const [blocks, setBlocks] = useState<ChatBlock[]>([]);
@@ -807,7 +810,14 @@ export function usePiRuntime() {
       setError("未在 Electron 窗口中运行：请在 npm run electron:dev 下使用");
       return false;
     }
-    setConn("starting");
+    /**
+     * 已经连上时切会话，不把连接态打回「启动中」。
+     *
+     * 侧栏的转圈读的就是这个状态。同工作区切换主进程会复用已加载的
+     * 模型 / 技能 / MCP，界面不该再显示成整段重启。冷启动（还没 ready）
+     * 仍走 starting，失败也仍要标出来。
+     */
+    if (connRef.current !== "ready") setConn("starting");
     setError("");
     /**
      * 先等设置加载完再启动 —— 否则 trustRef 还是默认值 "partial"，
@@ -829,7 +839,11 @@ export function usePiRuntime() {
       await hydrateHistory();
       return true;
     }
-    setConn("error");
+    /**
+     * 复用失败（例如本轮还在执行）时，旧会话还在、连接没断。
+     * 打成 error 会让侧栏变成「启动失败」，和事实相反。
+     */
+    if (connRef.current !== "ready") setConn("error");
     setError(r.error);
     return false;
   }, [refresh, hydrateHistory]);
@@ -1137,6 +1151,8 @@ export function usePiRuntime() {
     pendingNew.current = null;
     setBlocks([]);
     setTurnEndedAt(null);
+    /* 切走 = 这一轮的执行指示不再属于当前界面。主进程拒绝正在执行的切换。 */
+    setStreaming(false);
     const b = bridge();
     if (b) await b.saveSettings({ conversationId });
     const ok = await start({ conversationId, projectId });
