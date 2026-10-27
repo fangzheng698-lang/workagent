@@ -33,3 +33,5 @@ release-*/
 # demo / 试跑产物（模型输出体积大，不入库）
 /demo-out/
 /out/
+.replay/
+dist2-next/
