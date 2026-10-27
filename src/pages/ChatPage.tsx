@@ -57,12 +57,12 @@ type Drawer = "tree" | "tasks" | "workspace" | null;
 
 /** 建议卡：每一条都会真的发出去，所以不能写"试试越界"这种会让工具失败的话术之外的内容。 */
 const SUGGESTIONS = [
-  { icon: FolderOpen, tone: "blue", title: "看看工作区里有什么", sub: "让知僚用 ls 列出会话目录并解释每个文件" },
+  { icon: FolderOpen, tone: "blue", title: "看看工作区里有什么", sub: "让cortex用 ls 列出会话目录并解释每个文件" },
   { icon: Activity, tone: "green", title: "写个脚本算统计数据", sub: "生成脚本 + 数据文件，每步工具调用都可见" },
   { icon: GitBranch, tone: "violet", title: "从这里 fork 一个分支", sub: "发完这条后，点对话右上角「会话树」看真实 fork 点" },
   { icon: Wrench, tone: "amber", title: "试着读 /etc/passwd", sub: "会被路径守卫拦下，理由会显示在工具块里" },
   { icon: SquareTerminal, tone: "gray", title: "跑一条 shell 命令", sub: "部分信任下会被阻断并回给模型理由" },
-  { icon: Clock3, tone: "gray", title: "继续上次会话", sub: "知僚的会话文件会自动恢复上下文" },
+  { icon: Clock3, tone: "gray", title: "继续上次会话", sub: "cortex的会话文件会自动恢复上下文" },
 ];
 
 export default function ChatPage({
@@ -1367,15 +1367,15 @@ export default function ChatPage({
       <div className="chat-page">
         <div className="welcome">
           <div className="orb"><CortexAvatar /></div>
-          <h2>你好，知僚</h2>
+          <h2>你好，cortex</h2>
           <p>
             {rt.conn === "ready"
               ? "我可以帮你完成任务，从问题解答到复杂的工作流协作。"
               : rt.conn === "unavailable"
-                ? "当前在浏览器里预览，知僚只在桌面窗口中可用。"
+                ? "当前在浏览器里预览，cortex只在桌面窗口中可用。"
                 : rt.conn === "error"
                   ? "运行时启动失败，请看下方错误。"
-                  : "正在启动知僚…"}
+                  : "正在启动cortex…"}
           </p>
           <div className="capability-row">
             {CAPABILITY_LIST.map(({ id, label }) => (
@@ -1389,7 +1389,7 @@ export default function ChatPage({
         {rt.error && (
           <div className="startup-error">
             <ShieldAlert size={16} />
-            <div><b>知僚启动失败</b><span>{rt.error}</span></div>
+            <div><b>cortex启动失败</b><span>{rt.error}</span></div>
             <button className="secondary-button" onClick={() => void rt.start()}>重试</button>
           </div>
         )}
@@ -1573,7 +1573,7 @@ export default function ChatPage({
         aria-live="polite"
       >
         {rt.blocks.length === 0 && (
-          <EmptyState title="还没有消息" hint="说点什么，知僚会真的去执行。" />
+          <EmptyState title="还没有消息" hint="说点什么，cortex会真的去执行。" />
         )}
         {/*
           ★ 一轮 = 一个过程折叠体 + 答案。
@@ -1653,7 +1653,7 @@ export default function ChatPage({
           </div>
         )}
         {rt.streaming && (
-          <div className="streaming-line"><span className="run-dot" aria-hidden /> 知僚正在处理…</div>
+          <div className="streaming-line"><span className="run-dot" aria-hidden /> cortex正在处理…</div>
         )}
         {/* 重新生成会丢内容时的确认条，紧贴操作发生处 */}
         {regenBanner}

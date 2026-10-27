@@ -220,7 +220,7 @@ function createWindow() {
      */
     minWidth: 880,
     minHeight: 560,
-    title: "知僚",
+    title: "聆析",
     /**
      * 窗口图标。macOS Dock 由 bootstrap 里的 dock.setIcon 负责；
      * 这里给 Windows / Linux 任务栏，以及开发态窗口本身。

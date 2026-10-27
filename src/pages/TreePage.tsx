@@ -18,7 +18,7 @@ export default function TreePage({ rt, notify }: { rt: Runtime; notify: (m: stri
   const navigate = async (entryId: string) => {
     setNavigating(entryId);
     const r = await window.cerebro?.navigate(entryId);
-    notify(r?.ok ? `已跳转到 ${entryId.slice(0, 8)}…（知僚已重建上下文）` : `跳转失败：${r?.error ?? "无桥接"}`);
+    notify(r?.ok ? `已跳转到 ${entryId.slice(0, 8)}…（cortex已重建上下文）` : `跳转失败：${r?.error ?? "无桥接"}`);
     await rt.refresh();
     setNavigating("");
   };
@@ -33,7 +33,7 @@ export default function TreePage({ rt, notify }: { rt: Runtime; notify: (m: stri
       <div className="content-title">
         <div>
           <h2>会话树</h2>
-          <p>知僚原生 fork / navigateTree，分支共享前缀上下文</p>
+          <p>cortex原生 fork / navigateTree，分支共享前缀上下文</p>
         </div>
         <button className="secondary-button" onClick={() => void rt.refresh()}>
           <RefreshCw size={15} /> 刷新 fork 点
@@ -44,7 +44,7 @@ export default function TreePage({ rt, notify }: { rt: Runtime; notify: (m: stri
         <div className="tree-card">
           <div className="phead">可 fork 的用户消息（真实）</div>
           {rt.conn !== "ready" ? (
-            <EmptyState title="运行时未就绪" hint="连上知僚之后这里才会出现真实的 fork 点。" />
+            <EmptyState title="运行时未就绪" hint="连上cortex之后这里才会出现真实的 fork 点。" />
           ) : points.length === 0 ? (
             <EmptyState title="还没有可 fork 的用户消息" hint="先在对话里发一条消息，它就会成为第一个分叉点。" />
           ) : (
@@ -80,14 +80,14 @@ export default function TreePage({ rt, notify }: { rt: Runtime; notify: (m: stri
                 <div className="mini-row"><span>会话文件</span><code title={session.file}>{session.file ? "已落盘" : "未持久化"}</code></div>
               </>
             ) : (
-              <EmptyState title="会话未创建" hint="知僚未启动，暂无会话对象。" />
+              <EmptyState title="会话未创建" hint="cortex未启动，暂无会话对象。" />
             )}
           </div>
 
           <div className="pcard">
             <div className="phead">分支说明</div>
             <p className="muted-text">
-              分支不是复制对话，而是共享同一前缀上下文的分叉。跳转后知僚会重建到该节点
+              分支不是复制对话，而是共享同一前缀上下文的分叉。跳转后cortex会重建到该节点
               的上下文；若勾选 summarize，被放弃的分支会被摘要保留。
             </p>
           </div>
