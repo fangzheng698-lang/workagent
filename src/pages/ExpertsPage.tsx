@@ -190,7 +190,7 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
           </div>
           <div className="field-row">
             <label>系统提示画像（专家的人设与做事方式）</label>
-            <textarea rows={3} placeholder="追加到 Cortex 系统提示之后；留空 = 不注入"
+            <textarea rows={3} placeholder="追加到知僚系统提示之后；留空 = 不注入"
               value={draft.persona} onChange={(e) => setDraft({ ...draft, persona: e.target.value })} />
           </div>
           <div className="editor-actions">
@@ -219,8 +219,8 @@ const CAP_LABEL: Record<string, { text: string; tone: string }> = {
 
 /** 来源封面文案。 */
 const SOURCE_HINT: Record<string, string> = {
-  builtin: "Pi 自带与 Cortex 补全的文件/命令工具",
-  connector: "Cortex 实现的联网连接器",
+  builtin: "Pi 自带与知僚补全的文件/命令工具",
+  connector: "知僚实现的联网连接器",
   mcp: "来自 MCP 服务器的工具，按服务器分组",
   custom: "用户自行添加的工具，需重点审查",
 };
@@ -347,7 +347,7 @@ function ToolsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) 
       </div>
 
       {!connected && (
-        <EmptyState title="运行时未连接" hint="下面列出的是 Cortex 的内置工具；连上后可看到 MCP 服务器分组的真实工具并实时开关。" />
+        <EmptyState title="运行时未连接" hint="下面列出的是知僚的内置工具；连上后可看到 MCP 服务器分组的真实工具并实时开关。" />
       )}
 
       {/* 安装入口：npx 包 / 本地脚本 / 技能，都要过审查与探活 */}
@@ -572,7 +572,7 @@ function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void })
         )}
 
         {servers.length === 0 ? (
-          <EmptyState title="没有 MCP 服务器" hint="添加后 Cortex 会在下次会话启动时真实连接它。" />
+          <EmptyState title="没有 MCP 服务器" hint="添加后知僚会在下次会话启动时真实连接它。" />
         ) : (
           <div className="mcp-list">
             {servers.map((s) => (

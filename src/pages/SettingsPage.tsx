@@ -297,7 +297,7 @@ export default function SettingsPage({
             <>
               <h3>通用</h3>
               <div className="setting-row">
-                <div><b>Cortex Runtime</b><small>主进程内 createAgentSession + 真实 AgentSession</small></div>
+                <div><b>知僚 Runtime</b><small>主进程内 createAgentSession + 真实 AgentSession</small></div>
                 <span className={`task-status ${rt.conn === "ready" ? "已完成" : rt.conn === "error" ? "失败" : "待审批"}`}>{connText}</span>
               </div>
               <div className="setting-row">
@@ -659,9 +659,9 @@ export default function SettingsPage({
               <div className="setting-row">
                 <div>
                   <b>模型网关</b>
-                  <small>{rt.snapshot?.gateway ? `${rt.snapshot.gateway.providerId} @ ${rt.snapshot.gateway.baseUrl}` : "未配置（走 Cortex 自带 provider）"}</small>
+                  <small>{rt.snapshot?.gateway ? `${rt.snapshot.gateway.providerId} @ ${rt.snapshot.gateway.baseUrl}` : "未配置（走知僚自带 provider）"}</small>
                 </div>
-                <span className={`tag ${rt.snapshot?.gateway ? "" : "muted"}`}>{rt.snapshot?.gateway ? "已钉模型" : "Cortex 自选"}</span>
+                <span className={`tag ${rt.snapshot?.gateway ? "" : "muted"}`}>{rt.snapshot?.gateway ? "已钉模型" : "知僚自选"}</span>
               </div>
 
               {/*
@@ -716,7 +716,7 @@ export default function SettingsPage({
               </div>
 
               {rt.models.length === 0 ? (
-                <EmptyState title="读不到模型列表" hint="需要 Cortex 就绪；模型的凭据状态由 ModelRegistry 真实探测。" />
+                <EmptyState title="读不到模型列表" hint="需要知僚就绪；模型的凭据状态由 ModelRegistry 真实探测。" />
               ) : (
                 <div className="table-card">
                   <table>
@@ -754,7 +754,7 @@ export default function SettingsPage({
               </div>
 
               {!wsStats || !wsStats.root ? (
-                <EmptyState title="工作区统计不可用" hint="需要 Cortex 就绪后才能统计会话目录占用。" />
+                <EmptyState title="工作区统计不可用" hint="需要知僚就绪后才能统计会话目录占用。" />
               ) : (
                 <>
                   <div className="setting-row">
@@ -786,7 +786,7 @@ export default function SettingsPage({
               <h3>AI 安全防护</h3>
               <p className="muted-text">AI 智能分析、审批处理风险行为。</p>
               {!sec ? (
-                <EmptyState title="安全配置不可用" hint="需要 Cortex 就绪后才能读写安全中心配置。" />
+                <EmptyState title="安全配置不可用" hint="需要知僚就绪后才能读写安全中心配置。" />
               ) : (
                 <>
                   <div className="setting-row">
@@ -1236,7 +1236,7 @@ export default function SettingsPage({
                     下面是本次运行对这几条路径真实调用 <code>decidePath()</code> 的结果 —— 换会话或换工作区，结果会跟着变。
                   </p>
                   {rt.guard.length === 0 ? (
-                    <EmptyState title="未取到守卫结果" hint="需要 Cortex 就绪。" />
+                    <EmptyState title="未取到守卫结果" hint="需要知僚就绪。" />
                   ) : (
                     <div className="guard-list">
                       {rt.guard.map((g, i) => (
@@ -1267,7 +1267,7 @@ export default function SettingsPage({
                 <EmptyState title="读不到进程信息" hint="需要 Electron 主进程提供。" />
               ) : (
                 <>
-                  <div className="setting-row"><div><b>应用版本</b><small>Cortex</small></div><span>{rt.env.appVersion}</span></div>
+                  <div className="setting-row"><div><b>应用版本</b><small>知僚</small></div><span>{rt.env.appVersion}</span></div>
                   <div className="setting-row"><div><b>Electron</b><small>需 ≥ 37（内置 Node ≥ 22.19，Pi SDK 硬要求）</small></div><span>{rt.env.electron}</span></div>
                   <div className="setting-row"><div><b>Node</b><small>进程真实版本</small></div><span>{rt.env.node}</span></div>
                   <div className="setting-row"><div><b>Chromium</b><small>渲染进程</small></div><span>{rt.env.chrome}</span></div>
