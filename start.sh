@@ -53,10 +53,15 @@ if [ -n "$LOG" ]; then
     ./node_modules/.bin/electron . --no-sandbox "$@" \
     > "$LOG" 2>&1 < /dev/null &
 else
+  # 不给 LOG 时，stdout 本来就是 /dev/null —— 日志全丢，等于没有排查手段。
+  # 改由主进程自己 tee 到固定文件（CEREBRO_LOG_FILE），比把整个 stdout
+  # 重定向到文件更可控：它带启动横幅、能区分每次运行，且不会被二次打开截断。
   nohup env -u ELECTRON_RUN_AS_NODE \
     CEREBRO_DISABLE_CHROMIUM_SANDBOX=1 \
+    CEREBRO_LOG_FILE="${CEREBRO_LOG_FILE:-/tmp/cortex.log}" \
     ./node_modules/.bin/electron . --no-sandbox "$@" \
     > /dev/null 2>&1 < /dev/null &
+  echo "  日志：${CEREBRO_LOG_FILE:-/tmp/cortex.log}（由主进程落盘）"
 fi
 
 # 把子进程从当前 shell 的作业表摘掉，避免脚本退出时连带 SIGHUP
