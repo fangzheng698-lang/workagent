@@ -47,18 +47,28 @@ import {
 import { useScrollFollower } from "../useScrollFollower";
 import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
 import type { Runtime } from "../usePiRuntime";
+import TreePage from "./TreePage";
+import TasksPage from "./TasksPage";
+import WorkspacePage from "./WorkspacePage";
+import ProjectPanel from "../ProjectPanel";
+
+/** 对话附属视图。不是主导航页 —— 只在当前对话里按需打开。 */
+type Drawer = "tree" | "tasks" | "workspace" | null;
 
 /** 建议卡：每一条都会真的发出去，所以不能写"试试越界"这种会让工具失败的话术之外的内容。 */
 const SUGGESTIONS = [
-  { icon: FolderOpen, tone: "blue", title: "看看工作区里有什么", sub: "让 Cortex 用 ls 列出会话目录并解释每个文件" },
+  { icon: FolderOpen, tone: "blue", title: "看看工作区里有什么", sub: "让知僚用 ls 列出会话目录并解释每个文件" },
   { icon: Activity, tone: "green", title: "写个脚本算统计数据", sub: "生成脚本 + 数据文件，每步工具调用都可见" },
-  { icon: GitBranch, tone: "violet", title: "从这里 fork 一个分支", sub: "发完这条后到「会话树」页看真实 fork 点" },
+  { icon: GitBranch, tone: "violet", title: "从这里 fork 一个分支", sub: "发完这条后，点对话右上角「会话树」看真实 fork 点" },
   { icon: Wrench, tone: "amber", title: "试着读 /etc/passwd", sub: "会被路径守卫拦下，理由会显示在工具块里" },
   { icon: SquareTerminal, tone: "gray", title: "跑一条 shell 命令", sub: "部分信任下会被阻断并回给模型理由" },
-  { icon: Clock3, tone: "gray", title: "继续上次会话", sub: "Cortex 的会话文件会自动恢复上下文" },
+  { icon: Clock3, tone: "gray", title: "继续上次会话", sub: "知僚的会话文件会自动恢复上下文" },
 ];
 
-export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettings, children }: {
+export default function ChatPage({
+  rt, notify, isHome, onLeaveHome, onOpenSettings, children,
+  onOpenConversation, onCreateProject,
+}: {
   rt: Runtime; notify: (m: string) => void; isHome: boolean; onLeaveHome: () => void;
   /** 打开设置页（模型菜单里的"更多设置"用）。 */
   onOpenSettings: () => void;
@@ -67,8 +77,17 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
    * 项目的清单/切换逻辑已经集中在 App（侧栏分组同源），传进来避免两处各拉一份。
    */
   children?: React.ReactNode;
+  /**
+   * 工作区抽屉里的项目记忆用。回调在 App（和侧栏同源），
+   * 面板自己读项目清单，这里不另拉一份。
+   */
+  onOpenConversation: (convId: string, projectId: string) => void;
+  onCreateProject: () => void;
 }) {
   const [prompt, setPrompt] = useState("");
+  /** 会话树 / 任务 / 工作区。同一时间只开一个，再点同一个就收起。 */
+  const [drawer, setDrawer] = useState<Drawer>(null);
+  const toggleDrawer = (next: Exclude<Drawer, null>) => setDrawer((cur) => (cur === next ? null : next));
   const [trustOpen, setTrustOpen] = useState(false);
   const [policyOpen, setPolicyOpen] = useState(false);
   const [ctxOpen, setCtxOpen] = useState(false);
@@ -1348,15 +1367,15 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
       <div className="chat-page">
         <div className="welcome">
           <div className="orb"><CortexAvatar /></div>
-          <h2>你好，Cortex</h2>
+          <h2>你好，知僚</h2>
           <p>
             {rt.conn === "ready"
               ? "我可以帮你完成任务，从问题解答到复杂的工作流协作。"
               : rt.conn === "unavailable"
-                ? "当前在浏览器里预览，Cortex 只在 Electron 窗口中可用。"
+                ? "当前在浏览器里预览，知僚只在桌面窗口中可用。"
                 : rt.conn === "error"
                   ? "运行时启动失败，请看下方错误。"
-                  : "正在启动 Cortex…"}
+                  : "正在启动知僚…"}
           </p>
           <div className="capability-row">
             {CAPABILITY_LIST.map(({ id, label }) => (
@@ -1370,7 +1389,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         {rt.error && (
           <div className="startup-error">
             <ShieldAlert size={16} />
-            <div><b>Cortex 启动失败</b><span>{rt.error}</span></div>
+            <div><b>知僚启动失败</b><span>{rt.error}</span></div>
             <button className="secondary-button" onClick={() => void rt.start()}>重试</button>
           </div>
         )}
@@ -1488,6 +1507,63 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
           <Search size={13} />
         </button>
       )}
+      {/*
+        会话树 / 任务 / 工作区。
+        它们描述的是**当前这一次对话**，不是和「新建任务」并列的功能，
+        所以不进主导航。搜索打开时让位，避免和搜索面板叠在同一行。
+      */}
+      {!searchOpen && (
+        <div className="conv-tools">
+          <button
+            className={drawer === "tree" ? "on" : ""}
+            title="这个会话的 fork 点"
+            aria-pressed={drawer === "tree"}
+            onClick={() => toggleDrawer("tree")}
+          >
+            <GitBranch size={13} /> 会话树
+          </button>
+          <button
+            className={drawer === "tasks" ? "on" : ""}
+            title="把这次对话里的提问列成表，并看证据链"
+            aria-pressed={drawer === "tasks"}
+            onClick={() => toggleDrawer("tasks")}
+          >
+            <ListChecks size={13} /> 任务
+          </button>
+          <button
+            className={drawer === "workspace" ? "on" : ""}
+            title="会话目录的文件，以及项目记忆"
+            aria-pressed={drawer === "workspace"}
+            onClick={() => toggleDrawer("workspace")}
+          >
+            <FolderOpen size={13} /> 工作区
+          </button>
+        </div>
+      )}
+      {drawer && !searchOpen && (
+        <div className="conv-drawer" data-drawer={drawer}>
+          <div className="conv-drawer-bar">
+            <b>{drawer === "tree" ? "会话树" : drawer === "tasks" ? "任务" : "工作区"}</b>
+            <button className="icon-button" title="收起" aria-label="收起" onClick={() => setDrawer(null)}>
+              <X size={14} />
+            </button>
+          </div>
+          <div className="conv-drawer-body">
+            {drawer === "tree" && <TreePage rt={rt} notify={notify} />}
+            {drawer === "tasks" && <TasksPage rt={rt} notify={notify} />}
+            {drawer === "workspace" && (
+              <WorkspacePage rt={rt} notify={notify}>
+                <ProjectPanel
+                  rt={rt}
+                  notify={notify}
+                  onOpenConversation={onOpenConversation}
+                  onCreateProject={onCreateProject}
+                />
+              </WorkspacePage>
+            )}
+          </div>
+        </div>
+      )}
       <div
         className="conversation"
         ref={follower.scrollRef}
@@ -1497,7 +1573,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
         aria-live="polite"
       >
         {rt.blocks.length === 0 && (
-          <EmptyState title="还没有消息" hint="说点什么，Cortex 会真的去执行。" />
+          <EmptyState title="还没有消息" hint="说点什么，知僚会真的去执行。" />
         )}
         {/*
           ★ 一轮 = 一个过程折叠体 + 答案。
@@ -1577,7 +1653,7 @@ export default function ChatPage({ rt, notify, isHome, onLeaveHome, onOpenSettin
           </div>
         )}
         {rt.streaming && (
-          <div className="streaming-line"><span className="run-dot" aria-hidden /> Cortex 正在处理…</div>
+          <div className="streaming-line"><span className="run-dot" aria-hidden /> 知僚正在处理…</div>
         )}
         {/* 重新生成会丢内容时的确认条，紧贴操作发生处 */}
         {regenBanner}

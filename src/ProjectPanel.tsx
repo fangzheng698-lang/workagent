@@ -227,7 +227,7 @@ export default function ProjectPanel({
                         <MessageSquare size={13} />
                         <span className="proj-conv-id">{c.id}</span>
                         {c.active && <span className="tag">当前</span>}
-                        <small>{c.files} 个文件</small>
+                        {c.files > 0 && <small>{c.files} 个文件</small>}
                         <small className="proj-conv-time">
                           {new Date(c.updatedAt).toLocaleString()}
                         </small>
@@ -268,7 +268,7 @@ export default function ProjectPanel({
               <div className="proj-note">
                 <AlertTriangle size={14} />
                 <span>
-                  删除项目只删记录，磁盘目录与产物保留；要清磁盘请到「工作区」页的清理入口。
+                  删除项目只删记录，磁盘目录与产物保留。要清磁盘，到对话右上角「工作区」看文件树，再到系统文件管理器删。
                 </span>
               </div>
             </div>

@@ -188,15 +188,12 @@ try {
   check("弹层有「新建工作空间」入口", popText.includes("新建工作空间"));
   check("弹层有「打开本地文件夹」入口", popText.includes("打开本地文件夹"));
 
-  /* 工作区页内嵌项目面板（记忆管理入口） */
-  await page.evaluate(() => {
-    const b = document.querySelector('[data-nav="workspace"]');
-    if (b) b.click();
-  });
-  await page.waitForTimeout(1200);
-  const pageText = await page.evaluate(() => document.body.innerText || "");
-  check("工作区页有项目管理入口", pageText.includes("新建项目"));
-  check("工作区页说明了「共享记忆」", pageText.includes("共享") || pageText.includes("项目记忆"));
+  /* 项目记忆不再占主导航（2026-10-27）。
+     入口改到对话页右上角「工作区」抽屉 —— 那是有当前对话时才出现的。
+     这里不发 prompt（会真跑模型），只锁死「主导航里没有它」。
+     抽屉本身由 verify-project.mjs 的源码断言守住。 */
+  check("主导航没有「工作区」项",
+    await page.evaluate(() => !document.querySelector('[data-nav="workspace"]')));
 } finally {
   await app.close().catch(() => {});
   /* 只清自己的临时目录 */

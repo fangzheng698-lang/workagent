@@ -439,16 +439,20 @@ await check("★ 首页有工作空间选择器，且只在首页渲染", () => 
     "children 在首页分支又被渲染了一次（会出现两条工作空间条）");
 });
 
-await check("项目面板嵌在「工作区」页，数据来源都是真实 IPC", () => {
+await check("项目记忆从对话页抽屉打开，数据来源都是真实 IPC", () => {
   const panel = fs.readFileSync(path.join(ROOT, "src/ProjectPanel.tsx"), "utf-8");
   assert.ok(/rt\.projects\(\)/.test(panel), "项目面板未从 IPC 取项目清单");
   assert.ok(/rt\.projectMemory\(/.test(panel), "项目面板未读项目记忆");
   assert.ok(/rt\.saveProjectMemory\(/.test(panel), "项目面板不能保存项目记忆");
   assert.ok(/rt\.newProjectConversation\(/.test(panel), "项目面板不能新建会话");
-  /* 面板必须真实嵌进工作区页，否则管理入口悬空 */
+  /* 面板仍嵌在工作区视图里，工作区视图再挂进对话页抽屉。
+     2026-10-27：工作区不再占主导航，但管理入口不能悬空。 */
   const ws = fs.readFileSync(path.join(ROOT, "src/pages/WorkspacePage.tsx"), "utf-8");
   assert.ok(/\{children\}/.test(ws), "工作区页没有渲染 children（项目面板挂空）");
-  assert.ok(/ProjectPanel/.test(app), "App 没有把 ProjectPanel 注入工作区页");
+  const chat = fs.readFileSync(path.join(ROOT, "src/pages/ChatPage.tsx"), "utf-8");
+  assert.ok(/ProjectPanel/.test(chat), "对话页没有把 ProjectPanel 挂进工作区抽屉");
+  assert.ok(/data-drawer/.test(chat), "对话页没有抽屉锚点（项目记忆入口悬空）");
+  assert.ok(!/data-nav="workspace"/.test(app), "工作区又回到了主导航");
   /* 旧页面文件必须删除：留着就是死代码 + 第二份实现 */
   assert.ok(!fs.existsSync(path.join(ROOT, "src/pages/ProjectsPage.tsx")),
     "src/pages/ProjectsPage.tsx 还在（死代码）");
