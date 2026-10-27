@@ -7593,6 +7593,7 @@ export class PiRuntime {
 
     const { runMultiAgent } = await import("./agents/runner.js");
     const { PiAgentRunner } = await import("./agents/pi-runner.js");
+    const { createWorkerGuard } = await import("./agents/worker-guard.js");
     const { createAgentSession, DefaultResourceLoader } = await import("@earendil-works/pi-coding-agent");
 
     const agentDir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
@@ -7627,6 +7628,51 @@ export class PiRuntime {
                 return { systemPrompt: `${base}\n\n<cerebro-worker-role>\n${persona}\n</cerebro-worker-role>` };
               });
             },
+          },
+          /**
+           * ★ worker 也必须受路径守卫约束。
+           *
+           * ## 挂上之前的真实状态（2026-10-28 修）
+           *
+           * worker 的 extensionFactories 里**只有**上面那个 persona 注入，
+           * 也就是说：主会话写 `/etc/hosts` 会被 `decidePath` block，
+           * worker 却能直接写。同一个进程、同一套工具名，两个执行体
+           * 两套边界 —— "子比父权限大"是最难被用户察觉的一类越权：
+           * 用户在主会话里看到的是"路径已隔离"，而实际动盘的是 worker。
+           *
+           * ## 为什么不直接复用 buildCerebroExtension()
+           *
+           * 那个扩展闭包持有 PiRuntime：persona/记忆注入会和 worker 的
+           * persona 抢 `before_agent_start`；审批卡弹的是主会话的卡，
+           * 后台 worker 的请求会卡住并发槽；turnAudit/trace 还会把
+           * worker 的拦截记成主会话的。详见 `agents/worker-guard.ts`。
+           *
+           * 所以这里只叠**判定型**治理（路径），需要问人的一律降级 block。
+           *
+           * ## 代价与收益
+           *
+           * 代价：worker 不能读写会话外路径（它会收到可行动的理由，
+           * 可以改用会话内相对路径，或在结果里说明缺什么）。
+           * 收益：隔离从"叙事"变成"事实"—— 用户对边界的信任不再取决于
+           * 这次任务有没有 spawn worker。
+           */
+          {
+            name: "cerebro-worker-guard",
+            hidden: true,
+            factory: createWorkerGuard({
+              workerId: "worker",
+              wctx: this.wctx,
+              onBlock: (ev) => {
+                /* 走进度旁路，不进主会话 trace —— 归因留在 worker 自己身上。 */
+                try {
+                  report?.({
+                    kind: "tool", workerId: "worker", tool: ev.tool,
+                    arg: ev.requested || ev.tool, phase: "end", ok: false,
+                  });
+                } catch { /* 进度上报失败不影响守卫 */ }
+                console.log(`[cerebro] worker 拦截 ${ev.tool} ${ev.requested}：${ev.reason.split("\n")[0]}`);
+              },
+            }),
           },
         ],
       });

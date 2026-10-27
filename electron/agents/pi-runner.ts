@@ -99,16 +99,40 @@ export class PiAgentRunner {
     /**
      * 边界以 spec 为准，input.boundary 只能收窄不能放宽。
      * 否则调度层传个 `allowedTools: ["bash"]` 就能绕过 worker 的人设限制。
+     *
+     * ## `undefined` 与 `[]` 必须分开（2026-10-28 修）
+     *
+     * 旧实现是 `allowedTools && allowedTools.length > 0 ? 取交集 : 全保留`，
+     * 于是**空数组落进了"全保留"分支**。而同一套 boundary 在另外两处
+     * 都按只读解读：
+     *
+     *   · `BoundaryGuard.checkTool`：`!allow || allow.length === 0` → 只读
+     *   · `checkAcceptanceFeasible`：空/未设 → 只读四件
+     *
+     * 三处不一致的后果是真实的：`runPeer` 给协商节点写死
+     * `boundary: { allowedTools: [] }`（本意"只读推理，不要动手"），
+     * 实际 runner 交给 session 的是 spec 的全量工具（含 write/edit）——
+     * 协商阶段因此可以写盘，而调度层的 BoundaryGuard 却以为它只能读。
+     * 同一份声明在两个层面有两种含义，隔离就成了叙事。
+     *
+     * 现在按 `BoundaryGuard` 的语义对齐：
+     *   · `undefined` → 未声明，继承 worker 授权（不额外削减）
+     *   · `[...]`     → 与授权取交集（可以是空，那就是什么都不能做）
+     *   · `[]`        → 显式只读，收窄到只读四件
      */
-    const effective = this.spec.tools.filter((t) =>
-      input.boundary.allowedTools && input.boundary.allowedTools.length > 0
-        ? input.boundary.allowedTools.includes(t)
-        : true,
-    );
+    const allow = input.boundary.allowedTools;
+    const READONLY = ["read", "ls", "grep", "find"];
+    const effective = allow === undefined
+      ? this.spec.tools.slice()
+      : allow.length === 0
+        ? this.spec.tools.filter((t) => READONLY.includes(t))
+        : this.spec.tools.filter((t) => allow.includes(t));
     if (effective.length === 0 && this.spec.tools.length > 0) {
       return {
         ok: false,
-        error: `边界冲突：任务要求的工具（${(input.boundary.allowedTools ?? []).join(", ")}）与 worker 授权（${this.spec.tools.join(", ")}）无交集`,
+        error: allow === undefined
+          ? `worker「${this.id}」无任何授权工具（spec.tools 为空）`
+          : `边界冲突：任务要求的工具（${allow.length === 0 ? "未指定（只读）" : allow.join(", ")}）与 worker 授权（${this.spec.tools.join(", ")}）无交集`,
       };
     }
 

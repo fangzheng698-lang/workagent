@@ -129,6 +129,52 @@ export const WORKER_TOPOLOGY_HINTS: Record<Topology, string> = {
 };
 
 /**
+ * 把模型给的 boundary 还原成计划里的边界对象。
+ *
+ * ## 三条原则（顺序即优先级）
+ *
+ * 1. **忠实还原**：模型声明了 `allowedTools` / `allowedDirs` 就原样带出去。
+ *    这一层的职责是把模型的意图**不丢失**地传下去，不是替它做决定。
+ *
+ * 2. **未声明 ≠ 只读**。这两个语义必须分开：
+ *      · `allowedTools: undefined` → 继承 worker 的授权（不额外削减）
+ *      · `allowedTools: []`        → 显式只读（`BoundaryGuard` 的只读分支）
+ *    历史上这里一律产出 `{}`，于是"未声明"被下游误读成"全部保留"，
+ *    而真正声明了只读的子任务反而丢失了声明 —— 两个方向同时错。
+ *
+ * 3. **只取认识的键**。boundary 会被闭包带进调度器与 runner，
+ *    透传未知键等于让模型往控制面写数据。不认识的字段直接丢弃，
+ *    不做"看起来能行就带上"的猜测。
+ *
+ * 不在这里做能力削减 —— 削减是 `PiAgentRunner` 的事，它手上有父级
+ * 快照（真正可信的基准）。计划层只有模型的声明，拿它当"上限"会
+ * 把本该有的能力误剪掉。
+ */
+export function normalizeBoundary(raw: unknown): {
+  allowedTools?: string[];
+  allowedDirs?: string[];
+} {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const o = raw as Record<string, unknown>;
+  const out: { allowedTools?: string[]; allowedDirs?: string[] } = {};
+
+  if (Array.isArray(o.allowedTools)) {
+    /**
+     * 保留**空数组**：它是"显式只读"的合法表达。
+     * 但里面有非字符串就整条丢弃 —— 半可信的名单比没有名单更危险
+     * （下游会拿它做 includes 判断，混进 `undefined` 的结果不可预测）。
+     */
+    const tools = o.allowedTools.filter((t): t is string => typeof t === "string" && t.trim() !== "");
+    out.allowedTools = tools;
+  }
+  if (Array.isArray(o.allowedDirs)) {
+    const dirs = o.allowedDirs.filter((d): d is string => typeof d === "string" && d.trim() !== "");
+    out.allowedDirs = dirs;
+  }
+  return out;
+}
+
+/**
  * 校验主管返回的 JSON 计划。
  *
  * 为什么不直接信任模型的 JSON：它经常漏 `acceptance`、把
@@ -194,7 +240,30 @@ export function validatePlan(raw: unknown): {
         title: String(st.title ?? ""),
         instruction: String(st.instruction ?? ""),
         acceptance: Array.isArray(acc) ? acc.map(String) : [],
-        boundary: {},
+        /**
+         * ★ 必须原样保留模型声明的 boundary。
+         *
+         * ## 这里曾经写死成 `{}`，代价是整条边界语义失效（2026-10-28 修）
+         *
+         * 三处连带后果，每一处都不报错：
+         *
+         * 1. `allowedTools` 丢失 → `PiAgentRunner.run()` 里
+         *    "input.boundary.allowedTools 为空则全部保留" 的分支成立，
+         *    worker 拿到 spec 的**全量**工具（含 write/edit）。
+         *    模型以为给了只读边界，实际给的是父级全集。
+         *
+         * 2. `allowedDirs` 丢失 → `BoundaryGuard.checkDir` 对
+         *    "未设 allow" 直接放行，目录边界形同不存在。
+         *
+         * 3. 派活前的 `checkAcceptanceFeasible` 拿到的 effective 是
+         *    只读默认集，于是**凡是验收要求产出文件的子任务 100% 判不可执行**。
+         *    用户看到的是"多 Agent 一个都没跑"，而提示词里还在教模型
+         *    "验收必须和 boundary 相容" —— 提示词不是边界。
+         *
+         * 只取认识的字段，不透传任意键：boundary 会被闭包带进
+         * 调度器与 runner，塞未知键等于让模型往控制面写数据。
+         */
+        boundary: normalizeBoundary(b),
       });
     });
   }
