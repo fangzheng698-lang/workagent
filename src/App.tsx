@@ -308,7 +308,7 @@ export default function App() {
 
   const connBadge = useMemo(() => {
     switch (rt.conn) {
-      case "ready": return { tone: "green", text: "知僚 已连接" };
+      case "ready": return { tone: "green", text: "cortex 已连接" };
       case "starting": return { tone: "amber", text: "启动中" };
       case "error": return { tone: "red", text: "启动失败" };
       case "unavailable": return { tone: "gray", text: "非 Electron 环境" };
@@ -342,8 +342,8 @@ export default function App() {
         </div>
         {navOpen && (
           <div className="brand-copy">
-            <div className="brand-name">知僚</div>
-            <div className="brand-sub">你的 AI 生产力伙伴</div>
+            <div className="brand-name">聆析</div>
+            <div className="brand-sub">cortex</div>
           </div>
         )}
 
@@ -636,24 +636,18 @@ export default function App() {
 
       {/* ══════ 主区域 ══════ */}
       <main className="main-area">
-        <header className="topbar">
-          <div className="page-heading">
-            <span className="eyebrow">知僚</span>
-            <h1>{page === "新建任务" ? (isHome ? "知僚" : "对话") : page}</h1>
-          </div>
-          <div className="top-actions">
-            {/*
-              顶栏状态 pill、右栏底部「隔离边界」都已移除。
-              用户反馈那块红字一直亮着、看着像故障。它也确实是：
-              文案按 trust !== "full" 恒红，默认又是 partial，
-              而且它不读设置里真正的 Docker 沙箱开关。
-              连接状态在页脚，模型在输入框右下角，沙箱开关在设置 · 安全中心。
-            */}
-            <button className="icon-button" title="执行面板" onClick={() => setInspectorOpen(!inspectorOpen)}>
-              {inspectorOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
-            </button>
-          </div>
-        </header>
+        {/*
+          顶栏标题已去掉：首页上方的 cortex 只占高度，不提供导航。
+          执行面板开关改成浮在内容右上角，避免为了一个按钮留 76px 顶栏。
+          连接状态在页脚，模型在输入框右下角。
+        */}
+        <button
+          className="icon-button inspector-toggle"
+          title="执行面板"
+          onClick={() => setInspectorOpen(!inspectorOpen)}
+        >
+          {inspectorOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
+        </button>
 
         {page === "新建任务" && (
           <ChatPage
@@ -684,7 +678,7 @@ export default function App() {
         {page === "设置" && <SettingsPage rt={rt} notify={notify} initialTab={settingsTab} />}
 
         <footer className="app-footer">
-          <span><span className="footer-mark">知</span> 知僚 <span className="footer-muted">· 让 AI 成为你的生产力伙伴</span></span>
+          <span><span className="footer-mark">c</span> cortex <span className="footer-muted">· 让 AI 成为你的生产力伙伴</span></span>
           <span>
             {rt.conn === "ready" ? "运行时已连接" : connBadge.text}
             {rt.snapshot ? ` · 证据 ${rt.snapshot.trace.count} 条` : ""} · Electron · React

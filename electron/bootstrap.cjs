@@ -123,11 +123,12 @@ try {
     app.dock.setIcon(path.join(__dirname, "..", "build", "icon.png"));
   }
   // 开发态二进制是 Electron.app，不改名的话 Dock 悬停永远写 Electron。
-  // 工程名 cortex、运行时 Cortex 不动，只改用户看见的显示名。
-  // userData 必须钉回 cortex：setName 会把配置目录改成「知僚」，
+  // 工程名 cortex、界面品牌 cortex、运行时 Cortex 都不动。
+  // 应用名（Dock / 菜单栏 / 打包 .app）才是「聆析」。
+  // userData 必须钉回 cortex：setName 会把配置目录改成「聆析」，
   // 会话和设置会看起来像丢了。
   app.setPath("userData", path.join(app.getPath("appData"), "cortex"));
-  app.setName("知僚");
+  app.setName("聆析");
 } catch {
   /* 图标或显示名设不上不应挡住启动 */
 }
