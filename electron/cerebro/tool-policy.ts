@@ -159,6 +159,9 @@ export const BUILTIN_ANNOTATIONS: Record<string, ToolAnnotations> = {
   powershell: { destructiveHint: true, openWorldHint: true },
   fetch: { readOnlyHint: true, openWorldHint: true },
   web_search: { readOnlyHint: true, openWorldHint: true },
+  capability_search: { readOnlyHint: true, idempotentHint: true },
+  install_capability: { openWorldHint: true },
+  tool_search: { readOnlyHint: true, idempotentHint: true },
 };
 
 /** 取内置注解；未知工具返回 undefined（由调用方走 fail-closed）。 */
