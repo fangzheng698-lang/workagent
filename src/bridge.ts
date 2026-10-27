@@ -42,7 +42,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; timeoutMs: number; issuedAt: number }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; timeoutMs: number; issuedAt: number }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
   | { type: "snapshot"; snapshot: RuntimeSnapshot }
@@ -698,7 +698,11 @@ export interface CerebroBridge {
     | { ok: false; error: string }
   >;
   prompt(text: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** 执行中插话。空闲时返回 ok:false，不会静默排队。 */
+  steer(text: string): Promise<{ ok: true; queued: boolean } | { ok: false; error: string }>;
   abort(): Promise<{ ok: true }>;
+  setThinkingLevel(level: string): Promise<{ ok: true; level: string } | { ok: false; error: string }>;
+  thinkingLevel(): Promise<string | null>;
   compact(instructions?: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** 最近一次压缩实际下发的指令（界面展示 / 门禁取证）。 */
   compactInstructions(): Promise<{ instructions: string; explicit: boolean; domains: string[] }>;

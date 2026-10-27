@@ -37,7 +37,11 @@ contextBridge.exposeInMainWorld("cerebro", {
     ipcRenderer.invoke("pi:start", opts),
 
   prompt: (text: string) => ipcRenderer.invoke("pi:prompt", text),
+  /** 执行中插话。空闲时主进程会拒绝，避免消息只排队不发送。 */
+  steer: (text: string) => ipcRenderer.invoke("pi:steer", text),
   abort: () => ipcRenderer.invoke("pi:abort"),
+  setThinkingLevel: (level: string) => ipcRenderer.invoke("pi:thinking", level),
+  thinkingLevel: () => ipcRenderer.invoke("pi:thinking:get"),
   compact: (instructions?: string) => ipcRenderer.invoke("pi:compact", instructions),
   /** 最近一次压缩实际下发的指令（用于界面展示与门禁取证）。 */
   compactInstructions: () => ipcRenderer.invoke("pi:compact:instructions"),

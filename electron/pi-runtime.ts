@@ -29,7 +29,10 @@ import * as path from "node:path";
 import * as os from "node:os";
 import {
   createAgentSession,
+  createCodemodeExtension,
+  createMcpExtension,
   createReadOnlyTools,
+  createToolSearchExtension,
   DefaultResourceLoader,
   getAgentDir,
   ModelRegistry,
@@ -41,6 +44,7 @@ import {
   type ExtensionAPI,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
   applyMemoryOps,
   buildExtractPrompt,
@@ -413,7 +417,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; timeoutMs: number; issuedAt: number }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; timeoutMs: number; issuedAt: number }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   /** 网络/网关失败后的自动重试状态。Pi 内置指数退避，这里只负责让它可见。 */
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
@@ -1329,6 +1333,15 @@ export class PiRuntime {
      *
      * 注意 `noExtensions: false`：**保留**用户自己的 ~/.pi 扩展与 MCP，
      * 我们只叠加一层 Cerebro 约束，不吞掉 Pi 生态。
+     *
+     * CLI 会默认加载 tool_search 和 MCP；SDK 的 createAgentSession 不会。
+     * 不显式放进 extensionFactories，mcp.json 能编辑但服务器不会连上，
+     * tool_search 这个名字也只是常驻名单里的空位。
+     *
+     * codemode 已过真实轮次门禁（scripts/probe-codemode-live.mjs，
+     * 2026-10-27，baizhi/deepseek-v4-flash）：脚本里的 write 带着
+     * parentToolCallId 进 tool_call，block 能拦住落盘。
+     * mode 用 on，不用 only：only 会把普通工具从模型视野里藏掉。
      */
     const loader = new DefaultResourceLoader({
       cwd: ws,
@@ -1340,6 +1353,9 @@ export class PiRuntime {
           factory: this.buildCerebroExtension(),
           hidden: false,
         },
+        createCodemodeExtension({ mode: "on" }),
+        createToolSearchExtension(),
+        createMcpExtension(),
       ],
       /**
        * 技能按域过滤 —— 唯一能真正改变 `<available_skills>` 的入口。
@@ -1505,10 +1521,21 @@ export class PiRuntime {
         "capability_search",
         "install_capability",
         "tool_search",
+        "codemode",
       ])],
     });
 
     this.session = session;
+    /**
+     * MCP 扩展在 session_start 才连服务器。createAgentSession 不会自己发
+     * 这个事件，不 bind 的话 mcp.json 里的服务器永远停在「配置了但没连」。
+     * 失败不阻断启动：没配服务器、或某个 server 起不来，不该让对话打不开。
+     */
+    try {
+      await session.bindExtensions({});
+    } catch (e) {
+      console.warn(`[cerebro] bindExtensions 失败（MCP 可能未连接）：${(e as Error).message}`);
+    }
     /**
      * 载入压缩净收益历史。
      *
@@ -1732,12 +1759,18 @@ export class PiRuntime {
         "capability_search",
         "install_capability",
         "tool_search",
+        "codemode",
       ])],
     });
 
     this.unsubscribe?.();
     try { this.session.dispose(); } catch { /* 旧会话已释放 */ }
     this.session = session;
+    try {
+      await session.bindExtensions({});
+    } catch (e) {
+      console.warn(`[cerebro] 切换后 bindExtensions 失败：${(e as Error).message}`);
+    }
     try {
       session.setActiveToolsByName(residentToolNames(session.getAllTools().map((t) => t.name)));
     } catch (e) {
@@ -2826,7 +2859,12 @@ export class PiRuntime {
           return { block: true, reason: sec.reason };
         }
 
-        const gate = await this.gateShell(event.toolName, event.input, event.toolCallId);
+        const gate = await this.gateShell(
+          event.toolName,
+          event.input,
+          event.toolCallId,
+          event.parentToolCallId,
+        );
         if (gate?.block) return gate;
 
         return applyDecision(decision, input);
@@ -2881,6 +2919,7 @@ export class PiRuntime {
     tool: string,
     input: unknown,
     callId: string,
+    parentToolCallId?: string,
   ): Promise<{ block: true; reason: string } | undefined> {
     /**
      * full 信任 → 不弹卡。但**策略的 deny 仍然生效**。
@@ -3043,7 +3082,7 @@ export class PiRuntime {
     const id = callId || `gate-${Date.now()}-${++this.toolSeq}`;
 
     // 挂起，等 Renderer 回审批结果
-    const reply = await this.requestApproval({ id, tool, command: cmd });
+    const reply = await this.requestApproval({ id, tool, command: cmd, parentToolCallId });
 
     if (reply === "allow") {
       this.turnAudit.shellApproved++;
@@ -3098,6 +3137,7 @@ export class PiRuntime {
    */
   requestApproval(req: {
     id: string; tool: string; command: string; external?: boolean;
+    parentToolCallId?: string;
   }): Promise<ApprovalDecision> {
     return new Promise<ApprovalDecision>((resolve) => {
       const timer = setTimeout(() => {
@@ -3119,6 +3159,7 @@ export class PiRuntime {
         target: req.command,
         /** 会话外路径的审批要让用户一眼看出"这不是会话内的文件"。 */
         external: req.external,
+        parentToolCallId: req.parentToolCallId,
         /**
          * 倒计时的唯一时钟在主进程。渲染层用 issuedAt + timeoutMs 自己算剩余，
          * 不另起一个会和这里的 setTimeout 漂移的计时器。
@@ -7791,6 +7832,43 @@ export class PiRuntime {
       console.warn(`[cerebro] L2 主动压缩失败（fail-open，继续发送）：${(err as Error).message}`);
     }
     await this.session.prompt(text);
+  }
+
+  /**
+   * 热切思考档位。只改当前会话，不写 Pi 的全局默认。
+   * 不认识的档位直接拒，避免把非法字符串送进 SDK。
+   */
+  setThinkingLevel(level: string): { ok: true; level: string } | { ok: false; error: string } {
+    const allowed = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+    if (!allowed.includes(level as (typeof allowed)[number])) {
+      return { ok: false, error: `不认识的思考档位：${level}` };
+    }
+    if (!this.session) return { ok: false, error: "Pi Runtime 未启动" };
+    try {
+      this.session.setThinkingLevel(level as ThinkingLevel);
+      return { ok: true, level };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
+  thinkingLevel(): string | null {
+    return this.session?.thinkingLevel ?? null;
+  }
+
+  /**
+   * 执行中插话。空闲时不要走这里 —— steer 是「当前这轮工具跑完后插入」，
+   * 空闲时调用会排队但不会自己开一轮。空闲请继续用 prompt()。
+   */
+  async steer(text: string): Promise<{ ok: true; queued: boolean } | { ok: false; error: string }> {
+    const body = text.trim();
+    if (!body) return { ok: false, error: "插话不能为空" };
+    if (!this.session) return { ok: false, error: "Pi Runtime 未启动" };
+    if (!this.session.isStreaming) {
+      return { ok: false, error: "当前没有正在执行的轮次，请直接发送" };
+    }
+    const disposition = await this.session.steer(body);
+    return { ok: true, queued: disposition === "queued" };
   }
 
   async abort(): Promise<void> {

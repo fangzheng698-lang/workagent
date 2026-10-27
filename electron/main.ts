@@ -254,18 +254,7 @@ function createWindow() {
    */
   win.once("ready-to-show", () => {
     if (process.platform === "darwin") app.dock?.show();
-    // center() 在窗口落在已拔掉的外接屏时不会把它拉回来。
-    // 按当前主屏工作区重算坐标，保证出现在正在用的那块屏幕上。
-    const area = screen.getPrimaryDisplay().workArea;
-    const b = win?.getBounds();
-    if (win && b) {
-      win.setBounds({
-        x: Math.round(area.x + (area.width - b.width) / 2),
-        y: Math.round(area.y + (area.height - b.height) / 2),
-        width: b.width,
-        height: b.height,
-      });
-    }
+    placeOnVisibleDisplay();
     win?.show();
     win?.focus();
     win?.moveTop();
@@ -301,6 +290,35 @@ function appendFile(line: string): void {
   } catch {
     /* 诊断不能反过来搞坏启动 */
   }
+}
+
+/**
+ * 把窗口挪到一块用户正在用的屏幕上。
+ *
+ * setBounds 到主屏中心不够：主屏工作区原点如果是 0,0，但窗口被记住在
+ * 36,38，而这块区域属于已经不在当前 Space 的显示器，macOS 仍会把窗口
+ * 画在用户看不见的地方。这里选光标所在屏，没有光标就选主屏，并且
+ * 窗口比工作区大时先缩小再居中。
+ */
+function placeOnVisibleDisplay(): void {
+  const w = win;
+  if (!w) return;
+  const cursor = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursor) ?? screen.getPrimaryDisplay();
+  const area = display.workArea;
+  const b = w.getBounds();
+  const width = Math.min(b.width, area.width);
+  const height = Math.min(b.height, area.height);
+  w.setBounds({
+    x: Math.round(area.x + (area.width - width) / 2),
+    y: Math.round(area.y + (area.height - height) / 2),
+    width,
+    height,
+  });
+  appendFile(
+    `place cursor=${cursor.x},${cursor.y} display=${area.x},${area.y} ${area.width}x${area.height} ` +
+      `window=${width}x${height}\n`,
+  );
 }
 
 function logWindow(tag: string): void {
@@ -573,6 +591,22 @@ app.whenReady().then(() => {
       return { ok: false as const, error: (e as Error).message };
     }
   });
+
+  ipcMain.handle("pi:steer", async (_e, text: string) => {
+    if (!runtime) return { ok: false as const, error: "Pi Runtime 未启动" };
+    try {
+      return await runtime.steer(String(text ?? ""));
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  ipcMain.handle("pi:thinking", (_e, level: string) => {
+    if (!runtime) return { ok: false as const, error: "Pi Runtime 未启动" };
+    return runtime.setThinkingLevel(String(level ?? ""));
+  });
+
+  ipcMain.handle("pi:thinking:get", () => runtime?.thinkingLevel() ?? null);
 
   ipcMain.handle("pi:abort", async () => {
     await runtime?.abort();

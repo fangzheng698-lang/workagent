@@ -41,6 +41,9 @@ pi.on("tool_call", (event) => {
 | bash 沙箱：Docker 容器 | `runInSandbox`（mode=docker） | ✅ 内核级隔离 |
 | bash 沙箱：macOS seatbelt | `runInSandbox`（mode=seatbelt） | ⚠️ 见下方「环境前提」 |
 | 上下文压缩 | Pi 原生（`getContextUsage` + `compact`） | ✅ 直通 |
+| tool_search / MCP 扩展 | SDK 默认不加载，`extensionFactories` 显式挂上，`bindExtensions` 触发连接 | ✅ |
+| `/thinking`、执行中 steer | 对话框执行这两项加 `/compact`；档位与 SDK 七档一致；不认识的行首 `/` 不发给模型；流式中普通文字走 steer | ✅ `scripts/verify-slash-ui.mjs` |
+| codemode | 真实轮次已证明内层 write 进 `tool_call` 且可 block；`mode: on` | ✅ 2026-10-27，`scripts/probe-codemode-live.mjs` |
 | 会话树 fork | Pi 原生（`getUserMessagesForForking` / `navigateTree`） | ✅ 接口已接 |
 | trace 落 `tool_executions` | 需接 Cerebro 上报 | ❌ 未接 |
 

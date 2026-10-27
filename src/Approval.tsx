@@ -32,6 +32,8 @@ export interface ApprovalRequest {
    * 否则用户以为自己只批准了"用 read 工具"这种无害的事。
    */
   external?: boolean;
+  /** codemode 等父工具发出的内层调用。卡上必须写明，不能看起来像模型直接调的。 */
+  parentToolCallId?: string;
   /**
    * 主进程发卡时刻与等待上限。
    *
@@ -81,7 +83,12 @@ export function ApprovalCard({
         <span className="approval-ic"><AlertTriangle size={16} /></span>
         <div>
           <b>需要你确认</b>
-          {req.external ? (
+          {req.parentToolCallId ? (
+            <span>
+              这是脚本里的内层调用，不是模型直接调的 <b>{req.tool}</b>。
+              父调用 <b>{req.parentToolCallId}</b>。脚本可以一次发出多次写操作。
+            </span>
+          ) : req.external ? (
             <span>
               模型想用 <b>{req.tool}</b> 访问<b>会话目录之外</b>的路径。
               它会直接作用在你本机的真实文件上（可能是读、写或删除）。

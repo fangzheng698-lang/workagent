@@ -162,6 +162,12 @@ export const BUILTIN_ANNOTATIONS: Record<string, ToolAnnotations> = {
   capability_search: { readOnlyHint: true, idempotentHint: true },
   install_capability: { openWorldHint: true },
   tool_search: { readOnlyHint: true, idempotentHint: true },
+  /**
+   * codemode 本身不改文件。它的危险在脚本里的内层调用。
+   * 那些调用必须另走 tool_call 闸；本注解不能被当成「脚本内 bash 免审批」。
+   * 在探针证明内层调用进闸之前，这个工具不进常驻名单。
+   */
+  codemode: { readOnlyHint: true, idempotentHint: false },
 };
 
 /** 取内置注解；未知工具返回 undefined（由调用方走 fail-closed）。 */

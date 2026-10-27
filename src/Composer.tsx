@@ -19,6 +19,7 @@ import { isPreviewableImage } from "./paste-image";
 import { FileText, FolderOpen, Sparkles, SquareTerminal, X } from "lucide-react";
 import type { SkillInfo } from "./bridge";
 import { detectBackgroundShell } from "./modes";
+import { THINKING_LEVELS } from "./slash-commands";
 
 /** 触发候选列表的三种前缀。 */
 export type Prefix = "@" | "/" | "!";
@@ -33,6 +34,10 @@ export type Prefix = "@" | "/" | "!";
  */
 export const BUILTIN_COMMANDS: Array<{ name: string; hint: string }> = [
   { name: "compact", hint: "压缩上下文，腾出窗口空间" },
+  ...THINKING_LEVELS.map((level) => ({
+    name: `thinking ${level}`,
+    hint: `本会话思考档位切到 ${level}`,
+  })),
 ];
 
 export interface Suggestion {
@@ -88,7 +93,7 @@ export function SuggestionPop({
     <div className="suggest-pop" role="listbox">
       {items.map((s, i) => (
         <button
-          key={`${s.kind}-${s.value}`}
+          key={`${s.kind}-${s.builtin ? "cmd" : "item"}-${s.value}`}
           role="option"
           aria-selected={i === active}
           className={`suggest-row ${i === active ? "active" : ""}`}
