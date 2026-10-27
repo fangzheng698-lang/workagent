@@ -8,6 +8,7 @@ import { CAPABILITY_LIST } from "../data";
 import { BlockView, EmptyState, ringStyle } from "../components";
 import { CortexAvatar } from "../CortexAvatar";
 import { AttachmentBar, flattenFiles, filePathOf, useAutoGrow, usePrefixComposer } from "../Composer";
+import { classifyOutgoing } from "../slash-commands";
 import { ApprovalCard } from "../Approval";
 import { ContextPopover } from "../ContextPopover";
 import { ModelPicker } from "../ModelPicker";
@@ -111,7 +112,16 @@ export default function ChatPage({
    * 目标正文就是 `prompt`（主输入框），不另设一份 —— 两个输入框放同一段
    * 话必然打架。这里只多存结构化标准，按会话持久化（见下方草稿 effect）。
    */
-  const [goalCriteria, setGoalCriteria] = useState<string[]>([]);
+  const [goalCriteria, setGoalCriteria] = useState<string[]>([""]);
+  /**
+   * 发送时读的是这一份，不是渲染闭包里的 `goalCriteria`。
+   *
+   * 输入法、自动化填充和 React 提交之间会有一拍空档。只读 state 时，
+   * 屏幕上已经有标准，发送函数仍可能拿到旧的空数组，于是把一份完整
+   * 目标误报成“至少写一条验收标准”。
+   */
+  const goalCriteriaRef = useRef(goalCriteria);
+  goalCriteriaRef.current = goalCriteria;
   /**
    * 已发送的目标 + 验收跟踪。
    *
@@ -223,10 +233,18 @@ export default function ChatPage({
     files,
     onRunShell: (c, o) => void runShell(c, o),
     onCommand: (name) => {
-      if (name === "compact") {
+      const action = classifyOutgoing(`/${name}`, false);
+      if (action.kind === "compact") {
         void (async () => {
           const r = await rt.compact();
           notify(r.message);
+        })();
+        return;
+      }
+      if (action.kind === "thinking") {
+        void (async () => {
+          const r = await rt.setThinkingLevel(action.level);
+          notify(r.ok ? `本会话思考档位：${r.level}` : r.error);
         })();
         return;
       }
@@ -287,7 +305,8 @@ export default function ChatPage({
       setPrompt(isRestorableDraft(text) ? text : "");
       setAttachments(loadDraftFiles(activeConvId));
       /* 验收标准按会话换；发送中的目标与手动勾选不带过来 */
-      setGoalCriteria(loadCriteria(localStorage, activeConvId));
+      const savedCriteria = loadCriteria(localStorage, activeConvId);
+      setGoalCriteria(savedCriteria.length > 0 ? savedCriteria : [""]);
       setSentGoal(null);
       setGoalOverrides({});
       /* 自治度策略同样按会话换——上个会话的"自主"不该带过来 */
@@ -322,6 +341,8 @@ export default function ChatPage({
    * 流式期间允许排队，而不是把发送键变成"只能停止"。详见 `queue.ts`。
    */
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
+  /** 上一轮真正结束后才允许自动出队，避免排队消息撞进还没收尾的请求。 */
+  const sawStreamingRef = useRef(false);
 
   /**
    * 输入历史（↑/↓ 调出）。
@@ -702,12 +723,46 @@ export default function ChatPage({
      * 后用户再点一次发送即可——提示里说清"东西还在"，别让人以为没了。
      */
     if (mode === "goal") {
-      const v = isValidGoal({ objective: text.trim(), criteria: goalCriteria });
+      const criteriaNow = goalCriteriaRef.current;
+      const v = isValidGoal({ objective: text.trim(), criteria: criteriaNow });
       if (!v.ok) { notify(v.reason ?? "目标不完整"); return; }
       if (rt.streaming) { notify("目标模式不排队：本轮结束后再发送（标准已保存）"); return; }
     }
     const clean = text.trim();
     if (!clean && attachments.length === 0) return;
+
+    /**
+     * 行首 `/` 先分类，再决定发不发。
+     *
+     * 技能名仍当普通文本。不认识的命令停在这里：不清输入、不进模型。
+     * 带附件时不拦 —— 那不是一条纯命令，用户是在把文件和一段文字一起发出去。
+     */
+    if (clean.startsWith("/") && attachments.length === 0) {
+      const action = classifyOutgoing(clean, rt.streaming, {
+        skillNames: skills.map((s) => s.name),
+      });
+      if (action.kind === "reject") {
+        notify(action.message);
+        return;
+      }
+      if (action.kind === "compact" || action.kind === "thinking") {
+        if (rt.conn !== "ready") {
+          notify(rt.conn === "unavailable" ? "需在 Electron 窗口内运行" : `运行时未就绪：${rt.error || "启动中"}`);
+          return;
+        }
+        setPrompt("");
+        saveDraft(activeConvId, "");
+        if (action.kind === "compact") {
+          const r = await rt.compact();
+          notify(r.message);
+        } else {
+          const r = await rt.setThinkingLevel(action.level);
+          notify(r.ok ? `本会话思考档位：${r.level}` : r.error);
+        }
+        return;
+      }
+    }
+
     onLeaveHome();
 
     /**
@@ -726,11 +781,25 @@ export default function ChatPage({
     }
 
     /**
-     * 流式中：**排队**，不拒绝也不打断。
+     * 流式中：普通文字插进当前轮，不排队、也不新开一轮。
      *
-     * 原来是"发送键变停止键"，用户想补一句只能等。排队让他现在就能写，
-     * 本轮结束后自动发出。想立刻停才按停止键 —— 两者是不同的意图。
+     * 带附件或非对话模式仍排队。插话接口只收一段文字，结构化标准、
+     * 计划约束和文件列表塞进去会丢语义。
      */
+    const canSteer = mode === "chat" && attachments.length === 0 && Boolean(clean);
+    if (rt.streaming && canSteer) {
+      const r = await rt.steer(clean);
+      if (!r.ok) {
+        notify(r.error);
+        return;
+      }
+      setPrompt("");
+      saveDraft(activeConvId, "");
+      rememberInput(clean);
+      setHistoryCursor(resetCursor());
+      notify("已插入当前这一轮");
+      return;
+    }
     if (rt.streaming) {
       const r = enqueue(queue, clean, `q-${Date.now()}`, Date.now());
       if (!r.ok) {
@@ -783,7 +852,7 @@ export default function ChatPage({
      * details/unfinished —— 这些塞不进一次 prompt 调用。
      */
     if (mode === "goal") {
-      const criteria = goalCriteria.map((c) => c.trim()).filter(Boolean);
+      const criteria = goalCriteriaRef.current.map((c) => c.trim()).filter(Boolean);
       /* 记下发出去的那一版：验收对照它，而不是对照编辑器里的当前值 */
       setSentGoal({ objective: clean, criteria });
       setGoalOverrides({});
@@ -800,7 +869,16 @@ export default function ChatPage({
     }
 
     if (mode === "agents") {
-      if (agentsBusy) { notify("上一个多 Agent 任务还在执行"); return; }
+      if (agentsBusy) {
+        const r = enqueue(queue, withFiles, `q-${Date.now()}`, Date.now());
+        if (!r.ok) {
+          if (r.reason) notify(r.reason);
+          return;
+        }
+        setQueue(r.queue);
+        notify(`已排队（第 ${r.queue.length} 条），本轮结束后自动发出`);
+        return;
+      }
       setAgentsBusy(true);
       try {
         const r = await window.cerebro?.multiAgent?.({
@@ -844,8 +922,14 @@ export default function ChatPage({
   sendRef.current = send;
 
   useEffect(() => {
+    const busy = rt.streaming || (mode === "agents" && agentsBusy);
+    if (busy) {
+      sawStreamingRef.current = true;
+      return;
+    }
+    if (!sawStreamingRef.current) return;
     if (!shouldAutoSend({
-      streaming: rt.streaming,
+      streaming: false,
       queueLength: queue.length,
       aborted: rt.aborted,
     })) return;
@@ -857,7 +941,7 @@ export default function ChatPage({
       void sendRef.current(next.text);
     }, 0);
     return () => window.clearTimeout(t);
-  }, [rt.streaming, rt.aborted, queue]);
+  }, [rt.streaming, rt.aborted, queue, mode, agentsBusy]);
 
   /** 选文件：走主进程对话框（拿绝对路径），比 <input type=file> 更可靠。 */
   const pickAttachment = async () => {
@@ -917,7 +1001,11 @@ export default function ChatPage({
                   value={c}
                   placeholder={`标准 ${i + 1}`}
                   aria-label={`验收标准 ${i + 1}`}
-                  onChange={(e) => setGoalCriteria((p) => p.map((x, j) => (j === i ? e.target.value : x)))}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    goalCriteriaRef.current = goalCriteriaRef.current.map((x, j) => (j === i ? value : x));
+                    setGoalCriteria(goalCriteriaRef.current);
+                  }}
                 />
                 <button
                   className="ge-del"
@@ -1301,32 +1389,35 @@ export default function ChatPage({
               位置恒定，肌肉记忆不用重建；红色 + 图标形态差异保证不会误点。
             */}
             {/*
-              ★ 流式中：主位是停止键，但**旁边给一个排队键**。
-
-              原来的两态切换（空闲发送 / 输出中停止）有个缺口：输出中
-              用户想补一句时**没有可见的提交入口** —— Enter 虽然能走
-              排队分支，但他不知道有这个能力，只能干等。
-
-              所以流式时保留停止键（那是主操作，显式中止），在它左边
-              多一个较小的排队键（仅当输入框有内容时出现）。两个键
-              大小与位置都不同，不会误点。
+              流式中主位仍是停止键。旁边的提交键看当前模式：
+              对话模式是插进本轮；带附件或计划/目标/多 Agent 才排队。
             */}
-            {rt.streaming ? (
+            {rt.streaming || (mode === "agents" && agentsBusy) ? (
               <>
                 {prompt.trim() ? (
                   <button
                     className="queue-button"
-                    title={`排队（第 ${queue.length + 1} 条），本轮结束后自动发出`}
-                    aria-label="排队发送"
+                    title={
+                      mode === "chat" && attachments.length === 0
+                        ? "插入当前这一轮，不等本轮结束"
+                        : `排队（第 ${queue.length + 1} 条），本轮结束后自动发出`
+                    }
+                    aria-label={mode === "chat" && attachments.length === 0 ? "插入当前轮" : "排队发送"}
                     onClick={() => void send()}
                   >
-                    <Clock3 size={15} />
+                    {mode === "chat" && attachments.length === 0 ? <Send size={15} /> : <Clock3 size={15} />}
                   </button>
                 ) : null}
-                <button className="send-button stop" title="中止本轮执行（Esc）"
-                  onClick={() => void rt.abort()} aria-label="中止">
-                  <Square size={16} fill="currentColor" />
-                </button>
+                {mode === "agents" && agentsBusy && !rt.streaming ? (
+                  <span className="send-button stop" title="多 Agent 执行中，当前不能中途停止" aria-label="执行中">
+                    <Loader2 size={16} className="spin" />
+                  </span>
+                ) : (
+                  <button className="send-button stop" title="中止本轮执行（Esc）"
+                    onClick={() => void rt.abort()} aria-label="中止">
+                    <Square size={16} fill="currentColor" />
+                  </button>
+                )}
               </>
             ) : (
               <button className="send-button" title="发送" onClick={() => void send()} aria-label="发送">

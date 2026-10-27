@@ -70,8 +70,11 @@ export function planCapabilityInstall(raw: InstallRequest, confirmedByUser: bool
 }
 
 /**
- * 常驻工具。MCP 工具（mcp__ 前缀）和 codemode 不在这里。
+ * 常驻工具。MCP 工具（mcp__ 前缀）不在这里。
  * 启动后把「全部已注册工具」设成激活，会把延迟工具提前声明进上下文。
+ *
+ * codemode 在这里：真实轮次已证明内层 write 进 tool_call 闸。
+ * 不放进来的话 setActiveToolsByName 会把它留在未激活，模型看不见。
  */
 export const RESIDENT_TOOLS = [
   "read", "write", "edit", "ls", "grep", "find",
@@ -81,6 +84,7 @@ export const RESIDENT_TOOLS = [
   "capability_search",
   "install_capability",
   "tool_search",
+  "codemode",
 ] as const;
 
 export function residentToolNames(available: readonly string[]): string[] {

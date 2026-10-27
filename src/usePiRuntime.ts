@@ -159,6 +159,9 @@ export function usePiRuntime() {
   const [ctx, setCtx] = useState<ContextState | null>(null);
   const [stats, setStats] = useState<StatsState | null>(null);
   const [streaming, setStreaming] = useState(false);
+  /** steer() 读这个，而不是闭包里的 streaming：否则空闲判定会停在旧值。 */
+  const streamingRef = useRef(false);
+  streamingRef.current = streaming;
   /** 用户主动中止过本轮（用于显示"已中止"与续跑提示）。 */
   const [aborted, setAborted] = useState(false);
   /**
@@ -594,6 +597,7 @@ export function usePiRuntime() {
               tool: e.tool,
               target: e.target,
               external: e.external,
+              parentToolCallId: e.parentToolCallId,
               timeoutMs: e.timeoutMs,
               issuedAt: e.issuedAt,
             },
@@ -894,6 +898,38 @@ export function usePiRuntime() {
       setStreaming(false);
       setBlocks((prev) => [...prev, { id: nextId(), kind: "error", at: Date.now(), text: r.error }]);
     }
+  }, []);
+
+  /**
+   * 执行中插话。不新开一轮，也不在界面上再画一条用户消息。
+   *
+   * 主进程空闲时会拒绝。这里同样不乐观画块：插话要等模型在当前轮里
+   * 真正用到，才由事件流出现。失败只返回原因，由调用方提示。
+   */
+  const steer = useCallback(async (text: string) => {
+    const b = bridge();
+    const clean = text.trim();
+    if (!b || !clean) return { ok: false as const, error: "无法插话" };
+    /**
+     * 界面认为没在执行，就不要发给主进程。
+     *
+     * 主进程的 isStreaming 会比界面早一拍变 true：启动、切会话时它可能
+     * 已经在跑内部收尾，这时 steer 会被收进队列，但界面上什么都看不到。
+     * 用户会以为发出去了。空闲时一律拒绝，让他改走普通发送。
+     */
+    if (!streamingRef.current) {
+      return { ok: false as const, error: "当前没有正在执行的轮次，请直接发送" };
+    }
+    const r = await b.steer(clean);
+    if (!r.ok) return { ok: false as const, error: r.error };
+    return { ok: true as const };
+  }, []);
+
+  /** 本会话思考档位。不落盘，下次启动回到运行时默认。 */
+  const setThinkingLevel = useCallback(async (level: string) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "需在 Electron 窗口内运行" };
+    return b.setThinkingLevel(level);
   }, []);
 
   /**
@@ -1734,7 +1770,7 @@ export function usePiRuntime() {
   return {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
-    start, send, abort, aborted, selfReview, gate, bypass, taskList, compact, setTrust, setTools, applyPreset, saveSettings,
+    start, send, steer, setThinkingLevel, abort, aborted, selfReview, gate, bypass, taskList, compact, setTrust, setTools, applyPreset, saveSettings,
     policy, setPolicy, syncPolicy,
     showThinking, setShowThinking,
     density, setDensity,
