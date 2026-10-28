@@ -22,6 +22,7 @@
  * 把"没说"算成"没过"会冤枉一次成功的运行；算成"过了"是放水。所以第三态
  * **待定（unknown）**，UI 上明确显示"？"，由用户终审。
  */
+import { buildModeBlock } from "./mode-block.js";
 
 /** 一条验收标准。key 在同一份目标内稳定，用于手动覆盖的寻址。 */
 export interface Criterion {
@@ -97,8 +98,14 @@ export function isValidGoal(draft: GoalDraft): { ok: boolean; reason?: string } 
 export function formatGoalPrompt(objective: string, criteria: string[], attachments: string[] = []): string {
   const list = criteria.map((c, i) => `${i + 1}. ${c.trim()}`).join("\n");
   const files = attachments.length > 0 ? `\n\n相关文件：\n${attachments.map((f) => `- ${f}`).join("\n")}` : "";
+  /**
+   * 模式声明统一走 `buildModeBlock("goal")`，不再在这里手拼
+   * `[工作模式：目标]` —— 两处都写会让新增模式时容易漏掉一边，
+   * 且措辞会各自漂移（这里保留目标模式特有的验收块格式，
+   * 因为要插入用户填的标准原文）。
+   */
   return (
-    `[工作模式：目标]\n` +
+    `${buildModeBlock("goal")}\n` +
     `目标：\n${objective.trim()}\n\n` +
     `验收标准：\n${list}${files}\n\n` +
     `请自主选择实现路径去达成上面的目标。完成后逐条自评，并在回复末尾输出验收块，` +
