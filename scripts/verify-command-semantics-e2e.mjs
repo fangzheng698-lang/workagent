@@ -196,8 +196,18 @@ if (fails > 0) {
   console.log(`\n❌ ${fails} 项失败`);
   process.exit(1);
 }
+/**
+ * 跳过**不算通过**。
+ *
+ * 这里原本是 `process.exit(0)` —— 只要有任何一项被跳过就返回成功。
+ * 后果：跑批把"环境没就绪、一项都没真验"记成 ✅ PASS，
+ * 与"全部断言通过"完全无法区分。这是本仓库反复出现的假绿。
+ *
+ * 改用 exit 2（与断言失败的 exit 1 区分），跑批会单独统计为"未验证"，
+ * 且仍然算不通过 —— 不通过就是不能当作已验收。
+ */
 if (skipped > 0) {
-  console.log(`\n⏭  跳过 ${skipped} 项`);
-  process.exit(0);
+  console.log(`\n⏭  跳过 ${skipped} 项 —— 未验证（exit 2，不算通过）`);
+  process.exit(2);
 }
 console.log("\n✅ 命令语义闸链路验证全部通过");

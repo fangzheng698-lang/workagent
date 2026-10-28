@@ -57,7 +57,15 @@ function pickBusiestConversation() {
 const target = pickBusiestConversation();
 if (!target) {
   console.log("⚠️ 没找到有历史的真实会话，跳过滚动门禁（不伪造数据）");
-  process.exit(0);
+  /**
+ * 跳过 = 未验证，不能算通过。
+ *
+ * 这里原本是 process.exit(0)（"不假红"）。后果是：跑批与 CI 会把
+ * "窗口没起来、一项都没真验"记成 ✅ PASS，与"全部断言通过"完全无法区分。
+ * 这正是本仓库反复出现的假绿。改用 exit 2（与断言失败的 1 区分），
+ * 跑批会单独统计为"未验证"，且仍然算不通过。
+ */
+process.exit(2);
 }
 console.log(`使用真实会话：${target.tenant}/${target.conv}（${target.lines} 行记录）\n`);
 

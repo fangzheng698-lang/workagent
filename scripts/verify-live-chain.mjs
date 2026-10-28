@@ -49,7 +49,15 @@ function pickBusiest() {
 }
 
 const t = pickBusiest();
-if (!t) { console.log("⚠️ 没有带 trace 的会话，跳过"); process.exit(0); }
+if (!t) { console.log("⚠️ 没有带 trace 的会话，跳过"); /**
+ * 跳过 = 未验证，不能算通过。
+ *
+ * 这里原本是 process.exit(0)（"不假红"）。后果是：跑批与 CI 会把
+ * "窗口没起来、一项都没真验"记成 ✅ PASS，与"全部断言通过"完全无法区分。
+ * 这正是本仓库反复出现的假绿。改用 exit 2（与断言失败的 1 区分），
+ * 跑批会单独统计为"未验证"，且仍然算不通过。
+ */
+process.exit(2); }
 console.log(`真实会话：${t.tenant}/${t.conv}（${t.lines} 条 trace）\n`);
 
 const BIN = path.resolve("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");

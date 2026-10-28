@@ -459,4 +459,42 @@ await test("预检可跳过（调试时不想多等一次调用）", () => {
   assert.match(src, /--no-probe/, "要能跳过预检");
 });
 
+/**
+ * 全目录扫描：任何 verify/e2e 脚本把"跳过"当通过都要拦。
+ *
+ * ## 为什么要扫全目录而不只 *-e2e.mjs
+ *
+ * 之前的门禁只扫 `*-e2e.mjs`，于是漏掉了
+ * `verify-command-semantics-e2e.mjs` —— 它名字里带 e2e 但结尾不是
+ * `-e2e.mjs`（是 `-semantics-e2e.mjs`），`skipped > 0` 时仍 exit(0)。
+ *
+ * 它不在默认跑批批次里，所以从没暴露过。这正是"清单式门禁"的通病：
+ * 只护住你想到的那些，漏掉的那个悄无声息。
+ *
+ * 改成扫整个 scripts 目录，将来新增脚本自动被覆盖。
+ */
+await test("任何脚本都不得把'跳过'当通过（扫全目录）", () => {
+  const dir = path.join(ROOT, "scripts");
+  const offenders = [];
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith(".mjs")) continue;
+    /* 跳过门禁自己与 harness（它们本来就在讲这件事）。 */
+    if (f === "verify-e2e-batch.mjs" || f === "e2e-harness.mjs") continue;
+    const src = readFileSync(path.join(dir, f), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/.*$/gm, " ");
+    /**
+     * 找"跳过/skip/未就绪"之后 150 字符内紧跟 exit(0) 的。
+     * 这是假绿最典型的形状：说了一声跳过，然后返回成功。
+     */
+    if (/(跳过|未就绪|SKIP|skip)[\s\S]{0,150}?process\.exit\(0\)/.test(src)) {
+      offenders.push(f);
+    }
+  }
+  assert.deepEqual(
+    offenders, [],
+    `这些脚本把跳过当通过，会让跑批/CI 假绿：\n  ${offenders.join("\n  ")}`,
+  );
+});
+
 console.log("\n跑批机制门禁完成");

@@ -71,7 +71,15 @@ let ready = false;
 if (!ready) {
   console.log("⏭️  runtime 60s 未就绪 —— 环境启动超时，审批门禁跳过（不假红）");
   await app.close();
-  process.exit(0);
+  /**
+ * 跳过 = 未验证，不能算通过。
+ *
+ * 这里原本是 process.exit(0)（"不假红"）。后果是：跑批与 CI 会把
+ * "窗口没起来、一项都没真验"记成 ✅ PASS，与"全部断言通过"完全无法区分。
+ * 这正是本仓库反复出现的假绿。改用 exit 2（与断言失败的 1 区分），
+ * 跑批会单独统计为"未验证"，且仍然算不通过。
+ */
+process.exit(2);
 }
 
 /**
@@ -96,7 +104,7 @@ if (trust !== "partial") {
 if (trust !== "partial") {
   console.log(`⏭️  无法切到 partial（实际 ${trust}），审批闸不会触发，跳过`);
   await app.close();
-  process.exit(0);
+  process.exit(2);
 }
 console.log("   信任级别：partial（bash 会走审批闸）");
 
@@ -173,7 +181,7 @@ if (!cardA) {
   console.log("   诊断:", JSON.stringify(diag));
   console.log("⏭️  120s 内审批卡未出现 —— 环境受限，跳过");
   await app.close();
-  process.exit(0);
+  process.exit(2);
 }
 
 check("审批卡弹出", true);
