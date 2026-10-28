@@ -121,7 +121,15 @@ export interface Payload {
     /** 产出物路径（相对会话根）。 */
     artifacts?: string[];
     /** 用量，便于成本归因。 */
-    usage?: { inputTokens?: number; outputTokens?: number; costUsd?: number };
+    /**
+     * 用量，便于成本归因与配额判定。
+     *
+     * `totalTokens` 是**该子任务的输入+输出总量**（来自 SDK 的
+     * `getSessionStats().tokens.total`）。配额层用它累计 ——
+     * 只有 inputTokens/outputTokens 分项时无法直接累加（不同模型
+     * 的计价方式不同），所以单列一个总数字段。
+     */
+    usage?: { inputTokens?: number; outputTokens?: number; totalTokens?: number; costUsd?: number };
     /** 自评是否满足 acceptance（调度器不盲信，但作为初筛信号）。 */
     selfCheck?: { passed: boolean; notes?: string };
   };
