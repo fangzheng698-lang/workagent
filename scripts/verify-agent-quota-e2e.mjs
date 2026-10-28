@@ -21,6 +21,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { _electron as electron } from "playwright";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -37,6 +38,8 @@ delete baseEnv.ELECTRON_RUN_AS_NODE;
  */
 async function launch(extraEnv) {
   const run = `q-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const userData = path.join(os.tmpdir(), `cortex-${run}-ud`);
+  const workspace = path.join(os.tmpdir(), `cortex-${run}-ws`);
   const app = await electron.launch({
     executablePath: BIN,
     args: [path.resolve("."), "--enable-logging", "--disable-gpu",
@@ -46,8 +49,8 @@ async function launch(extraEnv) {
       CEREBRO_DISABLE_CHROMIUM_SANDBOX: "1", CEREBRO_ALLOW_MULTI_INSTANCE: "1",
       CEREBRO_TENANT_ID: "tenant-east-gov",
       CEREBRO_CONVERSATION_ID: run,
-      CEREBRO_USER_DATA: path.join(os.tmpdir(), `cortex-${run}-ud`),
-      CEREBRO_WORKSPACE_HOST: path.join(os.tmpdir(), `cortex-${run}-ws`),
+      CEREBRO_USER_DATA: userData,
+      CEREBRO_WORKSPACE_HOST: workspace,
     },
     timeout: 120000,
   });
@@ -71,17 +74,22 @@ await page.waitForLoadState("domcontentloaded", { timeout: 90_000 }).catch(() =>
     if (ready) break;
     await page.waitForTimeout(2000);
   }
-  return { app, page, ready };
+  const close = async () => {
+    await app.close().catch(() => {});
+    /* 这条脚本多次 launch，每次都必须清自己的两份，不能等进程退出。 */
+    cleanupOwnedDirs({ userData, workspace, passed: true, runId: run });
+  };
+  return { app, page, ready, close };
 }
 
 /* ═══════════ A. env 真的能限制并发 ═══════════ */
 
 console.log("【A】CEREBRO_MAX_CONCURRENT_SUBAGENTS=1 时应被压到 1 个并发");
 {
-  const { app, page, ready } = await launch({ CEREBRO_MAX_CONCURRENT_SUBAGENTS: "1" });
+  const { page, ready, close } = await launch({ CEREBRO_MAX_CONCURRENT_SUBAGENTS: "1" });
   if (!ready) {
     console.log("⏭️  runtime 未就绪 —— 跳过（不假红）");
-    await app.close();
+    await close();
   } else {
     /**
      * 目标要求 4 份独立交付，形态上"该拆"。
@@ -114,7 +122,7 @@ console.log("【A】CEREBRO_MAX_CONCURRENT_SUBAGENTS=1 时应被压到 1 个并�
     console.log(`   分段：${(r?.details ?? []).map((d) => d.title).join(" | ")}`);
     console.log(`   摘要：${(r?.summary ?? "").replace(/\n/g, " ").slice(0, 100)}`);
 
-    await app.close();
+    await close();
   }
 }
 
@@ -122,10 +130,10 @@ console.log("【A】CEREBRO_MAX_CONCURRENT_SUBAGENTS=1 时应被压到 1 个并�
 
 console.log("\n【B】worker 回传的 token 必须是真实数字（不是恒为 0）");
 {
-  const { app, page, ready } = await launch({});
+  const { page, ready, close } = await launch({});
   if (!ready) {
     console.log("⏭️  runtime 未就绪 —— 跳过");
-    await app.close();
+    await close();
   } else {
     /**
      * 从 worker 全文落盘目录反推不到 token，得看 IPC 返回。
@@ -155,7 +163,7 @@ console.log("\n【B】worker 回传的 token 必须是真实数字（不是恒�
       anyPositive || (r?.details ?? []).length === 0,
       `usages=[${usages.join(", ")}] —— 全 0 说明 tokenBudget 是空转`,
     );
-    await app.close();
+    await close();
   }
 }
 

@@ -284,7 +284,16 @@ const startedAll = Date.now();
 function snapshotTmpDirs() {
   try {
     const t = os.tmpdir();
-    const names = readdirSync(t).filter((n) => /^cortex-.*-(ud|ws)$/.test(n));
+    /**
+ * 两条命名都要认。
+ *
+ * harness 与多数自建脚本用 `cortex-<run>-ud/ws`。
+ * `electron-e2e.mjs` 更早，用的是 `cerebro-e2e-<run>` /
+ * `cerebro-e2e-ws-<run>` —— 只认前缀会让它永远漏在兜底清理之外。
+ * 这正是"跑批层已经兜底了"却仍能堆出 1.2GB 的原因之一。
+ */
+const names = readdirSync(t).filter((n) =>
+  /^(?:cortex-.*-(?:ud|ws)|cerebro-e2e(?:-ws)?-.+)$/.test(n));
     return new Set(names.map((n) => path.join(t, n)));
   } catch {
     return new Set();
@@ -406,7 +415,11 @@ let keptCount = 0;
      * 里面有产物与 agent-outputs，排查全靠它。
      * `-ud`（Electron userData）是纯缓存，永远删。
      */
-    const isWorkspace = d.endsWith("-ws");
+    /**
+ * workspace 两种命名：`cortex-…-ws`，以及 electron-e2e 的
+ * `cerebro-e2e-ws-…`。只看 endsWith("-ws") 会把后者当缓存删掉。
+ */
+const isWorkspace = d.endsWith("-ws") || path.basename(d).startsWith("cerebro-e2e-ws-");
     if (isWorkspace && failed.length > 0) { keptCount += 1; continue; }
     try { rmSync(d, { recursive: true, force: true }); reclaimed += 1; } catch { /* 无害 */ }
   }

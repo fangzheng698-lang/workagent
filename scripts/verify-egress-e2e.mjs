@@ -10,6 +10,7 @@
  *   3. 关掉 egress 后，同一条命令又能通（证明开关真的在切换）
  */
 import { _electron as electron } from "playwright";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -168,6 +169,12 @@ try {
     String(afterOff?.output ?? "").trim().slice(0, 80));
 } finally {
   await app.close().catch(() => {});
+  cleanupOwnedDirs({
+    userData: USER_DATA,
+    workspace: WS_ROOT,
+    passed: fails === 0,
+    runId: RUN_ID,
+  });
 }
 
 console.log(`\n${fails === 0 ? "✅ 出网端到端门禁全部通过" : `❌ ${fails} 项失败`}`);

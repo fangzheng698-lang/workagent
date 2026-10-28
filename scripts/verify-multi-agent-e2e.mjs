@@ -20,6 +20,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { _electron as electron } from "playwright";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -31,6 +32,13 @@ const BIN = path.resolve("node_modules/electron/dist/Electron.app/Contents/MacOS
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 const run = `ma-${Date.now()}`;
+const userData = path.join(os.tmpdir(), `cortex-${run}-ud`);
+const finish = async (code) => {
+  await app.close().catch(() => {});
+  /* 工作区指向用户真实 CerebroWorkspace，这里绝不能当临时目录删。 */
+  cleanupOwnedDirs({ userData, passed: code === 0, runId: run });
+  process.exit(code);
+};
 const app = await electron.launch({
   executablePath: BIN,
   args: [path.resolve("."), "--enable-logging", "--disable-gpu",
@@ -39,7 +47,7 @@ const app = await electron.launch({
     ...env, CEREBRO_DISABLE_CHROMIUM_SANDBOX: "1", CEREBRO_ALLOW_MULTI_INSTANCE: "1",
     CEREBRO_TENANT_ID: "tenant-east-gov",
     CEREBRO_CONVERSATION_ID: `ma-${Date.now()}`,
-    CEREBRO_USER_DATA: path.join(os.tmpdir(), `cortex-${run}-ud`),
+    CEREBRO_USER_DATA: userData,
     CEREBRO_WORKSPACE_HOST: path.join(os.homedir(), "CerebroWorkspace"),
   },
   timeout: 120000,
@@ -70,16 +78,14 @@ let ready = false;
 if (!ready) {
   /* 未就绪 = 未验证 = 失败。exit 2 让跑批能单独统计，不再混进 PASS。 */
   console.error("⏭️  runtime 75s 未就绪 —— 未验证（exit 2，不算通过）");
-  await app.close();
-  process.exit(2);
+  await finish(2);
 }
 
 /** ① IPC 真的注册了 */
 const hasIpc = await page.evaluate(() => typeof window.cerebro?.multiAgent === "function");
 check("cerebro:multi-agent 已暴露到 window.cerebro", hasIpc);
 if (!hasIpc) {
-  await app.close();
-  process.exit(1);
+  await finish(1);
 }
 
 /** ② 真实跑一次（强制 pipeline，最快且必然用到 worker session） */
@@ -100,8 +106,7 @@ const elapsed = Date.now() - t0;
 check("调用返回（没抛异常）", !result?.error, result?.error ?? "");
 if (result?.error) {
   console.log(`   耗时 ${(elapsed / 1000).toFixed(1)}s`);
-  await app.close();
-  process.exit(1);
+  await finish(1);
 }
 
 check("返回了拓扑标识", Boolean(result.topology), result.topology ?? "");
@@ -145,7 +150,6 @@ if ((result.unfinished ?? []).length > 0) {
 }
 
 console.log(`\n耗时 ${(elapsed / 1000).toFixed(1)}s`);
-await app.close();
 console.log("");
 console.log(fails === 0 ? "多 Agent 端到端门禁通过" : `${fails} 项失败`);
-process.exit(fails === 0 ? 0 : 1);
+await finish(fails === 0 ? 0 : 1);

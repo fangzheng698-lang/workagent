@@ -30,6 +30,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { _electron as electron } from "playwright";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -41,6 +42,13 @@ const BIN = path.resolve("node_modules/electron/dist/Electron.app/Contents/MacOS
 const cleanEnv = { ...process.env };
 delete cleanEnv.ELECTRON_RUN_AS_NODE;
 const run = `plan-${Date.now()}`;
+const userData = path.join(os.tmpdir(), `cortex-${run}-ud`);
+const workspace = path.join(os.tmpdir(), `cortex-${run}-ws`);
+const finish = async (code) => {
+  await app.close().catch(() => {});
+  cleanupOwnedDirs({ userData, workspace, passed: code === 0, runId: run });
+  process.exit(code);
+};
 
 const app = await electron.launch({
   executablePath: BIN,
@@ -50,8 +58,8 @@ const app = await electron.launch({
     ...cleanEnv, CEREBRO_DISABLE_CHROMIUM_SANDBOX: "1", CEREBRO_ALLOW_MULTI_INSTANCE: "1",
     CEREBRO_TENANT_ID: "tenant-east-gov",
     CEREBRO_CONVERSATION_ID: run,
-    CEREBRO_USER_DATA: path.join(os.tmpdir(), `cortex-${run}-ud`),
-    CEREBRO_WORKSPACE_HOST: path.join(os.tmpdir(), `cortex-${run}-ws`),
+    CEREBRO_USER_DATA: userData,
+    CEREBRO_WORKSPACE_HOST: workspace,
   },
   timeout: 120000,
 });
@@ -75,8 +83,7 @@ let ready = false;
 if (!ready) {
   /* 未就绪 = 未验证 = 失败。exit 2 让跑批能单独统计，不再混进 PASS。 */
   console.error("⏭️  runtime 75s 未就绪 —— 未验证（exit 2，不算通过）");
-  await app.close();
-  process.exit(2);
+  await finish(2);
 }
 
 const workspace = await page.evaluate(async () =>
@@ -216,5 +223,4 @@ console.log("\n【C】只读分析任务（不该要求产出文件）");
 
 console.log("");
 console.log(fails === 0 ? "✅ 主管拆解行为验证通过（三条方向性判据）" : `❌ ${fails} 项失败`);
-await app.close();
-process.exit(fails === 0 ? 0 : 1);
+await finish(fails === 0 ? 0 : 1);

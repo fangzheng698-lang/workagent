@@ -20,12 +20,15 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
+  COLLAPSED_SUMMARY_LINES,
   MIN_VISIBLE_MS,
   beginAutoCollapse,
   cancelAutoCollapse,
   clearAutoCollapse,
+  collapsedSummary,
   shouldCollapseNow,
   emptyDisclosureState,
   setChoice,
@@ -218,6 +221,57 @@ test("reading 与 choice 必须能被区分（决定调用方是否重新排期�
  * 这类"表驱动"断言比逐个场景写更抗改动。
  */
 /* ═══════════ ⑦ 决策表全覆盖 ═══════════ */
+
+test("折叠摘要上限是 10 行，且不改原文", () => {
+  assert.equal(COLLAPSED_SUMMARY_LINES, 10);
+  const lines = Array.from({ length: 14 }, (_, i) => `第 ${i + 1} 行`);
+  const full = lines.join("\n");
+  const s = collapsedSummary(full);
+  assert.equal(s.truncated, true);
+  assert.equal(s.total, 14);
+  assert.equal(s.hidden, 4);
+  assert.equal(s.text.split("\n").length, 10);
+  assert.equal(s.text, lines.slice(0, 10).join("\n"));
+  /* 原文必须原样留下：摘要函数不能就地截断调用方的字符串。 */
+  assert.equal(full.split("\n").length, 14);
+});
+
+test("刚好 10 行不截断，第 11 行才截", () => {
+  const ten = Array.from({ length: 10 }, () => "x").join("\n");
+  const exact = collapsedSummary(ten);
+  assert.equal(exact.truncated, false);
+  assert.equal(exact.hidden, 0);
+  assert.equal(exact.text, ten);
+
+  const eleven = `${ten}\n多出来`;
+  const over = collapsedSummary(eleven);
+  assert.equal(over.truncated, true);
+  assert.equal(over.hidden, 1);
+  assert.equal(over.text.split("\n").at(-1), "x");
+});
+
+test("空行计入 10 行（摘要不能把分段挤掉）", () => {
+  const text = ["一", "", "二", "", "三", "四", "五", "六", "七", "八", "九"].join("\n");
+  const s = collapsedSummary(text);
+  assert.equal(s.truncated, true);
+  assert.equal(s.text.split("\n").filter((l) => l === "").length, 2);
+  assert.equal(s.hidden, 1);
+});
+
+test("ProcessBlock 不再用 touched 粘住折叠（必须走 disclosure-choice）", () => {
+  const src = readFileSync(new URL("../src/components.tsx", import.meta.url), "utf8");
+  const start = src.indexOf("function ProcessBlock");
+  const end = src.indexOf("export function AgentRunBlock");
+  assert.ok(start > 0 && end > start, "找不到 ProcessBlock");
+  const body = src.slice(start, end)
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, " ");
+  assert.equal(/\btouched\b/.test(body), false, "touched 会把看过永久化成不折叠");
+  assert.match(body, /resolveOpen\(/, "开合必须问共享模型，不能本地 useState 说了算");
+  assert.match(body, /setChoice\(/, "点击必须写成显式选择");
+  assert.match(body, /collapsedSummary\(/, "折叠渲染必须走 10 行摘要");
+  assert.match(body, /disclosureKey\("thinking"/, "思考层的 key 必须与轮次层分开");
+});
 
 test("决策表：pending × hasChoice × reading 全组合", () => {
   const now = 100_000;

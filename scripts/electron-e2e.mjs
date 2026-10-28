@@ -14,6 +14,7 @@ import { _electron as electron } from "playwright";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -757,6 +758,17 @@ for (const [nav, label] of [["experts", "专家·工具·技能"], ["tree", "会
 }
 
 await app.close();
+/**
+ * 自建 launch 不走 harness.close，临时目录必须在这里清。
+ * 命名是 cerebro-e2e-*，跑批层的 cortex-* 兜底原先扫不到它。
+ */
+try { stub.close(); } catch { /* 桩已停 */ }
+cleanupOwnedDirs({
+  userData: E2E_USER_DATA,
+  workspace: E2E_WORKSPACE,
+  passed: fails === 0,
+  runId: RUN_ID,
+});
 console.log(`\n截图存档：${shotDir}`);
 console.log(fails === 0 ? "Electron 端到端通过" : `${fails} 项失败`);
 process.exit(fails === 0 ? 0 : 1);

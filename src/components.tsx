@@ -10,6 +10,13 @@ import { compactionStillRunning, compactionView } from "./compaction";
 import {
   countDiffLines, diffSummary, hasRealChanges, parseDiff,
 } from "./diff-parse";
+import {
+  collapsedSummary,
+  disclosureKey,
+  resolveOpen,
+  setChoice,
+  type DisclosureState,
+} from "./disclosure-choice";
 
 export function Dot({ tone }: { tone: string }) {
   return <span className={`status-dot ${tone}`} />;
@@ -217,13 +224,36 @@ function ToolResultBlock({ text, isError }: { text?: string; isError?: boolean }
  * "它在动"的唯一信号，全关掉会让长任务看起来像卡死。
  * 存储不动，重开开关即可恢复。
  */
-function ProcessBlock({ text, done, hidden }: { text: string; done: boolean; hidden?: boolean }) {
-  const [open, setOpen] = useState(true);
-  /** 用户是否亲手操作过 —— 动过之后就不再自动折叠/展开。 */
-  const touched = useRef(false);
-  useEffect(() => {
-    if (done && !touched.current) setOpen(false);
-  }, [done]);
+function ProcessBlock({
+  text, done, hidden, blockId, disclosure, onDisclosureChange,
+}: {
+  text: string;
+  done: boolean;
+  hidden?: boolean;
+  /** 稳定 id。没有披露状态时退回本地开关（挂载页/只读场景）。 */
+  blockId?: string;
+  disclosure?: DisclosureState;
+  onDisclosureChange?: (updater: (prev: DisclosureState) => DisclosureState) => void;
+}) {
+  const [localOpen, setLocalOpen] = useState(!done);
+  const key = blockId ? disclosureKey("thinking", blockId) : "";
+  /**
+   * 自动默认：流式中展开，结束后收成摘要。
+   * 显式选择压过这个默认 —— 用户点开全文后，后续重渲染不会再把它折回去。
+   * 这和旧的 `touched` 不同：`touched` 把"看过"永久化，连外层轮次结束
+   * 也不再允许这一层回到摘要。选择只记这一层、只记这一次点击。
+   */
+  const automaticOpen = !done;
+  const open = disclosure && key
+    ? resolveOpen(key, automaticOpen, disclosure)
+    : localOpen;
+  const choose = (next: boolean) => {
+    if (disclosure && key && onDisclosureChange) {
+      onDisclosureChange((prev) => setChoice(prev, key, next));
+      return;
+    }
+    setLocalOpen(next);
+  };
 
   /** 关掉推理时：已完成的整行消失，流式中的退化成纯指示器 */
   if (hidden && done) return null;
@@ -233,6 +263,12 @@ function ProcessBlock({ text, done, hidden }: { text: string; done: boolean; hid
   const chars = text.trim().length;
   const preview = text.replace(/\s+/g, " ").trim().slice(0, 64);
   const indicatorOnly = Boolean(hidden);
+  /**
+   * 折叠摘要只切渲染。`text` 仍是全文，展开时用它，不用 summary.text。
+   * 流式中不截：正在长的内容截成 10 行会让用户以为思考停了。
+   */
+  const summary = collapsedSummary(text);
+  const bodyText = open || !summary.truncated ? text : summary.text;
 
   return (
     <div className={`process-block ${done ? "done" : "live"}${indicatorOnly ? " indicator-only" : ""}`}>
@@ -240,8 +276,7 @@ function ProcessBlock({ text, done, hidden }: { text: string; done: boolean; hid
         className="process-head"
         onClick={() => {
           if (indicatorOnly) return;
-          touched.current = true;
-          setOpen(!open);
+          choose(!open);
         }}
         title={indicatorOnly ? undefined : open ? "收起思考过程" : "展开查看完整思考过程"}
       >
@@ -256,7 +291,17 @@ function ProcessBlock({ text, done, hidden }: { text: string; done: boolean; hid
         {!open && !indicatorOnly && <small>{preview}</small>}
         {indicatorOnly ? null : open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
       </button>
-      {open && !indicatorOnly && <pre className="process-body">{text}</pre>}
+      {!indicatorOnly && (open || summary.truncated) && (
+        <pre className={`process-body${open ? "" : " summary"}`}>{bodyText}</pre>
+      )}
+      {!open && summary.truncated && !indicatorOnly && (
+        <button
+          className="process-more"
+          onClick={() => choose(true)}
+        >
+          还有 {summary.hidden} 行 · 展开全文
+        </button>
+      )}
     </div>
   );
 }
@@ -373,7 +418,17 @@ export function AgentRunBlock({ run }: { run: AgentRunState }) {
   );
 }
 
-export function BlockView({ b, showThinking = true }: { b: ChatBlock; showThinking?: boolean }) {
+export function BlockView({
+  b,
+  showThinking = true,
+  disclosure,
+  onDisclosureChange,
+}: {
+  b: ChatBlock;
+  showThinking?: boolean;
+  disclosure?: DisclosureState;
+  onDisclosureChange?: (updater: (prev: DisclosureState) => DisclosureState) => void;
+}) {
   switch (b.kind) {
     case "user":
       // 用户消息保持纯文本：他敲什么就该看到什么，不做格式解释
@@ -413,7 +468,16 @@ export function BlockView({ b, showThinking = true }: { b: ChatBlock; showThinki
         </div>
       );
     case "thinking":
-      return <ProcessBlock text={b.text ?? ""} done={Boolean(b.done)} hidden={!showThinking} />;
+      return (
+        <ProcessBlock
+          text={b.text ?? ""}
+          done={Boolean(b.done)}
+          hidden={!showThinking}
+          blockId={b.id}
+          disclosure={disclosure}
+          onDisclosureChange={onDisclosureChange}
+        />
+      );
     case "agent-run":
       return b.run ? <AgentRunBlock run={b.run} /> : null;
     case "notice":

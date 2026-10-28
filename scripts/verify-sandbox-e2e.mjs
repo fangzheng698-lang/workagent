@@ -10,6 +10,7 @@
  *   3. 改回 mode=off 后，同一条命令回到宿主执行（证明开关真的切换）
  */
 import { _electron as electron } from "playwright";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -143,6 +144,12 @@ try {
 } finally {
   await app.close().catch(() => {});
   fs.rmSync(SECRET, { force: true });
+  cleanupOwnedDirs({
+    userData: USER_DATA,
+    workspace: WS_ROOT,
+    passed: fails === 0,
+    runId: RUN_ID,
+  });
 }
 
 console.log(`\n${fails === 0 ? "✅ 沙箱端到端门禁全部通过" : `❌ ${fails} 项失败`}`);
