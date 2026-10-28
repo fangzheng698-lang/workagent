@@ -45,7 +45,8 @@ const app = await electron.launch({
   timeout: 120000,
 });
 const page = await app.firstWindow();
-await page.waitForLoadState("domcontentloaded");
+/* 默认 30s 在跑批负载下会超时；加载态只作提示，不设为硬门槛。 */
+await page.waitForLoadState("domcontentloaded", { timeout: 90_000 }).catch(() => {});
 
 /** 等 runtime 就绪（网关时段波动大）。 */
 let ready = false;
@@ -67,9 +68,10 @@ let ready = false;
   }
 }
 if (!ready) {
-  console.log("⏭️  runtime 75s 未就绪 —— 跳过（不假红）");
+  /* 未就绪 = 未验证 = 失败。exit 2 让跑批能单独统计，不再混进 PASS。 */
+  console.error("⏭️  runtime 75s 未就绪 —— 未验证（exit 2，不算通过）");
   await app.close();
-  process.exit(0);
+  process.exit(2);
 }
 
 /** ① IPC 真的注册了 */

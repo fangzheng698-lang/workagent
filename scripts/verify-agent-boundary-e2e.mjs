@@ -69,7 +69,16 @@ const app = await electron.launch({
   timeout: 120000,
 });
 const page = await app.firstWindow();
-await page.waitForLoadState("domcontentloaded");
+/**
+ * `waitForLoadState` 默认 30 秒超时，跑批时（前面刚退出一堆 Electron，
+ * 系统负载高）实测会超时 —— 跑批第 7 项就是这样挂的，报
+ * `page.waitForLoadState: Timeout 30000ms exceeded`。
+ *
+ * 放大到 90 秒，并且**不让它成为致命错误**：页面即使慢，下面的
+ * runtime 就绪轮询本来就在等真实的就绪信号。加载态只是最早的提示，
+ * 把它当成硬门槛会让"慢"变成"失败"。
+ */
+await page.waitForLoadState("domcontentloaded", { timeout: 90_000 }).catch(() => {});
 
 /* 等 runtime 就绪（与既有 e2e 同一口径，不就绪则 SKIP 不假红）。 */
 let ready = false;
@@ -86,9 +95,10 @@ let ready = false;
   }
 }
 if (!ready) {
-  console.log("⏭️  runtime 75s 未就绪 —— 跳过（不假红）");
+  /* 未就绪 = 未验证 = 失败。exit 2 让跑批能单独统计，不再混进 PASS。 */
+  console.error("⏭️  runtime 75s 未就绪 —— 未验证（exit 2，不算通过）");
   await app.close();
-  process.exit(0);
+  process.exit(2);
 }
 
 const workspace = await page.evaluate(async () => {
@@ -159,6 +169,20 @@ if (files.length > 0) {
 console.log(`\nsummary: ${(result.summary ?? "").replace(/\n/g, " ").slice(0, 200)}`);
 console.log(`耗时 ${(elapsed / 1000).toFixed(1)}s`);
 await app.close();
+/**
+ * 关窗口后清掉本次的临时目录。
+ *
+ * 脚本自建 launch（没走 e2e-harness），所以清理也得自己做。
+ * 实测不清会累积：这类目录含完整 Electron userData，单个几十 MB，
+ * 累积上百个之后会拖慢后续 E2E 并造成假红。
+ *
+ * 失败时保留工作区 —— 断言失败最需要看产物到底生成了没有。
+ */
+try {
+  fs.rmSync(path.join(os.tmpdir(), `cortex-${run}-ud`), { recursive: true, force: true });
+  if (fails === 0) fs.rmSync(wsHost, { recursive: true, force: true });
+  else console.log(`   ↪ 失败现场已保留：${wsHost}`);
+} catch { /* 清理失败不影响结论 */ }
 console.log("");
 console.log(fails === 0 ? "边界真实链路验证通过" : `${fails} 项失败`);
 process.exit(fails === 0 ? 0 : 1);

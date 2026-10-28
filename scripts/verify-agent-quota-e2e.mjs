@@ -52,7 +52,8 @@ async function launch(extraEnv) {
     timeout: 120000,
   });
   const page = await app.firstWindow();
-  await page.waitForLoadState("domcontentloaded");
+  /* 默认 30s 在跑批负载下会超时；加载态只作提示，不设为硬门槛。 */
+await page.waitForLoadState("domcontentloaded", { timeout: 90_000 }).catch(() => {});
   const deadline = Date.now() + 75_000;
   let ready = false;
   while (Date.now() < deadline) {

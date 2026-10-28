@@ -44,7 +44,8 @@
  * 默认只跑**本轮多智能体改动会碰到**的那一组，其余用 `--all` 显式触发。
  */
 import { spawn } from "node:child_process";
-import { readdirSync, mkdirSync, writeFileSync } from "node:fs";
+import { readdirSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 const ROOT = path.resolve(".");
@@ -195,8 +196,106 @@ if (!skipBuild) {
 
 try { mkdirSync(LOG_DIR, { recursive: true }); } catch { /* 已存在 */ }
 
+/**
+ * 跑批前先探一次网关：单次最小调用要多久。
+ *
+ * ## 为什么这个预检是必要的（两轮实测的结论）
+ *
+ * 同一批里出现过这样的画面：
+ *   · cost   跑批 810s 失败 / 单独 49s 通过
+ *   · plan   跑批 314s 失败 / 单独 211s 通过
+ *   · boundary 跑批 1052s 失败 / 单独 41s 通过
+ *
+ * 三项**单独跑全过**，且跑批里的耗时是单独跑的 5–25 倍。这不是代码
+ * 回归，是**上游模型网关在连续调用后限流/变慢**，把后段的等待时间
+ * 推过了超时阈值。
+ *
+ * 更麻烦的是它的表现形式：结果看起来像"某功能坏了"，
+ * 于是人会去查断言、查代码 —— 方向从一开始就错了。
+ *
+ * 所以跑批必须先知道自己处在什么环境中：
+ *   · 预检很快 → 安心跑，失败就是真失败
+ *   · 预检已经很慢 → 明确告知"本次结果可能受网关影响"，
+ *     并且**把慢速环境下的失败标注出来**，不让人误判成代码问题
+ */
+async function probeGateway() {
+  const t0 = Date.now();
+  try {
+    const { launchApp } = await import("./e2e-harness.mjs");
+    const { page, close, ready } = await launchApp({ tag: "probe", readyTimeoutMs: 60_000 });
+    try {
+      if (!ready) return { ok: false, ms: Date.now() - t0, note: "runtime 未就绪" };
+      /* 最小的一次真实调用：让模型回一个字。 */
+      const r = await page.evaluate(async () =>
+        await window.cerebro.multiAgent({
+          goal: "只回复一个词：ok",
+          budgetMs: 90_000,
+        }).catch((e) => ({ error: String(e).slice(0, 120) })));
+      const ms = Date.now() - t0;
+      return { ok: !r?.error, ms, note: r?.error ?? "" };
+    } finally {
+      await close();
+    }
+  } catch (e) {
+    return { ok: false, ms: Date.now() - t0, note: String(e).slice(0, 120) };
+  }
+}
+
 const results = [];
 const startedAll = Date.now();
+
+/**
+ * 跑批开始前记录已存在的临时目录，结束后只删**本次新增**的。
+ *
+ * ## 为什么在跑批层兜底，而不只靠 harness 的 close
+ *
+ * harness 的 close 会清自己那两份，但仓库里还有 12 个脚本自建
+ * `electron.launch`（各自的变量名都不同：E2E_USER_DATA / USER_DATA / UD…），
+ * 它们不走 harness，照样留垃圾。
+ *
+ * 实测后果很具体：累积 **440 个 userData 共 1.2GB** 之后，
+ * 同一批里的 cost 从 50 秒涨到 810 秒并失败，而单独重跑 49 秒就过。
+ * 我当时差点把它当成代码回归 —— 实际是跑批被自己的垃圾拖垮。
+ *
+ * 在跑批层按"本次新增"删除，能一次覆盖所有脚本（含未来新增的），
+ * 且不会误删上一个跑批留下的失败现场（那些在开始前就存在）。
+ */
+function snapshotTmpDirs() {
+  try {
+    const t = os.tmpdir();
+    const names = readdirSync(t).filter((n) => /^cortex-.*-(ud|ws)$/.test(n));
+    return new Set(names.map((n) => path.join(t, n)));
+  } catch {
+    return new Set();
+  }
+}
+
+const tmpBefore = snapshotTmpDirs();
+
+/* ── 网关预检：先知道自己处在什么环境 ── */
+let slowEnv = false;
+if (!has("--no-probe")) {
+  console.log("── 网关预检（一次最小调用，判断本次环境是否适合跑批）──");
+  const g = await probeGateway();
+  /**
+   * 阈值 60 秒。
+   *
+   * 实测健康的单次小调用是 10–40 秒（含窗口启动）；一旦到一分钟以上，
+   * 说明网关在限流或拥塞，后面的多 worker 任务会被放大到不可信。
+   * 取 60 秒是因为它明显高于健康区间、又不至于把偶发抖动当故障。
+   */
+  if (!g.ok) {
+    console.log(`⚠️  预检失败：${g.note}`);
+    console.log(`   继续跑，但本次的失败**不应**作为代码回归的依据。\n`);
+    slowEnv = true;
+  } else if (g.ms > 60_000) {
+    console.log(`⚠️  网关响应偏慢：${(g.ms / 1000).toFixed(1)}s（健康区间 10–40s）`);
+    console.log(`   本次跑批后段可能超时；慢速环境下的失败会单独标注。\n`);
+    slowEnv = true;
+  } else {
+    console.log(`✅ 网关正常：${(g.ms / 1000).toFixed(1)}s\n`);
+  }
+}
 
 for (let i = 0; i < targets.length; i += 1) {
   const t = targets[i];
@@ -218,8 +317,41 @@ for (let i = 0; i < targets.length; i += 1) {
   const code = await run("node", [script]);
   const ms = Date.now() - t0;
 
-  results.push({ name: t.name, ok: code === 0, ms, code, what: t.what });
-  console.log(`\n${code === 0 ? "✅ PASS" : `❌ FAIL(exit ${code})`}  ·  ${(ms / 1000).toFixed(1)}s`);
+  /**
+   * exit 2 表示**未验证**（窗口起来了但 runtime 没就绪），与"断言失败"
+   * 区分开。
+   *
+   * ## 为什么必须区分
+   *
+   * 这两类问题要修的地方完全不同：断言失败是代码/逻辑问题，
+   * 未验证是环境或启动竞态。混在一起显示 FAIL，人会去翻断言，
+   * 而真正该看的是"为什么窗口没就绪"。
+   *
+   * 但**都算不通过** —— 汇总里各自计数，退出码非零。
+   */
+  const verdict = code === 0 ? "PASS" : code === 2 ? "UNVERIFIED" : "FAIL";
+
+  /**
+   * 标记"耗时异常"，作为**环境嫌疑**的附加信号。
+   *
+   * 实测数据：同一项在跑批与单跑之间差 5–25 倍（boundary 1052s vs 41s）。
+   * 这么悬殊的差距几乎不可能是代码引起的 —— 代码变慢不会时快时慢。
+   *
+   * 判据：预检已判定环境慢，或本项耗时超过登记预估的 3 倍。
+   * 两种都只作**提示**，不改变通过与否 —— 通过就是通过，
+   * 不能因为"我觉得是环境问题"就放过一个真实失败。
+   */
+  const estMs = (t.est || 0) * 1000;
+  const overBudget = estMs > 0 && ms > estMs * 3;
+  const suspectedEnv = overBudget || slowEnv;
+
+  results.push({ name: t.name, ok: code === 0, code, verdict, ms, what: t.what, suspectedEnv });
+
+  const mark = verdict === "PASS" ? "✅ PASS" : verdict === "UNVERIFIED" ? "⏭️  未验证(exit 2)" : `❌ FAIL(exit ${code})`;
+  console.log(`\n${mark}  ·  ${(ms / 1000).toFixed(1)}s`);
+  if (code !== 0 && suspectedEnv) {
+    console.log(`   ⚠️  本项耗时 ${(ms / 1000).toFixed(0)}s（预估 ~${t.est}s）—— 优先怀疑网关/环境，别直接当代码回归`);
+  }
 
   if (code !== 0 && failFast) {
     console.log("\n--fail-fast：首个失败即停。");
@@ -233,15 +365,38 @@ for (let i = 0; i < targets.length; i += 1) {
 
 const totalMs = Date.now() - startedAll;
 const passed = results.filter((r) => r.ok);
-const failed = results.filter((r) => !r.ok);
+const unverified = results.filter((r) => r.verdict === "UNVERIFIED");
+const failed = results.filter((r) => !r.ok && r.verdict !== "UNVERIFIED");
 const notRun = targets.slice(results.length);
+
+/* ═══════════════════════════════════════════════════════════
+ * 清理本次新增的临时目录（见 snapshotTmpDirs 的说明）
+ * ═══════════════════════════════════════════════════════════ */
+
+let reclaimed = 0;
+let keptCount = 0;
+{
+  const after = snapshotTmpDirs();
+  /* 只删本次新增的；跑批前就存在的（可能是上次的失败现场）一律不碰。 */
+  const fresh = [...after].filter((d) => !tmpBefore.has(d));
+  for (const d of fresh) {
+    /**
+     * `-ws`（工作区）在**本次有失败**时保留 —— 那是失败现场，
+     * 里面有产物与 agent-outputs，排查全靠它。
+     * `-ud`（Electron userData）是纯缓存，永远删。
+     */
+    const isWorkspace = d.endsWith("-ws");
+    if (isWorkspace && failed.length > 0) { keptCount += 1; continue; }
+    try { rmSync(d, { recursive: true, force: true }); reclaimed += 1; } catch { /* 无害 */ }
+  }
+}
 
 console.log(`\n${"═".repeat(64)}`);
 console.log("跑批汇总");
 console.log("═".repeat(64));
 
 for (const r of results) {
-  const mark = r.ok ? "✅" : "❌";
+  const mark = r.ok ? "✅" : r.verdict === "UNVERIFIED" ? "⏭️ " : "❌";
   console.log(`${mark} ${r.name.padEnd(34)} ${(r.ms / 1000).toFixed(1).padStart(6)}s`);
 }
 for (const t of notRun) {
@@ -249,7 +404,25 @@ for (const t of notRun) {
 }
 
 console.log("");
-console.log(`通过 ${passed.length} / ${results.length}，用时 ${(totalMs / 60000).toFixed(1)} 分钟`);
+if (reclaimed > 0 || keptCount > 0) {
+  /* 让它可见 —— 不打印的话没人知道清理发生过，也就没人会去维护它。 */
+  console.log(
+    `临时目录：清理 ${reclaimed} 个` +
+    (keptCount > 0 ? `，保留 ${keptCount} 个失败现场` : ""),
+  );
+}
+
+/**
+ * 三档分别报，不合并。
+ *
+ * "通过 6/7" 这种说法会掩盖"其中一个是未验证"—— 那是两种完全不同
+ * 的失败：断言失败要改代码，未验证要查环境。合并成一个数字，
+ * 人就只会看到"差一个"，然后去看断言，方向一开始就错了。
+ */
+const parts = [`通过 ${passed.length}`];
+if (failed.length > 0) parts.push(`失败 ${failed.length}`);
+if (unverified.length > 0) parts.push(`未验证 ${unverified.length}`);
+console.log(`${parts.join(" / ")}（共 ${results.length}），用时 ${(totalMs / 60000).toFixed(1)} 分钟`);
 
 /* 把汇总也写一份文件 —— CI / 人工回溯都用得上。 */
 try {
@@ -259,10 +432,39 @@ try {
   );
 } catch { /* 写日志失败不影响判定 */ }
 
+if (unverified.length > 0) {
+  console.log(`\n未验证项（窗口起来了但 runtime 没就绪 —— 查环境，不是查断言）：`);
+  for (const u of unverified) console.log(`  · ${u.name} —— ${u.what}`);
+}
+
 if (failed.length > 0) {
-  console.log(`\n失败项：`);
-  for (const f of failed) console.log(`  · ${f.name}（exit ${f.code}）—— ${f.what}`);
-  console.log(`\n单独重跑：node scripts/${failed[0].name}.mjs`);
+  /**
+   * 把"疑似环境导致"的失败摘出来单独说。
+   *
+   * 不是要放过它们（仍然算失败、仍然非零退出），而是要**指对方向**：
+   * 看到"耗时为预估的 5 倍"就该先查网关，而不是翻断言。
+   * 上一轮我在这上面走错过 —— 盯着断言看了半天才发现是环境。
+   */
+  const envSuspect = failed.filter((f) => f.suspectedEnv);
+  const realFail = failed.filter((f) => !f.suspectedEnv);
+
+  if (realFail.length > 0) {
+    console.log(`\n失败项（断言没过 —— 查代码）：`);
+    for (const f of realFail) console.log(`  · ${f.name}（exit ${f.code}）—— ${f.what}`);
+  }
+  if (envSuspect.length > 0) {
+    console.log(`\n失败但疑似环境（耗时远超预估 —— 先查网关，再查代码）：`);
+    for (const f of envSuspect) {
+      console.log(`  · ${f.name}（${(f.ms / 1000).toFixed(0)}s）—— ${f.what}`);
+    }
+    console.log(`\n建议：单独重跑确认 —— node scripts/${envSuspect[0].name}.mjs`);
+    console.log(`若单跑通过，说明是跑批的累积负载/限流，不是回归。`);
+  }
+  process.exit(1);
+}
+
+if (unverified.length > 0) {
+  console.log(`\n⚠️  有 ${unverified.length} 个未验证 —— 不算通过。`);
   process.exit(1);
 }
 

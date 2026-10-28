@@ -53,7 +53,12 @@ function run(cmd, args) {
 await test("失败的 E2E 会让跑批以非零退出码结束", async () => {
   writeFileSync(FAKE, 'console.log("❌ 这个假 E2E 必然失败");\nprocess.exit(1);\n');
   try {
-    const r = await run("node", ["scripts/e2e-batch.mjs", "--all", "--only", "zz-gate-probe", "--no-build"]);
+    /**
+     * 必须带 `--no-probe`：预检会真起一个 Electron 窗口做一次模型调用，
+     * 既慢（十几秒）又可能因环境波动干扰这条断言。门禁验的是**汇总逻辑**，
+     * 与环境无关。
+     */
+    const r = await run("node", ["scripts/e2e-batch.mjs", "--all", "--only", "zz-gate-probe", "--no-build", "--no-probe"]);
     assert.equal(r.code, 1, `失败项必须让跑批 exit 1，实际 ${r.code}`);
     assert.match(r.out, /失败项/, "汇总里要单列失败项，不能只说'有失败'");
     assert.match(r.out, /zz-gate-probe/, "要指出是哪一个失败");
@@ -65,7 +70,7 @@ await test("失败的 E2E 会让跑批以非零退出码结束", async () => {
 await test("通过的 E2E 让跑批 exit 0", async () => {
   writeFileSync(FAKE, 'console.log("✅ 假 E2E 通过");\nprocess.exit(0);\n');
   try {
-    const r = await run("node", ["scripts/e2e-batch.mjs", "--all", "--only", "zz-gate-probe", "--no-build"]);
+    const r = await run("node", ["scripts/e2e-batch.mjs", "--all", "--only", "zz-gate-probe", "--no-build", "--no-probe"]);
     assert.equal(r.code, 0, `全通过应 exit 0，实际 ${r.code}\n${r.out.slice(-400)}`);
   } finally {
     if (existsSync(FAKE)) unlinkSync(FAKE);
@@ -225,6 +230,233 @@ await test("跑批支持 --list（不跑就能看清单）", async () => {
   assert.equal(r.code, 0);
   assert.match(r.out, /将跑 \d+ 个 E2E/);
   assert.match(r.out, /预计总时长/, "要给出时长预期，用户才好决定跑不跑");
+});
+
+await test("漏登记在新清单里也能发现（反向：--all 自动包含）", async () => {
+  const r = await run("node", ["scripts/e2e-batch.mjs", "--all", "--list"]);
+  assert.equal(r.code, 0);
+  /* --all 靠目录扫描，数量必须 >= 默认批次 */
+  const listed = (r.out.match(/verify-[a-z0-9-]+/g) ?? []).length;
+  assert.ok(listed >= 7, `--all 应至少列出默认批次那么多，实际 ${listed}`);
+});
+
+/* ═══════════ ⑥ 跳过不许算通过（跑批假绿的真正来源） ═══════════ */
+
+/**
+ * ## 这条是本轮实际抓到的假绿
+ *
+ * 跑批第 6 项 `verify-mode-block-e2e` 打印
+ * "⏭️ runtime 未就绪 —— 跳过（不假红）" 然后 **process.exit(0)**，
+ * 跑批把它当 **✅ PASS** 汇总。于是"窗口没起来"和"全部断言通过"
+ * 在结果里长得一模一样 —— 这正是本仓库反复出现的假绿，
+ * 而我上一轮只修了 harness，没修这些老脚本。
+ *
+ * 现在未就绪一律 exit 2，跑批单独统计为"未验证"，且仍算不通过。
+ */
+await test("E2E 未就绪时不得 exit 0（否则被当成 PASS）", () => {
+  const dir = path.join(ROOT, "scripts");
+  const offenders = [];
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith("-e2e.mjs")) continue;
+    /* 去注释：修好之后我在旁边写了说明文字，其中含"未就绪"与"exit(0)"。 */
+    const src = readFileSync(path.join(dir, f), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/.*$/gm, " ");
+    if (/未就绪[\s\S]{0,200}?process\.exit\(0\)/.test(src)) offenders.push(f);
+  }
+  assert.deepEqual(
+    offenders, [],
+    `这些脚本把"未就绪"当通过（exit 0），会让跑批假绿：\n  ${offenders.join("\n  ")}`,
+  );
+});
+
+await test("未就绪应统一 exit 2（与断言失败区分）", () => {
+  const dir = path.join(ROOT, "scripts");
+  let withExit2 = 0;
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith("-e2e.mjs")) continue;
+    if (/未就绪[\s\S]{0,200}?process\.exit\(2\)/.test(readFileSync(path.join(dir, f), "utf8"))) {
+      withExit2 += 1;
+    }
+  }
+  assert.ok(withExit2 >= 5, `应有多个脚本用 exit 2 表示未验证，实际 ${withExit2}`);
+});
+
+/* ═══════════ ⑦ 页面加载不能成为硬门槛 ═══════════ */
+
+/**
+ * 跑批第 7 项 `verify-agent-boundary-e2e` 挂在
+ * `page.waitForLoadState: Timeout 30000ms exceeded` —— 默认 30 秒，
+ * 而跑批时前面刚退出一堆 Electron，系统负载高，30 秒不够。
+ *
+ * 更根本的判断：加载态只是最早的提示，真正的就绪信号是后面的
+ * runtimeReady 轮询。把加载态当硬门槛，会让"机器慢"变成"测试失败"。
+ */
+await test("waitForLoadState 不得用默认 30s 超时（跑批负载下会误杀）", () => {
+  const dir = path.join(ROOT, "scripts");
+  const offenders = [];
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith("-e2e.mjs")) continue;
+    /**
+     * 先去掉注释再扫。
+     *
+     * egress/sandbox/security 三个脚本的注释里写着
+     * `再 waitForLoadState("domcontentloaded") 会白等到超时（实测 30s）`
+     * —— 它们是**知道这个坑才刻意不调**的。不去注释就会把这段
+     * 说明文字当成违规代码，报假红。
+     */
+    const src = readFileSync(path.join(dir, f), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/.*$/gm, " ");
+    for (const m of src.matchAll(/\b(?:page|win)\.waitForLoadState\([^)]*\)/g)) {
+      if (!/timeout/.test(m[0])) offenders.push(`${f}: ${m[0]}`);
+    }
+  }
+  assert.deepEqual(offenders, [], `这些地方会因机器慢而误报失败：\n  ${offenders.join("\n  ")}`);
+});
+
+/* ═══════════ ⑧ 批量替换引入的静默 bug ═══════════ */
+
+/**
+ * ## 这条来自我自己造成的真实 bug
+ *
+ * 上一轮我用脚本批量把
+ *   `return Boolean(s?.workspace)`
+ * 替换成含 `runtimeReady` 的版本，但替换模板里写的是 **`snap`**，
+ * 而 `verify-mode-block-e2e.mjs` 里声明的变量叫 **`s`**。
+ *
+ * 后果极其隐蔽：
+ *   · `snap` 未定义 → 在 page.evaluate 里抛 ReferenceError
+ *   · 外层 `.catch(() => false)` 把它吞掉
+ *   · 于是 ready **永远为 false**，脚本永远走"未就绪"分支
+ *
+ * 表现是"这个 E2E 一直未验证"，看起来像环境问题，其实是代码 bug。
+ * 而且它**通过了所有语法检查**（未定义变量在运行期才报）。
+ *
+ * 所以这里静态比对：同一个 evaluate 里声明的快照变量名，必须与
+ * 后面用的名字一致。
+ */
+await test("就绪判据里的变量名必须与声明一致（防批量替换踩坑）", () => {
+  const dir = path.join(ROOT, "scripts");
+  const offenders = [];
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith("-e2e.mjs")) continue;
+    const src = readFileSync(path.join(dir, f), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/.*$/gm, " ");
+    const re = /const\s+(\w+)\s*=\s*await\s+window\.cerebro\?\.snapshot[\s\S]{0,300}?return\s+Boolean\((\w+)\?\.workspace\)/g;
+    for (const m of src.matchAll(re)) {
+      if (m[1] !== m[2]) offenders.push(`${f}: 声明 ${m[1]} 却用 ${m[2]}`);
+    }
+  }
+  assert.deepEqual(
+    offenders, [],
+    `变量名不一致会让就绪判据恒为 false（且被 .catch 吞掉）：\n  ${offenders.join("\n  ")}`,
+  );
+});
+
+/**
+ * ## 这条来自另一个真实教训
+ *
+ * 走 UI 发送的 E2E，如果只 `keyboard.press("Enter")` 而不校验结果，
+ * 会在"消息根本没发出去"的状态下继续断言，最后报出"产物为空"
+ * 这种误导性结论（实际浪费 7 分钟）。
+ *
+ * 所以要求：凡是走 UI 发送的，必须调用 harness 的 `sendMessage`
+ * （它内含 focus + 清空校验），或自己显式断言输入框已清空。
+ */
+await test("走 UI 发送的 E2E 必须校验'真的发出去了'", () => {
+  const dir = path.join(ROOT, "scripts");
+  const offenders = [];
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith("-e2e.mjs")) continue;
+    const src = readFileSync(path.join(dir, f), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, " ")
+      .replace(/\/\/.*$/gm, " ");
+    /* 有 Enter 发送动作，却没有 sendMessage，也没有清空校验。 */
+    const usesEnter = /keyboard\.press\(\s*["']Enter["']\s*\)/.test(src);
+    const usesHarness = /sendMessage\s*\(/.test(src);
+    const checksCleared = /textarea[^;]{0,80}value[\s\S]{0,60}===\s*["']["']/.test(src);
+    if (usesEnter && !usesHarness && !checksCleared) offenders.push(f);
+  }
+  assert.deepEqual(
+    offenders, [],
+    `这些脚本按了回车但不确认发出去，失败时会给出误导性结论：\n  ${offenders.join("\n  ")}`,
+  );
+});
+
+/* ═══════════ ⑨ 跑批不能留下自己的垃圾 ═══════════ */
+
+/**
+ * ## 这条来自本轮最贵的一次误判
+ *
+ * 跑批第二次跑出 5/7，其中 cost 花了 **810 秒**才失败 —— 而单独重跑
+ * 只要 49 秒且一次通过。我一度当成代码回归去查断言。
+ *
+ * 真实原因是累积垃圾：每个 E2E 实例在 $TMPDIR 留下
+ * `cortex-<runId>-ud`（Electron userData）与 `-ws`（工作区），
+ * 从不清理，实测累积 **440 个 userData 共 1.2GB**。串行跑到后段，
+ * IO 与系统状态变差，于是"越跑越慢、最后失败"。
+ *
+ * 这类问题比"漏跑"更阴险：跑批给出的数字看起来是可信的，
+ * 只是随着时间悄悄变差，最后把环境问题伪装成代码回归。
+ *
+ * 现在：harness 的 close 清自己那份；跑批层再按"本次新增"兜底清一遍
+ * （覆盖 12 个仍自建 launch 的脚本）。
+ */
+await test("harness 必须在 close 时清理自己的临时目录", () => {
+  assert.match(harnessSrc, /rmSync\(udDir/, "必须清 userData（1.2GB 的元凶）");
+  assert.match(harnessSrc, /rmSync\(wsDir/, "必须清工作区");
+});
+
+await test("清理必须延后到知道成败之后（否则删掉失败现场）", () => {
+  assert.match(harnessSrc, /_activeCleanupRegistry/, "清理要通过注册表延后执行");
+  assert.match(harnessSrc, /失败现场已保留/, "失败时要保留现场并提示位置");
+});
+
+await test("跑批层要按'本次新增'兜底清理（覆盖自建 launch 的脚本）", () => {
+  const src = readFileSync(path.join(ROOT, "scripts", "e2e-batch.mjs"), "utf8");
+  assert.match(src, /snapshotTmpDirs/, "需要记录跑批前的快照");
+  assert.match(src, /!tmpBefore\.has\(d\)/, "只删本次新增，不碰上次的失败现场");
+  assert.match(src, /临时目录：清理/, "清理量要可见，否则没人维护它");
+});
+
+/* ═══════════ ⑩ 失败要指对方向 ═══════════ */
+
+/**
+ * ## 这条来自最贵的一次误判
+ *
+ * 同一批里三项"跑批失败、单跑通过"，且跑批耗时是单跑的 5–25 倍：
+ *   cost 810s vs 49s / plan 314s vs 211s / boundary 1052s vs 41s
+ *
+ * 我一开始盯着断言查代码 —— 方向就错了。真实原因是上游网关在连续
+ * 调用后限流变慢，把等待推过了超时阈值。
+ *
+ * 所以跑批必须能区分"看起来像坏了"和"真的坏了"：
+ *   · 跑前预检网关速度
+ *   · 失败的项按耗时是否远超预估，分成"查代码"与"先查网关"
+ *
+ * 注意：分组**不改变通过与否**。通过就是通过，不能因为"我觉得是环境"
+ * 就放过一个真实失败 —— 那会变成另一种假绿。
+ */
+await test("跑批必须做网关预检（先知道环境是否适合跑）", () => {
+  const src = readFileSync(path.join(ROOT, "scripts", "e2e-batch.mjs"), "utf8");
+  assert.match(src, /probeGateway/, "应有网关预检");
+  assert.match(src, /健康区间|网关正常/, "预检结果要明确告知用户");
+});
+
+await test("慢速环境下的失败要单独标注，但仍算失败", () => {
+  const src = readFileSync(path.join(ROOT, "scripts", "e2e-batch.mjs"), "utf8");
+  assert.match(src, /suspectedEnv/, "要有环境嫌疑标记");
+  assert.match(src, /先查网关|疑似环境/, "汇总里要指对方向");
+  /* 关键：标注不能让它变成"通过"。 */
+  assert.match(src, /envSuspect[\s\S]{0,900}?process\.exit\(1\)/,
+    "疑似环境也必须非零退出，不能变成放行");
+});
+
+await test("预检可跳过（调试时不想多等一次调用）", () => {
+  const src = readFileSync(path.join(ROOT, "scripts", "e2e-batch.mjs"), "utf8");
+  assert.match(src, /--no-probe/, "要能跳过预检");
 });
 
 console.log("\n跑批机制门禁完成");

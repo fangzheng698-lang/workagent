@@ -128,7 +128,8 @@ app.process().stderr?.on("data", (d) => {
 });
 
 const win = await app.firstWindow({ timeout: 60000 });
-await win.waitForLoadState("domcontentloaded");
+/* 默认 30s 在跑批负载下会超时；加载态只作提示，不设为硬门槛。 */
+await win.waitForLoadState("domcontentloaded", { timeout: 90_000 }).catch(() => {});
 await win.waitForTimeout(1500);
 
 // 收集 renderer 侧报错 —— UI 静默降级时只能靠这里发现
