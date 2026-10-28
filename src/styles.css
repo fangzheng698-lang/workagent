@@ -2088,6 +2088,31 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .agent-run-head b { font-weight: 500; }
 .agent-run-count { color: #a49ec0; font-size: 10px; }
+
+/**
+ * 成本徽标 —— 放在 agent-run 头部，不展开也能看到。
+ *
+ * 颜色分级：
+ *   · 默认（灰蓝）—— 正常消耗，只是信息
+ *   · .warn（琥珀）—— 有浪费提示（全失败或部分失败且花费大）
+ *
+ * 不用红色：红色在本产品里表示"失败/危险"，而成本偏高不等于出错，
+ * 用红色会让用户以为任务挂了。
+ */
+.agent-run-cost {
+  margin-left: auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  color: #8b86a8;
+  background: rgba(255, 255, 255, 0.04);
+  white-space: nowrap;
+  /* 太长的成本和倍数不换行挤压标题，超出就省略，hover 看完整。 */
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-run-cost.warn { color: #d8a657; background: rgba(216, 166, 87, 0.12); }
 .agent-run-head svg:last-child { margin-left: auto; color: #b6b0cc; }
 .agent-run-ic { width: 14px; height: 14px; display: grid; place-items: center; color: #8b7fd4; flex-shrink: 0; }
 .agent-run-ic.live { color: #7c6bd8; }

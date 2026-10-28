@@ -965,6 +965,8 @@ export interface CerebroBridge {
     unfinished: Array<{ title: string; reason: string }>;
     messageCount: number;
     error?: string;
+    /** 本次协作的 traceId —— 用于把成本写回对应的 agent-run 块。 */
+    traceId?: string;
     /**
      * 执行形态判定结果。
      *
