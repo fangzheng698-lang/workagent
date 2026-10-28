@@ -154,3 +154,118 @@ export function setReading(
 export function emptyDisclosureState(): DisclosureState {
   return { choices: new Map(), reading: new Set() };
 }
+
+/* ═══════════════════════════════════════════════════════════
+ * 自动折叠的「最短可读时长」—— 以及与用户操作的竞态
+ * ═══════════════════════════════════════════════════════════ */
+
+/**
+ * 一轮结束后，过程块至少还要保持展开多久（毫秒）。
+ *
+ * ## 为什么需要这个
+ *
+ * 一个只跑了一次快工具的轮次，从"展开"到"收起"可能只隔 300ms。
+ * 用户眼睛还没落到那一行，它就没了 —— 看起来像"什么都没发生"。
+ *
+ * 对齐 Claude Code v2.1.152 的做法（thinking 摘要最短显示 3 秒）。
+ * 3 秒是"能扫一眼"的下限，再多就是在拖慢界面。
+ */
+export const MIN_VISIBLE_MS = 3000;
+
+/**
+ * 自动折叠的调度状态。
+ *
+ * ## 为什么不能只用一个 setTimeout
+ *
+ * `automaticOpen` 从 true 变 false 时启动 3 秒定时器。但这 3 秒里
+ * 用户可能：
+ *
+ *   1. 点开/收起这一层  → 写了 choice
+ *   2. 在内容里选中文字 → reading = true
+ *   3. 切到别的会话又切回来 → 组件重挂载，定时器丢失
+ *
+ * 如果定时器到点就 `setOpen(false)`，会出现第 1 种情况下的
+ * **"我明明点开了，2 秒后它自己又收起来"** —— 比不做延迟更糟。
+ *
+ * 所以定时器到点后不能直接折叠，必须**再问一次**"现在还能折吗"。
+ * 这个"再问一次"就是纯函数 `shouldCollapseNow`，而不是散在
+ * useEffect 里的 if。
+ */
+export type AutoCollapsePending = {
+  /** 这一层正在等待自动折叠。 */
+  pending: boolean;
+  /** 等待从什么时候开始（Date.now()）。 */
+  since: number;
+};
+
+export function beginAutoCollapse(now: number): AutoCollapsePending {
+  return { pending: true, since: now };
+}
+
+export function clearAutoCollapse(): AutoCollapsePending {
+  return { pending: false, since: 0 };
+}
+
+/**
+ * 定时器到点后，**是否真的执行折叠**。
+ *
+ * 这是整个竞态的核心决策，四条拒绝理由，每条都对应一种真实的
+ * "折叠了会让人恼火"的场景：
+ *
+ * 1. **没有待折叠任务** —— 期间已经被手动处理过（`cancelAutoCollapse`）。
+ * 2. **用户已经表过态** —— 他点过了。显式选择 > 自动默认，这是
+ *    整个 `disclosure-choice` 模型的硬约束，延迟折叠不能例外。
+ * 3. **用户正在读** —— 焦点/选区在层内。折叠会把正在读的内容抽走。
+ * 4. **还没到 3 秒** —— 定时器被提前触发（重挂载、时钟回拨等）。
+ *
+ * 只要有一条成立就**保持展开**。注意"保持展开"不是"永久展开"：
+ * 手动选择的层由 choice 决定，阅读保护会随离开消失，
+ * 未到时限的会重新排一次定时器。
+ *
+ * @param now 当前时间（显式传入，便于测试不依赖真实时钟）
+ */
+export function shouldCollapseNow(
+  args: {
+    pending: AutoCollapsePending;
+    /** 这一层是否有用户显式选择（有则绝不自动改变）。 */
+    hasChoice: boolean;
+    /** 用户是否正在读这一层。 */
+    reading: boolean;
+    now: number;
+    /** 最短可见时长，默认 MIN_VISIBLE_MS。 */
+    minVisibleMs?: number;
+  },
+): { collapse: boolean; reason: string } {
+  const { pending, hasChoice, reading, now } = args;
+  const min = args.minVisibleMs ?? MIN_VISIBLE_MS;
+
+  if (!pending.pending) return { collapse: false, reason: "无待折叠任务" };
+  if (hasChoice) return { collapse: false, reason: "用户已表态" };
+  if (reading) return { collapse: false, reason: "用户正在阅读" };
+
+  const elapsed = now - pending.since;
+  /**
+   * `elapsed < 0` 也不折。
+   *
+   * 看着像不可能发生，但 `since` 来自 Date.now()，而系统时钟可能被
+   * NTP 往回校。回拨后 elapsed 为负，若不拦住，`elapsed >= min` 为假
+   * 会"保持展开"—— 方向是对的；但如果哪天判据改成 `<=`，负值就会
+   * 被判成"已经等够了"。显式说明意图，避免以后有人改反。
+   */
+  if (elapsed < min) return { collapse: false, reason: `未到最短可见时长（${elapsed}ms < ${min}ms）` };
+
+  return { collapse: true, reason: "可以折叠" };
+}
+
+/**
+ * 用户手动操作时，**取消**待办的自动折叠。
+ *
+ * 为什么要显式取消、而不是靠 `hasChoice` 兜住：`hasChoice` 能挡住折叠，
+ * 但定时器还在；等用户又把这一层点回"展开"时，choice 记录的是 open=true
+ * —— 此时旧的定时器到点，`hasChoice` 仍然为 true 所以不会折，
+ * 属于侥幸而不是设计。显式取消让"一次操作只影响它该影响的那一次折叠"。
+ */
+export function cancelAutoCollapse(pending: AutoCollapsePending): AutoCollapsePending {
+  if (!pending.pending) return pending;
+  return clearAutoCollapse();
+}

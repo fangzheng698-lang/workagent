@@ -63,6 +63,7 @@
     "verify:agentquota": "node scripts/verify-agent-quota.mjs",
     "verify:agentcost": "node scripts/verify-agent-cost.mjs",
     "verify:e2ebatch": "node scripts/verify-e2e-batch.mjs",
+    "verify:disclosure": "node --experimental-strip-types --test scripts/verify-disclosure.mjs",
     "e2e:agents": "node scripts/e2e-batch.mjs",
     "e2e:agents:list": "node scripts/e2e-batch.mjs --list",
     "e2e:all": "node scripts/e2e-batch.mjs --all",
