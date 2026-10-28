@@ -205,6 +205,54 @@ await test("所有 *-e2e.mjs 不得只凭 workspace 判就绪", () => {
   );
 });
 
+/**
+ * ## 反向检查：存在的 E2E 必须登记进默认批次
+ *
+ * 上面那条只验"批次里写的脚本存在"（正向）。但真正的风险是反过来的：
+ * **新写了一个 E2E，忘了往批次里加** —— 它永远不在跑批里执行，等于不存在。
+ *
+ * 这不是假想：我写完 `verify-min-visible-e2e.mjs` 之后就漏登记了，
+ * 直到做收尾盘点才发现。而上一轮我刚因为"清单式门禁只护住想到的那些"
+ * 把 scan 范围从 `*-e2e.mjs` 扩到全目录 —— 同一个问题换个形态又犯了一次。
+ *
+ * 排除清单（`EXEMPT`）要求给出**理由**，不是简单列名字：
+ * 一张没有理由的白名单，三个月后没人敢删。
+ */
+await test("存在的 E2E 必须登记进默认批次（防新脚本静默不跑）", () => {
+  const src = readFileSync(path.join(ROOT, "scripts", "e2e-batch.mjs"), "utf8");
+  const registered = new Set([...src.matchAll(/name:\s*"([^"]+)"/g)].map((m) => m[1]));
+
+  /**
+   * 明确不纳入默认批次的，必须写清为什么。
+   *
+   * 共同点：依赖**外部条件**（真实网关凭证、seatbelt 沙箱、打包产物、
+   * 特定网络出口）。在普通开发机上跑会红得莫名其妙 —— 那不叫严格，
+   * 叫噪声，而且会训练人忽略失败。
+   */
+  const EXEMPT = new Map([
+    ["electron-e2e", "基础冒烟：跑批里每个 e2e 都已隐含覆盖它启动窗口的部分"],
+    ["verify-egress-e2e", "依赖真实外网出口，沙箱内必红"],
+    ["verify-sandbox-e2e", "依赖 seatbelt 沙箱能力，非 mac 环境不可用"],
+    ["verify-security-e2e", "依赖打包产物与系统权限，属发布前验证"],
+    ["verify-project-e2e", "依赖真实项目目录，机器间不一致"],
+    ["verify-command-semantics-e2e", "命令语义闸，改动频率低且已有纯函数覆盖"],
+    ["verify-multi-agent-e2e", "已被 verify-mode-block-e2e 的真实 UI 路径覆盖"],
+    ["install-e2e", "不启 Electron，靠 npx 拉真实 MCP 包：需要外网且慢，属独立冒烟"],
+  ]);
+
+  const all = readdirSync(path.join(ROOT, "scripts"))
+    .filter((f) => f.endsWith("-e2e.mjs"))
+    .map((f) => f.replace(/\.mjs$/, ""));
+
+  const forgotten = all.filter((n) => !registered.has(n) && !EXEMPT.has(n));
+
+  assert.deepEqual(
+    forgotten, [],
+    `这些 E2E 没登记进跑批，永远不会被执行：\n  ${forgotten.join("\n  ")}\n` +
+    `要么加进 DEFAULT_BATCH，要么在 EXEMPT 里写清理由。`,
+  );
+});
+
 await test("默认批次里的脚本都真实存在（防手写清单打错名字）", () => {
   const src = readFileSync(path.join(ROOT, "scripts", "e2e-batch.mjs"), "utf8");
   /**
