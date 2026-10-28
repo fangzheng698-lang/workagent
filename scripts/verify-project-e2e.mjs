@@ -18,6 +18,7 @@
  * 跑完删掉自己的临时目录，不动别人的。
  */
 import { _electron as electron } from "playwright";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -197,10 +198,12 @@ await page.waitForLoadState("domcontentloaded", { timeout: 90_000 }).catch(() =>
     await page.evaluate(() => !document.querySelector('[data-nav="workspace"]')));
 } finally {
   await app.close().catch(() => {});
-  /* 只清自己的临时目录 */
-  for (const d of [WS, UD]) {
-    try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* 忽略 */ }
-  }
+  cleanupOwnedDirs({
+    userData: UD,
+    workspace: WS,
+    passed: fails === 0,
+    runId: RUN_ID,
+  });
 }
 
 console.log(fails === 0 ? "\n项目端到端门禁通过" : `\n${fails} 项失败`);

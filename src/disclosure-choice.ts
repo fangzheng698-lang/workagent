@@ -294,3 +294,46 @@ export function cancelAutoCollapse(pending: AutoCollapsePending): AutoCollapsePe
   if (!pending.pending) return pending;
   return clearAutoCollapse();
 }
+
+/**
+ * 折叠摘要的行数上限。
+ *
+ * Claude Code 折叠思考时只留约 10 行，避免一段推理把过程块撑满。
+ * Cortex 之前折叠态只有标题预览，展开后却把全文塞进 `.process-body`
+ * （CSS 用 max-height 滚动，数据没截，但视觉上仍是一整段）。
+ * 这里的上限只约束**折叠摘要的渲染**，不改存储的原文。
+ */
+export const COLLAPSED_SUMMARY_LINES = 10;
+
+export type CollapsedSummary = {
+  /** 渲染进折叠摘要的文本。不超过 limit 行。 */
+  text: string;
+  /** 原文总行数（空行也算，用户看到的"还有 N 行"要对得上）。 */
+  total: number;
+  /** 被摘要藏起来的行数。0 表示不用再展开。 */
+  hidden: number;
+  truncated: boolean;
+};
+
+/**
+ * 把推理全文收成折叠摘要。
+ *
+ * 只切渲染，不切数据：返回的 `text` 是原文前 N 行的拼接，
+ * 调用方仍持有完整 `text`，展开时必须用原文而不是这份摘要。
+ *
+ * 空行保留。推理里的空行是分段，掐掉会让前 10 行看起来比实际密。
+ */
+export function collapsedSummary(text: string, limit = COLLAPSED_SUMMARY_LINES): CollapsedSummary {
+  const lines = text.split("\n");
+  const total = lines.length;
+  const cap = Math.max(1, limit);
+  if (total <= cap) {
+    return { text, total, hidden: 0, truncated: false };
+  }
+  return {
+    text: lines.slice(0, cap).join("\n"),
+    total,
+    hidden: total - cap,
+    truncated: true,
+  };
+}

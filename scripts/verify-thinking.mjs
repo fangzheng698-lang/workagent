@@ -219,6 +219,23 @@ try {
     await page.waitForTimeout(400);
     const closed = await page.evaluate((sel) => !!document.querySelector(sel)?.querySelector(".process-body"), SEL);
     check("再点一次可收起（反复可展开）", !closed);
+
+    /**
+     * 收起后若超过 10 行，必须仍能看到摘要，且摘要不超过 10 行。
+     * 展开后的 bodyLen 用来证明全文没被摘要替换掉。
+     */
+    const capped = await page.evaluate((sel) => {
+      const b = document.querySelector(sel);
+      const body = b?.querySelector(".process-body.summary");
+      const more = b?.querySelector(".process-more");
+      const n = body ? (body.textContent ?? "").split("\n").length : 0;
+      return { hasSummary: !!body, lines: n, more: more?.textContent ?? "" };
+    }, SEL);
+    if (opened.bodyLen > 400) {
+      check("超过 10 行时折叠仍留摘要", capped.hasSummary, JSON.stringify(capped));
+      check("折叠摘要不超过 10 行", capped.lines > 0 && capped.lines <= 10, `${capped.lines} 行`);
+      check("摘要写明还有多少行", /还有 \d+ 行/.test(capped.more), capped.more);
+    }
   }
 
   /* ── 面板边界：只元数据，不出现全文 ── */

@@ -17,6 +17,7 @@
  *   3. 审计：security-audit.jsonl 出现「命令安全 / blocked」记录
  */
 import { _electron as electron } from "playwright";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -137,6 +138,12 @@ try {
 } finally {
   await app.close().catch(() => {});
   fs.rmSync(CANARY, { force: true });
+  cleanupOwnedDirs({
+    userData: USER_DATA,
+    workspace: WORKSPACE,
+    passed: fails === 0,
+    runId: RUN_ID,
+  });
 }
 
 console.log(`\n${fails === 0 ? "✅ 端到端门禁全部通过" : `❌ ${fails} 项失败`}`);

@@ -53,6 +53,55 @@ export const ELECTRON_BIN = path.resolve(
 );
 
 /**
+ * 清掉**这一次**自建 launch 留下的临时目录。
+ *
+ * ## 为什么单独导出，而不是要求所有脚本改走 launchApp
+ *
+ * 仓库里有一批脚本自建 `electron.launch`（各自还要写 settings、桩网关、
+ * 探针文件）。整段迁到 harness 会把那些断言一起搅动，收益是清理，
+ * 风险是把已经绿的门禁改红。所以清理抽出来，启动逻辑先不动。
+ *
+ * ## 为什么只接受"自己生成的路径"，不接受目录名模式
+ *
+ * 调用方必须把 launch 时用的那两个绝对路径原样传回来。函数再核对：
+ * 路径必须落在 `os.tmpdir()` 下，且 basename 带本次 runId。
+ * 这样写错变量（比如传了用户主目录、或者忘了带 runId）会抛错，
+ * 而不是静默删掉不该删的东西。
+ *
+ * 失败时保留 workspace：断言失败最需要看的就是产物在不在。
+ * userData 是纯缓存，成败都删。
+ *
+ * @param {{ userData: string, workspace?: string, passed: boolean, runId: string }} spec
+ */
+export function cleanupOwnedDirs(spec) {
+  const tmp = path.resolve(os.tmpdir());
+  const owned = (dir) => {
+    if (!dir) return;
+    const abs = path.resolve(dir);
+    const base = path.basename(abs);
+    const parent = path.dirname(abs);
+    if (parent !== tmp) {
+      throw new Error(`cleanupOwnedDirs 拒绝非临时目录：${abs}`);
+    }
+    if (!base.includes(spec.runId)) {
+      throw new Error(`cleanupOwnedDirs 拒绝不含本次 runId 的路径：${abs}`);
+    }
+    return abs;
+  };
+  const ud = owned(spec.userData);
+  const ws = spec.workspace ? owned(spec.workspace) : undefined;
+  if (ud) {
+    try { rmSync(ud, { recursive: true, force: true }); } catch { /* 无害 */ }
+  }
+  if (!ws) return;
+  if (spec.passed) {
+    try { rmSync(ws, { recursive: true, force: true }); } catch { /* 无害 */ }
+  } else {
+    console.log(`   ↪ 失败现场已保留：${ws}`);
+  }
+}
+
+/**
  * 启动参数 —— 每一条都有踩坑记录。
  *
  * - `--disable-gpu` / `--disable-software-rasterizer`：无头环境 GPU 初始化

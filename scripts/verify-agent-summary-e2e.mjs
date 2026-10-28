@@ -26,6 +26,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { _electron as electron } from "playwright";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -40,7 +41,13 @@ const BIN = path.resolve("node_modules/electron/dist/Electron.app/Contents/MacOS
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 const run = `sm-${Date.now()}`;
+const userData = path.join(os.tmpdir(), `cortex-${run}-ud`);
 const wsHost = path.join(os.tmpdir(), `cortex-${run}-ws`);
+const finish = async (code) => {
+  await app.close().catch(() => {});
+  cleanupOwnedDirs({ userData, workspace: wsHost, passed: code === 0, runId: run });
+  process.exit(code);
+};
 
 const app = await electron.launch({
   executablePath: BIN,
@@ -50,7 +57,7 @@ const app = await electron.launch({
     ...env, CEREBRO_DISABLE_CHROMIUM_SANDBOX: "1", CEREBRO_ALLOW_MULTI_INSTANCE: "1",
     CEREBRO_TENANT_ID: "tenant-east-gov",
     CEREBRO_CONVERSATION_ID: `sm-${Date.now()}`,
-    CEREBRO_USER_DATA: path.join(os.tmpdir(), `cortex-${run}-ud`),
+    CEREBRO_USER_DATA: userData,
     CEREBRO_WORKSPACE_HOST: wsHost,
   },
   timeout: 120000,
@@ -75,8 +82,7 @@ let ready = false;
 if (!ready) {
   /* 未就绪 = 未验证 = 失败。exit 2 让跑批能单独统计，不再混进 PASS。 */
   console.error("⏭️  runtime 75s 未就绪 —— 未验证（exit 2，不算通过）");
-  await app.close();
-  process.exit(2);
+  await finish(2);
 }
 
 const workspace = await page.evaluate(async () =>
@@ -101,7 +107,7 @@ const result = await page.evaluate(async (g) =>
 const elapsed = Date.now() - t0;
 
 check("调用返回（没抛异常）", !result?.error, result?.error ?? "");
-if (result?.error) { await app.close(); process.exit(1); }
+if (result?.error) { await finish(1); }
 
 check("返回了 details", (result.details ?? []).length > 0, `${result.details?.length ?? 0} 项`);
 
@@ -166,7 +172,6 @@ check("worker 真实产出了业务文件", produced.length > 0, produced.join("
 
 console.log(`\nsummary: ${(result.summary ?? "").replace(/\n/g, " ").slice(0, 160)}`);
 console.log(`耗时 ${(elapsed / 1000).toFixed(1)}s`);
-await app.close();
 console.log("");
 console.log(fails === 0 ? "摘要化真实链路验证通过" : `${fails} 项失败`);
-process.exit(fails === 0 ? 0 : 1);
+await finish(fails === 0 ? 0 : 1);

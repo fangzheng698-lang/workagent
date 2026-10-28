@@ -463,7 +463,12 @@ export function TurnView({
               item.kind === "detached-run" ? (
                 /* 命令优先模式：命令单独成行，视觉上比组内更醒目一点 */
                 <div className="tp-row tp-row-run" key={item.key} data-block-id={item.block.id}>
-                  <BlockView b={item.block} showThinking={showThinking} />
+                  <BlockView
+                    b={item.block}
+                    showThinking={showThinking}
+                    disclosure={disclosure}
+                    onDisclosureChange={onDisclosureChange}
+                  />
                 </div>
               ) : item.kind === "edit-group" ? (
                 <div className="tp-row" key={item.key}>
@@ -475,7 +480,12 @@ export function TurnView({
                   key={item.key}
                   data-block-id={item.block.id}
                 >
-                  <BlockView b={item.block} showThinking={showThinking} />
+                  <BlockView
+                    b={item.block}
+                    showThinking={showThinking}
+                    disclosure={disclosure}
+                    onDisclosureChange={onDisclosureChange}
+                  />
                 </div>
               ),
             )}
@@ -508,7 +518,14 @@ export function TurnView({
       ) : null}
 
       {/* 告警/旁注永不被折叠：藏起来等于让问题静默 */}
-      {turn.attached.map((b) => <BlockView b={b} key={b.id} />)}
+      {turn.attached.map((b) => (
+        <BlockView
+          b={b}
+          key={b.id}
+          disclosure={disclosure}
+          onDisclosureChange={onDisclosureChange}
+        />
+      ))}
     </div>
   );
 }

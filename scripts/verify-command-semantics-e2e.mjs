@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { _electron as electron } from "playwright";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 
 let fails = 0;
 let skipped = 0;
@@ -189,7 +190,7 @@ try {
 } finally {
   await app.close().catch(() => {});
   fs.rmSync(WORK, { recursive: true, force: true });
-  fs.rmSync(USER_DATA, { recursive: true, force: true });
+  cleanupOwnedDirs({ userData: USER_DATA, passed: fails === 0, runId: RUN_ID });
 }
 
 if (fails > 0) {

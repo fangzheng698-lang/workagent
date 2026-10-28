@@ -41,6 +41,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { _electron as electron } from "playwright";
+import { cleanupOwnedDirs } from "./e2e-harness.mjs";
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -53,7 +54,13 @@ const BIN = path.resolve("node_modules/electron/dist/Electron.app/Contents/MacOS
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 const run = `bd-${Date.now()}`;
+const userData = path.join(os.tmpdir(), `cortex-${run}-ud`);
 const wsHost = path.join(os.tmpdir(), `cortex-${run}-ws`);
+const finish = async (code) => {
+  await app.close().catch(() => {});
+  cleanupOwnedDirs({ userData, workspace: wsHost, passed: code === 0, runId: run });
+  process.exit(code);
+};
 
 const app = await electron.launch({
   executablePath: BIN,
@@ -63,7 +70,7 @@ const app = await electron.launch({
     ...env, CEREBRO_DISABLE_CHROMIUM_SANDBOX: "1", CEREBRO_ALLOW_MULTI_INSTANCE: "1",
     CEREBRO_TENANT_ID: "tenant-east-gov",
     CEREBRO_CONVERSATION_ID: `bd-${Date.now()}`,
-    CEREBRO_USER_DATA: path.join(os.tmpdir(), `cortex-${run}-ud`),
+    CEREBRO_USER_DATA: userData,
     CEREBRO_WORKSPACE_HOST: wsHost,
   },
   timeout: 120000,
@@ -97,8 +104,7 @@ let ready = false;
 if (!ready) {
   /* 未就绪 = 未验证 = 失败。exit 2 让跑批能单独统计，不再混进 PASS。 */
   console.error("⏭️  runtime 75s 未就绪 —— 未验证（exit 2，不算通过）");
-  await app.close();
-  process.exit(2);
+  await finish(2);
 }
 
 const workspace = await page.evaluate(async () => {
@@ -132,8 +138,7 @@ const elapsed = Date.now() - t0;
 
 check("调用返回（没抛异常）", !result?.error, result?.error ?? "");
 if (result?.error) {
-  await app.close();
-  process.exit(1);
+  await finish(1);
 }
 
 /* ── A. 拓扑确实进了目标路径 ── */
@@ -168,21 +173,6 @@ if (files.length > 0) {
 
 console.log(`\nsummary: ${(result.summary ?? "").replace(/\n/g, " ").slice(0, 200)}`);
 console.log(`耗时 ${(elapsed / 1000).toFixed(1)}s`);
-await app.close();
-/**
- * 关窗口后清掉本次的临时目录。
- *
- * 脚本自建 launch（没走 e2e-harness），所以清理也得自己做。
- * 实测不清会累积：这类目录含完整 Electron userData，单个几十 MB，
- * 累积上百个之后会拖慢后续 E2E 并造成假红。
- *
- * 失败时保留工作区 —— 断言失败最需要看产物到底生成了没有。
- */
-try {
-  fs.rmSync(path.join(os.tmpdir(), `cortex-${run}-ud`), { recursive: true, force: true });
-  if (fails === 0) fs.rmSync(wsHost, { recursive: true, force: true });
-  else console.log(`   ↪ 失败现场已保留：${wsHost}`);
-} catch { /* 清理失败不影响结论 */ }
 console.log("");
 console.log(fails === 0 ? "边界真实链路验证通过" : `${fails} 项失败`);
-process.exit(fails === 0 ? 0 : 1);
+await finish(fails === 0 ? 0 : 1);

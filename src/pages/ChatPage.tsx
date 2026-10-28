@@ -1861,7 +1861,11 @@ export default function ChatPage({
                   /* data-block-id 供会话内搜索定位到具体块 */
                   return (
                     <div key={g.key} data-block-id={g.block.id}>
-                      <BlockView b={g.block} />
+                      <BlockView
+                        b={g.block}
+                        disclosure={disclosure}
+                        onDisclosureChange={setDisclosure}
+                      />
                     </div>
                   );
                 }

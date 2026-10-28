@@ -22,6 +22,7 @@
  *
  * 假 E2E 用完即删，不留在仓库里。
  */
+import * as os from "node:os";
 import { spawn } from "node:child_process";
 import { writeFileSync, unlinkSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import * as path from "node:path";
@@ -323,7 +324,12 @@ await test("未就绪应统一 exit 2（与断言失败区分）", () => {
   let withExit2 = 0;
   for (const f of readdirSync(dir)) {
     if (!f.endsWith("-e2e.mjs")) continue;
-    if (/未就绪[\s\S]{0,200}?process\.exit\(2\)/.test(readFileSync(path.join(dir, f), "utf8"))) {
+    /**
+     * finish(2) 与 process.exit(2) 等价：早退路径收进 finish 后，
+     * 源码里不再直接写 exit(2)，但不能因此被判成"没区分未验证"。
+     */
+    const src = readFileSync(path.join(dir, f), "utf8");
+    if (/未就绪[\s\S]{0,240}?(?:process\.exit\(2\)|finish\(2\))/.test(src)) {
       withExit2 += 1;
     }
   }
@@ -462,11 +468,51 @@ await test("清理必须延后到知道成败之后（否则删掉失败现场�
   assert.match(harnessSrc, /失败现场已保留/, "失败时要保留现场并提示位置");
 });
 
+await test("自建 launch 必须调用 cleanupOwnedDirs（跑批兜底盖不住早退和旧命名）", () => {
+  /**
+   * 跑批层的 snapshot 只能在脚本正常返回后扫一遍。两条路会漏：
+   *   · 脚本中途 process.exit，且没人在 exit 前删
+   *   · 命名不是 cortex-*-ud/ws（electron-e2e 用 cerebro-e2e-*）
+   * 所以每个自建 electron.launch 的脚本，源码里必须自己调清理。
+   */
+  const dir = path.join(ROOT, "scripts");
+  const offenders = [];
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith("-e2e.mjs") && f !== "electron-e2e.mjs") continue;
+    const src = readFileSync(path.join(dir, f), "utf8");
+    if (!/electron\.launch\(/.test(src)) continue;
+    if (!/cleanupOwnedDirs\(/.test(src) && !/from\s+"\.\/e2e-harness\.mjs"/.test(src)) {
+      offenders.push(f);
+    }
+    if (/electron\.launch\(/.test(src) && !/cleanupOwnedDirs\(/.test(src)) {
+      offenders.push(`${f}: launch 了但没调用 cleanupOwnedDirs`);
+    }
+  }
+  assert.deepEqual(offenders, [], `这些自建 launch 仍会留临时目录：\n  ${[...new Set(offenders)].join("\n  ")}`);
+});
+
+await test("cleanupOwnedDirs 拒绝临时目录之外、以及不含本次 runId 的路径", async () => {
+  const { cleanupOwnedDirs } = await import(path.resolve("scripts/e2e-harness.mjs"));
+  assert.throws(
+    () => cleanupOwnedDirs({ userData: "/etc/passwd", passed: true, runId: "nope" }),
+    /拒绝非临时目录/,
+  );
+  assert.throws(
+    () => cleanupOwnedDirs({
+      userData: path.join(os.tmpdir(), "cortex-other-ud"),
+      passed: true,
+      runId: "mine",
+    }),
+    /不含本次 runId/,
+  );
+});
+
 await test("跑批层要按'本次新增'兜底清理（覆盖自建 launch 的脚本）", () => {
   const src = readFileSync(path.join(ROOT, "scripts", "e2e-batch.mjs"), "utf8");
   assert.match(src, /snapshotTmpDirs/, "需要记录跑批前的快照");
   assert.match(src, /!tmpBefore\.has\(d\)/, "只删本次新增，不碰上次的失败现场");
   assert.match(src, /临时目录：清理/, "清理量要可见，否则没人维护它");
+  assert.match(src, /cerebro-e2e/, "兜底必须认 electron-e2e 的旧命名，否则它永远漏网");
 });
 
 /* ═══════════ ⑩ 失败要指对方向 ═══════════ */
