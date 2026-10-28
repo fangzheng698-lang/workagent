@@ -60,6 +60,7 @@
     "verify:workerguard": "node scripts/verify-worker-guard.mjs",
     "verify:agentsummary": "node scripts/verify-agent-summary.mjs",
     "verify:agentshape": "node scripts/verify-agent-shape.mjs",
+    "verify:orchestratorplan": "node scripts/verify-orchestrator-plan-e2e.mjs",
     "verify:workerabort": "node scripts/verify-worker-abort.mjs",
     "verify:agentboundary:e2e": "node scripts/verify-agent-boundary-e2e.mjs",
     "verify:bg": "node scripts/verify-background-tasks.mjs",

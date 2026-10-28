@@ -320,4 +320,42 @@ await test("前端不会把「不该拆」当失败重试，而是改走普通�
   assert.ok(/rt\.send\(/.test(chat), "应真的用单智能体完成，而不是只弹提示");
 });
 
+/**
+ * ★ 防旧方向复活：`looksUnderSplit` 必须**不再被调用**。
+ *
+ * 它是上一版"拆得太粗就打回"的实现，方向与官方反模式结论相反。
+ * 保留函数是为了留住那批断言作参考，但只要有调用点，
+ * 旧行为就会悄悄回来 —— 而这类回退不会报错，只会让 token 悄悄变多。
+ */
+await test("looksUnderSplit 已废弃，不得再被调用", () => {
+  const runnerSrc = strip(readFileSync(path.resolve("electron/agents/runner.ts"), "utf8"));
+  /* 跳过它自己的定义行，只找调用。 */
+  const calls = [...runnerSrc.matchAll(/looksUnderSplit\s*\(/g)];
+  assert.equal(
+    calls.length,
+    1,
+    `应只有定义处 1 次出现，实际 ${calls.length} 次 —— 有调用点说明旧方向复活了`,
+  );
+  /* 且不能出现在 runner 之外的调度路径里。 */
+  assert.ok(
+    !/topologyWantsSplit/.test(runnerSrc),
+    "topologyWantsSplit 是旧逻辑的配套函数，应已删除",
+  );
+});
+
+/**
+ * 打回机制仍然保留，但理由必须是"逻辑矛盾"，不是"拆得不够多"。
+ */
+await test("打回理由只剩 dependsOn 与 supervisor 的矛盾", () => {
+  const runnerSrc = strip(readFileSync(path.resolve("electron/agents/runner.ts"), "utf8"));
+  assert.ok(
+    /parallelWithDeps\s*\(/.test(runnerSrc),
+    "应保留「并行却声明依赖」这一条真正矛盾的检查",
+  );
+  assert.ok(
+    !/lastErrors\s*=\s*\[under\.reason/.test(runnerSrc),
+    "不该再用「拆得过粗」作为打回理由",
+  );
+});
+
 console.log("\n执行形态判定门禁完成");
