@@ -7579,10 +7579,20 @@ export class PiRuntime {
     ok: boolean;
     summary: string;
     topology: string | null;
-    details: Array<{ title: string; ok: boolean; output?: string; error?: string }>;
+    details: Array<{
+      title: string; ok: boolean; output?: string; error?: string;
+      /** 该子任务的 token 用量（前端据此汇总成本）。 */
+      usage?: { totalTokens?: number };
+    }>;
     unfinished: Array<{ title: string; reason: string }>;
     messageCount: number;
     error?: string;
+    /**
+     * 本次协作的 traceId —— 前端靠它把成本写回**对应的** agent-run 块。
+     *
+     * 不给的话前端只能猜"最后一个块"，连跑两次就会把成本写错块。
+     */
+    traceId?: string;
     /**
      * 形态判定的结论与理由。
      *
@@ -7625,6 +7635,14 @@ export class PiRuntime {
      * 用户才知道该走普通对话（那才是单智能体的正确形态）。
      */
     const { decideShape } = await import("./agents/shape.js");
+    /**
+     * traceId 必须**在形态判定之前**生成。
+     *
+     * 原因：判为 single 时也要把它回传给前端（前端靠它定位 agent-run 块）。
+     * 第一版把生成放在判定之后，于是 single 分支引用了一个还没声明的
+     * 变量 —— 类型检查直接报 TS2448。
+     */
+    const traceId = `ma-${Date.now().toString(36)}`;
     const shapeDecision = decideShape({
       goal: req.goal,
       /**
@@ -7652,6 +7670,7 @@ export class PiRuntime {
         unfinished: [],
         messageCount: 0,
         shape: shapeDto,
+        traceId,
         error:
           "本任务不需要拆成多个智能体。" +
           `理由：${shapeDecision.reason}` +
@@ -7720,7 +7739,7 @@ export class PiRuntime {
     const { createAgentSession, DefaultResourceLoader } = await import("@earendil-works/pi-coding-agent");
 
     const agentDir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
-    const traceId = `ma-${Date.now().toString(36)}`;
+    /* traceId 已在形态判定之前生成（见上），这里不再重复定义。 */
 
     /**
      * 建一个轻量 worker session。
@@ -8107,6 +8126,15 @@ export class PiRuntime {
       ...(result.error ? { error: result.error } : {}),
       /** 形态与成本口径一并回传，UI 才能提示"这次多花了几倍"。 */
       shape: shapeDto,
+      /**
+       * traceId 必须回传 —— 前端靠它把成本写回**对应的** agent-run 块。
+       *
+       * 前端拿不到 traceId 的话只能猜"最后一个块"，用户连跑两次
+       * 就会把第二次的成本写到第一次的块上。这不是理论风险：
+       * `agent-progress` 事件本身就用 traceId 定位块，返回值里没有它
+       * 是对不上的。
+       */
+      traceId,
     };
   }
 

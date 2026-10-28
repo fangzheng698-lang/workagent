@@ -318,6 +318,21 @@ export function AgentRunBlock({ run }: { run: AgentRunState }) {
               : "多 Agent 已完成"}
         </b>
         <span className="agent-run-count">{workers.length} 个</span>
+        {/**
+          * 成本徽标 —— 只在一轮结束后才出现（`run.cost` 由
+          * `attachAgentCost` 在 `multiAgent` 返回后回填）。
+          *
+          * 放在头部而不是展开区里：用户判断"这次值不值"是**决策级**信息，
+          * 不该逼他点开才看得到。展开区里是过程细节，那是另一回事。
+          */}
+        {run.cost && (
+          <span
+            className={`agent-run-cost ${run.cost.hint ? "warn" : ""}`}
+            title={run.cost.hint ?? run.cost.text}
+          >
+            {run.cost.text}
+          </span>
+        )}
         {open ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
       </button>
 

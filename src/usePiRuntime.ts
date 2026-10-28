@@ -97,6 +97,25 @@ export interface AgentRunState {
   workers: Record<string, WorkerState>;
   /** worker 出现顺序（UI 按此排序，避免顺序乱跳）。 */
   order: string[];
+  /**
+   * 成本汇总 —— 由 `multiAgent` **返回之后**回填。
+   *
+   * ## 为什么要单独一个字段而不是塞进 workers
+   *
+   * `workers` 是**实时进度**（start/end 事件逐步到达，用于显示"谁在跑"），
+   * 而成本是**事后统计**（来自返回值里的 details[].usage，只有全部跑完
+   * 才有）。两者到达时机不同，混在一起会让进度渲染去等一个还没到的数。
+   *
+   * 可选：进度阶段没有它，渲染时要能处理 undefined。
+   */
+  cost?: {
+    /** 一句话成本说明（如 "81k tok · 约单干的 3–10×"）。 */
+    text: string;
+    /** 已统计到的 token 总数；null 表示未统计到（不是 0）。 */
+    tokens: number | null;
+    /** 是否值得提示"这次不划算"。 */
+    hint?: string;
+  };
 }
 
 export interface ContextState {
@@ -1480,6 +1499,38 @@ export function usePiRuntime() {
   }, []);
 
   /**
+   * 把多智能体的**成本汇总**回填到对应的 agent-run 块。
+   *
+   * ## 为什么需要这个入口（数据到不了 UI 的真实原因）
+   *
+   * `multiAgent` 是由 ChatPage 直接调 IPC 发起的，返回值里有
+   * `details[].usage.totalTokens`，但 **blocks 是 usePiRuntime 的内部
+   * state，ChatPage 碰不到**。于是用量数据到了前端却没有落点 ——
+   * 这正是"token 计量拿得到但不显示"的最后一环。
+   *
+   * 这里按 traceId 找块。找不到就静默返回：多智能体可能因形态判定
+   * 被拦（根本没有 agent-run 块），那不是错误。
+   *
+   * ## 为什么要传 traceId 而不是取"最后一个 agent-run"
+   *
+   * 用户可能连着跑两次，第二次跑时第一次的块还在。按位置找会写错块。
+   */
+  const attachAgentCost = useCallback((traceId: string, cost: {
+    text: string; tokens: number | null; hint?: string;
+  }) => {
+    setBlocks((prev) => {
+      /* 从后往前找：同一个 traceId 一般只有一块，但倒序更快命中最近的。 */
+      for (let i = prev.length - 1; i >= 0; i -= 1) {
+        const b = prev[i];
+        if (b.kind !== "agent-run" || b.run?.traceId !== traceId) continue;
+        const updated: ChatBlock = { ...b, run: { ...b.run, cost } };
+        return [...prev.slice(0, i), updated, ...prev.slice(i + 1)];
+      }
+      return prev;
+    });
+  }, []);
+
+  /**
    * 最近一次压缩后重读的结果。
    *
    * 为什么要单独查：重读是**静默发生**的（fail-open，失败只打日志）。
@@ -1790,6 +1841,7 @@ export function usePiRuntime() {
     skillCreate, diary, deleteConversation, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,
     securityAuditList, securityAuditClear, securityAuditExport, openBackupDir, sandboxProbe,
+    attachAgentCost,
     bridgeAvailable: Boolean(bridge()),
   };
 }

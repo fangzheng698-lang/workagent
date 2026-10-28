@@ -48,6 +48,7 @@ import {
 import { useScrollFollower } from "../useScrollFollower";
 import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
 import { buildModeBlock, type AgentsOutcome } from "../mode-block";
+import { summarizeAgentCost, describeCost, wastefulHint } from "../agent-cost";
 import type { Runtime } from "../usePiRuntime";
 import TreePage from "./TreePage";
 import TasksPage from "./TasksPage";
@@ -979,6 +980,37 @@ export default function ChatPage({
               (r.shape?.costFactor ? `（成本约 ${r.shape.costFactor}）` : "")
             : `多 Agent 未全部完成：${r.error ?? r.summary.slice(0, 60)}`,
         );
+
+        /**
+         * ★ 回填成本到 agent-run 块 —— token 计量终于有了落点。
+         *
+         * ## 为什么之前"拿得到但不显示"
+         *
+         * `details[].usage.totalTokens` 在返回值里（实测 40834/41337），
+         * 但 blocks 是 usePiRuntime 的内部 state，ChatPage 摸不到。
+         * 数据到了前端却没有地方存，于是界面上什么都看不到。
+         *
+         * 这里按 traceId 定位块（不按"最后一个"，避免连跑两次写错块）。
+         */
+        const okCountForCost = r.details.filter((d) => d.ok).length;
+        const cost = summarizeAgentCost(
+          r.details.map((d) => ({ ok: d.ok, totalTokens: d.usage?.totalTokens })),
+          r.shape?.costFactor,
+        );
+        const costText = describeCost(cost);
+        if (costText && r.traceId) {
+          const hint = wastefulHint(cost, okCountForCost);
+          rt.attachAgentCost(r.traceId, {
+            text: costText,
+            tokens: cost.tokens,
+            ...(hint ? { hint } : {}),
+          });
+          /**
+           * 真的亏的时候额外弹一条 —— 提示条会消失，但用户至少有一次
+           * 机会知道"这次白花了"。不亏就不打扰（正常长对话也会到 5 万）。
+           */
+          if (hint) notify(hint);
+        }
 
         /**
          * ★ 把协作结果**交回主会话**，让它基于结果给用户答复。
