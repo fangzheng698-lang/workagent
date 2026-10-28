@@ -167,6 +167,43 @@ await test("判定为 multi-agent 时必须能说出依据（basis 不可为空�
   assert.ok(["context-volume", "parallel", "specialization", "explicit-user"].includes(r.basis));
 });
 
+/* ═══════════ ④b 该拆但不带任何标注（纯启发式） ═══════════ */
+
+/**
+ * ★ 这条防的是"该拆的不拆" —— 与"不该拆的别拆"同等重要。
+ *
+ * 真实缺陷（2026-10-28 自审发现）：`looksWriteHeavy` 只看有没有写动词，
+ * 于是"分别生成 out/redis.md 和 out/mq.md"被判成写密集 → single。
+ * 但那是**两个互不重叠的文件**，根本不会冲突，而且正是多智能体
+ * 最适合的场景（两个独立交付物、各自可验收）。
+ *
+ * 误判代价：用户要两个独立产出，系统让他一个 agent 串行写 —— 慢且
+ * 与"该拆就拆"的初衷相反。
+ */
+await test("写两个互不重叠的文件 → 该拆，不能被判成写密集", () => {
+  const r = S.decideShape({
+    goal:
+      "分别完成两份彼此独立的交付，每份都要真实写入文件：\n" +
+      "(1) 生成 out/redis.md，说明 Redis 为什么单线程还快，至少三段；\n" +
+      "(2) 生成 out/mq.md，说明消息队列为什么能削峰，至少三段。\n" +
+      "两个文件都必须真实落盘。",
+  });
+  assert.equal(r.shape, "multi-agent", `该拆却被判 ${r.shape}：${r.reason}`);
+  assert.equal(r.basis, "parallel");
+});
+
+await test("路径抽取能识别多个不重叠产物", () => {
+  const paths = S.extractArtifactPaths("生成 out/redis.md 与 out/mq.md，各自至少三段");
+  assert.deepEqual(paths, ["out/redis.md", "out/mq.md"]);
+});
+
+await test("写同一处（未给多个路径）仍算写密集 → 不并行", () => {
+  const r = S.decideShape({
+    goal: "修改 src/auth.ts 里的会话校验逻辑，把过期判断统一成一处，并修掉相关调用",
+  });
+  assert.equal(r.shape, "single", "改同一个文件并行会冲突");
+});
+
 /* ═══════════ ⑤ 用户显式要求 / 强制 ═══════════ */
 
 await test("用户显式要求多智能体 → 尊重（这是 Codex 的默认触发条件）", () => {
