@@ -111,6 +111,20 @@ const FAILURE_SIGNALS = [
   "失败时", "失败则", "失败后", "如果失败", "若失败", "失败就",
   "报错时", "报错则", "回退", "fallback", "降级", "重试", "retry",
   "错误处理", "异常处理", "无法访问", "超时则", "否则",
+  /**
+   * 英文等价信号。
+   *
+   * 这批技能有相当一部分是英文写的（superpowers 全部、dingtalk 系列）。
+   * 只认中文信号会让英文技能在「信号偏少」这一项上系统性吃亏 ——
+   * 明明写了 `if send returns no bizId` / `not found`，却数不出来。
+   *
+   * 后三个（`can't be fixed` / `is the wrong answer` / `breaks`）是**方法论
+   * 类**技能的失败表述：它们的失败不是命令报错，而是"这条路走不通"。
+   * 不补这几个，copy-editing / popup-cro 这类永远被判"没有失败分支"。
+   */
+  "not found", "command not found", "fails", "failed", "if .* fail",
+  "when .* fail", "on error", "re-?run", "re-?encode", "stop and", "mark .* unverified",
+  "can'?t be fixed", "is the wrong answer", "breaks", "goes wrong", "won'?t fix",
 ];
 
 /**
@@ -271,7 +285,18 @@ export function scoreSkill(
   {
     const r: string[] = [];
     let s = 10;
-    const hits = hitsOf(prose, FAILURE_SIGNALS);
+    /**
+     * 失败维度用**保留行内反引号**的正文（只去掉围栏代码块）。
+     *
+     * ## 为什么不用全局的 `prose`
+     *
+     * `prose` 把行内反引号内容也剥了（那是为了统计软化措辞时不被示例
+     * 干扰）。但失败症状恰恰**通常写在反引号里** —— `` `dws: command
+     * not found` ``、`` `lint` 退出非零 ``。用 `prose` 会把症状抹掉，
+     * 导致英文技能写得再好也判"没有失败分支"（实测 dingtalk-aicard）。
+     */
+    const failureText = body.replace(/```[\s\S]*?```/g, " ");
+    const hits = hitsOf(failureText, FAILURE_SIGNALS);
     if (hits.length === 0) {
       s -= 7;
       r.push("只写正向流程，没有任何失败分支（命令失败/文件不存在/超时怎么办）");
@@ -280,16 +305,85 @@ export function scoreSkill(
       r.push(`失败分支信号偏少（仅命中：${hits.slice(0, 3).join("、")}）`);
     }
     /**
-     * 显式分支：同一行/相邻句式里既有「条件」又有「处置」。
+     * 显式分支：条件与处置必须成对出现。
      *
-     * 只看关键词会出现第一版那种误判：`writing-skills` 的 "watch them fail"
-     * 是它的方法论术语（故意让测试失败），不是运行失败路径。真正的失败
-     * 编码长得像「如果 X 失败 → 改做 Y」「报错时先 A 再 B」。
+     * ## 为什么只看关键词不够（第一版踩过坑）
+     *
+     * `writing-skills` 的 "watch them fail" 是它的 TDD 方法论术语（故意
+     * 让测试失败），不是运行失败路径。只数字面命中会把它判成"有失败分支"。
+     *
+     * ## 为什么要认表格（第二版踩过坑）
+     *
+     * 补完失败章节后发现分数没涨：真实技能写失败处置的**主流形式是表格**
+     * ——「症状 | 原因 | 处置」三列，条件和处置天然分在不同列、不在同一行。
+     * 只认「如果 X 失败 → 改做 Y」这种单句，会把写得好的表格式失败表
+     * 全部判成「没有显式分支」。
+     *
+     * 三种形态都算：
+     *   1. 单句：如果 X 失败 → 改做 Y
+     *   2. 表格行：一行里既有失败症状，又有列分隔符和处置动词
+     *   3. 失败专章：标题里带「失败/troubleshooting/error」，且整节有 ≥2 行表
      */
-    const explicit = /(如果|若|当|when|if)[^\n]{0,50}(失败|报错|不存在|超时|无权限|fail|error)[^\n]{0,80}(则|就|改|先|再|→|->|，)/i;
-    if (!explicit.test(prose)) {
+    const inlineBranch = /(如果|若|当|when|if)[^\n]{0,50}(失败|报错|不存在|超时|无权限|fail|error)[^\n]{0,80}(则|就|改|先|再|→|->|，)/i;
+    /**
+     * 表格行判定。
+     *
+     * 要求同一行同时出现：① 一个失败症状词 ② 至少两个 `|`（说明是表格行，
+     * 不是普通句子）③ 一个处置动词。这样能认出「症状 | 原因 | 处置」的
+     * 每一行，又不会被正文里随便一句带 `|` 的话骗到。
+     */
+    const SYMPTOM = "(失败|报错|错误|不存在|超时|无权限|未安装|未登录|为空|越界|超限|拒绝|not found|command not found|failed|error|missing|lacks|invalid|false|unavailable|ambiguous|wrong|breaks|can't|cannot|unclear|no proof|premature)";
+    const ACTION = /(处置|解决|改为|改用|先|再|换|停手|保留|告知|重试|→|不要|请|执行|检查|stop|tell|report|re-?run|re-?encode|rename|ask|mark|add|read|fix|use|check|do not|never|keep|say|recommend|route|flag|decline|cut scope|recompute|hand off|segment|state|propose)/i;
+    const isTableRow = (line: string) => (line.match(/\|/g) ?? []).length >= 2 && ACTION.test(line);
+
+    /* 表格行里带字面失败症状的（最直接的一种） */
+    const symptomRows = (failureText.match(
+      new RegExp(`^.*\\|.*${SYMPTOM}.*\\|.*$`, "gim"),
+    ) ?? []).filter(isTableRow);
+
+    /**
+     * 失败专章里的表格 —— **不再要求每行含症状词**。
+     *
+     * ## 为什么（第三版踩过坑）
+     *
+     * 方法论类技能（copy-editing、popup-cro）的失败不是"命令报错"，而是
+     * "这条路走不通"：`The offer itself is unclear`、`There is no proof
+     * anywhere`。逐字找「失败/error」永远找不到，但它们**确实是在写失败
+     * 处置**——标题已经声明了，表格也有明确的 Action 列。
+     *
+     * 所以：章节标题声明了失败/阻塞语境时，只要表格有 ≥2 行、且行里有
+     * 处置动作，就认。约束放在"必须有 Action 列的内容"，而不是症状用词。
+     */
+    /**
+     * 「这是失败语境」的章节标题。
+     *
+     * ## 为什么要收这么宽的标题（第三版踩过坑）
+     *
+     * 方法论类技能不会写「失败」二字，它们写的是问题的另一面：
+     * `When psychology backfires`、`When an idea can't be executed`、
+     * `When the copy can't be fixed`。这些标题**语义上就是失败处置**，
+     * 只是用词不同。
+     *
+     * 但也不能无限宽（否则任何 `## When ...` 都算）。约束是：标题里必须有
+     * 一个"走不通/反噬/阻塞"语义的词，而且**表格必须有 Action 列内容**
+     * （见 sectionRows）。真正决定严格性的是表格内容，不是标题。
+     */
+    const FAIL_SECTION_RE =
+      /^#{2,4}\s*.*(失败|troubleshooting|error handling|失败时|backfires|can'?t be fixed|can'?t be executed|wrong answer|goes wrong|breaks|doesn'?t fit|won'?t|when .* (fail|break|blocked|missing|not available))/im;
+    const sectionRows = (() => {
+      const secIdx = failureText.search(FAIL_SECTION_RE);
+      if (secIdx < 0) return [];
+      const tail = failureText.slice(secIdx);
+      return (tail.match(/^\|.*\|.*$/gm) ?? []).filter(isTableRow);
+    })();
+
+    const tableRow = [...new Set([...symptomRows, ...sectionRows])];
+    const hasFailSection = FAIL_SECTION_RE.test(body);
+
+    const hasBranch = inlineBranch.test(failureText) || tableRow.length >= 3 || (hasFailSection && tableRow.length >= 2);
+    if (!hasBranch) {
       s -= 3;
-      r.push('缺「如果 X 失败 → 改做 Y」的显式分支');
+      r.push('缺「如果 X 失败 → 改做 Y」的显式分支（单句或「症状|原因|处置」表格都算）');
     }
     push("failure", s, r);
   }

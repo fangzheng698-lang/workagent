@@ -99,7 +99,10 @@ const check = (label, ok, extra = "") => {
  * 一致（那个脚本 11 个断言是真跑过的），并在末尾用 `await` 等测试收敛。
  */
 let unitFails = 0;
+/** 已执行的自检条数。写死数字会与事实脱节（加断言忘了改 → 报告里永远是旧数）。 */
+let unitRan = 0;
 const t = (name, fn) => {
+  unitRan += 1;
   try {
     fn();
   } catch (e) {
@@ -228,6 +231,113 @@ Avoid jargon. Don't say everything everywhere. Never use filler words.
   assert.equal(b.score, 8, `期望 8，实得 ${b.score}：${b.reasons.join("；")}`);
 });
 
+/**
+ * 这两条是为了防止我把「失败模式编码」的判据放宽成乱认。
+ *
+ * 背景：为了认出真实技能主流的「症状|原因|处置」表格，判据从"单句"扩到
+ * "单句 or 表格行 or 失败专章"。放宽后必须钉住下限 —— 一份**通篇只有
+ * happy path、只字不提失败**的技能，失败维度必须拿不到显式分支那 3 分。
+ *
+ * ## 为什么阈值写"断言 reasons 里有缺分支"而不是"分数 <= N"
+ *
+ * 第一版写成 `score <= 3`，结果把 `hasBranch` 恒置 true 的变异**放过去了**：
+ * 在那个变异下样本仍得 3 分（另两项扣分还在），恰好卡在阈值上。
+ * 分数是多个扣分项叠加的结果，用总分当判据会被别的项掩盖。
+ * 所以直接断言**扣分理由里有没有「缺显式分支」那一条** —— 这才是这个
+ * 判据真正负责的东西。
+ */
+t("纯 happy path 的技能不得被误判为有失败分支", () => {
+  const happyOnly = `---
+name: demo-happy
+description: Use when posting a message.
+---
+# Post
+
+## Workflow
+1. Run \`post.mjs hello\`
+2. Check the output
+
+| Step | Output |
+|---|---|
+| 1 | Message sent |
+| 2 | Output shown |
+`;
+  const r = sc.scoreSkill(happyOnly, "/tmp/hp/SKILL.md", () => true);
+  const f = r.dims.find((d) => d.id === "failure");
+  assert.ok(
+    f.reasons.some((x) => x.includes("显式分支")),
+    `纯正向流程应被判缺显式分支，实得 ${f.score}：${f.reasons.join("；") || "(无扣分理由)"}`,
+  );
+
+  /* 更毒的一种：只有「表」但毫无失败语义，也不该被表格判据混过去 */
+  const tableNoFail = `---
+name: demo-tf
+description: Use when listing options.
+---
+# Options
+| Name | Purpose |
+|---|---|
+| a | does a |
+| b | does b |
+| c | does c |
+`;
+  const r2 = sc.scoreSkill(tableNoFail, "/tmp/tf/SKILL.md", () => true);
+  const f2 = r2.dims.find((d) => d.id === "failure");
+  assert.ok(
+    f2.reasons.some((x) => x.includes("显式分支")),
+    `无失败语义的表格应被判缺显式分支，实得 ${f2.score}：${f2.reasons.join("；") || "(无扣分理由)"}`,
+  );
+
+  /**
+   * 最毒的一种：**三列表格、但有 id 无处置动作**。
+   *
+   * 这条是变异测试逼出来的：把 `isTableRow` 里的 `ACTION.test(line)` 去掉后，
+   * 上面那条两列表断言照样通过 —— 因为它连"两列"都不满足更严的条件。
+   * 真正会漏网的是这种「看起来像 症状|原因|处置 但其实只是常规三列说明表」。
+   * 没有处置动词就不该算失败编码。
+   */
+  const threeColNoAction = `---
+name: demo-3col
+description: Use when describing steps.
+---
+# Steps
+| Step | Owner | Notes |
+|---|---|---|
+| 1 | Alice | first stage |
+| 2 | Bob | second stage |
+| 3 | Carol | third stage |
+`;
+  const r3 = sc.scoreSkill(threeColNoAction, "/tmp/3c/SKILL.md", () => true);
+  const f3 = r3.dims.find((d) => d.id === "failure");
+  assert.ok(
+    f3.reasons.some((x) => x.includes("显式分支")),
+    `无处置动作的三列表不该算失败编码，实得 ${f3.score}：${f3.reasons.join("；") || "(无扣分理由)"}`,
+  );
+});
+
+t("表格形式写失败处置应被认可（真实技能的主流写法）", () => {
+  const tableForm = `---
+name: demo-tbl
+description: Use when running the CLI.
+---
+# Run
+
+## 失败时怎么办
+| 症状 | 原因 | 处置 |
+|---|---|---|
+| \`cli: command not found\` | 未安装 | 停手，告知用户先安装 |
+| 超时 | 网络慢 | 重试一次，仍失败则告知 |
+| 输出越界 | 范围写错 | 重新取行列数后再写 |
+`;
+  const r = sc.scoreSkill(tableForm, "/tmp/tbl/SKILL.md", () => true);
+  const f = r.dims.find((d) => d.id === "failure");
+  assert.ok(
+    !f.reasons.some((x) => x.includes("显式分支")),
+    `表格形态的失败表不该被判缺分支：${f.reasons.join("；") || "(无扣分理由)"}`,
+  );
+  assert.ok(f.score >= 9, `表格形态的失败表应被认可，实得 ${f.score}：${f.reasons.join("；")}`);
+});
+
 t("评分门槛分级", () => {
   assert.equal(sc.gradeOf(59.9), "fail");
   assert.equal(sc.gradeOf(60), "warn");
@@ -346,7 +456,7 @@ if (JSON_OUT) {
   }
 
   console.log("");
-  check(`打分器自检`, unitFails === 0, unitFails ? `${unitFails} 项失败` : "9 项断言通过");
+  check(`打分器自检`, unitFails === 0, unitFails ? `${unitFails}/${unitRan} 项失败` : `${unitRan} 项断言通过`);
   check(`没有技能低于红线 ${MIN}`, failedList.length === 0,
     failedList.length ? `${failedList.length} 个：${failedList.map((r) => r.name).slice(0, 5).join("、")}` : "");
 
