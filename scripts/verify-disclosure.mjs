@@ -39,7 +39,7 @@ test("刚进入待折叠，不许折（哪怕定时器被提前触发）", () =>
   const pending = beginAutoCollapse(1000);
   const r = shouldCollapseNow({ pending, hasChoice: false, reading: false, now: 1000 });
   assert.equal(r.collapse, false);
-  assert.match(r.reason, /未到最短可见时长/);
+  assert.equal(r.reason, "too-early");
 });
 
 test("差 1 毫秒也不折（边界是闭区间下界）", () => {
@@ -82,7 +82,7 @@ test("★用户已表过态 → 绝不自动折（哪怕等够了 3 秒）", () 
     now: 1000 + 10 * MIN_VISIBLE_MS,  // 等了 30 秒
   });
   assert.equal(r.collapse, false);
-  assert.match(r.reason, /用户已表态/);
+  assert.equal(r.reason, "choice");
 });
 
 test("★用户正在阅读 → 绝不自动折（哪怕等够了 3 秒）", () => {
@@ -92,7 +92,7 @@ test("★用户正在阅读 → 绝不自动折（哪怕等够了 3 秒）", () 
     now: 1000 + 10 * MIN_VISIBLE_MS,
   });
   assert.equal(r.collapse, false);
-  assert.match(r.reason, /正在阅读/);
+  assert.equal(r.reason, "reading");
 });
 
 test("手动操作会取消待折叠任务（不是靠 hasChoice 侥幸挡住）", () => {
@@ -106,7 +106,7 @@ test("手动操作会取消待折叠任务（不是靠 hasChoice 侥幸挡住）
     now: 1000 + MIN_VISIBLE_MS,
   });
   assert.equal(r.collapse, false);
-  assert.match(r.reason, /无待折叠任务/);
+  assert.equal(r.reason, "no-pending");
 });
 
 test("取消是幂等的（重复调用不报错、状态不变）", () => {
@@ -166,12 +166,59 @@ test("系统时钟回拨（now < since）时不折", () => {
   assert.equal(r.collapse, false, "时钟回拨不该导致立即折叠");
 });
 
-/* ═══════════ ⑤ 决策表全覆盖 ═══════════ */
+/* ═══════════ ⑥ reason 必须是结构化代码，不是给人看的文案 ═══════════ */
+
+/**
+ * ## 这条来自我在接入 UI 时踩的坑
+ *
+ * 第一版 `shouldCollapseNow` 返回 `reason: "用户正在阅读"` 这样的中文。
+ * 调用方要判断"这种情况该重新排期还是彻底作罢"，只能写
+ *
+ *     verdict.reason.includes("正在阅读")
+ *
+ * —— 文案改一个字，行为就静默失效。而且中文文案本身不该承担控制流。
+ *
+ * 现在返回 "no-pending" / "choice" / "reading" / "too-early" / "ok" / "none"。
+ */
+test("reason 是稳定的枚举码，不是中文文案", () => {
+  const allowed = new Set(["none", "no-pending", "choice", "reading", "too-early", "ok"]);
+  const samples = [
+    { pending: clearAutoCollapse(), hasChoice: false, reading: false, now: 0 },
+    { pending: beginAutoCollapse(0), hasChoice: true, reading: false, now: 9e9 },
+    { pending: beginAutoCollapse(0), hasChoice: false, reading: true, now: 9e9 },
+    { pending: beginAutoCollapse(0), hasChoice: false, reading: false, now: 0 },
+    { pending: beginAutoCollapse(0), hasChoice: false, reading: false, now: 9e9 },
+  ];
+  for (const s of samples) {
+    const r = shouldCollapseNow(s);
+    assert.ok(allowed.has(r.reason), `reason 必须是枚举码，实际得到 "${r.reason}"`);
+    assert.equal(typeof r.detail, "string", "detail 才是给人看的");
+    assert.ok(r.detail.length > 0);
+  }
+});
+
+test("reading 与 choice 必须能被区分（决定调用方是否重新排期）", () => {
+  const reading = shouldCollapseNow({
+    pending: beginAutoCollapse(0), hasChoice: false, reading: true, now: 9e9,
+  });
+  const choice = shouldCollapseNow({
+    pending: beginAutoCollapse(0), hasChoice: true, reading: false, now: 9e9,
+  });
+  /* 两者都不折，但原因不同：reading 会自己消失，choice 不会。 */
+  assert.equal(reading.collapse, false);
+  assert.equal(choice.collapse, false);
+  assert.equal(reading.reason, "reading");
+  assert.equal(choice.reason, "choice");
+  assert.notEqual(reading.reason, choice.reason);
+});
+
 
 /**
  * 把 4 个输入组合穷举一遍，防止将来加条件时漏掉某条分支。
  * 这类"表驱动"断言比逐个场景写更抗改动。
  */
+/* ═══════════ ⑦ 决策表全覆盖 ═══════════ */
+
 test("决策表：pending × hasChoice × reading 全组合", () => {
   const now = 100_000;
   const since = now - MIN_VISIBLE_MS - 1;  // 已超时
