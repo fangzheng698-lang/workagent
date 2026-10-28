@@ -57,7 +57,8 @@ let ready = false;
   while (Date.now() < dl) {
     ready = await page.evaluate(async () => {
       const s = await window.cerebro?.snapshot?.().catch(() => null);
-      return Boolean(s?.workspace);
+      /* workspace 说明目录建好，runtimeReady 说明模型真的能跑 —— 两个都要。 */
+      return Boolean(snap?.workspace) && snap?.runtimeReady !== false;
     }).catch(() => false);
     if (ready) break;
     await page.waitForTimeout(2000);

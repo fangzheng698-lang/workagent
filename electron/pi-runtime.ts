@@ -349,6 +349,14 @@ export interface HistoryMessage {
 export interface RuntimeSnapshot {
   workspace: string;
   trust: TrustLevel;
+  /**
+   * 是否真的能跑（session + 模型注册表 + 固定模型三者齐备）。
+   *
+   * 存在的理由：`workspace` 是算出来的，构造即有值，不能用来判断
+   * "可以发起依赖模型的请求了"。没有这个字段时，外部只能靠 workspace
+   * 猜 —— 实测导致 E2E 偶发 "模型运行时未就绪（网关配置缺失）"。
+   */
+  runtimeReady: boolean;
   session: { id: string; file?: string; name?: string } | null;
   model: ModelSnapshot | null;
   gateway: { providerId: string; model: string; baseUrl: string } | null;
@@ -3372,6 +3380,24 @@ export class PiRuntime {
     return {
       workspace: this.workspace,
       trust: this.opts.trust,
+      /**
+       * 是否**真的能跑**（不只是目录建好了）。
+       *
+       * ## 为什么必须暴露这个字段
+       *
+       * `workspace` 是从 tenantId/conversationId 算出来的，runtime 一构造
+       * 就有值 —— 拿它判断"可以发起依赖模型的请求了"是个陷阱。
+       * 实测：E2E 等 workspace 就发多 Agent 请求，8 次里偶发失败，
+       * 错误是"模型运行时未就绪（网关配置缺失），无法创建 worker"。
+       *
+       * 内部已有 `get isReady()`（session + modelRegistry + pinnedModel
+       * 三者齐备），但它没进 snapshot，**外部无法判断**。于是所有调用方
+       * （E2E、UI 的发送按钮禁用态）都只能靠 workspace 猜 —— 猜错的代价
+       * 就是那个偶发失败。
+       *
+       * 暴露它是让"就绪"成为可观测事实，而不是调用方的推测。
+       */
+      runtimeReady: this.isReady,
       session: s ? { id: s.sessionId, file: s.sessionFile, name: s.sessionName } : null,
       model: model
         ? {

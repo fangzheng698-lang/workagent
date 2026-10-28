@@ -35,3 +35,6 @@ release-*/
 /out/
 .replay/
 dist2-next/
+
+# E2E 跑批日志（每次跑都产生，只用于本地排查）
+/.e2e-logs/
