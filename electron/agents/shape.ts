@@ -177,25 +177,58 @@ const INDEPENDENT_MARKERS: Array<{ re: RegExp; label: string }> = [
  *
  * 写密集的并行会制造冲突与协调开销，所以这里不升到 multi-agent，
  * 而是建议串行（pipeline）。
+ *
+ * ## 但"写"不等于"会冲突"（实测误判，2026-10-28）
+ *
+ * 第一版只看有没有写动词，于是这个完全合法、且**正是多智能体最佳场景**
+ * 的目标被判成"写密集不并行"：
+ *
+ *   "分别生成 out/redis.md 和 out/mq.md，各至少三段"
+ *
+ * 而它写的是**两个互不重叠的文件**，根本不存在冲突。误判的代价是
+ * "该拆的不拆" —— 用户要两个独立交付物，系统却让他一个 agent 串行写，
+ * 与本次改动的初衷（该拆就拆）正好相反。
+ *
+ * 所以判据要收紧成：**写 + 目标路径可能重叠**才算写密集。
+ * 若给出了两个以上互不相同的明确产物路径，各自写各自的文件是安全的。
  */
 function looksWriteHeavy(goal: string): boolean {
   /**
    * 写信号必须**真的会落到文件系统**。
    *
-   * 第一版把"汇总"也算写，于是"分别调研三件事并汇总成一段结论"
-   * 被判成写密集，直接掉到 single —— 而它恰恰是 subagent 的教科书场景
-   * （读得多、产出少）。
-   *
-   * 所以"汇总/整理/说明"这类**产出在对话里**的动作不算写；
+   * "汇总/整理/说明"这类**产出在对话里**的动作不算写；
    * 只有明确指向文件落盘或代码变更才算。
    */
-  const writeHints = /(修改|重构|写入|改成|修复|补上|删除|迁移|落成文件|保存到|写到)/;
+  const writeHints = /(修改|重构|写入|改成|修复|补上|删除|迁移|落成文件|保存到|写到|生成)/;
   const readHints = /(查找|搜索|排查|分析|调研|对比|评估|审阅|阅读|整理|汇总|定位|说明)/;
   const w = writeHints.test(goal);
+  if (!w) return false;
+
+  /**
+   * ★ 冲突判定：列出目标里出现的**产物路径**。
+   *
+   * 出现 ≥2 个互不相同的文件路径 → 各写各的，不会冲突 → 不算写密集。
+   * 这一步是对"分别生成 a.md 和 b.md"这类合法并行场景的放行。
+   */
+  const paths = extractArtifactPaths(goal);
+  const distinct = new Set(paths);
+  if (distinct.size >= 2) return false;
+
   const r = readHints.test(goal);
   /* 同时出现读写时，只有明确是"多个独立文件"才算可并行写。 */
-  if (w && r) return !/(每个|各个|分别).{0,10}(文件|模块|服务)/.test(goal);
-  return w;
+  if (r) return !/(每个|各个|分别).{0,10}(文件|模块|服务)/.test(goal);
+  return true;
+}
+
+/**
+ * 从目标里抽出产物文件路径（只认带已知扩展名的）。
+ *
+ * 为什么只认扩展名：`out/x` 这种没有扩展名的更像是目录或占位，
+ * 拿它判"互不重叠"容易误判（两个目录路径可能指向同一棵树）。
+ */
+export function extractArtifactPaths(goal: string): string[] {
+  const re = /[\w./-]+\.(?:md|txt|json|csv|tsv|html|ya?ml|log|xlsx?|docx?|py|ts|js|go|rs|java|c|cpp)\b/gi;
+  return (goal.match(re) ?? []).map((p) => p.replace(/^\.\//, ""));
 }
 
 /**
