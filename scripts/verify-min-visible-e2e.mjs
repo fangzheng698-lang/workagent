@@ -147,13 +147,43 @@ await runE2E("过程块最短可见时长", async (c) => {
      * 那一刻直接记录 `performance.now()`，起点是这一轮第一次变成
      * 非 running 的时刻 —— **和代码里的 `since` 同一量级**。
      */
+    /**
+     * ## 前置断言：开测的那一刻它必须还是展开的
+     *
+     * 这一条是补上一个真实漏洞。
+     *
+     * 变异测试（把 `holdingOpen` 置为 false，等于延迟没生效）时的预期是
+     * "3ms 就收起"，但实际报的是"**10 秒内没有收起**" —— 当时我以为是
+     * 有什么没理解的分支。
+     *
+     * 查清了：`waitForSelector(".turn-process:not(.running)")` 返回时，
+     * 变异版本**已经是收起状态**（它在同一帧里从 running+open 变成
+     * idle+closed）。而我的 MutationObserver 是等"open 消失"——
+     * 那个变化在我开始观察之前就已经发生完了，于是永远等不到，
+     * 超时返回 null，被报成"没收起"。
+     *
+     * 一个"立即收起"的 bug，被测试报成了"永不收起"—— 方向完全反了。
+     * 根因是我只记录了 `wasOpen` 却从没断言它。
+     *
+     * 加上这条之后，变异版本会在第一道门就红：
+     * "开测时已收起 = 延迟无效"。
+     */
     const measured = await page.evaluate(async () => {
       const el = document.querySelector(".turn-process");
       if (!el) return null;
 
-      /* 起点：此刻它正好是"刚结束、还展开"（调用方已确认过）。 */
-      const start = performance.now();
+      /**
+       * 先记录"开测这一刻是否展开"。
+       *
+       * 变异版本（延迟未生效）在这里就是 false —— 它在转为 idle 的
+       * 同一帧里已经收起了。这一步必须**先于** MutationObserver，
+       * 否则那个"收起"变化永远观察不到（发生在观察之前）。
+       */
       const wasOpen = el.classList.contains("open");
+      const start = performance.now();
+
+      /* 已经收起了就没必要等 —— 直接如实返回 0，由调用方判红。 */
+      if (!wasOpen) return { wasOpen: false, elapsedMs: 0 };
 
       const closedAt = await new Promise((resolve) => {
         const obs = new MutationObserver(() => {
@@ -163,12 +193,26 @@ await runE2E("过程块最短可见时长", async (c) => {
           }
         });
         obs.observe(el, { attributes: true, attributeFilter: ["class"] });
-        /* 上限 10 秒 —— 远超 3 秒，测的只是"有没有延迟"，不是"CQ 调度"。 */
+        /* 上限 10 秒 —— 远超 3 秒，测的只是"有没有延迟"，不是 CQ 调度。 */
         setTimeout(() => { obs.disconnect(); resolve(null); }, 10_000);
       });
 
       return { wasOpen, elapsedMs: closedAt === null ? null : Math.round(closedAt - start) };
     });
+
+    /**
+     * 第一道门：开测时它必须还展开着。
+     *
+     * 不通过就意味着"延迟根本没生效"（轮次结束瞬间就折了），
+     * 后面那条时长断言不用再看了 —— 而且这样报出来的是
+     * **"延迟无效"**，不再是误导性的"永不收起"。
+     */
+    if (measured && !measured.wasOpen) {
+      c.ok("轮次结束后初始状态仍是展开（延迟已生效）", false,
+        "转 idle 的瞬间就已经收起 —— 最短可见时长没有起作用");
+      return;
+    }
+    c.ok("轮次结束后初始状态仍是展开（延迟已生效）", true);
 
     if (!measured || measured.elapsedMs === null) {
       c.ok("结束后过程块会收起", false, "10 秒内没有收起 —— 可能真的变成永不折叠了");
