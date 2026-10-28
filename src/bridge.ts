@@ -957,7 +957,11 @@ export interface CerebroBridge {
     ok: boolean;
     summary: string;
     topology: string | null;
-    details: Array<{ title: string; ok: boolean; output?: string; error?: string }>;
+    details: Array<{
+      title: string; ok: boolean; output?: string; error?: string;
+      /** 该子任务的 token 用量（UI 可显示"这次花了多少"）。 */
+      usage?: { totalTokens?: number };
+    }>;
     unfinished: Array<{ title: string; reason: string }>;
     messageCount: number;
     error?: string;

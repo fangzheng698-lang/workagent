@@ -7660,6 +7660,48 @@ export class PiRuntime {
       };
     }
 
+    /**
+     * ★ 配额闸门 —— 决定"能派几个"。
+     *
+     * ## 三个数字的来源（都有实证，不是拍的）
+     *
+     * | 维度 | Cortex | 依据 |
+     * |---|---|---|
+     * | 深度 | **1（硬）** | 学 Codex 默认 1；Cortex 无多层会话树，给 WorkBuddy 的 5 只留滥用空间 |
+     * | 并发 | 默认 3，上限 8 | 沿用仓库现有实证（网关 3 以上开始限流）；可配置但夹硬上限 |
+     * | 每会话 | **40** | 学 WorkBuddy 的 per-session 思想（它取 200），但 Cortex 单次产出是"几份文档"级，超 40 说明被切碎 |
+     * | token | 40 万/任务 | 三家都没明示这一项，但没有它管不住"每个都成功、累计烧爆" |
+     *
+     * ## 为什么深度是硬常量、并发可配
+     *
+     * WorkBuddy 的不对称设计（深度 `s=5` 写死、并发读 env）是有道理的：
+     * 深度失控成本**指数增长**（每层重建一遍上下文），并发只是**线性变慢**。
+     * 前者必须守住，后者可以让用户按网络情况调。
+     *
+     * ## 为什么拒绝要给"收手建议"
+     *
+     * WorkBuddy 三条拒绝文案都以 "Complete this work directly using your
+     * tools instead of spawning more agents" 结尾。只说"超限了"会让模型
+     * 换个说法重试；说清怎么收手才会真的停 —— 这比数字更重要。
+     */
+    const { resolveLimits, suggestConcurrency, estimateTokenBudget } =
+      await import("./agents/quota.js");
+    const quotaLimits = resolveLimits();
+    const suggested = suggestConcurrency(shapeDecision.shape);
+    /**
+     * workerCount 取\"用户 / 形态建议 / 配额上限\"三者最小。
+     *
+     * 与 WorkBuddy 的取向一致：并发是用户可调的（env 入口），
+     * 但**不放任不管** —— 形态建议是保守下限，配额上限是硬边界。
+     * 之前这里写死 `?? 3`，用户既改不了、也与 WorkBuddy 的 20 差了一个量级。
+     */
+    const workerCount = Math.max(
+      1,
+      Math.min(req.workerCount ?? suggested, quotaLimits.maxConcurrent),
+    );
+    /** 预估本任务 token 上限，随 worker 数增长但受任务总预算夹住。 */
+    const tokenBudget = Math.min(estimateTokenBudget(workerCount), quotaLimits.tokenBudget);
+
 
     /**
      * 先用局部变量接住：TS 的收窄在下面的 async 闭包里不生效
@@ -7853,19 +7895,32 @@ export class PiRuntime {
            */
           if (signal?.aborted) throw new Error("任务被中止");
 
+          /**
+           * token 用量取 SDK 的真实统计（`getSessionStats().tokens.total`，
+           * 已核对 agent-session.d.ts:202-217）。取不到就报 0 ——
+           * 配额层会把它当"未知"而非"免费"，不会因此放开上限。
+           */
+          let tokens = 0;
+          try {
+            tokens = session.getSessionStats()?.tokens?.total ?? 0;
+          } catch { /* 统计不可用不影响结果返回 */ }
+
           const msgs = (session.messages ?? []) as Array<{ role?: string; content?: unknown }>;
           const last = msgs.filter((m) => m?.role === "assistant").pop();
-          if (!last) return "";
-          if (typeof last.content === "string") return last.content;
+          if (!last) return { text: "", tokens };
+          if (typeof last.content === "string") return { text: last.content, tokens };
           if (Array.isArray(last.content)) {
-            return last.content
-              .map((c) => {
-                const o = c as { type?: string; text?: string };
-                return o?.type === "text" && typeof o.text === "string" ? o.text : "";
-              })
-              .join("");
+            return {
+              text: last.content
+                .map((c) => {
+                  const o = c as { type?: string; text?: string };
+                  return o?.type === "text" && typeof o.text === "string" ? o.text : "";
+                })
+                .join(""),
+              tokens,
+            };
           }
-          return "";
+          return { text: "", tokens };
         },
         async dispose() {
           /* 先退订再释放 —— 只 dispose 不退订会留一个挂着的监听器。 */
@@ -7909,7 +7964,16 @@ export class PiRuntime {
     const decide = async (systemPrompt: string, goal: string) => {
       const s = await makeSession({ systemPrompt, tools: [] });
       try {
-        return await s.prompt(goal);
+        /**
+         * 主管只出计划、不干活。它的 token 也要计入配额 ——
+         * 一个反复给不出合法计划的模型会把预算烧在"重试出 JSON"上，
+         * 那同样是成本，不能因为它是"决策"就豁免。
+         *
+         * 但 `OrchestratorDecide` 的契约是 `Promise<string>`，所以这里
+         * 只取 text，token 由 `makeSession` 的旁路累计（见下方 report）。
+         */
+        const r = await s.prompt(goal);
+        return r.text;
       } finally {
         await s.dispose();
       }
@@ -7919,8 +7983,17 @@ export class PiRuntime {
       {
         goal: req.goal,
         traceId,
-        workerCount: req.workerCount ?? 3,
+        /**
+         * 用配额算出的值，不再硬编码 3。
+         *
+         * 这里同时体现了"任务总预算"：budgetMs 是墙钟上限，
+         * tokenBudget 是成本上限，两者独立 —— 一个任务可能很快
+         * 但烧很多（模型啰嗦 + 大量工具结果），也可能很慢但便宜
+         * （等一个长命令）。只掐墙钟管不住前者。
+         */
+        workerCount,
         budgetMs: req.budgetMs ?? 600_000,
+        tokenBudget,
         ...(req.topology ? { forceTopology: req.topology } : {}),
       },
       {
@@ -8026,6 +8099,8 @@ export class PiRuntime {
         ok: d.ok,
         output: d.ok ? buildSummaryText({ title: d.title, ok: true, output: d.output }, budgets[i]) : undefined,
         error: d.error,
+        /** token 用量透传给 UI，用户可以核对"这次花了多少"。 */
+        ...(d.usage ? { usage: d.usage } : {}),
       })),
       unfinished: result.unfinished,
       messageCount: result.messages.length,

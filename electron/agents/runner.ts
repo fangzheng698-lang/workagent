@@ -32,6 +32,15 @@ export interface MultiAgentRequest {
   budgetMs?: number;
   /** 可用 worker 数。默认 3。 */
   workerCount?: number;
+  /**
+   * token 预算 —— 与 `budgetMs`（墙钟）**互相独立**。
+   *
+   * 为什么两个都要：一个任务可能很快但烧很多（模型啰嗦 + 大量工具结果
+   * 灌进上下文），也可能很慢但便宜（等一条长命令）。只掐墙钟管不住前者，
+   * 只掐 token 管不住后者。三家官方都只明示了时间/并发，这一项是
+   * Cortex 补的（因为网关是内部配额制，token 是真金白银）。
+   */
+  tokenBudget?: number;
   /** 强制拓扑（跳过主管决策，用于用户显式指定）。 */
   forceTopology?: "supervisor" | "peer" | "pipeline";
 }
@@ -43,7 +52,11 @@ export interface MultiAgentResult {
   /** 实际使用的拓扑。 */
   topology: "supervisor" | "peer" | "pipeline" | null;
   /** 各子任务/阶段的结果（结构化，供 UI 渲染细节）。 */
-  details: Array<{ title: string; ok: boolean; output?: string; error?: string }>;
+  details: Array<{
+    title: string; ok: boolean; output?: string; error?: string;
+    /** 该子任务的 token 用量（用于配额累计与成本展示）。 */
+    usage?: { totalTokens?: number };
+  }>;
   /** 未完成的部分 —— 必须显式给用户看。 */
   unfinished: Array<{ title: string; reason: string }>;
   /** 全过程消息（事件链）。 */
@@ -292,14 +305,37 @@ function parallelWithDeps(plan: {
         boundary: (s.boundary ?? {}) as BoundarySpec,
       }));
       const workers = Array.from({ length: Math.min(workerCount, subtasks.length) }, (_, i) => deps.makeWorker(i));
+      /**
+       * 并发上限要取**三重最小**：模型建议 / 配额上限 / 实际子任务数。
+       *
+       * 为什么不能直接用 `p.concurrency`：那是主管模型自己填的数，它
+       * 倾向"多派几个更保险"，而并发是成本线性放大器。此前这里没有任何
+       * 夹持，等于把并发控制权完全交给了模型 —— 配额层算出的
+       * maxConcurrent 从未生效。
+       *
+       * 为什么还要跟 `subtasks.length` 取小：主管可能只拆了 2 件却填
+       * concurrency=20，多出来的槽位没有任务可跑，纯属噪声。
+       */
+      const { resolveLimits } = await import("./quota.js");
+      const quotaMax = resolveLimits().maxConcurrent;
+      const effectiveConcurrency = Math.max(
+        1,
+        Math.min(p.concurrency ?? quotaMax, quotaMax, subtasks.length),
+      );
       const out = await runSupervisor(subtasks, {
         orchestratorId: "orchestrator",
         workers,
-        maxConcurrency: p.concurrency,
+        maxConcurrency: effectiveConcurrency,
       }, { traceId: req.traceId, budgetMs }, { onMessage: collect });
 
       const details = out.results.map((r) => ({
         title: r.subtask.title, ok: r.result.ok, output: r.result.output, error: r.result.error,
+        /**
+         * usage 必须透传 —— 配额层的 token 预算靠它累计。
+         * 第一版 pi-runner 已经填了，但这里组装 details 时丢掉了，
+         * 于是上层永远拿到 undefined，`?? 0` 恒为 0，token 预算空转。
+         */
+        ...(r.result.usage ? { usage: r.result.usage } : {}),
       }));
       const unfinished = out.skipped.map((s) => ({ title: s.subtask.title, reason: s.reason }));
       return {

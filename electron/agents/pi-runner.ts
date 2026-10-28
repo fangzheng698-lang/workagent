@@ -41,7 +41,20 @@ export interface SessionFactory {
     spec: RunnerSpec,
     onProgress?: (ev: WorkerProgress) => void,
   ): Promise<{
-    prompt(text: string, signal: AbortSignal): Promise<string>;
+    /**
+     * 跑一次 prompt，返回文本与**真实 token 用量**。
+     *
+     * ## 为什么必须带 tokens
+     *
+     * 配额层要靠它算"这次任务烧了多少"。第一版 quota 接了 `state.tokensUsed`，
+     * 但整条链上没有任何地方填这个值 —— 等于 token 预算是一纸空文，
+     * 永远不触发（`?? 0` 恒为 0）。这类"参数接上了但没数据"是
+     * 最隐蔽的假接线：类型对、能编译、运行时静默失效。
+     *
+     * 数据来源是 `session.getSessionStats().tokens.total`（SDK 真实统计，
+     * 已核对 agent-session.d.ts:202-217）。
+     */
+    prompt(text: string, signal: AbortSignal): Promise<{ text: string; tokens: number }>;
     dispose(): Promise<void>;
   }>;
 }
@@ -92,7 +105,7 @@ export class PiAgentRunner {
     signal: AbortSignal;
     /** 短标题（进度里显示用）。 */
     title?: string;
-  }): Promise<{ ok: boolean; output?: string; error?: string }> {
+  }): Promise<{ ok: boolean; output?: string; error?: string; usage?: { totalTokens?: number } }> {
     if (this.disposed) return { ok: false, error: `worker「${this.id}」已释放` };
     if (input.signal.aborted) return { ok: false, error: "已取消（未开始执行）" };
 
@@ -150,9 +163,13 @@ export class PiAgentRunner {
     report({ kind: "start", workerId: this.id, title: input.title ?? "" });
     try {
       session = await this.factory.create({ ...this.spec, tools: effective }, report);
-      const output = await session.prompt(input.instruction, input.signal);
+      /**
+       * 把 token 用量一起带出去 —— 配额层靠它判断"是否已烧超"。
+       * 不带的话 `usage` 恒为空，token 预算永远不触发（假接线）。
+       */
+      const { text: output, tokens } = await session.prompt(input.instruction, input.signal);
       report({ kind: "end", workerId: this.id, ok: true });
-      return { ok: true, output };
+      return { ok: true, output, usage: { totalTokens: tokens } };
     } catch (e) {
       const aborted = input.signal.aborted;
       const error = aborted ? "任务被中止" : (e as Error).message;
