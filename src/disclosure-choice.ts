@@ -206,17 +206,36 @@ export function clearAutoCollapse(): AutoCollapsePending {
   return { pending: false, since: 0 };
 }
 
+export type CollapseVerdict = {
+  collapse: boolean;
+  /**
+   * 不折的原因类别。
+   *
+   * ## 为什么不用字符串给人看
+   *
+   * 调用方需要**按类别**决定下一步：`reading` 这类会自己消失，
+   * 应当重新排期再问一次；`choice` 这类不会消失，就该彻底作罢。
+   *
+   * 如果只返回一句中文给人看，调用方就只能 `reason.includes("正在阅读")`
+   * —— 文案改一个字，行为就静默失效。这个坑在别处踩过。
+   */
+  reason: "none" | "no-pending" | "choice" | "reading" | "too-early" | "ok";
+  /** 便于日志/调试可读描述。 */
+  detail: string;
+};
+
 /**
  * 定时器到点后，**是否真的执行折叠**。
  *
  * 这是整个竞态的核心决策，四条拒绝理由，每条都对应一种真实的
  * "折叠了会让人恼火"的场景：
  *
- * 1. **没有待折叠任务** —— 期间已经被手动处理过（`cancelAutoCollapse`）。
- * 2. **用户已经表过态** —— 他点过了。显式选择 > 自动默认，这是
- *    整个 `disclosure-choice` 模型的硬约束，延迟折叠不能例外。
- * 3. **用户正在读** —— 焦点/选区在层内。折叠会把正在读的内容抽走。
- * 4. **还没到 3 秒** —— 定时器被提前触发（重挂载、时钟回拨等）。
+ * 1. **没有待折叠任务** (`no-pending`) —— 期间已经被手动处理过。
+ * 2. **用户已经表过态** (`choice`) —— 他点过了。显式选择 > 自动默认，
+ *    这是整个 `disclosure-choice` 模型的硬约束，延迟折叠不能例外。
+ * 3. **用户正在读** (`reading`) —— 焦点/选区在层内。折叠会把正在读的
+ *    内容抽走。这个状态**会自己消失**，所以调用方应重新排期。
+ * 4. **还没到 3 秒** (`too-early`) —— 定时器被提前触发（重挂载等）。
  *
  * 只要有一条成立就**保持展开**。注意"保持展开"不是"永久展开"：
  * 手动选择的层由 choice 决定，阅读保护会随离开消失，
@@ -235,13 +254,13 @@ export function shouldCollapseNow(
     /** 最短可见时长，默认 MIN_VISIBLE_MS。 */
     minVisibleMs?: number;
   },
-): { collapse: boolean; reason: string } {
+): CollapseVerdict {
   const { pending, hasChoice, reading, now } = args;
   const min = args.minVisibleMs ?? MIN_VISIBLE_MS;
 
-  if (!pending.pending) return { collapse: false, reason: "无待折叠任务" };
-  if (hasChoice) return { collapse: false, reason: "用户已表态" };
-  if (reading) return { collapse: false, reason: "用户正在阅读" };
+  if (!pending.pending) return { collapse: false, reason: "no-pending", detail: "无待折叠任务" };
+  if (hasChoice) return { collapse: false, reason: "choice", detail: "用户已表态" };
+  if (reading) return { collapse: false, reason: "reading", detail: "用户正在阅读" };
 
   const elapsed = now - pending.since;
   /**
@@ -252,9 +271,15 @@ export function shouldCollapseNow(
    * 会"保持展开"—— 方向是对的；但如果哪天判据改成 `<=`，负值就会
    * 被判成"已经等够了"。显式说明意图，避免以后有人改反。
    */
-  if (elapsed < min) return { collapse: false, reason: `未到最短可见时长（${elapsed}ms < ${min}ms）` };
+  if (elapsed < min) {
+    return {
+      collapse: false,
+      reason: "too-early",
+      detail: `未到最短可见时长（${elapsed}ms < ${min}ms）`,
+    };
+  }
 
-  return { collapse: true, reason: "可以折叠" };
+  return { collapse: true, reason: "ok", detail: "可以折叠" };
 }
 
 /**

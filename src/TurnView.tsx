@@ -49,10 +49,16 @@ import {
   type TranscriptDensity,
 } from "./density";
 import {
+  MIN_VISIBLE_MS,
+  beginAutoCollapse,
+  cancelAutoCollapse,
+  clearAutoCollapse,
   disclosureKey,
   resolveOpen,
   setChoice,
   setReading,
+  shouldCollapseNow,
+  type AutoCollapsePending,
   type DisclosureState,
 } from "./disclosure-choice";
 import {
@@ -170,6 +176,19 @@ export function useDisclosure(
 ) {
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
+  /**
+   * 等待自动折叠的任务。
+   *
+   * ## 为什么用 state 而不是 ref
+   *
+   * 下面的定时器 effect 要读它、`toggle` 要清它，而且"排期是否存在"
+   * 会影响行为分支。用 ref 虽然也能跑，但读到的值不会触发重渲染，
+   * 排期变化和渲染就对不上了。
+   *
+   * 只在"排期开始 / 结束"时写，不会每帧都变，所以不会抖。
+   */
+  const [pending, setPending] = useState<AutoCollapsePending>(clearAutoCollapse);
+
   useEffect(() => {
     installReadingHub();
     const sync = () => {
@@ -184,20 +203,121 @@ export function useDisclosure(
   }, [identity, onStateChange]);
 
   /**
-   * 自动关闭的时刻还要复查一次 DOM。
+   * `automaticOpen` 掉下来的那一刻做两件事：
    *
-   * 阅读者可能不是通过指针/焦点进来的（浏览器查找、恢复的选区），
-   * 那些情况下上面的监听不会触发，所以这里自己再判一次。
+   *   1. 复查 DOM —— 阅读者可能不是通过指针/焦点进来的（浏览器查找、
+   *      恢复的选区），那些情况上面的监听不会触发。
+   *   2. 排一个"至少等 MIN_VISIBLE_MS"的折叠任务，而不是立刻折。
+   *
+   * ## 为什么两件事必须放在同一个 effect
+   *
+   * 它们都要读"`automaticOpen` 是不是刚从 true 变 false"，而这个判断
+   * 依赖 `prevAuto.current`。分成两个 effect 会让两者都去写
+   * `prevAuto.current`，谁先跑谁把它改成 false —— 另一个就读不到了。
+   * 表现是"有时折有时不折"，且随 React 调度顺序变化，极难复现。
+   *
+   * ## 为什么需要延迟（真实体验问题）
+   *
+   * 只跑了一个快工具的轮次，展开→收起可能只隔 300ms。用户眼睛还没
+   * 落到那一行它就没了，看起来像"什么都没发生"。
+   *
+   * ## 为什么不能简单 setTimeout 到点就折
+   *
+   * 这 3 秒里用户可能点开、可能开始读。定时器到点必须**再问一次**
+   * `shouldCollapseNow`（见下面的 effect），否则会出现
+   * "我明明点开了，2 秒后它自己又收起来" —— 比不做延迟更糟。
    */
   const prevAuto = useRef(automaticOpen);
   useEffect(() => {
-    if (prevAuto.current && !automaticOpen && ownsReading(bodyRef.current)) {
+    const wasOpen = prevAuto.current;
+    prevAuto.current = automaticOpen;
+
+    if (automaticOpen) {
+      /* 重新展开（新的一轮开始 / 用户展开）→ 撤掉排期。 */
+      setPending((p) => (p.pending ? clearAutoCollapse() : p));
+      return;
+    }
+    if (!wasOpen) return;  // 一直是收起状态，没什么可做
+
+    if (ownsReading(bodyRef.current)) {
       onStateChange((prev) => setReading(prev, identity, true));
     }
-    prevAuto.current = automaticOpen;
+    setPending(beginAutoCollapse(Date.now()));
   }, [automaticOpen, identity, onStateChange]);
 
-  const open = resolveOpen(identity, automaticOpen, state);
+  /**
+   * 到点执行折叠。
+   *
+   * 依赖里带了 `state`：用户在等待期间点了展开会写入 choice，
+   * 这时 effect 重跑，`shouldCollapseNow` 读到 hasChoice 返回 false，
+   * 排期被清掉。这比"定时器不管怎样都开火"安全。
+   */
+  useEffect(() => {
+    if (!pending.pending) return;
+    const delay = Math.max(0, MIN_VISIBLE_MS - (Date.now() - pending.since));
+    const timer = window.setTimeout(() => {
+      const verdict = shouldCollapseNow({
+        pending,
+        hasChoice: state.choices.has(identity),
+        reading: state.reading.has(identity),
+        now: Date.now(),
+      });
+      if (verdict.collapse) {
+        /* 折叠 = 写一条"关"的显式选择，与手动收起走同一条路径。 */
+        onStateChange((prev) => setChoice(prev, identity, false));
+        setPending(clearAutoCollapse());
+      } else {
+        /**
+         * 没折成。
+         *
+         * ## 为什么必须重新排期（而不是原地保留）
+         *
+         * 不折的原因有两类，处理方式不同：
+         *
+         *   · **会自己消失的**（用户正在读）—— 读完应当重新有机会折叠
+         *   · **不会消失的**（用户已表态）—— 本来就该永远保持现状
+         *
+         * 第一类必须让 effect 再跑一次。**不能写 `setPending((p) => p)`**：
+         * React 用 Object.is 比较，返回同一引用会直接跳过重渲染，
+         * effect 不重跑 —— 于是"等用户读完再折"永远不会发生。
+         * 我第一版就是这么写的，类型检查完全通过，但行为是死的。
+         *
+         * 用新的 `since` 会得到一个新对象，effect 依赖变了就重跑，
+         * 相当于"再等一个 MIN_VISIBLE_MS 再看一眼"。
+         */
+        if (verdict.reason === "reading") {
+          setPending(beginAutoCollapse(Date.now()));
+        } else {
+          /* 用户已表态 / 无待办 → 不再排期，保持现状。 */
+          setPending(clearAutoCollapse());
+        }
+      }
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [pending, identity, state, onStateChange]);
+
+  /**
+   * ## 待折叠期间必须仍然"展开"
+   *
+   * 这是我把逻辑接进 UI 时踩的最关键一个坑，而且是 e2e 抓出来的：
+   *
+   * 第一版只写了"排期 + 到点写一条 close 的 choice"，但 `open` 仍然是
+   *
+   *     resolveOpen(identity, automaticOpen, state)
+   *
+   * 而 `automaticOpen` 在轮次结束时**立刻**变成 false。于是
+   * `resolveOpen` 当场返回 false，DOM 上的 `open` class 立刻消失 ——
+   * 用户看到的就是"瞬间收起"。延迟只作用在了**之后写 choice** 那一步，
+   * 根本没作用在视觉上。
+   *
+   * 实测证据：一个 15 步的轮次结束后，采样到**第 3ms 就已经收起**。
+   * 纯函数门禁 16 项全绿，但用户看到的行为和没做这个功能一模一样。
+   *
+   * 修法：待折叠期间把 `automaticOpen` 视为 true 传给 `resolveOpen`。
+   * 这样视觉保持展开，3 秒后定时器到点再真正转折。
+   */
+  const holdingOpen = pending.pending;
+  const open = resolveOpen(identity, automaticOpen || holdingOpen, state);
 
   const toggle = () => {
     const next = !open;
@@ -207,7 +327,14 @@ export function useDisclosure(
      * 否则会出现这种死角：用户在内容里选了段文字 → reading=true →
      * 点 header 想收起 → reading 仍然 true → 收不起来。
      * 用户的明确操作优先于任何隐式保护。
+     *
+     * ## 还要取消待办的自动折叠
+     *
+     * `hasChoice` 虽然能挡住那次折叠，但定时器还在。等用户又点回展开时
+     * choice 记的是 open=true，旧定时器到点被挡住属于**侥幸正确**。
+     * 显式取消让"一次操作只影响它该影响的那次折叠"。
      */
+    setPending((p) => cancelAutoCollapse(p));
     onStateChange((prev) => {
       const cleared = setReading(prev, identity, false);
       return setChoice(cleared, identity, next);
