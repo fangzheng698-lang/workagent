@@ -110,26 +110,32 @@ export function summarizeResult(input: {
 }
 
 /**
- * 判断"这个目标明显包含多个可独立处理的点，但主管只拆了 1 个子任务"。
+ * ⚠️ **已废弃（2026-10-28）—— 不再被 `runMultiAgent` 调用。**
  *
- * ## 为什么需要这个兜底
+ * ## 为什么废弃
  *
- * 实测：目标写明「分别用一句话回答两个问题：(1) 为什么索引能加速 (2) 为什么要限流」，
- * 主管给出 **1 个**子任务「回答索引与限流两问」—— 多 Agent 直接退化成
- * 单 Agent，用户白花协调成本。
+ * 这个函数的用途是"检测主管拆得太粗并打回"，方向与官方结论相反：
+ * Anthropic 明确说多智能体只有三种情形稳定胜出，"Outside these
+ * situations, the coordination costs typically exceed the benefits"，
+ * 代价 3–10 倍 token；Codex 的 `agents.max_depth` 默认 1、默认不自动 spawn。
  *
- * 在 prompt 里加"可并行的必须拆开"之后**仍然这样**：LLM 的保守倾向
- * 靠提示词约束不住。所以需要机制层兜底 —— 检测到就带着具体理由打回一次。
+ * 更要紧的是它的判据**不成立**："目标里列举了两件事"推不出"这两件事
+ * 该并行" —— 它们可能是同一件事的两个阶段（先设计再实现），也可能是
+ * 同一个答案的两面（索引为什么快 / 限流为什么必要，本来一次推理就能答完）。
+ * 用它强制打回，只会逼模型为了满足机制而制造碎片化子任务。
  *
- * ## 判据为什么这么保守
+ * 真正该问的是"要不要进入多智能体"，那已由 `shape.ts` 的 `decideShape()`
+ * 在进入调度前决定。既然已经进来了，拆几个由模型按"可独立验收"自己定。
  *
- * 只在**三重条件同时成立**时才打回：
- *   1. 只拆了 1 个子任务
- *   2. 目标里出现多个并列标记（(1)(2)、①②、第一/第二、以及/分别/各自）
- *   3. 目标长度足够（短句里的"和"多是同一个事物的两面，不该硬拆）
+ * ## 为什么保留而不删
  *
- * 宁可漏判也不误判：把一个本该单干的目标强行拆开，会产出两段
- * 互相矛盾的碎片 —— 比不拆更糟。
+ * 1. 它是纯函数、有完整门禁（`verify-agent-runner` 里 6 条断言），
+ *    删掉会连带删掉那批断言，减少未来做类似判断时的参考价值。
+ * 2. 但**必须**保证没人再调它 —— 否则旧方向会悄悄复活。
+ *    `verify-agent-shape` 里有接线断言锁这一点。
+ *
+ * 原判据（供参考，勿直接复用）：只在「只拆 1 个 + 有并列标记 + 目标够长」
+ * 三重条件同时成立时才返回 split=true。
  */
 export function looksUnderSplit(goal: string, subtaskCount: number): { split: boolean; reason?: string } {
   if (subtaskCount > 1) return { split: false };
@@ -199,16 +205,33 @@ export async function runMultiAgent(
     const parsed = validatePlan(extractJson(raw));
     if (parsed.ok && parsed.plan) {
       /**
-       * 机制层兜底：拆得过粗时打回一次（不靠 prompt 自觉）。
+       * 机制层兜底：只在**计划自相矛盾**时打回，不再要求"必须拆成多个"。
        *
-       * 只在**第一次**尝试时打回 —— 第二次仍这样说明模型确实认为
-       * 该合成一件（或提示词没被遵守），再逼它就只是烧钱了。
-       * 此时接受原计划，但把这层偏差记进 messages 供排查。
+       * ## 为什么这里的方向改了（2026-10-28）
+       *
+       * 旧逻辑用 `looksUnderSplit()` 在"目标里有 (1)(2) 却只拆 1 个子任务"
+       * 时**强制打回**，逼模型多拆。而官方把"随便拆"定为反模式：
+       *
+       *   · Anthropic：多智能体只有三种情形稳定胜出（上下文污染/可并行/
+       *     需专业化），"Outside these situations, the coordination costs
+       *     typically exceed the benefits"，代价 3–10 倍 token。
+       *   · Codex：`agents.max_depth` 默认 1，"doesn't spawn subagents
+       *     automatically"。
+       *
+       * "目标里列举了两件事"**不等于**"这两件事该并行"——它们可能是
+       * 同一件事的两个阶段，也可能是同一个答案的两面。强制打回会让
+       * 模型为了满足机制而制造碎片化子任务，交接丢上下文。
+       *
+       * 现在只保留一条真正有价值的打回理由：**声明可并行但存在 dependsOn**。
+       * 那是逻辑矛盾（并行与依赖不能共存），必须让模型说清楚。
+       * 至于"拆得够不够细"，交由形态判定（`decideShape`）在进入本函数前
+       * 决定要不要进多智能体 —— 进来了就说明值得拆，拆几个由模型按
+       * "可独立验收"原则自己定。
        */
-      if (attempt === 1 && topologyWantsSplit(req)) {
-        const under = looksUnderSplit(req.goal, parsed.plan.subtasks.length);
-        if (under.split) {
-          lastErrors = [under.reason ?? "子任务拆得过粗"];
+      if (attempt === 1) {
+        const conflict = parallelWithDeps(parsed.plan);
+        if (conflict) {
+          lastErrors = [conflict];
           continue;
         }
       }
@@ -219,13 +242,33 @@ export async function runMultiAgent(
   }
 
 /**
- * 只有 supervisor（真正并行的拓扑）才要求"拆得够细"。
+ * 检测「声明 supervisor（并行）但子任务间有 dependsOn」的逻辑矛盾。
  *
- * pipeline 是串行依赖链、peer 是同一议题多视角 —— 它们 1 个子任务
- * 也合理，不该拿并行拓扑的标准去要求。
+ * ## 为什么只保留这一条打回理由
+ *
+ * 这一个是**不可调和的矛盾**：supervisor 的语义就是并行执行，
+ * 而 dependsOn 的语义是"后一个要用前一个的产出"。两条同时成立时，
+ * 调度器无论怎么做都错 —— 按并行跑会让下游基于过时输入干活，
+ * 按串行跑又与声明的拓扑不符。
+ *
+ * 相比之下"拆得够不够细"是**口味问题**，没有唯一正确答案，
+ * 不该由机制强制。
+ *
+ * 返回 null 表示没有矛盾。
  */
-function topologyWantsSplit(req: MultiAgentRequest): boolean {
-  return (req.forceTopology ?? "supervisor") === "supervisor";
+function parallelWithDeps(plan: {
+  topology: string;
+  subtasks: Array<{ title: string; dependsOn?: string[] }>;
+}): string | null {
+  if (plan.topology !== "supervisor") return null;
+  const dependent = plan.subtasks.filter((s) => (s.dependsOn?.length ?? 0) > 0);
+  if (dependent.length === 0) return null;
+  return (
+    `你声明 topology="supervisor"（并行），但这些子任务标了 dependsOn：` +
+    `${dependent.map((s) => s.title).join("、")}。` +
+    `并行与依赖不能共存 —— 要么改成 "pipeline"（按依赖链串行），` +
+    `要么去掉 dependsOn 并把依赖信息写进子任务的 instruction 里。`
+  );
 }
 
   if (!plan?.ok || !plan.plan) {

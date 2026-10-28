@@ -512,14 +512,38 @@ await check("prompt 要求如实报告未完成（不许瞒）", () => {
 });
 
 /**
- * 主管最容易的退化是"把两件独立的事揉成一个子任务"——
- * 实测：目标里明确问了两个问题，主管只拆出 1 个子任务，
- * 多 Agent 直接退化成单 Agent，用户白花协调成本。
+ * 主管最容易的退化**曾经**是"把两件独立的事揉成一个子任务"，
+ * 所以旧版 prompt 里硬性要求"可并行的部分必须拆开"。
+ *
+ * ## 方向已改（2026-10-28），这条断言跟着翻转
+ *
+ * 官方把"随便拆"定为反模式 —— Anthropic：多智能体只有三种情形
+ * 稳定胜出，"Outside these situations, the coordination costs
+ * typically exceed the benefits"，代价 3–10 倍 token；
+ * Codex：`agents.max_depth` 默认 1，默认不自动 spawn。
+ *
+ * 而"目标是两件事"不等于"该并行"：它们可能是同一件事的两个阶段，
+ * 也可能共享同一份上下文。强制拆开会让模型为满足机制而制造碎片，
+ * 每次交接丢脉络 —— 这比"少拆"更糟。
+ *
+ * 所以现在要锁的是：
+ *   1. prompt **不再**出现"必须拆开"这类硬性要求（防回退）
+ *   2. 但要保留"可独立验收"这个真正的判据
+ *   3. 且明确给出"只有 1 个子任务也可以"的退路
  */
-await check("prompt 明确要求可并行部分必须拆开（防退化）", () => {
-  assert.ok(/可并行的部分必须拆开/.test(ORCHESTRATOR_SYSTEM_PROMPT), "要有这条硬性要求");
-  assert.ok(/退化/.test(ORCHESTRATOR_SYSTEM_PROMPT), "要说明后果是退化成单 Agent");
-  assert.ok(/反例/.test(ORCHESTRATOR_SYSTEM_PROMPT) && /正例/.test(ORCHESTRATOR_SYSTEM_PROMPT), "要给正反例");
+await check("prompt 不再强制要求拆开，改以「可独立验收」为判据", () => {
+  assert.ok(
+    !/可并行的部分必须拆开/.test(ORCHESTRATOR_SYSTEM_PROMPT),
+    "不该再保留「必须拆开」的硬性要求 —— 那与官方反模式结论相反",
+  );
+  assert.ok(
+    /可独立验收|单独验收/.test(ORCHESTRATOR_SYSTEM_PROMPT),
+    "判据应落在「能不能单独验收」上，而不是「数量够不够多」",
+  );
+  assert.ok(
+    /1 个子任务|只有 1 个/.test(ORCHESTRATOR_SYSTEM_PROMPT),
+    "必须给出「只拆 1 个也可以」的退路，否则模型仍会为满足机制而硬拆",
+  );
   return true;
 });
 
