@@ -47,6 +47,7 @@ import {
 } from "../permission";
 import { useScrollFollower } from "../useScrollFollower";
 import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
+import { buildModeBlock, type AgentsOutcome } from "../mode-block";
 import type { Runtime } from "../usePiRuntime";
 import TreePage from "./TreePage";
 import TasksPage from "./TasksPage";
@@ -55,6 +56,43 @@ import ProjectPanel from "../ProjectPanel";
 
 /** 对话附属视图。不是主导航页 —— 只在当前对话里按需打开。 */
 type Drawer = "tree" | "tasks" | "workspace" | null;
+
+/**
+ * 从子任务回传里抽出**产物文件路径**，交给主会话按需 read。
+ *
+ * ## 为什么从 worker 的 output 里正则抓，而不是让主进程单独回传
+ *
+ * worker 的 output 是自由文本，它产出的文件路径只出现在这段文字里
+ * （如 ``文件已写入 `out/cache.md` ``）。主进程没有"产物清单"这个
+ * 结构化字段 —— 加字段要改 worker 协议、要模型遵守格式，成本远高于
+ * 在这里抓一次。
+ *
+ * ## 抓到什么程度就够了
+ *
+ * 只认带已知扩展名的路径，且**去重**。抓错的风险是模型读一个不存在的
+ * 文件（它会拿到 file not found，能自我纠正）；漏抓的风险是模型
+ * 看不到细节，只能空谈。两害相权，宁可多给两条。
+ *
+ * 不抓绝对路径：worker 的 cwd 是会话工作区，绝对路径会带上随机 temp
+ * 目录名，对模型来说是噪声。
+ */
+function collectOutputPaths(r: {
+  details: Array<{ ok: boolean; output?: string }>;
+}): string[] {
+  const re = /(?:^|[\s`'"(（])((?:[\w.-]+\/)*[\w.-]+\.(?:md|txt|json|csv|tsv|html|ya?ml|log|py|ts|tsx|js|jsx|go|rs|java|c|cpp|sql|sh))\b/g;
+  const seen = new Set<string>();
+  for (const d of r.details) {
+    if (!d.ok || !d.output) continue;
+    for (const m of d.output.matchAll(re)) {
+      const p = m[1];
+      /* 跳过明显的绝对路径与 URL 片段。 */
+      if (p.startsWith("/") || p.includes("://")) continue;
+      seen.add(p);
+    }
+  }
+  /* 上限 8 条：再多就成了噪声，模型也不会逐条读。 */
+  return [...seen].slice(0, 8);
+}
 
 /** 建议卡：每一条都会真的发出去，所以不能写"试试越界"这种会让工具失败的话术之外的内容。 */
 const SUGGESTIONS = [
@@ -861,10 +899,11 @@ export default function ChatPage({
     }
 
     if (mode === "plan") {
-      await rt.send(
-        `${withFiles}\n\n[工作模式：计划]\n请只输出计划：要做什么、分几步、每步的产出与验收标准、有哪些风险。` +
-        `**不要修改任何文件、不要执行任何命令**，等我确认后再执行。`,
-      );
+      /**
+       * 模式约束统一由 `buildModeBlock()` 组装 —— 不再在这里手拼。
+       * 手拼的后果是四种模式各写一套，agents 模式当时就漏了。
+       */
+      await rt.send(`${withFiles}\n\n${buildModeBlock("plan")}`);
       return;
     }
 
@@ -881,24 +920,26 @@ export default function ChatPage({
       }
       setAgentsBusy(true);
       try {
+        /**
+         * **不传 workerCount**，交给主进程按配额算。
+         *
+         * 改造前这里是 `workerCount: 3` 硬编码 —— 而配额层算出的是 20，
+         * 用户的 `CEREBRO_MAX_CONCURRENT_SUBAGENTS` 环境变量也完全没用上。
+         * 渲染层不该决定"开几个执行体"：那是配额 + 形态 + 实际子任务数
+         * 三者取小的结果，只有主进程同时握有这三个信息。
+         */
         const r = await window.cerebro?.multiAgent?.({
           goal: withFiles,
           ...(topology ? { topology } : {}),
-          workerCount: 3,
           /**
            * 何时算"用户显式要求多智能体"——**不**把 agents 模式本身算进去。
-           *
-           * ## 为什么这里刻意传 false（不按"模式"就放行）
            *
            * 第一版传的是 `true`（"用户切到 agents 模式就是显式要求"）。
            * 那等于把闸门关死：只要用户在这个模式里发消息，形态判定永远走
            * "显式要求"分支，默认拦截的启发式**一次都不会生效** ——
-           * 而"默认不拆"正是这次改动要落实的东西。
+           * 而"默认不拆"正是要落实的东西。
            *
-           * 正确语义：**只有用户显式选了拓扑**（supervisor/pipeline/peer
-           * 选择器）才算显式要求拆分。仅仅处在 agents 模式里不算 ——
-           * 用户可以在这个模式里问一句小事，系统应当判 single 并用普通
-           * 对话完成（见下面 shape.kind === "single" 的分支）。
+           * 正确语义：**只有用户显式选了拓扑**才算显式要求拆分。
            */
           explicitlyRequested: Boolean(topology),
         });
@@ -907,22 +948,27 @@ export default function ChatPage({
         /**
          * 被形态判定拦下（shape === "single"）时，**改用普通对话完成**。
          *
-         * ## 为什么不是只弹一句"建议单智能体"
-         *
          * 用户已经按了发送，却什么都没发生 —— 那是最差的体验。
          * 官方数据是多智能体要多花 3–10 倍 token，这类任务拆开纯亏，
          * 所以正确动作是：**按单智能体真的把它做完**，并把"为什么没拆"
          * 说清楚。用户既拿到了结果，也理解了系统的取舍。
          *
-         * 注意不能静默重试：要先告诉用户发生了什么，避免"我按了 agents
-         * 模式，它却按普通模式跑"这种认知错位。
+         * 约束块与正常路径**走同一个组装函数**（buildModeBlock），
+         * 只是传的 outcome 不同 —— 这样"为什么没拆"和"拆了之后怎么汇总"
+         * 的措辞不会各自漂移。
          */
         if (r.shape?.kind === "single") {
-          notify(`未拆分，按单智能体执行：${r.shape.reason.slice(0, 80)}`);
+          notify(`未拆分，按单智能体执行：${(r.shape.reason ?? "").slice(0, 80)}`);
           await rt.send(
-            `${withFiles}\n\n[执行形态：单智能体]\n` +
-            `系统判定本任务不需要拆成多个智能体（${r.shape.reason}）。` +
-            `请直接完成，不要假设有子任务分工。`,
+            `${withFiles}\n\n${buildModeBlock("agents", {
+              shape: "single",
+              topology: null,
+              okCount: 0,
+              total: 0,
+              details: [],
+              unfinished: [],
+              reason: r.shape.reason,
+            })}`,
           );
           return;
         }
@@ -933,6 +979,43 @@ export default function ChatPage({
               (r.shape?.costFactor ? `（成本约 ${r.shape.costFactor}）` : "")
             : `多 Agent 未全部完成：${r.error ?? r.summary.slice(0, 60)}`,
         );
+
+        /**
+         * ★ 把协作结果**交回主会话**，让它基于结果给用户答复。
+         *
+         * ## 改造前的真实缺口
+         *
+         * 之前这里只 `notify()` 弹一条提示，然后 `return` ——
+         * 多智能体跑完了，**主会话的模型完全不知道**。用户看到的对话
+         * 永远停在自己那条消息上，得自己去看提示条里的"2/2 成功"。
+         *
+         * 这正是"孤立入口"的核心症状：结果只进 UI，不进模型上下文，
+         * 于是不能追问、不能基于结果继续做事，切走即丢。
+         *
+         * ## 为什么用 rt.send 而不是伪造一条 assistant 消息
+         *
+         * 走正常发送通道的好处是：结果进入真正的会话上下文，模型能
+         * 追问、能接着调工具（比如去 read 子任务全文核对细节）。
+         * 伪造消息会绕开 trace 与压缩逻辑，看起来省事，实际后患更多。
+         */
+        const okCount = r.details.filter((d) => d.ok).length;
+        const outcome: AgentsOutcome = {
+          shape: r.shape?.kind ?? "multi-agent",
+          topology: r.topology,
+          okCount,
+          total: r.details.length,
+          details: r.details.map((d) => ({ title: d.title, ok: d.ok })),
+          unfinished: r.unfinished,
+          ...(r.shape?.costFactor ? { costFactor: r.shape.costFactor } : {}),
+          ...(r.shape?.reason ? { reason: r.shape.reason } : {}),
+          /**
+           * 只给**磁盘上真实存在**的产物路径。
+           * 不给 agent-outputs 里的 worker 全文：那是过程记录，
+           * 模型该看的是产物本身（它要核对也能自己 read）。
+           */
+          ...(r.details.length > 0 ? { outputPaths: collectOutputPaths(r) } : {}),
+        };
+        await rt.send(`${withFiles}\n\n${buildModeBlock("agents", outcome)}`);
       } catch (e) {
         notify(`多 Agent 失败：${(e as Error).message}`);
       } finally {
