@@ -2227,6 +2227,26 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 /* ══════════════ 输入框前缀交互 ══════════════ */
 .composer-input { resize: none; overflow-y: auto; }
 .composer-wrap.dragging { outline: 2px dashed #85b7eb; outline-offset: 3px; border-radius: 12px; }
+/*
+ * 拖拽落入提示。
+ *
+ * 整个对话页都是投放区，只在输入框描一圈虚线不够 —— 用户拖到消息区时
+ * 看不出"这里也能放"。这一层是整页的浅蓝蒙版 + 居中一句话，明确告诉
+ * 他「松手就加到附件」。
+ *
+ * pointer-events: none 是必须的：蒙版盖在上面会挡住 drop 事件的落点，
+ * 变成"拖到哪都收不到"（比不提示更糟）。
+ */
+.chat-page.dragging { position: relative; }
+.chat-page.dragging::after {
+  content: "松手即可作为附件";
+  position: absolute; inset: 8px;
+  display: flex; align-items: center; justify-content: center;
+  border: 2px dashed #85b7eb; border-radius: 12px;
+  background: rgba(133, 183, 235, .08);
+  color: #2f6fb0; font-size: 13px; font-weight: 600;
+  pointer-events: none; z-index: 30;
+}
 
 .suggest-pop {
   position: absolute; bottom: calc(100% + 6px); left: 0; right: 0;

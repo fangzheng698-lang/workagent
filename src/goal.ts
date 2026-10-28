@@ -23,6 +23,7 @@
  * **待定（unknown）**，UI 上明确显示"？"，由用户终审。
  */
 import { buildModeBlock } from "./mode-block.js";
+import { formatAttachmentList } from "./attachment-note.js";
 
 /** 一条验收标准。key 在同一份目标内稳定，用于手动覆盖的寻址。 */
 export interface Criterion {
@@ -95,9 +96,19 @@ export function isValidGoal(draft: GoalDraft): { ok: boolean; reason?: string } 
  * 用户看到一个绿色的勾，实际没做。固定格式 + 严格解析，解析不出就是
  * 待定，不会放水。
  */
-export function formatGoalPrompt(objective: string, criteria: string[], attachments: string[] = []): string {
+export function formatGoalPrompt(
+  objective: string,
+  criteria: string[],
+  attachments: Array<string | { path: string; isDir?: boolean }> = [],
+): string {
   const list = criteria.map((c, i) => `${i + 1}. ${c.trim()}`).join("\n");
-  const files = attachments.length > 0 ? `\n\n相关文件：\n${attachments.map((f) => `- ${f}`).join("\n")}` : "";
+  /**
+   * 附件统一走 `formatAttachmentList`：目录/压缩包/视频需要标注"该怎么读"，
+   * 只给路径的话模型会直接 `read` 一个目录（必然报错，白烧一轮）。
+   * 兼容老的 `string[]` 入参，避免所有调用点被迫改写。
+   */
+  const items = attachments.map((a) => (typeof a === "string" ? { path: a } : a));
+  const files = items.length > 0 ? `\n\n相关文件：\n${formatAttachmentList(items)}` : "";
   /**
    * 模式声明统一走 `buildModeBlock("goal")`，不再在这里手拼
    * `[工作模式：目标]` —— 两处都写会让新增模式时容易漏掉一边，

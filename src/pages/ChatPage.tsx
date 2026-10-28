@@ -7,7 +7,7 @@ import {
 import { CAPABILITY_LIST } from "../data";
 import { BlockView, EmptyState, ringStyle } from "../components";
 import { CortexAvatar } from "../CortexAvatar";
-import { AttachmentBar, flattenFiles, filePathOf, useAutoGrow, usePrefixComposer } from "../Composer";
+import { AttachmentBar, flattenFiles, filePathOfMany, pathsFromFiles, dirFlagsFromItems, useAutoGrow, usePrefixComposer } from "../Composer";
 import { classifyOutgoing } from "../slash-commands";
 import { ApprovalCard } from "../Approval";
 import { ContextPopover } from "../ContextPopover";
@@ -34,6 +34,7 @@ import {
   pushHistory, resetCursor, type HistoryCursor,
 } from "../input-history";
 import { classifyPaste, pastedImageName } from "../paste-image";
+import { formatAttachmentList } from "../attachment-note";
 import { extractPlan, looksLikePlan, planSummary, toggleStep, type PlanStep } from "../plan-steps";
 import {
   criterionKey, formatGoalPrompt, goalProgress, isValidGoal,
@@ -132,6 +133,14 @@ export default function ChatPage({
   const [policyOpen, setPolicyOpen] = useState(false);
   const [ctxOpen, setCtxOpen] = useState(false);
   const [attachments, setAttachments] = useState<string[]>([]);
+  /**
+   * 哪些附件是**目录**。
+   *
+   * 路径字符串上看不出目录（没有结尾斜杠），但拖拽时 `webkitGetAsEntry()`
+   * 能给出真实类型。留一份标记，发给模型时才能说清"这是目录，先 ls"
+   * —— 否则模型会直接 `read <目录>` 拿到工具报错，白烧一轮。
+   */
+  const [dirAttachments, setDirAttachments] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
   const [files, setFiles] = useState<string[]>([]);
   const [skills, setSkills] = useState<import("../bridge").SkillInfo[]>([]);
@@ -870,11 +879,18 @@ export default function ChatPage({
      *
      * 不把它塞进系统提示、也不假装"模型已经读过文件"——
      * 模型要根据路径自己调 read 工具，这样每一步都留痕（也才会受路径守卫约束）。
+     *
+     * 但**光给路径不够**：拖进来的可能是目录 / 压缩包 / 视频，模型从路径
+     * 看不出该用哪种读法，会直接 `read` 一个目录或把 zip 当文本读。
+     * `formatAttachmentList` 按类型补一句该怎么读（见 attachment-note.ts）。
      */
     const withFiles = attachments.length
-      ? `${clean}\n\n[附加文件]\n${attachments.map((p) => `- ${p}`).join("\n")}`
+      ? `${clean}\n\n[附加文件]\n${formatAttachmentList(
+          attachments.map((p) => ({ path: p, isDir: dirAttachments.includes(p) })),
+        )}`
       : clean;
     setAttachments([]);
+    setDirAttachments([]);
 
     /**
      * 模式分流。
@@ -895,7 +911,13 @@ export default function ChatPage({
       /* 记下发出去的那一版：验收对照它，而不是对照编辑器里的当前值 */
       setSentGoal({ objective: clean, criteria });
       setGoalOverrides({});
-      await rt.send(formatGoalPrompt(clean, criteria, attachments));
+      await rt.send(
+        formatGoalPrompt(
+          clean,
+          criteria,
+          attachments.map((p) => ({ path: p, isDir: dirAttachments.includes(p) })),
+        ),
+      );
       return;
     }
 
@@ -1105,6 +1127,53 @@ export default function ChatPage({
     if (picked.length) setAttachments((prev) => [...new Set([...prev, ...picked])]);
   };
 
+  /**
+   * 拖进来的文件 → 附件。
+   *
+   * ## 为什么不能只靠输入框上的 onDrop
+   *
+   * 用户拖文件时是朝"整个窗口"扔的，不会精确瞄准输入框那一条。原来只有
+   * `.composer-wrap` 上有 onDrop，扔到消息区 / 侧栏 / 标题栏就什么都没
+   * 发生（Electron 里还可能把文件当导航目标，界面被替换成那个文件）。
+   * 所以外层 `.chat-page` 也挂一套，落地行为完全一致。
+   *
+   * ## 为什么拿不到路径要出声
+   *
+   * 静默失败最坑人。以前拖进来没反应，用户只会以为"拖拽不支持"。
+   * 现在拿不到路径（比如从浏览器里拖出来的、没有磁盘落地的对象）会明确
+   * 告知，并指路「附加文件」按钮 —— 至少用户知道发生了什么。
+   */
+  const dropFiles = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragging(false);
+
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (!files.length) {
+      /* 拖的是选中的文字、或者别的非文件内容：不接管 */
+      return;
+    }
+
+    /* 原始（未去重）路径：目录标记必须按这个顺序对齐，见 dirFlagsFromItems */
+    const raw = filePathOfMany(files);
+    const paths = pathsFromFiles(files);
+    if (paths.length) {
+      setAttachments((prev) => [...new Set([...prev, ...paths])]);
+      /*
+       * 目录标记：用 raw（与 dataTransfer.files 同序）对齐 flags，再取
+       * 命中的路径。params 个数对不上时 flags 为空，不标 —— 只影响给
+       * 模型的提示语，附件本身照常加上。
+       */
+      const flags = dirFlagsFromItems(e.dataTransfer?.items, files.length);
+      if (flags.length === raw.length) {
+        const dirs = raw.filter((p, i) => p && flags[i]);
+        if (dirs.length) setDirAttachments((prev) => [...new Set([...prev, ...dirs])]);
+      }
+      return;
+    }
+    notify("没拿到文件的本地路径（可能不是磁盘上的文件）。可以点「+ → 附加文件」选择");
+  };
+
   const ctxPercent = rt.snapshot?.context?.percent ?? rt.ctx?.percent ?? null;
   const trustLabel = rt.trust === "partial" ? "部分信任" : "完全信任";
   const activePreset = rt.settings?.agents.find((a) => a.id === rt.activePresetId);
@@ -1122,14 +1191,22 @@ export default function ChatPage({
   const composer = (
     <div
       className={`composer-wrap ${dragging ? "dragging" : ""}`}
-      onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-      onDragLeave={() => setDragging(false)}
-      onDrop={(e) => {
-        e.preventDefault();
+      /*
+       * onDragOver 必须 preventDefault，否则浏览器不认这里是投放目标，
+       * drop 事件根本不会来（这是 HTML5 拖拽的既定行为，不是 bug）。
+       *
+       * onDragLeave 用 relatedTarget 判断：拖过输入框里的子元素（按钮、
+       * 文本域）也会触发 dragleave，原来无条件 setDragging(false) 会让
+       * 虚线框一路闪。只有真的离开整个容器才收起。
+       */
+      onDragOver={(e) => { e.preventDefault(); e.stopPropagation(); setDragging(true); }}
+      onDragEnter={(e) => { e.preventDefault(); setDragging(true); }}
+      onDragLeave={(e) => {
+        const next = e.relatedTarget as Node | null;
+        if (next && e.currentTarget.contains(next)) return;
         setDragging(false);
-        const paths = Array.from(e.dataTransfer.files).map(filePathOf).filter(Boolean);
-        if (paths.length) setAttachments((prev) => [...new Set([...prev, ...paths])]);
       }}
+      onDrop={dropFiles}
     >
       {composer3.pop}
       {/*
@@ -1403,20 +1480,26 @@ export default function ChatPage({
             /**
              * ## 粘贴：图片必须先落盘
              *
-             * `filePathOf` 只读 `file.path`。从磁盘拖进来的文件有 path，
-             * 但**截图粘贴的图片没有** —— 剪贴板里的图只是 Blob，从没
-             * 落过盘。原来的写法把它 filter 掉了：用户粘了张截图，
+             * 从访达复制文件粘贴过来时，剪贴板里带的是**有磁盘落地的**文件，
+             * 能拿到路径，直接当附件；但**截图粘贴的图片没有路径** —— 它只是
+             * 内存里的 Blob。原来的写法把它 filter 掉了：用户粘了张截图，
              * 输入框毫无反应（静默失败，最容易让人以为程序坏了）。
              *
-             * 现在：有 path 的直接当文件；没有 path 但是图片的，交给
-             * 主进程写到会话目录，拿回真实路径再作附件。模型工具只认
-             * 路径，落盘是必须的一步 —— 也顺带让 read 能读、路径守卫生效。
+             * 现在：有路径的直接当文件；没路径但是图片的，交给主进程写到
+             * 会话目录，拿回真实路径再作附件。模型工具只认路径，落盘是必须
+             * 的一步 —— 也顺带让 read 能读、路径守卫生效。
              */
             const files = Array.from(e.clipboardData.files ?? []);
             if (!files.length) return;
 
-            const planned = files.map((f) => {
-              const path = filePathOf(f);
+            /**
+             * 路径一次批量取回（`filePathOf` 现在走 preload 的 webUtils，
+             * 不再读已被移除的 `File.path`）。顺序与 files 一一对应。
+             */
+            const paths = pathsFromFiles(files);
+
+            const planned = files.map((f, i) => {
+              const path = paths[i] ?? "";
               return {
                 file: f,
                 path,
@@ -1609,9 +1692,50 @@ export default function ChatPage({
     </div>
   );
 
+  /**
+   * 整个对话页都是投放区。
+   *
+   * ## 为什么不能只挂在输入框上
+   *
+   * 用户拖文件时是朝"窗口"扔的，不会瞄准输入框那条窄带。只挂 composer
+   * 时，扔到消息区/标题栏就完全没反应 —— 而且 Chromium 的默认行为会把
+   * 这个文件当导航目标，整个界面被替换成该文件的内容（PDF/图片/视频
+   * 尤其明显），用户以为 Cortex 崩了。
+   *
+   * 所以：外层统一 preventDefault + 走同一条 dropFiles，任何位置落点
+   * 都等价于"加到输入框附件"。
+   */
+  const pageDnd = {
+    onDragOver: (e: React.DragEvent) => {
+      /* 只有拖文件才接管；拖选中文字时保持原生行为 */
+      if (!e.dataTransfer?.types?.includes("Files")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setDragging(true);
+    },
+    onDragEnter: (e: React.DragEvent) => {
+      if (!e.dataTransfer?.types?.includes("Files")) return;
+      e.preventDefault();
+      setDragging(true);
+    },
+    /**
+     * 拖出窗口要收起提示。
+     *
+     * 不补这一条的话，把文件拖进窗口又拖出去（改主意了）时，虚线框会
+     * **一直留在界面上** —— 用户会以为还处在"等待投放"状态。用
+     * relatedTarget 判空：只有真的离开整个容器才收。
+     */
+    onDragLeave: (e: React.DragEvent) => {
+      const next = e.relatedTarget as Node | null;
+      if (next && e.currentTarget.contains(next)) return;
+      setDragging(false);
+    },
+    onDrop: dropFiles,
+  };
+
   if (isHome) {
     return (
-      <div className="chat-page">
+      <div className={`chat-page${dragging ? " dragging" : ""}`} {...pageDnd}>
         <div className="welcome">
           <div className="orb"><CortexAvatar /></div>
           <h2>你好，cortex</h2>
@@ -1666,7 +1790,7 @@ export default function ChatPage({
   }
 
   return (
-    <div className="chat-page conversation-page">
+    <div className={`chat-page conversation-page${dragging ? " dragging" : ""}`} {...pageDnd}>
       {/*
         P1-6 拖拽把手：放在对话区右缘，拖拽调整阅读列宽度（双击恢复撑满）。
         绝对定位于对话页右缘，不随消息滚动；与右上角的搜索开关（right:14px）

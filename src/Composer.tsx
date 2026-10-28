@@ -331,10 +331,96 @@ export function flattenFiles(
   return out;
 }
 
-/** 拖拽/粘贴进来的文件 → 本地路径。Electron 的 File 对象带 path 字段。 */
+/**
+ * 拖拽/粘贴进来的文件 → 本地绝对路径。
+ *
+ * ## 为什么不能直接读 `file.path`
+ *
+ * 那段写法（`(file as any).path`）**在 Electron ≥ 32 上恒为 undefined** ——
+ * 非标准的 `File.path` 扩展已被移除（官方 breaking change，替代品是
+ * 只能跑在 preload 里的 `webUtils.getPathForFile`）。于是拖进来的文件
+ * 全被 `filter(Boolean)` 丢掉：虚线框会闪一下，附件条什么都没加。
+ *
+ * 这类缺陷最难查：不报错、不抛异常，只是"没反应"。用户会以为是拖拽
+ * 没实现，实际是实现了但拿不到路径。
+ *
+ * 现在走 `window.cerebro.pathsForFiles`（preload 里的 webUtils 代理）。
+ * 目录也返回目录路径，所以拖文件夹同样成立。
+ *
+ * 浏览器预览下没有桥接，返回空串——那时本来也没有本地路径的概念。
+ */
 export function filePathOf(file: File): string {
-  const anyFile = file as unknown as { path?: string };
-  return anyFile.path ?? "";
+  return filePathOfMany([file])[0] ?? "";
+}
+
+/**
+ * 批量版：一次 IPC 拿回全部路径（拖多选时不逐个往返）。
+ *
+ * 顺序与入参严格对应，调用方可以用下标对齐。
+ */
+export function filePathOfMany(files: File[]): string[] {
+  if (!files.length) return [];
+  const bridge = typeof window !== "undefined" ? window.cerebro : undefined;
+  if (bridge?.pathsForFiles) {
+    try {
+      const out = bridge.pathsForFiles(files);
+      if (Array.isArray(out) && out.length === files.length) return out;
+    } catch {
+      /* 桥接异常不该让整个拖拽失败：降级到下面逐条尝试 */
+    }
+  }
+  /* 兜底：极老的 Electron 才有 File.path，保留一条退路而不是直接空串 */
+  return files.map((f) => (f as unknown as { path?: string }).path ?? "");
+}
+
+/**
+ * 拖进来的一批 `File` → 去重后的路径列表。
+ *
+ * 用于 onDrop / onPaste 这类"一次来一批"的场景。空串（拿不到路径的
+ * 纯内存 Blob）会被滤掉。
+ */
+export function pathsFromFiles(files: File[]): string[] {
+  return [...new Set(filePathOfMany(files).filter(Boolean))];
+}
+
+/**
+ * 判断拖进来的一批条目里，哪些是**目录**。
+ *
+ * ## 为什么要单独判
+ *
+ * 目录在路径字符串上没有任何标记（不像 URL 有结尾斜杠）。不分清的话，
+ * 模型看到 `/Users/qz/Projects` 会直接 `read` 它 —— read 只吃文件，
+ * 必然报错，白烧一轮。标出来才能说"这是目录，先 ls"。
+ *
+ * ## 为什么用 webkitGetAsEntry
+ *
+ * `DataTransferItem.webkitGetAsEntry()` 是 Chromium 给的真实条目类型，
+ * 拖目录时 `isDirectory === true`。`dataTransfer.files` 里的 `File` 只能
+ * 看出 size/type，判不了目录（目录的 type 是空串，但空串也可能是普通
+ * 无后缀文件，不能反推）。
+ *
+ * ## 为什么传 expected 而不是路径数组
+ *
+ * 调用方拿到的路径通常**已经去重**（同一文件拖两次只剩一条），而
+ * `items` 是原始条目列表。两者长度一错位，标记就会张冠李戴（把 A
+ * 的"是目录"贴到 B 上）。所以这里只比对**原始条目数**，返回与
+ * `items` 同序的布尔数组，由调用方用未去重的路径去对齐。
+ *
+ * @param expected 原始条目个数（通常是 `dataTransfer.files.length`）。
+ *                 对不上就返回空数组 —— **不猜**，宁可少标一句也别标错。
+ */
+export function dirFlagsFromItems(items: DataTransferItemList | undefined, expected: number): boolean[] {
+  if (!items || items.length !== expected) return [];
+  const out: boolean[] = [];
+  for (const it of Array.from(items)) {
+    try {
+      const entry = it.webkitGetAsEntry?.();
+      out.push(Boolean(entry && entry.isDirectory));
+    } catch {
+      out.push(false);
+    }
+  }
+  return out;
 }
 
 /** 让 textarea 跟随内容自动长高（上限 8 行，再多就滚动）。 */
