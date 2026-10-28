@@ -62,7 +62,8 @@ const app = await electron.launch({
 
 try {
   const page = await app.firstWindow();
-  await page.waitForLoadState("domcontentloaded");
+  /* 默认 30s 在跑批负载下会超时；加载态只作提示，不设为硬门槛。 */
+await page.waitForLoadState("domcontentloaded", { timeout: 90_000 }).catch(() => {});
   /* 等运行时起来（要建会话目录、读设置） */
   await page.waitForTimeout(7000);
 

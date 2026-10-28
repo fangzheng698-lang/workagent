@@ -44,7 +44,7 @@
  */
 import * as os from "node:os";
 import * as path from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { _electron as electron } from "playwright";
 
 /** Electron 可执行文件（相对仓库根）。 */
@@ -114,6 +114,13 @@ export async function launchApp(opts = {}) {
     throw new Error(`找不到 Electron：${ELECTRON_BIN}（先跑 npm install）`);
   }
 
+  /**
+   * 两份临时目录，路径带 runId 保证唯一 —— close 时据此精确删除
+   * （详见 close 里的说明：不清会累积到 1.2GB 并拖垮后续跑批）。
+   */
+  const udDir = path.join(os.tmpdir(), `cortex-${runId}-ud`);
+  const wsDir = path.join(os.tmpdir(), `cortex-${runId}-ws`);
+
   const app = await electron.launch({
     executablePath: ELECTRON_BIN,
     args: [path.resolve("."), ...APP_ARGS],
@@ -125,8 +132,8 @@ export async function launchApp(opts = {}) {
       CEREBRO_ALLOW_MULTI_INSTANCE: "1",
       CEREBRO_TENANT_ID: opts.tenant ?? "tenant-east-gov",
       CEREBRO_CONVERSATION_ID: runId,
-      CEREBRO_USER_DATA: path.join(os.tmpdir(), `cortex-${runId}-ud`),
-      CEREBRO_WORKSPACE_HOST: path.join(os.tmpdir(), `cortex-${runId}-ws`),
+      CEREBRO_USER_DATA: udDir,
+      CEREBRO_WORKSPACE_HOST: wsDir,
     },
     timeout: 120_000,
   });
@@ -182,6 +189,63 @@ export async function launchApp(opts = {}) {
     if (closed) return;
     closed = true;
     try { await app.close(); } catch { /* 已退出 */ }
+
+    /**
+     * 关窗口后**清掉本次的临时目录**。
+     *
+     * ## 为什么必须清（这是跑批越跑越慢的真实原因）
+     *
+     * 每个实例会留下两份东西在 $TMPDIR：
+     *   · `cortex-<runId>-ud`  —— Electron 的 userData（缓存/GPU/IndexedDB）
+     *   · `cortex-<runId>-ws`  —— 会话工作区（含 agent-outputs 与产物）
+     *
+     * 实测累积到 **440 个 userData，共 1.2GB**。后果不是"占点磁盘"，
+     * 而是串行跑批**后段开始超时**：同一批里的 cost 从 50 秒涨到 810 秒
+     * 然后失败，而单独重跑只要 49 秒，一次就通过。
+     *
+     * 当时我差点把这当成"代码回归"去查断言 —— 实际上跑批结果被自己的
+     * 垃圾拖垮了。这类"跑批自己造成假红"比"漏跑"更隐蔽：数字看起来
+     * 是可信的，只是越来越差。
+     *
+     * ## 为什么删得掉的前提是"命名带 runId"
+     *
+     * 路径由 runId 生成且**唯一**，所以删的必然是自己这次的，不会碰到
+     * 别的进程（用户正在用的 Cortex 窗口用的是它自己的路径）。
+     *
+     * ## 但**失败现场必须保留**
+     *
+     * 无脑删会把失败证据一起删掉 —— 断言失败时最需要看的就是
+     * "产物到底生成了没有""会话文件里有什么"。所以：
+     *   · 成功 → 全删
+     *   · 失败 → 保留 ws（产物与 agent-outputs 在里面），只删 ud
+     *            （ud 是纯缓存，占空间大且没有诊断价值）
+     * 调用方通过 `keepOnFailure` 表明本次是否失败；默认按"成功"删。
+     */
+    /**
+     * 只关窗口，**删除延后到 runE2E 收尾**。
+     *
+     * 因为此刻还不知道整场成败：断言可能稍后才汇总。早删会让失败现场
+     * 消失（断言失败时最需要看"产物到底生成了没有"）。
+     */
+    const cleanup = (passed) => {
+      /* userData 是纯缓存（占空间大、无诊断价值），无论如何都删。 */
+      try { rmSync(udDir, { recursive: true, force: true }); } catch { /* 无害 */ }
+      if (passed) {
+        try { rmSync(wsDir, { recursive: true, force: true }); } catch { /* 无害 */ }
+      } else {
+        console.log(`   ↪ 失败现场已保留：${wsDir}`);
+      }
+    };
+
+    if (_activeCleanupRegistry) {
+      _activeCleanupRegistry.push(cleanup);
+    } else {
+      /**
+       * 没有 runE2E 壳（脚本自己写 main 流程）时退化成立即清理 ——
+       * 宁可少一份现场，也不要留垃圾拖垮后续跑批。
+       */
+      cleanup(true);
+    }
   };
 
   return { app, page, ws, runId, close, ready };
@@ -245,16 +309,45 @@ export class Checks {
  * @param {string} title
  * @param {(c: Checks) => Promise<void>} body
  */
+/**
+ * 当前场景的清理钩子注册表（由 runE2E 设置）。
+ *
+ * 声明在 runE2E 之前：虽然函数体内的引用要到调用时才求值，
+ * 但把声明放在使用处之前能避免读代码时的困惑。
+ */
+let _activeCleanupRegistry = null;
+
 export async function runE2E(title, body) {
   console.log(`\n═══ ${title} ═══`);
   const c = new Checks(title);
   let crashed = null;
+
+  /**
+   * 场景执行期间记下"有哪些实例被起过"。
+   *
+   * ## 为什么要这个注册表
+   *
+   * `launchApp` 的 `close` 在脚本的 `finally` 里执行，那时还不知道
+   * 整场是成是败（断言可能之后才汇总）。但"清理临时目录"必须在 close
+   * 时决定 —— 早删了失败现场就没了，晚删了垃圾就留下了。
+   *
+   * 解法：close 时先**只关窗口、不删目录**，把删除动作挂到这个注册表；
+   * runE2E 拿到最终结论后再统一执行（失败则保留工作区）。
+   */
+  const pending = [];
+  _activeCleanupRegistry = pending;
 
   try {
     await body(c);
   } catch (e) {
     crashed = e instanceof Error ? e : new Error(String(e));
   }
+
+  const passed = !crashed && c.passed;
+  for (const fn of pending) {
+    try { fn(passed); } catch { /* 清理失败不影响结论 */ }
+  }
+  _activeCleanupRegistry = null;
 
   if (crashed) {
     console.log(`\n❌ 脚本异常：${crashed.message}`);
@@ -263,7 +356,7 @@ export async function runE2E(title, body) {
   }
 
   console.log("");
-  if (c.passed) {
+  if (passed) {
     console.log(`✅ ${title} 通过`);
     process.exit(0);
   }
