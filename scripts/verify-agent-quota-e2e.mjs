@@ -58,7 +58,14 @@ async function launch(extraEnv) {
   while (Date.now() < deadline) {
     ready = await page.evaluate(async () => {
       const snap = await window.cerebro?.snapshot?.().catch(() => null);
-      return Boolean(snap?.workspace);
+      /**
+       * 必须同时看 `runtimeReady`。
+       *
+       * `workspace` 是算出来的（构造即有值），拿它单独判就绪会偶发
+       * "模型运行时未就绪（网关配置缺失）" —— 跑批时真的踩到了。
+       * `runtimeReady` 才反映 session/注册表/模型三者齐备。
+       */
+      return Boolean(snap?.workspace) && snap?.runtimeReady !== false;
     }).catch(() => false);
     if (ready) break;
     await page.waitForTimeout(2000);

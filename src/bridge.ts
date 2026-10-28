@@ -209,6 +209,13 @@ export interface McpServerInfo {
 export interface RuntimeSnapshot {
   workspace: string;
   trust: TrustLevel;
+  /**
+   * 是否真的能跑（session + 模型注册表 + 固定模型三者齐备）。
+   *
+   * 不要用 `workspace` 判断"可以发请求了"——它是算出来的，
+   * runtime 一构造就有值，而模型可能还没就绪。
+   */
+  runtimeReady?: boolean;
   session: { id: string; file?: string; name?: string } | null;
   model: ModelSnapshot | null;
   gateway: { providerId: string; model: string; baseUrl: string } | null;

@@ -55,7 +55,8 @@ let ready = false;
   while (Date.now() < rd) {
     ready = await page.evaluate(async () => {
       const snap = await window.cerebro?.snapshot?.().catch(() => null);
-      return Boolean(snap?.workspace);
+      /* workspace 说明目录建好，runtimeReady 说明模型真的能跑 —— 两个都要。 */
+      return Boolean(snap?.workspace) && snap?.runtimeReady !== false;
     }).catch(() => false);
     if (ready) break;
     if (retried < 2 && (rd - Date.now()) < 60_000 - retried * 20_000) {
