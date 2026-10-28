@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 /**
  * Renderer 能看到的**全部**能力。
@@ -171,6 +171,31 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   /** 选文件（附件）。 */
   chooseFiles: () => ipcRenderer.invoke("cerebro:choose-files"),
+  /**
+   * 把拖进来 / 粘进来的 `File` 换成磁盘绝对路径。
+   *
+   * ## 为什么必须走 preload
+   *
+   * Electron 32 起**移除了** `File.path`（非标准扩展，有安全争议），官方
+   * 替代方案只有 `webUtils.getPathForFile` —— 而 `webUtils` 只在 preload
+   * 里可用，Renderer 拿不到。
+   *
+   * 之前 Renderer 直接读 `(file as any).path`，在 Electron 40 上恒为
+   * `undefined`，于是拖进来的文件 `filter(Boolean)` 后是空数组：界面上
+   * 虚线框闪一下，什么都没加 —— 静默失败，用户只能去点「附加文件」。
+   *
+   * 目录也能拿到（返回值是目录路径），所以拖文件夹同样成立。
+   * 纯 JS 构造、没落过盘的 `File` 会返回空串，调用方据此过滤。
+   */
+  pathsForFiles: (files: File[]): string[] =>
+    (Array.isArray(files) ? files : []).map((f) => {
+      try {
+        return webUtils.getPathForFile(f) ?? "";
+      } catch {
+        /* 不是 File、或不是磁盘文件：不抛给 Renderer，交回空串由上层过滤 */
+        return "";
+      }
+    }),
   savePastedImage: (name: string, bytes: Uint8Array) =>
     ipcRenderer.invoke("cerebro:save-pasted-image", name, bytes),
 

@@ -933,6 +933,14 @@ export interface CerebroBridge {
   shell(command: string): Promise<ShellResult>;
   chooseFiles(): Promise<string[]>;
   /**
+   * 拖进来 / 粘进来的 `File` → 磁盘绝对路径。
+   *
+   * Electron 32 移除了 `File.path`，替代方案 `webUtils.getPathForFile` 只在
+   * preload 可用，所以必须由主进程侧代取。不是磁盘文件（纯 JS 构造的
+   * `File`）返回空串，调用方负责过滤。目录同样返回目录路径。
+   */
+  pathsForFiles(files: File[]): string[];
+  /**
    * 把粘贴的图片写到会话目录，返回真实路径。
    *
    * 为什么必须落盘：模型工具只认路径（read 需要路径，路径守卫也按路径
