@@ -273,6 +273,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   scanSkillRepo: (repoUrl: string) => ipcRenderer.invoke("cerebro:skill:scan", repoUrl),
   /** 卸载技能。 */
   uninstallSkill: (name: string) => ipcRenderer.invoke("cerebro:skill:uninstall", name),
+  previewShot: (url: string) => ipcRenderer.invoke("cerebro:preview:shot", url),
 
   /** 可用模型 + 凭据状态。 */
   models: () => ipcRenderer.invoke("pi:models"),

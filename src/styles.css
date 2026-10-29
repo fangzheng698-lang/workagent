@@ -3357,3 +3357,4 @@ body { min-width: 0; min-height: 560px; }
 .lp-dot.down { background: var(--red); }
 .lp-frame { flex: 1; min-height: 360px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .lp-wait { padding: 28px 12px; text-align: center; color: #6d7c96; }
+.lp-shot { width: 100%; margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }

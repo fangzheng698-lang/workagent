@@ -33,7 +33,7 @@ execFileSync(esbuildBin, [
   path.resolve("src/live-preview.ts"),
   "--format=esm", "--platform=node", "--bundle", `--outfile=${out}`,
 ], { stdio: "pipe" });
-const { loopbackPreviewUrl, extractPreviewUrl, previewLabel } =
+const { loopbackPreviewUrl, extractPreviewUrl, previewLabel, preferPageUrl } =
   await import(pathToFileURL(out).href);
 
 check("★ 127.0.0.1 带端口可通过", () => {
@@ -64,6 +64,12 @@ check("★ 句末标点不会被吃进地址", () => {
 check("★ 文本里后出现的地址覆盖前面的", () => {
   const text = "先看 http://127.0.0.1:9090/ 再切到 http://127.0.0.1:8087/login";
   assert.equal(extractPreviewUrl(text), "http://127.0.0.1:8087/login");
+});
+check("★ 接口地址改看同端口页面", () => {
+  assert.equal(
+    extractPreviewUrl("http://127.0.0.1:9090/api/system"),
+    "http://127.0.0.1:9090/",
+  );
 });
 check("★ 没有地址时返回空", () => {
   assert.equal(extractPreviewUrl("手机银行登录页已写好"), null);
@@ -120,6 +126,10 @@ check("★ 预览页用沙箱 iframe，不允许顶层跳出", () => {
 });
 check("★ 页面暂时打不开时有等待态，不白屏", () => {
   assert.match(panel, /页面还没起来/);
+});
+check("★ 页面打不开时保留截图兜底", () => {
+  assert.match(panel, /previewShot/);
+  assert.equal(typeof preferPageUrl, "function");
 });
 
 console.log(fails ? `\n${fails} 项失败` : "\n本地预览门禁通过");

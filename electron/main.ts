@@ -1337,6 +1337,35 @@ app.whenReady().then(() => {
     }
   });
 
+  /** 页面嵌不进去时的备用截图。只接受回环地址。 */
+  ipcMain.handle("cerebro:preview:shot", async (_e, raw: string) => {
+    let target: URL;
+    try { target = new URL(String(raw ?? "")); }
+    catch { return { ok: false as const, error: "地址不合法" }; }
+    const host = target.hostname.toLowerCase();
+    if (!["127.0.0.1", "localhost", "[::1]", "::1"].includes(host) || !target.port) {
+      return { ok: false as const, error: "只截本机页面" };
+    }
+    const hidden = new BrowserWindow({
+      show: false,
+      width: 1280,
+      height: 800,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+    });
+    try {
+      await Promise.race([
+        hidden.loadURL(target.toString()),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("页面截图超时")), 8000)),
+      ]);
+      const image = await hidden.webContents.capturePage();
+      return { ok: true as const, dataUrl: image.toDataURL() };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    } finally {
+      if (!hidden.isDestroyed()) hidden.destroy();
+    }
+  });
+
   /** 卸载技能。 */
   ipcMain.handle("cerebro:skill:uninstall", async (_e, name: string) => {
     try {
