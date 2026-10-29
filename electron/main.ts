@@ -810,6 +810,52 @@ app.whenReady().then(() => {
    * 与事件流互补 —— 事件流只覆盖本次进程内新发生的事，
    * 恢复出来的会话不会重放事件，必须靠这里读一次。
    */
+  /**
+   * 规则级审批：重载规则文件（用户改完规则后热更）。
+   *
+   * 不需要 E2E 门控 —— 它只读文件、不执行任何操作，最坏情况是把
+   * 用户自己写错的规则读成"没有规则"，那等同于该功能未启用。
+   */
+  ipcMain.handle("cerebro:reload-rules", () => {
+    if (!runtime) return { ok: false, rules: 0, path: null as string | null };
+    try {
+      const n = runtime.reloadApprovalRules();
+      return { ok: true, rules: n, path: runtime.approvalRulesPath() };
+    } catch (e) {
+      return { ok: false, rules: 0, path: null, reason: (e as Error).message };
+    }
+  });
+
+  /** 当前生效的规则条数与文件路径（UI 展示）。 */
+  ipcMain.handle("cerebro:rules-info", () => {
+    if (!runtime) return { rules: 0, path: null as string | null, items: [] as string[] };
+    return {
+      rules: runtime.currentApprovalRules().length,
+      path: runtime.approvalRulesPath(),
+      items: runtime.currentApprovalRules().map((r) => `${r.action} ${r.raw}`),
+    };
+  });
+
+  /**
+   * 审批裁决的测试出口 —— 走真实 `gateShell`，不执行工具。
+   *
+   * `CEREBRO_E2E=1` 门控与 `e2e-checkpoint` 同理：正常启动时直接拒绝，
+   * 不给外部留一个"查询任意命令会不会被拦"的探针。
+   */
+  ipcMain.handle(
+    "cerebro:e2e-gate",
+    async (_e, req: { tool: string; args: unknown }) => {
+      if (process.env.CEREBRO_E2E !== "1") return { ok: false, reason: "非测试环境" };
+      if (!runtime) return { ok: false, reason: "运行时未启动" };
+      try {
+        const r = await runtime.__debugGate(req.tool, req.args);
+        return { ok: true, ...r };
+      } catch (e) {
+        return { ok: false, reason: (e as Error).message };
+      }
+    },
+  );
+
   ipcMain.handle("cerebro:history", (): HistoryMessage[] => runtime?.history() ?? []);
 
   /**
