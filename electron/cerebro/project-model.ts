@@ -16,10 +16,11 @@
  *
  * ## 关键约束：项目根必须落在工作卷内
  *
- * `workspace.ts` 的 `sessionWorkspace()` 对 `projectRoot` 做两步：
+ * `workspace.ts` 的 `sessionWorkspace()` 对 `projectRoot` 做三步：
  *
  *     const resolved = path.resolve(CEREBRO_WORKSPACE, ctx.projectRoot);
- *     if (isUnder(resolved, CEREBRO_WORKSPACE)) return resolved;
+ *     if (isUnder(resolved, CEREBRO_WORKSPACE))
+ *       return `{resolved}/_conversations/{conversationId}`;
  *
  * 也就是**只有落在工作卷内的项目根才生效，否则静默回落到会话目录**。
  * 这个约束不能为了"直接绑用户的 ~/Desktop/my-app"而拆掉：
@@ -28,9 +29,9 @@
  *
  * 所以项目的形状是：
  *
- *     {ws}/{tenant}/_projects/{projectId}/        ← 项目工作目录（agent 的 cwd）
- *         MEMORY.md                              ← 项目级共享记忆
- *         ...产物...
+ *     {ws}/{tenant}/_projects/{projectId}/                 ← 项目归属目录
+ *         MEMORY.md                                       ← 项目级共享记忆
+ *         _conversations/{conversationId}/                ← 单个对话的 cwd
  *
  * 外部代码目录通过 `linkedDirs` **只作为只读参考**（在提示里告知路径，
  * 需要读时走"会话外路径审批"），不作为项目根。这样两件事都成立：

@@ -26,7 +26,10 @@
  *   3. 有租户无会话 → 租户根
  *   4. 有租户有会话 → `{ws}/{tenant}/_conversations/{conv}`
  *   5. 显式项目根优先（对应 Python 侧「会话绑定」；Python 用 Redis，
- *      Pi 场景由调用方显式传入，因为 Pi 进程不连 Cerebro 的 Redis）
+ *      Pi 场景由调用方显式传入，因为 Pi 进程不连 Cerebro 的 Redis）。
+ *      项目根只确定归属，不代替会话目录：有会话时必须再进
+ *      `{project}/_conversations/{conv}`，否则同项目的多个对话会共用
+ *      一份会话文件。无会话边界时 fail-closed，不退回共享项目根。
  */
 
 import * as fs from "node:fs";
@@ -83,6 +86,7 @@ export type WorkspaceContext = {
 	/**
 	 * 显式项目根（对应 Python 侧的「会话绑定」）。
 	 * Pi 进程不连 Cerebro 的 Redis，故由调用方显式给出。
+	 * 它是项目归属，不是会话工作区；会话工作区还要追加会话目录。
 	 */
 	projectRoot?: string;
 };
@@ -102,7 +106,16 @@ export function sessionWorkspace(ctx: WorkspaceContext): string {
 	if (ctx.projectRoot && tenant) {
 		const resolved = path.resolve(CEREBRO_WORKSPACE, ctx.projectRoot);
 		// 越界防护与 Python 的 realpath 前缀校验同构
-		if (isUnder(resolved, CEREBRO_WORKSPACE)) return resolved;
+		if (isUnder(resolved, CEREBRO_WORKSPACE)) {
+			/**
+			 * 项目根是共享边界，不是某一个对话的工作区。
+			 * 同一项目里的多个对话必须各自落到 `_conversations/{id}`，
+			 * 会话文件、工具 cwd 和产物才不会互相覆盖。
+			 * 没有可安全使用的会话 id 时不能退回项目根：那正是旧缺陷。
+			 */
+			if (!conv) return "";
+			return path.join(resolved, IMPLICIT_SUBDIR, conv);
+		}
 	}
 
 	// ② 无租户：无法确定隔离边界 → fail-closed
