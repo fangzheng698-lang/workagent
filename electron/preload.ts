@@ -165,6 +165,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 新建技能（沉淀为可复用的 /技能）。 */
   skillCreate: (payload: { name: string; description: string }) =>
     ipcRenderer.invoke("cerebro:skill:create", payload),
+  /** 确认或放弃当前技能草案。未确认不会写入。 */
+  confirmSkillDraft: (confirmed: boolean) =>
+    ipcRenderer.invoke("cerebro:skill:confirm-draft", confirmed),
 
   /** 执行用户敲的 shell 命令（`!` 前缀）。 */
   shell: (command: string) => ipcRenderer.invoke("cerebro:shell", command),

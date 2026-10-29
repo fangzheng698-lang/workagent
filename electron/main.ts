@@ -1042,6 +1042,16 @@ app.whenReady().then(() => {
   });
 
   /**
+   * 确认技能草案。
+   *
+   * 未确认只丢弃。确认后的更新仍返回待审查正文，不在这里覆盖已有技能。
+   */
+  ipcMain.handle("cerebro:skill:confirm-draft", (_e, confirmed: boolean) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.confirmSkillDraft(confirmed === true);
+  });
+
+  /**
    * 执行用户自己敲的 shell 命令（输入框 `!` 前缀）。
    *
    * 注意：**不**经过信任级别的模型侧阻断 —— 这是用户的知情操作，

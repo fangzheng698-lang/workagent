@@ -1,0 +1,172 @@
+/**
+ * 记忆与技能加强 —— 纯函数门禁。
+ *
+ * 守的是三件不改 Pi 循环的事：
+ *   1. 写满即拒绝，同一轮只许用 UPDATE/DELETE 腾位后再写被拒条目
+ *   2. 会话内快照冻结；自动萃取不刷新已发给模型的块
+ *   3. 重复做法只产草案；未确认不得当成已安装
+ *
+ * 不启动 Electron。这三件若要真窗口，会和 Pi 的会话启动缠在一起，
+ * 反而测不到纯不变量。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  applyMemoryOps,
+  retryRejectedAdds,
+  MAX_MEMORY_BYTES,
+} from "../electron/memory-ops.ts";
+import {
+  emptyMemorySnapshot,
+  resolveMemoryInjection,
+  shouldInvalidateSnapshot,
+} from "../electron/cerebro/memory-snapshot.ts";
+import {
+  decideSkillDraft,
+  draftRequiresConfirmation,
+  findUmbrella,
+  interpretSkillDraftConfirm,
+  skillDraftNotice,
+} from "../electron/cerebro/skill-draft.ts";
+
+test("写满拒绝：不改原文，并给出重试指令", () => {
+  const current = "x".repeat(MAX_MEMORY_BYTES);
+  const r = applyMemoryOps(current, [{ op: "ADD", layer: "semantic", text: "新事实必须留下" }], "semantic");
+  assert.equal(r.applied.length, 0);
+  assert.equal(r.rejected.length, 1);
+  assert.equal(r.rejected[0].reason, "size-cap");
+  assert.equal(r.skipped.length, 0);
+  assert.match(r.retryHint, /不要再次 ADD/);
+  assert.equal(r.text.includes("新事实必须留下"), false);
+});
+
+test("同一轮腾位后，只重试被拒的 ADD", () => {
+  const current = "- 旧事实占位用\n";
+  const padded = current + "y".repeat(MAX_MEMORY_BYTES - Buffer.byteLength(current, "utf8") - 4);
+  const first = applyMemoryOps(padded, [{ op: "ADD", layer: "semantic", text: "新事实必须留下完整" }], "semantic");
+  assert.equal(first.rejected.length, 1);
+  const retried = retryRejectedAdds(
+    padded,
+    first.rejected,
+    [{ op: "DELETE", layer: "semantic", target: "0" }],
+    "semantic",
+  );
+  assert.equal(retried.rejected.length, 0);
+  assert.equal(retried.text.includes("旧事实占位用"), false);
+  assert.equal(retried.text.includes("新事实必须留下完整"), true);
+});
+
+test("腾位重试不接受新的 ADD", () => {
+  const bullet = "- 旧事实必须留在文件里不能被渲染清掉\n";
+  const current = bullet.repeat(Math.ceil(MAX_MEMORY_BYTES / Buffer.byteLength(bullet, "utf8")));
+  const sneaky = retryRejectedAdds(
+    current,
+    [{ op: "ADD", layer: "semantic", text: "被拒的那条必须继续被拒绝" }],
+    [{ op: "ADD", layer: "semantic", text: "更短的偷渡条目" }],
+    "semantic",
+  );
+  assert.equal(sneaky.text.includes("更短的偷渡条目"), false);
+  assert.equal(sneaky.rejected.length, 1);
+  assert.equal(sneaky.text.includes("被拒的那条必须继续被拒绝"), false);
+});
+
+test("快照冻结：同代不读新落盘内容", () => {
+  const first = resolveMemoryInjection(emptyMemorySnapshot(), 1, "旧记忆");
+  assert.equal(first.frozen, false);
+  assert.equal(first.text, "旧记忆");
+  const second = resolveMemoryInjection(first.snapshot, 1, "新落盘");
+  assert.equal(second.frozen, true);
+  assert.equal(second.text, "旧记忆");
+});
+
+test("换会话才重新读盘；萃取不使快照失效", () => {
+  const first = resolveMemoryInjection(emptyMemorySnapshot(), 1, "旧记忆");
+  const nextSession = resolveMemoryInjection(first.snapshot, 2, "新会话记忆");
+  assert.equal(nextSession.frozen, false);
+  assert.equal(nextSession.text, "新会话记忆");
+  assert.equal(shouldInvalidateSnapshot("extract"), false);
+  assert.equal(shouldInvalidateSnapshot("manual-save"), true);
+  assert.equal(shouldInvalidateSnapshot("session"), true);
+});
+
+test("第一次成功不产技能草案", () => {
+  const d = decideSkillDraft({
+    task: "部署这个服务到测试环境",
+    steps: ["读取配置", "执行部署命令"],
+    priorSuccesses: 0,
+    corrected: false,
+    existing: [],
+  });
+  assert.equal(d.ok, false);
+  if (!d.ok) assert.equal(d.reason, "first-success");
+});
+
+test("第二次成功产草案，且已有同类时更新而不是新建", () => {
+  const existing = [{ name: "deploy-service", description: "部署这个服务到测试环境" }];
+  assert.ok(findUmbrella("部署这个服务到测试环境", existing));
+  const d = decideSkillDraft({
+    task: "部署这个服务到测试环境",
+    steps: ["读取配置", "执行部署命令"],
+    priorSuccesses: 1,
+    corrected: false,
+    existing,
+  });
+  assert.equal(d.ok, true);
+  if (d.ok) {
+    assert.equal(d.draft.action, "update");
+    assert.equal(d.draft.targetName, "deploy-service");
+    assert.equal(draftRequiresConfirmation(d.draft), true);
+    assert.match(d.draft.markdown, /触发条件/);
+  }
+});
+
+test("用户纠正一次即可产草案，单步不算做法", () => {
+  const short = decideSkillDraft({
+    task: "不对，部署要改成这条命令",
+    steps: ["只跑了一步"],
+    priorSuccesses: 0,
+    corrected: true,
+    existing: [],
+  });
+  assert.equal(short.ok, false);
+  const corrected = decideSkillDraft({
+    task: "不对，部署要改成这条命令",
+    steps: ["停掉旧进程", "改用新命令启动"],
+    priorSuccesses: 0,
+    corrected: true,
+    existing: [],
+  });
+  assert.equal(corrected.ok, true);
+  if (corrected.ok) assert.equal(corrected.draft.reason, "user-correction");
+});
+
+test("确认前只给步骤摘要，不把草案当成已安装", () => {
+  const d = decideSkillDraft({
+    task: "部署这个服务到测试环境",
+    steps: ["读取配置", "执行部署命令"],
+    priorSuccesses: 1,
+    corrected: false,
+    existing: [],
+  });
+  assert.equal(d.ok, true);
+  if (!d.ok) return;
+  const notice = skillDraftNotice(d.draft);
+  assert.equal(notice?.action, "create");
+  assert.match(notice?.preview ?? "", /读取配置/);
+  assert.equal((notice?.preview ?? "").includes("触发条件"), false);
+  assert.equal(interpretSkillDraftConfirm(false, { ok: true, file: "不应写入" }).status, "discarded");
+});
+
+test("确认新建才算安装；更新必须再审查", () => {
+  const created = interpretSkillDraftConfirm(true, { ok: true, file: "skills/deploy/SKILL.md" });
+  assert.deepEqual(created, { status: "installed", file: "skills/deploy/SKILL.md" });
+  const update = interpretSkillDraftConfirm(true, {
+    ok: false,
+    error: "已有技能",
+    pendingInstall: { name: "deploy-service", markdown: "---\nname: deploy-service\n---\n" },
+  });
+  assert.equal(update.status, "needs-review");
+  if (update.status === "needs-review") assert.equal(update.name, "deploy-service");
+  const missing = interpretSkillDraftConfirm(true, { ok: false, error: "没有待确认的技能草案" });
+  assert.equal(missing.status, "rejected");
+});

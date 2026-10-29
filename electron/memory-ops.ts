@@ -26,6 +26,16 @@ export interface ApplyResult {
   text: string;
   applied: MemoryOp[];
   skipped: Array<MemoryOp & { reason?: string }>;
+  /**
+   * 写满拒绝。
+   *
+   * 与 skipped 的区别：skipped 是“这条不该写”（重复、无目标）。
+   * rejected 是“这条该写，但仓库满了，系统拒绝猜测该删谁”。
+   * 调用方必须把 retryHint 交回模型，不能当成成功。
+   */
+  rejected: Array<MemoryOp & { reason: "size-cap"; bytesNeeded: number }>;
+  /** 非空 = 本轮有写入被拒绝。空串 = 没有容量问题。 */
+  retryHint: string;
 }
 
 const LAYERS: MemoryLayer[] = ["working", "semantic", "user", "episodic"];
@@ -315,6 +325,7 @@ export function applyMemoryOps(
   const header = headerOf(start);
   const applied: MemoryOp[] = [];
   const skipped: Array<MemoryOp & { reason?: string }> = [];
+  const rejected: Array<MemoryOp & { reason: "size-cap"; bytesNeeded: number }> = [];
   let size = Buffer.byteLength(start, "utf8");
 
   for (const op of ops ?? []) {
@@ -340,7 +351,14 @@ export function applyMemoryOps(
       }
       const add = Buffer.byteLength(`- ${op.text}\n`, "utf8");
       if (size + add > MAX_MEMORY_BYTES) {
-        skipped.push({ ...op, reason: "size-cap" });
+        /**
+         * 写满即拒绝，不静默丢。
+         *
+         * 旧行为把 ADD 放进 skipped 后继续。模型看不到拒绝，
+         * 下一轮还是 ADD，用户看到的是“萃取跑了但没记住”。
+         * 这里不改已有条目：该删谁由模型决定，系统不猜。
+         */
+        rejected.push({ ...op, reason: "size-cap", bytesNeeded: size + add - MAX_MEMORY_BYTES });
         continue;
       }
       bullets.push(op.text);
@@ -357,7 +375,7 @@ export function applyMemoryOps(
     if (op.op === "UPDATE") {
       const delta = Buffer.byteLength(op.text, "utf8") - Buffer.byteLength(bullets[idx], "utf8");
       if (size + delta > MAX_MEMORY_BYTES) {
-        skipped.push({ ...op, reason: "size-cap" });
+        rejected.push({ ...op, reason: "size-cap", bytesNeeded: size + delta - MAX_MEMORY_BYTES });
         continue;
       }
       bullets[idx] = op.text;
@@ -370,7 +388,63 @@ export function applyMemoryOps(
     }
   }
 
-  return { text: renderMemory(bullets, header), applied, skipped };
+  return {
+    text: renderMemory(bullets, header),
+    applied,
+    skipped,
+    rejected,
+    retryHint: buildSizeCapRetryHint(rejected, size),
+  };
+}
+
+/**
+ * 同一轮腾位后，只重试刚才被拒绝的写入。
+ *
+ * roomOps 只接受 UPDATE / DELETE。新的 ADD 一律丢掉：
+ * 否则模型可以用“再加一条更短的”绕过这次拒绝。
+ * 不发第二次模型请求。腾完仍放不下，rejected 非空，原文里已腾出的部分保留。
+ */
+export function retryRejectedAdds(
+  currentText: string,
+  rejected: MemoryOp[],
+  roomOps: MemoryOp[],
+  layer: MemoryLayer,
+): ApplyResult {
+  const room = (roomOps ?? []).filter((op) => op.layer === layer && op.op !== "ADD");
+  const made = applyMemoryOps(currentText, room, layer);
+  const again = applyMemoryOps(made.text, rejected ?? [], layer);
+  return {
+    text: again.text,
+    applied: [...made.applied, ...again.applied],
+    skipped: [...made.skipped, ...again.skipped],
+    rejected: again.rejected,
+    retryHint: again.retryHint,
+  };
+}
+
+/**
+ * 写满后交回模型的唯一指令。
+ *
+ * 不列“建议删哪条”：那是猜测。只给容量事实和允许的操作，
+ * 让模型用 UPDATE/DELETE 腾位置后再 ADD。
+ */
+export function buildSizeCapRetryHint(
+  rejected: Array<MemoryOp & { reason: "size-cap"; bytesNeeded: number }>,
+  usedBytes: number,
+): string {
+  if (rejected.length === 0) return "";
+  const need = rejected.reduce((n, op) => n + op.bytesNeeded, 0);
+  const samples = rejected
+    .slice(0, 3)
+    .map((op) => `${op.op} ${op.layer}: ${op.text.slice(0, 40)}`)
+    .join("；");
+  return [
+    `记忆已满（${usedBytes}/${MAX_MEMORY_BYTES} 字节），拒绝写入 ${rejected.length} 条，至少还差 ${need} 字节。`,
+    "不要再次 ADD。先 UPDATE 合并同类，或 DELETE 已失效条目，腾出空间后再写。",
+    samples ? `被拒：${samples}` : "",
+  ]
+    .filter(Boolean)
+    .join("");
 }
 
 /**

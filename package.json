@@ -99,6 +99,7 @@
     "verify:compactrecall": "node scripts/verify-compaction-recall.mjs",
     "verify:memfreshness": "node scripts/verify-memory-freshness.mjs",
     "verify:memcuration": "node scripts/verify-memory-curation.mjs",
+    "verify:memstrengthen": "node --experimental-strip-types --test scripts/verify-memory-strengthen.mjs",
     "verify:ctxbudget": "node scripts/verify-context-budget.mjs",
     "verify:sandbox:mounts": "node scripts/verify-sandbox-mounts.mjs",
     "verify:ctxpayoff": "node scripts/verify-compaction-payoff.mjs",

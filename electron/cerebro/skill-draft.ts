@@ -1,0 +1,224 @@
+/**
+ * 重复做法升技能 —— 只产草案，不落盘。
+ *
+ * 事实进记忆，做法进技能。但技能会被模型当成指令，
+ * 所以这里绝不调用安装器。确认之后才走现有 createSkill / installSkill。
+ */
+
+export interface SkillIndexEntry {
+  name: string;
+  description: string;
+}
+
+export interface SkillDraftInput {
+  /** 用户原话。用来判断是不是同一类任务，也用来写触发条件。 */
+  task: string;
+  /** 本轮真实执行过的步骤。少于 2 步不算可复用做法。 */
+  steps: string[];
+  /** 同一类任务此前成功过几次。第一次只计数，不产草案。 */
+  priorSuccesses: number;
+  /** 用户本轮是否纠正过做法。纠正一次就值得留下，不必等第二次成功。 */
+  corrected: boolean;
+  /** 已有技能索引。只看 name/description，不读正文。 */
+  existing: SkillIndexEntry[];
+}
+
+export interface SkillDraft {
+  /** update = 优先改已有技能；create = 没有同类才新建。 */
+  action: "update" | "create";
+  name: string;
+  /** action=update 时指向已有技能。 */
+  targetName?: string;
+  reason: "repeat-success" | "user-correction";
+  markdown: string;
+}
+
+export type SkillDraftDecision =
+  | { ok: true; draft: SkillDraft }
+  | { ok: false; reason: string };
+
+const MIN_STEPS = 2;
+
+/** 归一后至少这么长才参与“是不是同一类”的判断，避免“修”“看”误合并。 */
+const MIN_KEY = 4;
+
+export function taskKey(task: string): string {
+  return String(task ?? "")
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]/gu, "")
+    .slice(0, 48);
+}
+
+export function normalizeSkillName(raw: string): string {
+  const slug = String(raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return slug.length >= 2 ? slug : "";
+}
+
+/**
+ * 中文任务没有合法的技能目录名。
+ * 不用拼音猜测。用任务键的稳定短哈希，保证同一类任务落到同一个名字。
+ */
+export function skillNameForTask(task: string): string {
+  const ascii = normalizeSkillName(taskKey(task).slice(0, 24));
+  if (ascii) return ascii;
+  const key = taskKey(task);
+  let hash = 0;
+  for (const ch of key) {
+    hash = (Math.imul(hash, 33) + (ch.codePointAt(0) ?? 0)) >>> 0;
+  }
+  return `proc-${hash.toString(16).padStart(8, "0").slice(0, 8)}`;
+}
+
+function cleanSteps(steps: string[]): string[] {
+  const out: string[] = [];
+  for (const step of steps ?? []) {
+    const text = String(step ?? "").trim();
+    if (!text || out.includes(text)) continue;
+    out.push(text);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
+/**
+ * 已有技能是否覆盖这一类任务。
+ *
+ * 只做双向包含，不做模糊相似。模糊合并会把两个不同做法塞进同一个技能。
+ */
+export function findUmbrella(task: string, existing: SkillIndexEntry[]): SkillIndexEntry | null {
+  const key = taskKey(task);
+  if (key.length < MIN_KEY) return null;
+  for (const skill of existing ?? []) {
+    const hay = taskKey(`${skill.name} ${skill.description}`);
+    if (hay.length < MIN_KEY) continue;
+    if (hay.includes(key) || key.includes(hay)) return skill;
+  }
+  return null;
+}
+
+function renderDraft(name: string, description: string, steps: string[], corrected: boolean): string {
+  const body = steps.map((step, i) => `${i + 1}. ${step}`).join("\n");
+  const pitfall = corrected
+    ? "用户曾纠正过旧做法。以本次步骤为准，不要沿用被纠正前的命令。"
+    : "不要把本轮临时路径、一次性报错原文写进步骤。";
+  return [
+    "---",
+    `name: ${name}`,
+    `description: ${description}`,
+    "---",
+    "",
+    `# ${name}`,
+    "",
+    "## 触发条件",
+    description,
+    "",
+    "## 执行步骤",
+    body,
+    "",
+    "## 反模式（不要这样做）",
+    pitfall,
+    "",
+    "## 验证方法",
+    "按步骤重跑一次。任一步失败就停，不要改成另一套做法后假装成功。",
+    "",
+  ].join("\n");
+}
+
+/**
+ * 决定要不要产草案。
+ *
+ * 不产的情况必须显式返回原因：调用方不能把“没草案”当成“已经写成技能”。
+ */
+export function decideSkillDraft(input: SkillDraftInput): SkillDraftDecision {
+  const task = String(input.task ?? "").trim();
+  const steps = cleanSteps(input.steps);
+  if (!task) return { ok: false, reason: "no-task" };
+  if (steps.length < MIN_STEPS) return { ok: false, reason: "not-a-procedure" };
+
+  const repeat = input.priorSuccesses >= 1;
+  const corrected = input.corrected === true;
+  if (!repeat && !corrected) return { ok: false, reason: "first-success" };
+
+  const umbrella = findUmbrella(task, input.existing ?? []);
+  const name = umbrella?.name || skillNameForTask(task);
+  if (!/^[a-z0-9][a-z0-9-]{1,48}$/.test(name)) return { ok: false, reason: "bad-name" };
+
+  return {
+    ok: true,
+    draft: {
+      action: umbrella ? "update" : "create",
+      name,
+      targetName: umbrella?.name,
+      reason: corrected ? "user-correction" : "repeat-success",
+      markdown: renderDraft(
+        name,
+        task.slice(0, 80),
+        steps,
+        corrected,
+      ),
+    },
+  };
+}
+
+/** 草案在确认前不能写成已安装技能。这个判断只有一种正确答案。 */
+export function draftRequiresConfirmation(draft: SkillDraft | null | undefined): boolean {
+  return draft != null;
+}
+
+export interface SkillDraftNotice {
+  action: "update" | "create";
+  name: string;
+  reason: "repeat-success" | "user-correction";
+  /** 只放步骤摘要。全文仍留在主进程，确认时再取。 */
+  preview: string;
+}
+
+/** 事件只带界面需要看的摘要。缺名字或缺摘要都不能发卡。 */
+export function skillDraftNotice(draft: SkillDraft | null | undefined): SkillDraftNotice | null {
+  if (!draft?.name || !draft.markdown.trim()) return null;
+  const steps = draft.markdown
+    .split("\n")
+    .map((line) => /^\d+\.\s+(.+)$/.exec(line)?.[1]?.trim() ?? "")
+    .filter(Boolean)
+    .slice(0, 6);
+  if (steps.length === 0) return null;
+  return {
+    action: draft.action,
+    name: draft.targetName || draft.name,
+    reason: draft.reason,
+    preview: steps.join("\n"),
+  };
+}
+
+export type SkillDraftConfirmResult =
+  | { status: "discarded" }
+  | { status: "installed"; file: string }
+  | { status: "needs-review"; name: string; markdown: string }
+  | { status: "rejected"; error: string };
+
+/**
+ * 把确认结果收成界面能说的四种话。
+ *
+ * 更新即使主进程返回 ok，也不能说成已安装：覆盖已有技能必须再过审查。
+ * 没有待安装正文时，也不能假装审查已经开始。
+ */
+export function interpretSkillDraftConfirm(
+  confirmed: boolean,
+  result: { ok: boolean; error?: string; file?: string; pendingInstall?: { name: string; markdown: string } } | null,
+): SkillDraftConfirmResult {
+  if (!confirmed) return { status: "discarded" };
+  if (result?.pendingInstall?.markdown) {
+    return {
+      status: "needs-review",
+      name: result.pendingInstall.name,
+      markdown: result.pendingInstall.markdown,
+    };
+  }
+  if (result?.ok && result.file) return { status: "installed", file: result.file };
+  return { status: "rejected", error: result?.error || "没有待确认的技能草案" };
+}
