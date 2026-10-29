@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import {
   Activity, AlertTriangle, ArrowDown, CheckCircle2, Circle, Clock3, FolderOpen, GitBranch, ListChecks, Loader2, Network,
-  RefreshCw, Send, ShieldAlert, ShieldCheck, ShieldHalf, Sparkles, SquareTerminal, Target, Wrench, ChevronDown,
+  RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Target, Wrench, ChevronDown,
   ChevronUp, Bot, Square, Search, X,
 } from "lucide-react";
 import { CAPABILITY_LIST } from "../data";
@@ -42,9 +42,9 @@ import {
   type CriterionStatus,
 } from "../goal";
 import {
-  AUTONOMY_PRESETS, DEFAULT_POLICY, classifyRequest, levelLabel, loadPolicy,
-  policyLevel, policySummary, presetOfPolicy, savePolicy,
-  type PermissionLevel, type PolicyClass, type SessionPolicy,
+  DEFAULT_POLICY, classifyRequest, loadPolicy,
+  policyForModeChange, policyLevel, savePolicy,
+  type ModePolicyHold, type SessionPolicy,
 } from "../permission";
 import { useScrollFollower } from "../useScrollFollower";
 import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
@@ -130,7 +130,6 @@ export default function ChatPage({
   const [drawer, setDrawer] = useState<Drawer>(null);
   const toggleDrawer = (next: Exclude<Drawer, null>) => setDrawer((cur) => (cur === next ? null : next));
   const [trustOpen, setTrustOpen] = useState(false);
-  const [policyOpen, setPolicyOpen] = useState(false);
   const [ctxOpen, setCtxOpen] = useState(false);
   const [attachments, setAttachments] = useState<string[]>([]);
   /**
@@ -150,6 +149,12 @@ export default function ChatPage({
    * 切换后之后每条消息都按该方式执行（详见 modes.ts 的说明）。
    */
   const [mode, setMode] = useState<WorkMode>("chat");
+  /**
+   * 进入规划前的自治度。只活在这次模式停留里，不落盘：
+   * 落盘的应是用户自己选的档，不是模式临时盖上去的 plan-only。
+   * 重开窗口模式回到对话，这份记忆也应一起丢掉。
+   */
+  const planHoldRef = useRef<ModePolicyHold>({ saved: null });
   /** 多 Agent 拓扑；null = 由主管自动判断（推荐默认）。 */
   const [topology, setTopology] = useState<AgentTopology | null>(null);
   /** 多 Agent 执行中（禁用重复发送）。 */
@@ -191,6 +196,8 @@ export default function ChatPage({
    * "先乐观改本地再调 IPC"就完事 —— setPolicy 的回填值是唯一显示源。
    */
   const [policy, setPolicy] = useState<SessionPolicy>(DEFAULT_POLICY);
+  /** 主进程策略读回之前，不能把渲染层初始值下发回去。 */
+  const policyHydratedRef = useRef(false);
   /**
    * 首次挂载时从主进程读回策略。
    *
@@ -199,7 +206,9 @@ export default function ChatPage({
    * 按磁盘上的真实档位裁决 —— 用户会看到"选择器写着谨慎，写文件却不问"。
    */
   useEffect(() => {
-    void rt.syncPolicy();
+    void rt.syncPolicy().finally(() => {
+      policyHydratedRef.current = true;
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -346,7 +355,11 @@ export default function ChatPage({
       saveDraft(draftConvRef.current, prompt);
       saveDraftFiles(draftConvRef.current, attachments);
       saveCriteria(localStorage, draftConvRef.current, goalCriteria);
-      savePolicy(localStorage, draftConvRef.current, policy);
+      savePolicy(
+        localStorage,
+        draftConvRef.current,
+        planHoldRef.current.saved ?? policy,
+      );
       draftConvRef.current = activeConvId;
       /* 读新会话的草稿 */
       const text = loadDraft(activeConvId);
@@ -359,6 +372,9 @@ export default function ChatPage({
       setGoalOverrides({});
       /* 自治度策略同样按会话换——上个会话的"自主"不该带过来 */
       setPolicy(loadPolicy(localStorage, activeConvId));
+      /* 模式不跨会话。换会话时丢掉规划暂存，避免把 A 的原档还原到 B。 */
+      setMode("chat");
+      planHoldRef.current = { saved: null };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeConvId]);
@@ -378,7 +394,7 @@ export default function ChatPage({
       saveDraft(activeConvId, prompt);
       saveDraftFiles(activeConvId, attachments);
       saveCriteria(localStorage, activeConvId, goalCriteria);
-      savePolicy(localStorage, activeConvId, policy);
+      savePolicy(localStorage, activeConvId, planHoldRef.current.saved ?? policy);
     }, 300);
     return () => window.clearTimeout(t);
   }, [prompt, attachments, activeConvId, goalCriteria, policy]);
@@ -514,8 +530,41 @@ export default function ChatPage({
    */
   const pushPolicy = rt.setPolicy;
   useEffect(() => {
+    /*
+     * 规划停留期间，policy 是临时闸，不是用户改档。
+     * 这里若再下发一次，会把拒绝写进全局设置，退出后也恢复不掉。
+     */
+    if (!policyHydratedRef.current || mode === "plan") return;
     void pushPolicy(policy);
-  }, [policy, pushPolicy]);
+  }, [mode, policy, pushPolicy]);
+
+  /**
+   * 规划模式不是再加一道提示词闸。切进去时，把已有的 plan-only
+   * 经同一条 setPolicy 下发；切出来时交还进入前的档。
+   * 停留期间不把临时档写进会话存储——那份存储是用户自己的选择。
+   */
+  const changeMode = (next: WorkMode) => {
+    /*
+     * 进入规划时必须记住主进程当前档，不能用渲染层镜像。
+     * 镜像可能还是默认拒绝，记住它会让退出后恢复不回去。
+     */
+    void (async () => {
+      const live = next === "plan" && mode !== "plan"
+        ? ((await rt.syncPolicy())?.policy as SessionPolicy | undefined) ?? policy
+        : policy;
+      const transition = policyForModeChange(mode, next, live, planHoldRef.current);
+      planHoldRef.current = transition.hold;
+      if (next !== mode) {
+      /*
+       * 进规划：运行时下发 plan-only，但不落盘。
+       * 出规划：把记住的原档下发并落盘，覆盖刚才没写盘的临时闸。
+       * 若进规划也落盘，重开窗口会一直拒绝写文件。
+       */
+        void pushPolicy(transition.policy, { persist: next !== "plan" });
+      }
+      setMode(next);
+    })();
+  };
 
   /**
    * 消息级操作。
@@ -1560,7 +1609,7 @@ export default function ChatPage({
               notify={notify}
               onPickFiles={() => void pickAttachment()}
               mode={mode}
-              onModeChange={setMode}
+              onModeChange={changeMode}
               topology={topology}
               onTopologyChange={setTopology}
               onInsertSkill={(name) => {
@@ -1576,19 +1625,6 @@ export default function ChatPage({
             />
             <button onClick={() => setTrustOpen(!trustOpen)}>
               <ShieldCheck size={15} />{trustLabel}<ChevronDown size={13} />
-            </button>
-            {/*
-              自治度策略按钮。放在信任旁边是有意的：两者是**叠加**关系
-              （信任是全局档位，策略是本会话规则），分开放两个角落会让
-              用户以为只能二选一。
-            */}
-            <button
-              onClick={() => setPolicyOpen(!policyOpen)}
-              title={`会话自治度：${policySummary(policy)}`}
-            >
-              <ShieldHalf size={15} />
-              {presetOfPolicy(policy)?.label ?? "自定义"}
-              <ChevronDown size={13} />
             </button>
             {shellOut && <span className="shell-running"><SquareTerminal size={13} /> 执行中…</span>}
             <BackgroundTasks notify={notify} />
@@ -1680,14 +1716,7 @@ export default function ChatPage({
           onClose={() => setTrustOpen(false)}
         />
       )}
-      {policyOpen && (
-        <PolicyPopover
-          policy={policy}
-          onPickPreset={(p) => { setPolicy(p.policy); setPolicyOpen(false); }}
-          onSetLevel={(cls, level) => setPolicy((prev) => ({ ...prev, [cls]: level }))}
-          onClose={() => setPolicyOpen(false)}
-        />
-      )}      {/* 上下文详情：点 chip 打开，看清楚再决定压不压 */}
+      {/* 上下文详情：点 chip 打开，看清楚再决定压不压 */}
       {ctxOpen && <ContextPopover rt={rt} notify={notify} onClose={() => setCtxOpen(false)} />}
     </div>
   );
@@ -2118,69 +2147,6 @@ function TrustPopover({ trust, onPick, onClose }: {
       <p className="trust-note">
         部分信任下 bash / powershell 命令会被阻断（它们不受会话目录约束）。
         文件写入始终受会话目录约束。
-      </p>
-    </div>
-  );
-}
-
-/**
- * 自治度策略选择器。
- *
- * 与 TrustPopover 并排放是有意的：信任是**全局档位**，这里是**本会话
- * 规则**，两者叠加生效。分开放两个角落会让用户以为只能二选一。
- *
- * 预设一键切换；单项可微调，微调后按钮显示"自定义"——不把微调过的
- * 策略硬说成某一档，那会让用户以为改动没生效。
- */
-function PolicyPopover({ policy, onPickPreset, onSetLevel, onClose }: {
-  policy: SessionPolicy;
-  onPickPreset: (p: (typeof AUTONOMY_PRESETS)[number]) => void;
-  onSetLevel: (cls: PolicyClass, level: PermissionLevel) => void;
-  onClose: () => void;
-}) {
-  const rows: Array<{ cls: PolicyClass; label: string }> = [
-    { cls: "read", label: "只读工具" },
-    { cls: "write", label: "写文件" },
-    { cls: "exec", label: "执行命令" },
-    { cls: "external", label: "会话外路径" },
-  ];
-  return (
-    <div className="trust-pop policy-pop" onMouseLeave={onClose}>
-      {AUTONOMY_PRESETS.map((p) => {
-        const on = (["read", "write", "exec", "external"] as const).every((k) => p.policy[k] === policy[k]);
-        return (
-          <button key={p.id} className={`trust-opt ${on ? "current" : ""}`} onClick={() => onPickPreset(p)}>
-            <b>{p.label}</b>
-            <span>{p.hint}</span>
-          </button>
-        );
-      })}
-      <div className="pp-grid" role="group" aria-label="按风险类逐项设置">
-        {rows.map(({ cls, label }) => (
-          <div className="pp-row" key={cls}>
-            <span className="pp-cls">{label}</span>
-            <div className="pp-seg">
-              {(["allow", "ask", "deny"] as PermissionLevel[]).map((lv) => {
-                const locked = cls === "external" && lv !== "ask";
-                return (
-                  <button
-                    key={lv}
-                    className={`pp-seg-btn lv-${lv} ${policy[cls] === lv ? "on" : ""}`}
-                    disabled={locked}
-                    title={locked ? "会话外路径不提供自动放行——要放行请在审批卡上点「总是允许该目录」" : undefined}
-                    onClick={() => onSetLevel(cls, lv)}
-                  >
-                    {levelLabel(lv)}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-      </div>
-      <p className="trust-note">
-        策略只决定"要不要问你"，真正的阻断在后端：无人应答一律拒绝（fail-closed）。
-        未知工具与 MCP 永远走询问——能力声明不了的，按最坏打算处理。
       </p>
     </div>
   );

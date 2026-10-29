@@ -217,7 +217,7 @@ export function PlusMenu({
                     </span>
                     <span className="plus-row-text">
                       <b>{m.label}</b>
-                      <small>{m.hint}{m.canMutate ? "" : "· 不会修改文件"}</small>
+                      <small>{m.hint}</small>
                     </span>
                     {on && <Check size={13} />}
                   </button>

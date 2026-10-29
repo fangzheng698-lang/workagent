@@ -39,8 +39,8 @@ export interface ModeMeta {
   /**
    * 该模式下发送是否要真实动工具。
    *
-   * plan 模式刻意标 false：它只出计划。这样 UI 能明确显示
-   * "本模式不会修改任何文件"，避免用户以为它在闷头干活。
+   * plan 模式刻意标 false：它只出计划。真正拒写、拒执行的是
+   * 切到该模式时下发的 plan-only，不是这面文案旗。
    */
   canMutate: boolean;
 }
@@ -56,8 +56,8 @@ export const WORK_MODES: ModeMeta[] = [
   {
     id: "plan",
     label: "计划",
-    hint: "先出方案等你确认，不动文件",
-    placeholder: "描述目标，我会先给出计划（不会修改任何文件）…",
+    hint: "先出方案；写文件和执行命令会被拒绝",
+    placeholder: "描述目标，我会先给出计划（不会写文件，也不会执行命令）…",
     canMutate: false,
   },
   {

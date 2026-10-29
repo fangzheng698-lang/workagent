@@ -103,7 +103,14 @@ export const AUTONOMY_PRESETS: AutonomyPreset[] = [
   },
 ];
 
-export const DEFAULT_POLICY: SessionPolicy = AUTONOMY_PRESETS[0].policy;
+/**
+ * 默认档是「逐项确认」，不是预设数组的第一档。
+ *
+ * 第一档是 plan-only。渲染层若拿它当初始值，再经 setPolicy 下发，
+ * 会在读回主进程之前把用户的「询问」覆盖成「拒绝」。
+ * 主进程默认也是逐项确认，两边必须同义。
+ */
+export const DEFAULT_POLICY: SessionPolicy = AUTONOMY_PRESETS[1].policy;
 
 /** shell 类工具名（小写比较）。与后端 gateShell 的 SHELL_TOOLS 同义，前端重复声明是刻意的——renderer 不 import 主进程代码。 */
 const SHELL_TOOLS = new Set(["bash", "sh", "zsh", "powershell", "pwsh", "cmd", "shell", "exec", "run"]);
@@ -208,6 +215,54 @@ export function presetOfPolicy(policy: SessionPolicy): AutonomyPreset | undefine
   return AUTONOMY_PRESETS.find((p) =>
     (["read", "write", "exec", "external"] as const).every((k) => p.policy[k] === policy[k]),
   );
+}
+
+/**
+ * 规划模式要下发的策略。找不到预设就抛，不允许退回当前档——
+ * 退回等于"计划模式又变成只有文案"。
+ */
+export function planModePolicy(): SessionPolicy {
+  const preset = presetById("plan-only");
+  if (!preset) throw new Error("缺 plan-only 预设，规划模式没有可下发的闸门");
+  return { ...preset.policy };
+}
+
+export interface ModePolicyHold {
+  /** 进入规划前的会话策略。退出时原样交还，不重置成默认档。 */
+  saved: SessionPolicy | null;
+}
+
+/**
+ * 模式切换时，策略该变成什么。
+ *
+ * 进入 plan：记住当前策略，返回 plan-only。当前已经是 plan-only 也要记住，
+ * 否则退出时分不清"用户本来就选了仅规划"还是"模式临时盖上去的"。
+ * 离开 plan：交还记住的那份。没有记住的（例如重开会话时模式不持久），
+ * 保持当前策略，不猜一个默认档。
+ * 非 plan 之间切换：策略不动。
+ *
+ * 返回的 policy 是新对象。调用方必须把它交给现有 setPolicy，
+ * 不能只改模式文案。
+ */
+export function policyForModeChange(
+  from: string,
+  to: string,
+  current: SessionPolicy,
+  hold: ModePolicyHold,
+): { policy: SessionPolicy; hold: ModePolicyHold } {
+  if (to === "plan" && from !== "plan") {
+    return {
+      policy: planModePolicy(),
+      hold: { saved: { ...current } },
+    };
+  }
+  if (from === "plan" && to !== "plan") {
+    return {
+      policy: hold.saved ? { ...hold.saved } : { ...current },
+      hold: { saved: null },
+    };
+  }
+  return { policy: { ...current }, hold };
 }
 
 /* ── 按会话持久化 ── */

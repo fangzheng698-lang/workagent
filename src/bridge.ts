@@ -730,7 +730,7 @@ export interface CerebroBridge {
    * 返回值带 sanitize 后的策略：主进程是唯一真相，UI 用它覆盖本地状态。
    * 保留 `ok:false` 分支是因为"运行时未启动"是真实可发生的（启动中/崩溃后）。
    */
-  setPolicy(policy: unknown): Promise<{ ok: true; policy: unknown } | { ok: false; error: string }>;
+  setPolicy(policy: unknown, opts?: { persist?: boolean }): Promise<{ ok: true; policy: unknown } | { ok: false; error: string }>;
   /** 读回主进程当前策略（含策略静默放行的统计）。 */
   getPolicy(): Promise<{
     policy: unknown;

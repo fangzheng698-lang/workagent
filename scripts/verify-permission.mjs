@@ -114,8 +114,8 @@ check("★ 没有任何预设自动放行 external", () => {
   }
 });
 
-check("三档预设都存在且 id 稳定", () => {
-  assert.deepEqual(AUTONOMY_PRESETS.map((p) => p.id), ["cautious", "balanced", "autonomous"]);
+check("四档预设都存在且 id 稳定", () => {
+  assert.deepEqual(AUTONOMY_PRESETS.map((p) => p.id), ["plan-only", "cautious", "balanced", "autonomous"]);
 });
 
 check("presetById / presetOfPolicy 互相自洽", () => {
@@ -124,9 +124,9 @@ check("presetById / presetOfPolicy 互相自洽", () => {
     assert.equal(perm.presetOfPolicy(p.policy)?.id, p.id, `预设 ${p.id} 应能被反查`);
   }
   /* 微调过的策略不属于任何预设——不把改动硬说成某一档。
-     注意用例选择：write→allow 恰好等于均衡档，必须选一个
-     不对应任何预设的值（exec→deny）才能验"反查不到"。 */
-  const tweaked = { ...DEFAULT_POLICY, exec: "deny" };
+     exec→deny 现在正好是 plan-only，不能再拿它当反例。
+     读拒绝、其余询问，四档里没有这一档。 */
+  const tweaked = { read: "deny", write: "ask", exec: "ask", external: "ask" };
   assert.equal(perm.presetOfPolicy(tweaked), undefined);
 });
 
@@ -235,7 +235,8 @@ check("审批卡只渲染询问类（改档瞬间的在途卡不该顶着用户�
 });
 
 check("策略按会话存取（切会话换策略，不串味）", () => {
-  assert.ok(/savePolicy\(localStorage, draftConvRef\.current, policy\)/.test(chatSrc));
+  /* 规划停留期间落盘的是进入前的档，不是临时 plan-only。 */
+  assert.ok(/savePolicy\(\s*localStorage,\s*draftConvRef\.current,\s*planHoldRef\.current\.saved \?\? policy,\s*\)/.test(chatSrc));
   assert.ok(/setPolicy\(loadPolicy\(localStorage, activeConvId\)\)/.test(chatSrc));
 });
 
