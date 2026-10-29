@@ -1158,9 +1158,9 @@ export function usePiRuntime() {
    * 现在策略只走这一条路：主进程 setPolicy → 准入路径上先裁决。
    * 渲染层不再持有"权威策略"，只镜像显示。
    */
-  const setPolicy = useCallback(async (p: SessionPolicy) => {
+  const setPolicy = useCallback(async (p: SessionPolicy, opts?: { persist?: boolean }) => {
     setPolicyState(p);
-    const r = await bridge()?.setPolicy(p);
+    const r = await bridge()?.setPolicy(p, opts);
     if (r?.ok && r.policy) setPolicyState(r.policy as SessionPolicy);
     return r ?? { ok: false as const, error: "无桥接" };
   }, []);

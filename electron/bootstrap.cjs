@@ -127,7 +127,12 @@ try {
   // 应用名（Dock / 菜单栏 / 打包 .app）才是「聆析」。
   // userData 必须钉回 cortex：setName 会把配置目录改成「聆析」，
   // 会话和设置会看起来像丢了。
-  app.setPath("userData", path.join(app.getPath("appData"), "cortex"));
+  app.setPath(
+    "userData",
+    process.env.CEREBRO_USER_DATA
+      ? path.resolve(process.env.CEREBRO_USER_DATA)
+      : path.join(app.getPath("appData"), "cortex"),
+  );
   app.setName("聆析");
 } catch {
   /* 图标或显示名设不上不应挡住启动 */

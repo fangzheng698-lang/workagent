@@ -49,7 +49,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   compactRecall: () => ipcRenderer.invoke("pi:compact:recall"),
   setTrust: (trust: "partial" | "full") => ipcRenderer.invoke("pi:trust", trust),
   /** 自治度策略热更（主进程准入路径上生效，不只是 UI 过滤）。 */
-  setPolicy: (policy: unknown) => ipcRenderer.invoke("pi:policy", policy),
+  setPolicy: (policy: unknown, opts?: { persist?: boolean }) => ipcRenderer.invoke("pi:policy", policy, opts),
   /** 读回主进程的当前策略（唯一真相在那边，UI 不另存一份）。 */
   getPolicy: () => ipcRenderer.invoke("pi:policy:get"),
 

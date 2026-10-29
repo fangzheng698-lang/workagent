@@ -655,10 +655,17 @@ app.whenReady().then(() => {
    * "设置显示已保存、实际没生效"，这是本项目最讨厌的失败形态。
    * 这里以运行时 sanitize 后的结果为唯一真相，把它写回磁盘。
    */
-  ipcMain.handle("pi:policy", (_e, policy: unknown) => {
+  ipcMain.handle("pi:policy", (_e, policy: unknown, opts?: { persist?: boolean }) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
     const applied = runtime.setPolicy(policy);
-    settings = saveSettings(app.getPath("userData"), { ...settings, policy: applied });
+    /**
+     * 规划模式的 plan-only 是停留期间的临时闸，不是用户改档。
+     * persist=false 时只改运行时：当下拒绝写和执行，退出后由调用方
+     * 再下发原来的档。若这里也落盘，重开窗口会停在「仅规划」。
+     */
+    if (opts?.persist !== false) {
+      settings = saveSettings(app.getPath("userData"), { ...settings, policy: applied });
+    }
     return { ok: true as const, policy: applied };
   });
 

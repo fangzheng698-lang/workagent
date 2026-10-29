@@ -260,7 +260,7 @@ await check("hook 在 requestApproval **之前**（先裁决，后弹卡）", ()
    */
   const iGate = runtimeSrc.indexOf("private async gateShell(");
   assert.ok(iGate > 0, "找不到 gateShell 方法");
-  const iGateEnd = runtimeSrc.indexOf("private requestApproval(", iGate);
+  const iGateEnd = runtimeSrc.indexOf("requestApproval(req:", iGate);
   assert.ok(iGateEnd > iGate, "找不到 gateShell 的结束边界");
   const gate = runtimeSrc.slice(iGate, iGateEnd);
 
@@ -369,7 +369,7 @@ await check("preload/bridge 暴露 setPolicy 与 getPolicy", () => {
   assert.ok(/setPolicy:/.test(pre), "preload 缺 setPolicy");
   assert.ok(/getPolicy:/.test(pre), "preload 缺 getPolicy（UI 需要回读权威值）");
   const br = strip(fs.readFileSync(path.join(ROOT, "src/bridge.ts"), "utf-8"));
-  assert.ok(/setPolicy\(policy: unknown\)/.test(br), "bridge 类型缺 setPolicy");
+  assert.ok(/setPolicy\(policy: unknown/.test(br), "bridge 类型缺 setPolicy");
 });
 
 await check("渲染层不再持有事后补答的裁决 effect", () => {
