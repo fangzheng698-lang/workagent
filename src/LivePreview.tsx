@@ -32,13 +32,13 @@ export function LivePreview({
           const page = r.ok && /text\/html|application\/xhtml/i.test(type);
           setAlive(page ? "up" : "down");
           if (page) return;
-          const snap = await window.cerebro.previewShot(pageUrl).catch(() => null);
+          const snap = await window.cerebro?.previewShot(pageUrl).catch(() => null);
           if (!stop && snap?.ok && snap.dataUrl) setShot(snap.dataUrl);
         })
         .catch(async () => {
           if (stop) return;
           setAlive("down");
-          const snap = await window.cerebro.previewShot(pageUrl).catch(() => null);
+          const snap = await window.cerebro?.previewShot(pageUrl).catch(() => null);
           if (!stop && snap?.ok && snap.dataUrl) setShot(snap.dataUrl);
         });
     };

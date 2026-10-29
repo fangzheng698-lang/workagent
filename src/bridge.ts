@@ -715,6 +715,7 @@ export interface CerebroBridge {
   setThinkingLevel(level: string): Promise<{ ok: true; level: string } | { ok: false; error: string }>;
   thinkingLevel(): Promise<string | null>;
   compact(instructions?: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  undo(): Promise<{ ok: true; files: string[] } | { ok: false; error: string }>;
   /** 最近一次压缩实际下发的指令（界面展示 / 门禁取证）。 */
   compactInstructions(): Promise<{ instructions: string; explicit: boolean; domains: string[] }>;
   /** 最近一次压缩后重读的结果（null = 尚未发生过压缩）。 */

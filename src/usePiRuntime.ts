@@ -1559,6 +1559,14 @@ export function usePiRuntime() {
    * 没有这个查询口时，"重读没生效"和"跳过了所有文件"在界面上完全一样
    * —— 都只是"上下文里没有文件内容"，用户无从判断。
    */
+  const undo = useCallback(async (): Promise<{ ok: boolean; message: string }> => {
+    const b = bridge();
+    if (!b) return { ok: false, message: "运行时未就绪，稍后再试" };
+    const r = await b.undo();
+    if (!r.ok) return { ok: false, message: r.error };
+    return { ok: true, message: `已撤销：${r.files.join("、")}` };
+  }, []);
+
   const compactRecall = useCallback(async () => {
     const b = bridge();
     if (!b) return null;
@@ -1893,7 +1901,7 @@ export function usePiRuntime() {
   return {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
-    start, send, steer, setThinkingLevel, abort, aborted, selfReview, gate, bypass, taskList, compact, setTrust, setTools, applyPreset, saveSettings,
+    start, send, steer, setThinkingLevel, abort, aborted, selfReview, gate, bypass, taskList, compact, undo, setTrust, setTools, applyPreset, saveSettings,
     policy, setPolicy, syncPolicy,
     showThinking, setShowThinking,
     density, setDensity,

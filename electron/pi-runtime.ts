@@ -58,6 +58,9 @@ import {
 
 import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
 import { extractDiffStat } from "./cerebro/diff-stat.js";
+import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./cerebro/edit-feedback.js";
+import { repeatFailure, type RepeatCall } from "./cerebro/repeat-guard.js";
+import { customProviderFile } from "./cerebro/custom-provider.js";
 import { extractDiff } from "./cerebro/diff-parse.js";
 import { BackgroundTaskManager, type BackgroundTask } from "./agents/background-tasks.js";
 import {
@@ -888,6 +891,17 @@ export class PiRuntime {
   /** 本轮日记素材：用户问题 / 工具调用 / 助手回复（agent_end 时汇总落盘）。 */
   private turnUserText = "";
   private turnToolCalls: Array<{ callId: string; tool: string; arg: string; ok: boolean }> = [];
+  private repeatCalls: RepeatCall[] = [];
+  /** 被拦住的那一次调用。参数一变就不再拦。 */
+  private repeatStopKey = "";
+  /** 最近一次成功改文件前的原文。只保留一轮，供 /undo 原样写回。 */
+  private lastUndo: UndoEntry[] = [];
+  /** 同一调用已连续失败三次。下一次同样的调用在执行前拦住。 */
+  private repeatStopReason = "";
+  /** 工具开始时的原始参数。摘要会被截断，不能拿来定位文件。 */
+  private rawCallArgs = new Map<string, unknown>();
+  /** 改文件前读到的原文，按 callId 暂存，结束后才决定能不能撤销。 */
+  private preEditContent = new Map<string, { file: string; before: string }>();
   private turnAssistantText = "";
   /**
    * 本轮真实加载过的技能名（`read` 命中 SKILL.md）。
@@ -1301,7 +1315,9 @@ export class PiRuntime {
        * 而 .env.local 走 extraResources（asar 外）。混用同一个根会导致
        * 打包后一个找得到、另一个找不到。
        */
-      const modelsPath = path.join(this.appRoot(), "config", "models.json");
+      const modelsPath = this.gateway.providerId === "baizhi"
+        ? path.join(this.appRoot(), "config", "models.json")
+        : this.writeCustomProvider();
       if (!fs.existsSync(modelsPath)) {
         throw new Error(
           `已配置模型网关，但找不到 ${modelsPath}。\n` +
@@ -1882,7 +1898,15 @@ export class PiRuntime {
         this.lastCallByTool.set(tool, callId);
         this.callStartedAt.set(callId, Date.now());
         this.callArgs.set(callId, arg);
+        const rawArgs = (e as { args?: unknown }).args;
+        this.rawCallArgs.set(callId, rawArgs);
         this.turnToolCalls.push({ callId, tool, arg, ok: false });
+        if (isEditTool(tool)) {
+          const target = editTarget(tool, rawArgs, { details: { diff: "pending" } });
+          if (target) {
+            this.preEditContent.set(callId, { file: target.file, before: this.readFileSafe(target.file) });
+          }
+        }
         /**
          * 收集 fetch 目标域名 —— 供绕过审计检查 DNS 类绕过。
          * 从 arg 里取（arg 是模型给的 url），失败就忽略，审计是尽力而为。
@@ -1980,6 +2004,32 @@ export class PiRuntime {
           ok: !isError,
           durationMs: started ? Date.now() - started : undefined,
         });
+        const args = callId ? this.callArgs.get(callId) ?? "" : "";
+        this.repeatCalls.push({ tool, args, failed: isError });
+        this.repeatCalls = this.repeatCalls.slice(-12);
+        const repeat = repeatFailure(this.repeatCalls);
+        if (repeat.stop) {
+          this.repeatStopKey = `${tool}\0${args}`;
+          this.repeatStopReason = repeat.reason;
+          this.emit({ type: "notice", text: repeat.reason });
+        } else if (!isError || `${tool}\0${args}` !== this.repeatStopKey) {
+          this.repeatStopKey = "";
+          this.repeatStopReason = "";
+        }
+        const prior = callId ? this.preEditContent.get(callId) : undefined;
+        if (callId) this.preEditContent.delete(callId);
+        const target = editTarget(tool, this.rawCallArgs.get(callId ?? ""), raw);
+        if (target && !isError && prior && prior.file === target.file) {
+          const after = this.readFileSafe(target.file);
+          if (after !== prior.before) {
+            this.lastUndo = [{ file: target.file, before: prior.before, after }];
+          }
+          void this.diagnosticsAfterEdit([target]).then((note) => {
+            if (note) this.emit({ type: "notice", text: note });
+          }).catch(() => {
+            /* 诊断失败不能影响工具结果已经落地 */
+          });
+        }
         this.pushContext();
         this.pushSnapshot();
         return;
@@ -2688,6 +2738,15 @@ export class PiRuntime {
       });
 
       pi.on("tool_call", async (event) => {
+        const repeatKey = `${event.toolName}\0${summarizeArgs(event.input)}`;
+        if (this.repeatStopReason && this.repeatStopKey === repeatKey) {
+          return {
+            block: true,
+            reason:
+              `${this.repeatStopReason}\n` +
+              "不要再用相同参数重试。换参数、换做法，或先问用户。",
+          };
+        }
         /**
          * ★ 顺序很重要：**先路径归一，再过审批闸**。
          *
@@ -5130,6 +5189,92 @@ export class PiRuntime {
     } catch {
       return "";
     }
+  }
+
+  /**
+   * 编辑后的诊断。
+   *
+   * 只检查这次改过的文件，且只在项目里真有 tsc 时才跑。
+   * 没有语言服务就返回空，不编一份“没有错误”。
+   * 超时或失败也返回空：诊断是回灌，不能反过来卡住这一轮。
+   */
+  private diagnosticsAfterEdit(edits: EditTarget[]): Promise<string> {
+    const tsc = path.join(this.appRoot(), "node_modules", "typescript", "bin", "tsc");
+    if (!fs.existsSync(tsc)) return Promise.resolve("");
+    const files = [...new Set(edits.map((item) => item.file))].filter((file) => fs.existsSync(file));
+    if (files.length === 0) return Promise.resolve("");
+    return new Promise((resolve) => {
+      const child = spawn(process.execPath, [tsc, "--noEmit", "--pretty", "false", "--skipLibCheck", ...files], {
+        cwd: this.workspace || this.appRoot(),
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      const take = (chunk: Buffer) => {
+        if (out.length < 16_000) out += chunk.toString("utf-8");
+      };
+      child.stdout?.on("data", take);
+      child.stderr?.on("data", take);
+      const timer = setTimeout(() => {
+        child.kill();
+        resolve("");
+      }, 8_000);
+      child.on("error", () => {
+        clearTimeout(timer);
+        resolve("");
+      });
+      child.on("close", () => {
+        clearTimeout(timer);
+        const items: DiagnosticItem[] = [];
+        for (const line of out.split("\n")) {
+          const m = /^(.+?)\((\d+),\d+\): error TS\d+: (.+)$/.exec(line.trim());
+          if (!m) continue;
+          items.push({ file: m[1], line: Number(m[2]), message: m[3] });
+        }
+        resolve(diagnosticsForEdits(edits, items));
+      });
+    });
+  }
+
+  /**
+   * 撤销最近一次成功的文件改动。
+   *
+   * 文件必须还是改完后的样子。之后又被改过就拒绝，避免把更新的内容盖掉。
+   */
+  undoLastEdit(): { ok: true; files: string[] } | { ok: false; error: string } {
+    const current = new Map<string, string>();
+    for (const entry of this.lastUndo) current.set(entry.file, this.readFileSafe(entry.file));
+    const plan = planUndo(this.lastUndo, current);
+    if (!plan.ok) return plan;
+    for (const entry of plan.entries) {
+      fs.mkdirSync(path.dirname(entry.file), { recursive: true });
+      fs.writeFileSync(entry.file, entry.before, "utf-8");
+    }
+    const files = plan.entries.map((entry) => entry.file);
+    this.lastUndo = [];
+    this.emit({ type: "notice", text: `已撤销：${files.join("、")}` });
+    return { ok: true, files };
+  }
+
+  /**
+   * 非百智供应商写成运行时 provider 文件。
+   *
+   * 仓库里的 models.json 只描述百智。用户换了地址和模型后，
+   * 不能再要求这个模型预先写进仓库文件。
+   * Key 只进 userData，不进仓库，也不进用户自己的 ~/.pi。
+   */
+  private writeCustomProvider(): string {
+    const gw = this.gateway;
+    if (!gw) throw new Error("未配置模型网关，不能生成自定义 provider");
+    const file = customProviderFile(gw);
+    if (!file) {
+      throw new Error("自定义模型配置无效：需要 http(s) 地址、Key、模型名和 provider 标识");
+    }
+    const dir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
+    fs.mkdirSync(dir, { recursive: true });
+    const out = path.join(dir, "custom-models.json");
+    fs.writeFileSync(out, JSON.stringify(file, null, 2), "utf-8");
+    return out;
   }
 
   /* ─────────────── L1 轻量清理 ─────────────── */

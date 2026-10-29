@@ -9,12 +9,13 @@
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevelName = (typeof THINKING_LEVELS)[number];
 
-export const EXECUTABLE_SLASH = ["compact", "thinking"] as const;
+export const EXECUTABLE_SLASH = ["compact", "undo", "thinking"] as const;
 
 export type SlashAction =
   | { kind: "send" }
   | { kind: "steer" }
   | { kind: "compact" }
+  | { kind: "undo" }
   | { kind: "thinking"; level: ThinkingLevelName }
   | { kind: "reject"; message: string };
 
@@ -46,11 +47,15 @@ export function classifySlash(text: string, opts: SlashClassifyOpts = {}): Slash
   const body = line.slice(1).trim();
   const [name, ...rest] = body.split(/\s+/);
   const arg = rest.join(" ").trim();
-  if (!name) return { kind: "reject", message: "空命令。可用 /compact、/thinking <档位>" };
+  if (!name) return { kind: "reject", message: "空命令。可用 /compact、/undo、/thinking <档位>" };
 
   if (name === "compact") {
     if (arg) return { kind: "reject", message: "/compact 不接受参数。直接选中或回车即可压缩。" };
     return { kind: "compact" };
+  }
+  if (name === "undo") {
+    if (arg) return { kind: "reject", message: "/undo 不接受参数。它只撤销最近一次成功的文件改动。" };
+    return { kind: "undo" };
   }
   if (name === "thinking") {
     if (!arg) {
@@ -64,7 +69,7 @@ export function classifySlash(text: string, opts: SlashClassifyOpts = {}): Slash
   if (!arg && opts.skillNames?.includes(name)) return { kind: "send" };
   return {
     kind: "reject",
-    message: `不认识 /${name}。对话框只执行 /compact 和 /thinking。`,
+    message: `不认识 /${name}。对话框只执行 /compact、/undo 和 /thinking。`,
   };
 }
 

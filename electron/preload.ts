@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   setThinkingLevel: (level: string) => ipcRenderer.invoke("pi:thinking", level),
   thinkingLevel: () => ipcRenderer.invoke("pi:thinking:get"),
   compact: (instructions?: string) => ipcRenderer.invoke("pi:compact", instructions),
+  undo: () => ipcRenderer.invoke("pi:undo"),
   /** 最近一次压缩实际下发的指令（用于界面展示与门禁取证）。 */
   compactInstructions: () => ipcRenderer.invoke("pi:compact:instructions"),
   /** 最近一次压缩后重读的结果（fail-open 时的唯一观测口）。 */

@@ -292,9 +292,9 @@ export default function ChatPage({
     onRunShell: (c, o) => void runShell(c, o),
     onCommand: (name) => {
       const action = classifyOutgoing(`/${name}`, false);
-      if (action.kind === "compact") {
+      if (action.kind === "compact" || action.kind === "undo") {
         void (async () => {
-          const r = await rt.compact();
+          const r = action.kind === "compact" ? await rt.compact() : await rt.undo();
           notify(r.message);
         })();
         return;
@@ -843,15 +843,15 @@ export default function ChatPage({
         notify(action.message);
         return;
       }
-      if (action.kind === "compact" || action.kind === "thinking") {
+      if (action.kind === "compact" || action.kind === "undo" || action.kind === "thinking") {
         if (rt.conn !== "ready") {
           notify(rt.conn === "unavailable" ? "需在 Electron 窗口内运行" : `运行时未就绪：${rt.error || "启动中"}`);
           return;
         }
         setPrompt("");
         saveDraft(activeConvId, "");
-        if (action.kind === "compact") {
-          const r = await rt.compact();
+        if (action.kind === "compact" || action.kind === "undo") {
+          const r = action.kind === "compact" ? await rt.compact() : await rt.undo();
           notify(r.message);
         } else {
           const r = await rt.setThinkingLevel(action.level);

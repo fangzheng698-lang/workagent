@@ -29,7 +29,7 @@ const SHORTCUTS: { keys: string; desc: string }[] = [
   { keys: "Shift + Enter", desc: "输入框内换行" },
   { keys: "Esc", desc: "执行中中止本轮 / 关闭输入框弹层" },
   { keys: "@", desc: "引用工作区文件（输入框前缀）" },
-  { keys: "/", desc: "使用技能（输入框前缀）" },
+  { keys: "/", desc: "使用技能，或执行 /compact、/undo、/thinking" },
   { keys: "!", desc: "执行 shell（输入框前缀）" },
 ];
 
@@ -589,7 +589,8 @@ export default function SettingsPage({
                 保存后重启 Runtime 即生效。
               */}
               <div className="gateway-form">
-                <b>自定义模型网关（OpenAI 兼容）</b>
+                <b>任意 OpenAI 兼容模型</b>
+                <small>百智只是默认端点。换成别的地址、模型和 Key 后，重启即用该端点，不必预先写进仓库。</small>
                 <div className="field-row">
                   <label>Base URL</label>
                   <input value={gwBase} placeholder="https://your-gateway.example.com/api/openai"
