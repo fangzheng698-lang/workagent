@@ -1286,7 +1286,7 @@ export function usePiRuntime() {
         path: "", exists: false, content: "", enabled: true,
         userPath: "", userContent: "",
         semanticCount: 0, userCount: 0,
-        autoExtract: false, lastExtractAt: null, lastExtractOps: 0,
+        autoExtract: true, lastExtractAt: null, lastExtractOps: 0,
       };
     }
     return b.memory();

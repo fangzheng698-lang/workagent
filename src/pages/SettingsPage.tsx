@@ -165,8 +165,8 @@ export default function SettingsPage({
   /** user 层（USER.md）：关于"人"的稳定偏好，注入优先级高于项目记忆。 */
   const [memUser, setMemUser] = useState<string | null>(null);
   const [memUserPath, setMemUserPath] = useState("");
-  /** 自动萃取开关（默认关）。 */
-  const [memAuto, setMemAuto] = useState(false);
+  /** 自动萃取开关。读回设置前先按默认开显示，避免闪成关。 */
+  const [memAuto, setMemAuto] = useState(true);
   const [memExtracting, setMemExtracting] = useState(false);
 
   /* ── 上下文管理：L1 轻量清理（默认关） ── */

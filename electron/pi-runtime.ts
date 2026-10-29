@@ -521,11 +521,11 @@ export interface RuntimeOptions {
   /** 长期记忆注入开关（记忆文件每轮重读，开关切换即时生效）。 */
   memoryEnabled?: boolean;
   /**
-   * 自动记忆萃取开关（默认关）。
+   * 自动记忆萃取开关（默认开）。
    *
-   * 开启后每轮 agent_end 异步跑一次萃取，把本轮新沉淀的事实写进
+   * 每轮 agent_end 异步跑一次萃取，把本轮新沉淀的事实写进
    * semantic 层（MEMORY.md）与 user 层（USER.md）。
-   * 未配置网关 / 萃取失败时**静默跳过**（fail-open），不阻塞对话。
+   * 显式 false 才关。未配置网关 / 萃取失败时静默跳过，不阻塞对话。
    */
   memoryAutoExtract?: boolean;
   /**
@@ -6111,7 +6111,7 @@ export class PiRuntime {
       userContent,
       semanticCount: splitBullets(content).bullets.length,
       userCount: splitBullets(userContent).bullets.length,
-      autoExtract: this.opts.memoryAutoExtract === true,
+      autoExtract: this.opts.memoryAutoExtract !== false,
       lastExtractAt: this.lastExtractAt,
       lastExtractOps: this.lastExtractOps,
       domains: [...this.memoryDomains],
@@ -6425,7 +6425,7 @@ export class PiRuntime {
    */
   async runMemoryExtract(force = false): Promise<{ applied: number; skipped: number }> {
     const empty = { applied: 0, skipped: 0 };
-    if (this.opts.memoryAutoExtract !== true && !force) return empty;
+    if (this.opts.memoryAutoExtract === false && !force) return empty;
     if (
       !force &&
       !shouldExtract({ turn: this.turnCount, lastExtractedTurn: this.lastExtractedTurn })
