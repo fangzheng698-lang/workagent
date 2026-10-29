@@ -2250,13 +2250,43 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .attach-chip {
   display: inline-flex; align-items: center; gap: 5px; max-width: 220px;
   background: #eef3fb; color: #2f5fd0; border-radius: 6px; padding: 3px 6px; font-size: 10.5px;
+  /*
+   * 只裁**文字**，不裁按钮。
+   *
+   * overflow:hidden 原本是为了让长文件名不撑破 chip，但它是按整个盒子裁的，
+   * 文件名一长就把右侧删除按钮一起裁掉（实测按钮被推到容器外 111px）。
+   * 现在把裁剪责任交给 `.attach-name` 自己，chip 只管布局。
+   */
+  overflow: hidden;
 }
 .attach-chip span, .attach-chip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/*
+ * 文件名容器：允许收缩 + 省略号。
+ *
+ * min-width: 0 是关键 —— flex 子项的默认 min-width 是 auto（=内容宽度），
+ * 长文件名会拒绝收缩，把兄弟元素挤出去。这正是删除按钮消失的直接原因。
+ */
+.attach-chip .attach-name {
+  min-width: 0; flex: 1 1 auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .attach-chip button {
   border: none; background: transparent; cursor: pointer; color: inherit;
   display: inline-flex; padding: 0; opacity: .65;
+  /* 按钮永不收缩：宁可文件名省略，也要保住删除入口 */
+  flex: 0 0 auto;
+  /*
+   * 放大点击热区。
+   *
+   * 图标只有 11px，视觉上够小但命中区太小，鼠标稍偏就点不中（用户反馈
+   * "没法取消/删除"有一部分是这个原因）。用负 margin 抵消 padding，
+   * 视觉尺寸不变、热区扩到 ~22px。
+   */
+  padding: 4px; margin: -4px;
+  border-radius: 4px;
 }
-.attach-chip button:hover { opacity: 1; }
+.attach-chip button:hover { opacity: 1; background: rgba(47, 95, 208, .12); }
+.attach-chip button:focus-visible { opacity: 1; outline: 2px solid #4779f5; outline-offset: 1px; }
 .attach-btn { position: relative; display: inline-flex; align-items: center; }
 .attach-count {
   position: absolute; top: -3px; right: -5px; min-width: 13px; height: 13px;

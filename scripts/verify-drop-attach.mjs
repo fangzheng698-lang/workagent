@@ -195,6 +195,69 @@ const withNote = await page.evaluate(async () => {
 });
 check("附件条仍持有目录路径（供类型标注）", Array.isArray(withNote) && withNote.includes(dirD));
 
+/* ── ④ 长文件名下的删除按钮必须可见可点 ──
+ *
+ * ## 这条防的是什么
+ *
+ * 用户反馈「传错了没法删除」。查下来按钮**在 DOM 里存在、也确实绑了
+ * onClick**，但长文件名把它顶出了 chip：chip 有 `max-width: 220px` +
+ * `overflow: hidden`，文件名作为裸文本节点时 `text-overflow: ellipsis`
+ * 不生效（它只作用于元素盒子），于是文字不省略、把按钮推到容器外。
+ * 实测 35 字符的中文 docx 名把按钮推到 chip 外 111px（btnLeft 597 vs
+ * chipRight 486），用户完全看不见。
+ *
+ * ## 为什么必须用 elementFromPoint 而不只是比坐标
+ *
+ * 坐标比大小只能证明几何上没溢出，证明不了"点得到" —— 祖先上的
+ * overflow/pointer-events、覆盖层都会让坐标正确的按钮点不中。
+ * elementFromPoint 是浏览器真实命中测试，它就是用户点击时走的那条路径。
+ */
+const longName = path.join(tmpRoot, "（服务）-网络安全重保服务采购项目需求表--专业证书版.docx");
+fs.writeFileSync(longName, "x");
+await dropFiles([longName]);
+
+const chipGeo = await page.evaluate(() => {
+  const chips = Array.from(document.querySelectorAll(".attach-chip"));
+  const chip = chips.find((c) => c.getAttribute("title")?.includes("专业证书版"));
+  if (!chip) return { found: false };
+  const btn = chip.querySelector("button");
+  if (!btn) return { found: true, hasBtn: false };
+  const cr = chip.getBoundingClientRect();
+  const br = btn.getBoundingClientRect();
+  const nameEl = chip.querySelector(".attach-name");
+  const hit = document.elementFromPoint((br.left + br.right) / 2, (br.top + br.bottom) / 2);
+  return {
+    found: true,
+    hasBtn: true,
+    inView: br.right <= cr.right + 1 && br.left >= cr.left - 1 && br.width > 0,
+    hitBtn: Boolean(hit && (hit === btn || btn.contains(hit))),
+    /* 文件名应被省略（长名必须收缩），否则说明它没被包进可收缩容器 */
+    nameEllipsis: nameEl ? nameEl.scrollWidth > nameEl.clientWidth + 1 : null,
+    geo: `chip=${Math.round(cr.left)}-${Math.round(cr.right)} btn=${Math.round(br.left)}-${Math.round(br.right)}`,
+  };
+});
+check("长文件名下删除按钮仍存在", chipGeo.found && chipGeo.hasBtn, JSON.stringify(chipGeo));
+check("长文件名下删除按钮未溢出 chip", chipGeo.inView === true, chipGeo.geo);
+check("长文件名下删除按钮可真实命中", chipGeo.hitBtn === true, chipGeo.geo);
+check("长文件名被省略显示（而非把按钮顶出去）", chipGeo.nameEllipsis === true);
+
+/* 真点一下：附件必须真的消失 */
+const chipsBefore = await page.evaluate(() => document.querySelectorAll(".attach-chip").length);
+await page.evaluate(() => {
+  const chips = Array.from(document.querySelectorAll(".attach-chip"));
+  const chip = chips.find((c) => c.getAttribute("title")?.includes("专业证书版"));
+  chip?.querySelector("button")?.click();
+});
+await page.waitForTimeout(400);
+const chipsAfter = await page.evaluate(() =>
+  Array.from(document.querySelectorAll(".attach-chip")).map((el) => el.getAttribute("title")),
+);
+check(
+  "点删除后该附件被移除",
+  chipsAfter.length === chipsBefore - 1 && !chipsAfter.some((t) => t?.includes("专业证书版")),
+  `${chipsBefore} → ${chipsAfter.length}`,
+);
+
 await app.close();
 fs.rmSync(tmpRoot, { recursive: true, force: true });
 

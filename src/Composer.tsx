@@ -305,8 +305,24 @@ export function AttachmentBar({ files, onRemove }: { files: string[]; onRemove: 
             />
           ) : null}
           {isPreviewableImage(f) ? null : <FileText size={12} className="attach-ic" />}
-          {f.split("/").pop()}
-          <button onClick={() => onRemove(f)} title="移除"><X size={11} /></button>
+          {/*
+            文件名必须**单独一层**，不能是裸文本节点。
+            chip 是 flex 容器、`max-width: 220px` + `overflow: hidden`：
+            文件名作为匿名文本节点时 `text-overflow: ellipsis` 不生效
+            （它只对元素盒子起作用），于是长文件名不省略，直接把后面的
+            删除按钮顶出容器、被 overflow 裁掉 —— 按钮在 DOM 里存在、
+            但用户看不到也点不到（实测 35 字符的 docx 文件名把按钮推到
+            chip 外 111px）。包一层之后省略号正常，按钮有 `flex-shrink: 0`
+            兜住，永远留在可视区内。
+          */}
+          <span className="attach-name">{f.split("/").pop()}</span>
+          <button
+            onClick={() => onRemove(f)}
+            title="移除"
+            aria-label={`移除附件 ${f.split("/").pop()}`}
+          >
+            <X size={11} />
+          </button>
         </span>
       ))}
     </div>
