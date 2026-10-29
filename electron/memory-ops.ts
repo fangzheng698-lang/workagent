@@ -423,6 +423,17 @@ export function retryRejectedAdds(
 }
 
 /**
+ * 写满后只再问一次模型。
+ *
+ * 输入必须是模型新返回的操作，不能复用第一次那批：
+ * 第一次已经试过，再试同一批不会腾出新位置。
+ * 只接受 UPDATE / DELETE。模型趁这次再塞 ADD，一律丢掉。
+ */
+export function roomOpsFromModelReply(raw: string, layer: MemoryLayer): MemoryOp[] {
+  return parseMemoryDiff(raw).filter((op) => op.layer === layer && op.op !== "ADD");
+}
+
+/**
  * 写满后交回模型的唯一指令。
  *
  * 不列“建议删哪条”：那是猜测。只给容量事实和允许的操作，

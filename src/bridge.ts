@@ -174,6 +174,8 @@ export interface SkillInfo {
   description: string;
   file: string;
   modelMayInvoke: boolean;
+  /** 只有应用自己安装的技能可在界面删除。内置和项目技能只读。 */
+  removable: boolean;
 }
 
 /** 后台任务快照（与主进程 BackgroundTask 结构一致，前端只读）。 */
@@ -762,6 +764,11 @@ export interface CerebroBridge {
   /** 切换当前智能体的技能域（空数组 = 不过滤）。 */
   setSkillDomains(domains: string[]):
     Promise<{ ok: boolean; skillDomains?: string[]; error?: string }>;
+  searchHistory(query: string): Promise<{
+    ok: boolean;
+    error?: string;
+    hits: Array<{ file: string; line: number; text: string }>;
+  }>;
   /** 技能使用统计与淘汰建议（**跨会话聚合**，只给建议不删文件）。 */
   skillUsage(): Promise<{
     ok?: boolean;

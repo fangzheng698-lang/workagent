@@ -75,6 +75,8 @@ contextBridge.exposeInMainWorld("cerebro", {
     ipcRenderer.invoke("cerebro:skills:domains", domains),
   /** 技能使用统计与淘汰建议（只给建议，不删文件）。 */
   skillUsage: () => ipcRenderer.invoke("cerebro:skills:usage"),
+  /** 跨会话检索日记原文。不摘要。 */
+  searchHistory: (query: string) => ipcRenderer.invoke("cerebro:history:search", query),
 
   /** 长期记忆（租户级 MEMORY.md）。 */
   memory: () => ipcRenderer.invoke("cerebro:memory"),
@@ -88,9 +90,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 用户画像层（USER.md）保存。 */
   memorySaveProfile: (payload: { content: string }) =>
     ipcRenderer.invoke("cerebro:memory:save-profile", payload),
-  /** 手动触发一次自动萃取（绕过节流）。 */
-  memoryExtract: (): Promise<{ applied: number; skipped: number }> =>
-    ipcRenderer.invoke("cerebro:memory:extract"),
+  /** 手动触发一次自动萃取（绕过节流）。turnText 只记本轮文字，不发主模型。 */
+  memoryExtract: (payload?: { turnText?: string }): Promise<{ applied: number; skipped: number }> =>
+    ipcRenderer.invoke("cerebro:memory:extract", payload),
   /** 自动萃取开关（落盘 + 即时生效）。 */
   memoryAuto: (payload: { enabled: boolean }) =>
     ipcRenderer.invoke("cerebro:memory:auto", payload),

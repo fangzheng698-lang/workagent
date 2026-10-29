@@ -505,6 +505,7 @@ app.whenReady().then(() => {
             gateway: settings.gateway,
             memoryEnabled: settings.memoryEnabled !== false,
             memoryAutoExtract: settings.memoryAutoExtract !== false,
+            skillWriteApproval: settings.skillWriteApproval === true,
             /**
              * L1 轻量清理开关。从 settings 读回，**不接收渲染层在
              * pi:start 里传的值** —— 理由同 memoryBudget / policy：
@@ -800,8 +801,9 @@ app.whenReady().then(() => {
   });
 
   /** 手动触发一次自动萃取（force=true 绕过节流）。 */
-  ipcMain.handle("cerebro:memory:extract", async () => {
+  ipcMain.handle("cerebro:memory:extract", async (_e, payload?: { turnText?: string }) => {
     if (!runtime) return { applied: 0, skipped: 0 };
+    if (typeof payload?.turnText === "string") runtime.noteTurnText(payload.turnText);
     return await runtime.runMemoryExtract(true);
   });
 
@@ -1336,9 +1338,9 @@ app.whenReady().then(() => {
   });
 
   /** 卸载技能。 */
-  ipcMain.handle("cerebro:skill:uninstall", (_e, name: string) => {
+  ipcMain.handle("cerebro:skill:uninstall", async (_e, name: string) => {
     try {
-      return runtime?.uninstallSkill(name) ?? { ok: false, error: "运行时未启动" };
+      return await runtime?.uninstallSkill(name) ?? { ok: false, error: "运行时未启动" };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
@@ -1471,6 +1473,14 @@ app.whenReady().then(() => {
    * 设置页用它回答"我这一堆技能里哪些其实从没用过"。聚合跨会话是必需的：
    * 技能库是全局资产，只看当前会话会让"30 天未使用"必然成立。
    */
+  ipcMain.handle("cerebro:history:search", (_e, query: string) => {
+    try {
+      return { ok: true as const, hits: runtime?.searchPastSessions(String(query ?? "")) ?? [] };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message, hits: [] };
+    }
+  });
+
   ipcMain.handle("cerebro:skills:usage", () => {
     try {
       return { ok: true as const, ...(runtime?.skillUsageInfo() ?? {

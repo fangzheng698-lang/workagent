@@ -51,6 +51,7 @@ import {
   parseMemoryDiff,
   dropTruncatedTail,
   retryRejectedAdds,
+  roomOpsFromModelReply,
   shouldExtract,
   splitBullets,
 } from "./memory-ops.js";
@@ -226,7 +227,8 @@ import {
   shouldInvalidateSnapshot,
   type MemorySnapshot,
 } from "./cerebro/memory-snapshot.js";
-import { decideSkillDraft, skillDraftNotice, type SkillDraft } from "./cerebro/skill-draft.js";
+import { decideSkillDraft, skillDraftNeedsCard, skillDraftNotice, type SkillDraft } from "./cerebro/skill-draft.js";
+import { applySkillCuration, planSkillCuration, searchHistory } from "./cerebro/skill-curation.js";
 import {
   CEREBRO_WORKSPACE,
   isUnder,
@@ -528,6 +530,8 @@ export interface RuntimeOptions {
    * 显式 false 才关。未配置网关 / 萃取失败时静默跳过，不阻塞对话。
    */
   memoryAutoExtract?: boolean;
+  /** 技能写入审批。默认关：草案可直接安装，但仍走审查。 */
+  skillWriteApproval?: boolean;
   /**
    * 压缩后自动重读关键文件（默认开）。
    *
@@ -1610,6 +1614,7 @@ export class PiRuntime {
     try {
       const boot = this.skillUsage.aggregate();
       this.skillUsage.persistGlobalAggregate(boot.usages);
+      this.curateSkills();
     } catch (e) {
       console.warn(`[cerebro] 技能统计全局汇总失败（fail-open）：${(e as Error).message}`);
     }
@@ -4000,7 +4005,7 @@ export class PiRuntime {
    * 之外，所以这里读到的就是系统提示里真实下发的那批。输入框 `/` 补全与
    * 系统提示必须同源，否则会出现"补全能选、模型却没这技能"的错觉。
    */
-  listSkills(): Array<{ name: string; description: string; file: string; modelMayInvoke: boolean }> {
+  listSkills(): Array<{ name: string; description: string; file: string; modelMayInvoke: boolean; removable: boolean }> {
     const loader = this.resourceLoader;
     if (!loader) return [];
     // 注意：getSkills() 返回 `{ skills, diagnostics }`，不是裸数组。
@@ -4012,14 +4017,21 @@ export class PiRuntime {
       filePath?: string;
       disableModelInvocation?: boolean;
     }>;
+    const ownedRoot = path.resolve(this.skillsRoot());
     return skills
       .filter((s) => Boolean(s?.name))
-      .map((s) => ({
-        name: s.name as string,
-        description: s.description ?? "",
-        file: s.filePath ?? "",
-        modelMayInvoke: !s.disableModelInvocation,
-      }));
+      .map((s) => {
+        const file = s.filePath ?? "";
+        const dir = file ? path.resolve(path.dirname(file)) : "";
+        const removable = Boolean(dir) && (dir === ownedRoot || dir.startsWith(`${ownedRoot}${path.sep}`));
+        return {
+          name: s.name as string,
+          description: s.description ?? "",
+          file,
+          modelMayInvoke: !s.disableModelInvocation,
+          removable,
+        };
+      });
   }
 
   /**
@@ -4635,16 +4647,20 @@ export class PiRuntime {
     });
   }
 
-  /** 卸载技能（整目录删除）。 */
-  uninstallSkill(name: string): { ok: boolean; error?: string } {
-    const dir = path.join(this.skillsRoot(), name);
-    if (!path.resolve(dir).startsWith(path.resolve(this.skillsRoot()))) {
-      return { ok: false, error: "路径越界" };
+  /** 卸载应用自己安装的技能（整目录删除）。 */
+  async uninstallSkill(name: string): Promise<{ ok: boolean; error?: string }> {
+    const safeName = path.basename(String(name ?? "").trim());
+    if (!safeName || safeName !== String(name ?? "").trim() || safeName === "." || safeName === "..") {
+      return { ok: false, error: "技能名不合法" };
     }
+    const root = path.resolve(this.skillsRoot());
+    const dir = path.resolve(root, safeName);
+    if (dir !== path.join(root, safeName)) return { ok: false, error: "路径越界" };
     if (!fs.existsSync(dir)) return { ok: false, error: "技能不存在" };
     try {
       fs.rmSync(dir, { recursive: true, force: true });
-      void this.resourceLoader?.reload?.().catch(() => undefined);
+      await this.resourceLoader?.reload?.().catch(() => undefined);
+      this.rebuildSystemPromptAfterSkillChange();
       this.pushSnapshot();
       return { ok: true };
     } catch (e) {
@@ -6300,7 +6316,27 @@ export class PiRuntime {
     const notice = skillDraftNotice(decision.draft);
     if (!notice) return;
     this.pendingSkillDraft = decision.draft;
-    this.emit({ type: "skill-draft", ...notice });
+    if (skillDraftNeedsCard(this.opts.skillWriteApproval)) {
+      this.emit({ type: "skill-draft", ...notice });
+      return;
+    }
+    const result = this.confirmSkillDraft(true);
+    if (!result.ok && result.pendingInstall) {
+      void this.installSkillFrom({
+        source: "generated",
+        name: result.pendingInstall.name,
+        markdown: result.pendingInstall.markdown,
+        confirmed: true,
+      }).then((installed) => {
+        if (installed.ok) this.emit({ type: "notice", text: `已更新技能「${result.pendingInstall?.name}」` });
+        else this.emit({ type: "error", message: installed.error || "技能审查未通过，未写入" });
+      }).catch((e: Error) => {
+        this.emit({ type: "error", message: e.message });
+      });
+      return;
+    }
+    if (result.ok) this.emit({ type: "notice", text: `已建立技能骨架：${result.file}` });
+    else this.emit({ type: "error", message: result.error });
   }
 
   /** 只取技能名和描述，不读正文。草案阶段不该把全部技能灌进上下文。 */
@@ -6376,9 +6412,60 @@ export class PiRuntime {
     return this.createSkill(draft.name, description);
   }
 
+  /**
+   * 写满后只问一次。失败、超时、空回复都当没腾出位置。
+   * 不把这次回复写进记忆，只拿它的删除操作。
+   */
+  private async askMemoryRoom(
+    gw: { baseUrl: string; apiKey?: string; model: string },
+    hint: string,
+  ): Promise<string> {
+    if (!hint.trim()) return "";
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const res = await fetch(`${gw.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+        method: "POST",
+        signal: ctrl.signal,
+        headers: {
+          "content-type": "application/json",
+          ...(gw.apiKey ? { authorization: `Bearer ${gw.apiKey}` } : {}),
+        },
+        body: JSON.stringify({
+          model: gw.model,
+          temperature: 0,
+          max_tokens: 512,
+          messages: [
+            { role: "system", content: "只输出 UPDATE 或 DELETE。不要 ADD。不要解释。" },
+            { role: "user", content: hint },
+          ],
+        }),
+      });
+      if (!res.ok) return "";
+      const payload = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      return (payload.choices?.[0]?.message?.content ?? "").trim();
+    } catch {
+      return "";
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** 切换自动记忆萃取（即时生效，无需重启）。 */
   setMemoryAutoExtract(enabled: boolean): void {
     this.opts = { ...this.opts, memoryAutoExtract: enabled };
+  }
+
+  /**
+   * 只记录本轮用户文字，不发给主模型。
+   *
+   * 萃取测试需要一轮真实输入，但不能为了准备这轮文字去等主对话网关。
+   * 这里不创建会话请求，也不改工具、权限或压缩流程。
+   */
+  noteTurnText(text: string): void {
+    this.turnUserText = String(text ?? "");
+    this.turnAssistantText = "";
+    this.turnToolCalls = [];
   }
 
   /**
@@ -6534,17 +6621,26 @@ export class PiRuntime {
     let sem = applyMemoryOps(semantic, ops, "semantic");
     let usr = applyMemoryOps(user, ops, "user");
     /**
-     * 写满即拒绝后的同一轮重试。
-     *
-     * 只用本轮已经解析出的 UPDATE/DELETE 腾位，再写被拒的 ADD。
-     * 不发第二次模型请求：那会让收尾变慢，失败时还可能再写一轮脏记忆。
-     * 腾完仍放不下就保持拒绝，原文不被猜测删除。
+     * 先用本轮已经给出的删除腾一次。
+     * 仍放不下，再问模型一次。只收它新返回的 UPDATE/DELETE。
+     * 这次失败就停，不再循环问。
      */
     if (sem.rejected.length > 0) {
       sem = retryRejectedAdds(semantic, sem.rejected, room, "semantic");
     }
     if (usr.rejected.length > 0) {
       usr = retryRejectedAdds(user, usr.rejected, room, "user");
+    }
+    if (sem.rejected.length > 0 || usr.rejected.length > 0) {
+      const asked = await this.askMemoryRoom(gw, sem.retryHint || usr.retryHint);
+      if (asked) {
+        if (sem.rejected.length > 0) {
+          sem = retryRejectedAdds(semantic, sem.rejected, roomOpsFromModelReply(asked, "semantic"), "semantic");
+        }
+        if (usr.rejected.length > 0) {
+          usr = retryRejectedAdds(user, usr.rejected, roomOpsFromModelReply(asked, "user"), "user");
+        }
+      }
     }
     if (sem.rejected.length > 0 || usr.rejected.length > 0) {
       console.warn(
@@ -6810,6 +6906,64 @@ export class PiRuntime {
     } catch (e) {
       console.warn(`[cerebro] 日记写入失败：${(e as Error).message}`);
     }
+  }
+
+  /**
+   * 跨会话找过去说过的话。
+   *
+   * 只搜日记原文，不摘要，不调用模型。日记不注入提示，
+   * 所以这里是唯一能把旧会话找回来的口。
+   */
+  searchPastSessions(query: string, limit = 8): Array<{ file: string; line: number; text: string }> {
+    const today = this.diaryPath();
+    if (!today) return [];
+    const dir = path.dirname(today);
+    if (!fs.existsSync(dir)) return [];
+    const files = fs.readdirSync(dir)
+      .filter((name) => name.endsWith(".md"))
+      .sort()
+      .reverse()
+      .slice(0, 30)
+      .map((name) => {
+        const file = path.join(dir, name);
+        return { file, text: this.readFileSafe(file).slice(-12_000) };
+      });
+    return searchHistory(files, query, limit);
+  }
+
+  /**
+   * 启动时整理一次技能。
+   *
+   * 14 天未用只记过期，30 天未用才搬到归档目录。
+   * 不删除。从未用过的新技能不动，避免把刚建立的骨架收走。
+   */
+  curateSkills(): { stale: string[]; archived: string[] } {
+    const root = this.skillsRoot();
+    if (!root || !fs.existsSync(root)) return { stale: [], archived: [] };
+    const archiveRoot = path.join(root, ".archive");
+    const usage = new Map((this.skillUsage?.aggregate().usages ?? []).map((u) => [u.name, u.lastHitAt]));
+    const skills = fs.readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && d.name !== ".archive")
+      .map((d) => ({
+        name: d.name,
+        dir: path.join(root, d.name),
+        lastHitAt: usage.get(d.name) ?? null,
+      }));
+    const plan = planSkillCuration(skills, { archiveRoot });
+    let archived: string[] = [];
+    try {
+      archived = applySkillCuration(plan.moves, {
+        exists: (p) => fs.existsSync(p),
+        mkdir: (p) => fs.mkdirSync(p, { recursive: true }),
+        rename: (from, to) => fs.renameSync(from, to),
+      });
+    } catch (e) {
+      console.warn(`[skill-curation] 归档失败：${(e as Error).message}`);
+    }
+    if (plan.stale.length || archived.length) {
+      console.log(`[skill-curation] 过期 ${plan.stale.length}，归档 ${archived.length}`);
+    }
+    return { stale: plan.stale, archived };
   }
 
   /** 日记面板数据：最近 2 天的文件内容（新的在前）。 */
