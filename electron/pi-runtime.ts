@@ -4611,8 +4611,10 @@ export class PiRuntime {
    * 两边按时间对齐 —— 以 SDK 的列表为准，因为它包含"没改文件"的轮次
    * （那种轮次回退只回滚对话，正是 Claude Code 的 Restore conversation）。
    */
-  async listCheckpoints(): Promise<Array<{ entryId: string; label: string; files: number; hasCode: boolean }>> {
-    const out: Array<{ entryId: string; label: string; files: number; hasCode: boolean }> = [];
+  async listCheckpoints(): Promise<
+    Array<{ entryId: string; codeId?: string; label: string; files: number; hasCode: boolean }>
+  > {
+    const out: Array<{ entryId: string; codeId?: string; label: string; files: number; hasCode: boolean }> = [];
     const idx = this.checkpointIndex();
     let userMsgs: Array<{ entryId: string; text: string }> = [];
     try {
@@ -4631,29 +4633,43 @@ export class PiRuntime {
       });
     }
     /**
-     * 没有会话历史时（未接 SDK / 老版本），退回用文件索引自己列。
-     * 否则菜单会是空的 —— 用户明明看见改过文件却"没有可回退的点"。
+     * 没有会话历史时（未接 SDK / 老版本 / 只是刚造过检查点），
+     * 退回用文件索引自己列 —— 否则菜单是空的：用户明明看见改过文件
+     * 却"没有可回退的点"。
      */
     if (out.length === 0) {
       for (const cp of idx.all()) {
         out.push({
           entryId: cp.entryId,
+          codeId: cp.entryId,
           label: cp.label,
           files: cp.files.length,
           hasCode: cp.files.length > 0,
         });
       }
-    } else {
-      /* 有历史时，把文件数与 SDK 列表按时间顺序粗略对齐（都按时间升序） */
-      const cps = idx.all();
-      const n = Math.min(out.length, cps.length);
-      for (let i = 0; i < n; i++) {
-        const cp = cps[cps.length - n + i];
-        out[out.length - n + i].files = cp.files.length;
-        out[out.length - n + i].hasCode = cp.files.length > 0;
-        /* 文件索引的 id 才是 rewind 认的 —— 覆盖回去 */
-        out[out.length - n + i].entryId = cp.entryId;
-      }
+      return out;
+    }
+
+    /**
+     * ## 两个 id 必须分开保留（踩过的坑）
+     *
+     * 对话回退走 SDK 的 `navigateTree(entryId)`，它只认**会话树里的 entryId**；
+     * 文件回退走我们自己的索引，只认 `cp-*`。
+     *
+     * 第一版把 `entryId` 覆盖成了 `cp-*`，于是默认的「文件 + 对话」
+     * 一定报 `Entry cp-xxx not found` —— 文件退回去了，对话没退，
+     * 而用户看到的是"回退失败"。
+     *
+     * 现在：`entryId` 永远是 SDK 的（对话用），`codeId` 单独带文件索引 id。
+     */
+    const cps = idx.all();
+    const n = Math.min(out.length, cps.length);
+    for (let i = 0; i < n; i++) {
+      const cp = cps[cps.length - n + i];
+      const target = out[out.length - n + i];
+      target.files = cp.files.length;
+      target.hasCode = cp.files.length > 0;
+      target.codeId = cp.entryId;
     }
     return out;
   }
@@ -4668,6 +4684,13 @@ export class PiRuntime {
   async rewind(
     entryId: string,
     scope: RewindScope,
+    /**
+     * 文件索引 id。**与 `entryId` 是两个不同的东西**：
+     * `entryId` 是会话树里的节点 id（`navigateTree` 认它），
+     * `codeId` 是我们自己检查点索引的 id（文件还原认它）。
+     * 省略时按同一个处理（兼容只做文件回退的调用）。
+     */
+    codeId?: string,
   ): Promise<{
     ok: boolean;
     reason?: string;
@@ -4675,6 +4698,7 @@ export class PiRuntime {
     conversation?: { rewound: boolean; editorText?: string; reason?: string };
   }> {
     const idx = this.checkpointIndex();
+    const fileKey = codeId || entryId;
     const result: {
       ok: boolean;
       reason?: string;
@@ -4684,7 +4708,7 @@ export class PiRuntime {
 
     /* ── 文件回滚 ── */
     if (scope === "code" || scope === "both") {
-      const r = rewindTo(idx, entryId);
+      const r = rewindTo(idx, fileKey);
       if (!r.ok) {
         /**
          * 只有请求里**包含**对话回退时，缺文件检查点才不致命
@@ -4730,7 +4754,7 @@ export class PiRuntime {
     /* 回退成功后把这一轮及之后的文件快照作废，避免反复回退到同一处 */
     try {
       const all = idx.all();
-      const at = all.findIndex((c) => c.entryId === entryId);
+      const at = all.findIndex((c) => c.entryId === fileKey);
       if (at >= 0) {
         /* 保留目标检查点本身（用户可能只想回滚对话再试一次） */
         const keep = all.slice(0, at + 1);

@@ -1020,10 +1020,10 @@ export interface CerebroBridge {
   checkpoints(): Promise<{
     ok: boolean;
     error?: string;
-    items: Array<{ entryId: string; label: string; files: number; hasCode: boolean }>;
+    items: Array<{ entryId: string; codeId?: string; label: string; files: number; hasCode: boolean }>;
   }>;
   /** 回退到某个检查点。scope=code 只还原文件，conversation 只退对话。 */
-  rewind(req: { entryId: string; scope: "both" | "code" | "conversation" }): Promise<{
+  rewind(req: { entryId: string; scope: "both" | "code" | "conversation"; codeId?: string }): Promise<{
     ok: boolean;
     reason?: string;
     code?: {

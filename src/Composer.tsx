@@ -35,6 +35,7 @@ export type Prefix = "@" | "/" | "!";
 export const BUILTIN_COMMANDS: Array<{ name: string; hint: string }> = [
   { name: "compact", hint: "压缩上下文，腾出窗口空间" },
   { name: "undo", hint: "撤销最近一次成功的文件改动" },
+  { name: "rewind", hint: "回退到某个检查点（文件 / 对话 / 两者）" },
   ...THINKING_LEVELS.map((level) => ({
     name: `thinking ${level}`,
     hint: `本会话思考档位切到 ${level}`,

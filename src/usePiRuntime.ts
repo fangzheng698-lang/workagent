@@ -1160,6 +1160,44 @@ export function usePiRuntime() {
     return { ok: true, message: "压缩完成" };
   }, []);
 
+  /**
+   * 列出可回退的检查点（`/rewind` 菜单的数据源）。
+   *
+   * 失败时返回空列表 + error，而不是抛 —— 用户敲了 `/rewind` 却看到
+   * 一个红色堆栈是最糟的反馈；空列表配合 error 文案至少能说清原因。
+   */
+  const listCheckpoints = useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+    items: Array<{ entryId: string; codeId?: string; label: string; files: number; hasCode: boolean }>;
+  }> => {
+    const b = bridge();
+    if (!b) return { ok: false, error: "运行时未就绪，稍后再试", items: [] };
+    try {
+      const r = await b.checkpoints();
+      return { ok: r.ok, error: r.error, items: r.items ?? [] };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message, items: [] };
+    }
+  }, []);
+
+  /**
+   * 回退到某个检查点。
+   *
+   * 回退会**改磁盘文件**，所以成功后要刷新快照（token/文件树可能变了），
+   * 让 UI 立刻反映真实状态；而不是等用户下一次操作才发现不一致。
+   */
+  const rewind = useCallback(
+    async (entryId: string, scope: "both" | "code" | "conversation", codeId?: string) => {
+      const b = bridge();
+      if (!b) return { ok: false, reason: "运行时未就绪，稍后再试" } as const;
+      const r = await b.rewind({ entryId, scope, codeId });
+      if (r?.ok) await refresh();
+      return r;
+    },
+    [refresh],
+  );
+
   const setTrust = useCallback(async (t: TrustLevel) => {
     setTrustState(t);
     trustRef.current = t;
@@ -1902,6 +1940,7 @@ export function usePiRuntime() {
     conn, error, workspace, blocks, ctx, stats, streaming, trust,
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
     start, send, steer, setThinkingLevel, abort, aborted, selfReview, gate, bypass, taskList, compact, undo, setTrust, setTools, applyPreset, saveSettings,
+    listCheckpoints, rewind,
     policy, setPolicy, syncPolicy,
     showThinking, setShowThinking,
     density, setDensity,

@@ -9,7 +9,7 @@
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevelName = (typeof THINKING_LEVELS)[number];
 
-export const EXECUTABLE_SLASH = ["compact", "undo", "thinking"] as const;
+export const EXECUTABLE_SLASH = ["compact", "undo", "thinking", "rewind"] as const;
 
 export type SlashAction =
   | { kind: "send" }
@@ -17,7 +17,16 @@ export type SlashAction =
   | { kind: "compact" }
   | { kind: "undo" }
   | { kind: "thinking"; level: ThinkingLevelName }
+  /**
+   * 打开回退菜单（对齐 Claude Code 的 `/rewind`）。
+   *
+   * 带参数时直接执行而不弹菜单 —— `code` / `conversation` / `both`
+   * 三种范围与 SDK 侧一致，方便只想退文件（或只退对话）的人一步到位。
+   */
+  | { kind: "rewind"; scope: RewindScopeArg | null }
   | { kind: "reject"; message: string };
+
+export type RewindScopeArg = "both" | "code" | "conversation";
 
 function isThinkingLevel(v: string): v is ThinkingLevelName {
   return (THINKING_LEVELS as readonly string[]).includes(v);
@@ -66,10 +75,24 @@ export function classifySlash(text: string, opts: SlashClassifyOpts = {}): Slash
     }
     return { kind: "thinking", level: arg };
   }
+  if (name === "rewind") {
+    /**
+     * 不带参数 → 弹菜单（和 Claude Code 一样）。
+     * 带参数 → 直接退到**最近一个**检查点，省一次点击。
+     */
+    if (!arg) return { kind: "rewind", scope: null };
+    if (arg === "both" || arg === "code" || arg === "conversation") {
+      return { kind: "rewind", scope: arg };
+    }
+    return {
+      kind: "reject",
+      message: `不认识的回退范围「${arg}」。可用 /rewind、/rewind code、/rewind conversation、/rewind both`,
+    };
+  }
   if (!arg && opts.skillNames?.includes(name)) return { kind: "send" };
   return {
     kind: "reject",
-    message: `不认识 /${name}。对话框只执行 /compact、/undo 和 /thinking。`,
+    message: `不认识 /${name}。对话框只执行 /compact、/undo、/thinking 和 /rewind。`,
   };
 }
 
