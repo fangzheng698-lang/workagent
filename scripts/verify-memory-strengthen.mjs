@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import {
   applyMemoryOps,
   retryRejectedAdds,
+  roomOpsFromModelReply,
   MAX_MEMORY_BYTES,
 } from "../electron/memory-ops.ts";
 import {
@@ -26,8 +27,10 @@ import {
   draftRequiresConfirmation,
   findUmbrella,
   interpretSkillDraftConfirm,
+  skillDraftNeedsCard,
   skillDraftNotice,
 } from "../electron/cerebro/skill-draft.ts";
+import { applySkillCuration, planSkillCuration, searchHistory } from "../electron/cerebro/skill-curation.ts";
 
 test("写满拒绝：不改原文，并给出重试指令", () => {
   const current = "x".repeat(MAX_MEMORY_BYTES);
@@ -155,6 +158,84 @@ test("确认前只给步骤摘要，不把草案当成已安装", () => {
   assert.match(notice?.preview ?? "", /读取配置/);
   assert.equal((notice?.preview ?? "").includes("触发条件"), false);
   assert.equal(interpretSkillDraftConfirm(false, { ok: true, file: "不应写入" }).status, "discarded");
+});
+
+test("写满后再问一次，只收新的删除，不收新的新增", () => {
+  const reply = [
+    "DELETE semantic: 0",
+    "ADD semantic: 趁这次塞进来的新事实",
+    "UPDATE user: 1 = 更短的画像",
+  ].join("\n");
+  const room = roomOpsFromModelReply(reply, "semantic");
+  assert.equal(room.length, 1);
+  assert.equal(room[0].op, "DELETE");
+  assert.equal(roomOpsFromModelReply(reply, "user")[0].op, "UPDATE");
+});
+
+test("技能审批默认关；开着才出确认卡", () => {
+  assert.equal(skillDraftNeedsCard(undefined), false);
+  assert.equal(skillDraftNeedsCard(false), false);
+  assert.equal(skillDraftNeedsCard(true), true);
+});
+
+test("长期不用才归档，新技能和固定技能不动", () => {
+  const now = Date.parse("2026-10-29T00:00:00Z");
+  const plan = planSkillCuration([
+    { name: "old", dir: "/skills/old", lastHitAt: "2026-09-01T00:00:00Z" },
+    { name: "aging", dir: "/skills/aging", lastHitAt: "2026-10-10T00:00:00Z" },
+    { name: "fresh", dir: "/skills/fresh", lastHitAt: null },
+    { name: "kept", dir: "/skills/kept", lastHitAt: "2026-08-01T00:00:00Z", pinned: true },
+  ], { now, archiveRoot: "/skills/.archive" });
+  assert.deepEqual(plan.stale, ["aging"]);
+  assert.equal(plan.moves.length, 1);
+  assert.equal(plan.moves[0].name, "old");
+  assert.equal(plan.moves[0].to, "/skills/.archive/old");
+});
+
+test("归档会真实搬走目录，且不覆盖已有归档", () => {
+  const now = Date.parse("2026-10-29T00:00:00Z");
+  const plan = planSkillCuration([
+    { name: "old", dir: "/skills/old", lastHitAt: "2026-09-01T00:00:00Z" },
+    { name: "kept", dir: "/skills/kept", lastHitAt: "2026-08-01T00:00:00Z", pinned: true },
+  ], { now, archiveRoot: "/skills/.archive" });
+  const tree = new Set(["/skills/old", "/skills/kept", "/skills/.archive/old"]);
+  const renamed = [];
+  const archived = applySkillCuration(plan.moves, {
+    exists: (p) => tree.has(p),
+    mkdir: () => {},
+    rename: (from, to) => {
+      tree.delete(from);
+      tree.add(to);
+      renamed.push([from, to]);
+    },
+  });
+  assert.deepEqual(archived, []);
+  assert.equal(renamed.length, 0);
+  assert.equal(tree.has("/skills/old"), true);
+  tree.delete("/skills/.archive/old");
+  const moved = applySkillCuration(plan.moves, {
+    exists: (p) => tree.has(p),
+    mkdir: () => {},
+    rename: (from, to) => {
+      tree.delete(from);
+      tree.add(to);
+    },
+  });
+  assert.deepEqual(moved, ["old"]);
+  assert.equal(tree.has("/skills/old"), false);
+  assert.equal(tree.has("/skills/.archive/old"), true);
+  assert.equal(tree.has("/skills/kept"), true);
+});
+
+test("历史检索只返回原文命中，不摘要", () => {
+  const hits = searchHistory([
+    { file: "2026-10-28.md", text: "部署失败\n改用新命令后通过" },
+    { file: "2026-10-29.md", text: "无关内容" },
+  ], "新命令");
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].line, 2);
+  assert.match(hits[0].text, /改用新命令后通过/);
+  assert.equal(searchHistory([{ file: "a.md", text: "新命令" }], "新").length, 0);
 });
 
 test("确认新建才算安装；更新必须再审查", () => {

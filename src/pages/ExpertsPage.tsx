@@ -446,6 +446,18 @@ function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void })
     setDraft({ name: "", kind: "stdio", command: "", args: "", url: "" });
   };
 
+  const removeSkill = async (skill: SkillInfo) => {
+    if (!skill.removable) return;
+    if (!window.confirm(`删除技能「${skill.name}」？此操作不可恢复。`)) return;
+    const r = await rt.uninstallSkill(skill.name);
+    if (r?.ok) {
+      notify(`已删除 ${skill.name}`);
+      await reload();
+    } else {
+      notify(`删除失败：${r?.error || "未知错误"}`);
+    }
+  };
+
   const submitSkill = async () => {
     if (!skillDraft.name.trim()) { notify("先填技能名（小写字母/数字/连字符）"); return; }
     const r = await rt.skillCreate({ name: skillDraft.name, description: skillDraft.description });
@@ -514,6 +526,11 @@ function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void })
                   <button className="icon-button" title={s.file} onClick={() => void rt.openPath(s.file)}>
                     <FolderOpen size={13} />
                   </button>
+                  {s.removable && (
+                    <button className="icon-button danger" title="删除技能" onClick={() => void removeSkill(s)}>
+                      <Trash2 size={13} />
+                    </button>
+                  )}
                 </div>
               </div>
             ))}

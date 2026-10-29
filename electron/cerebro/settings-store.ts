@@ -106,13 +106,20 @@ export interface Settings {
    */
   memoryEnabled?: boolean;
   /**
-   * 自动记忆萃取开关（默认关）。
+   * 自动记忆萃取开关（默认开）。
    *
-   * 开启后每轮 agent_end 会异步跑一次萃取，把本轮新沉淀的事实写进
+   * 每轮 agent_end 会异步跑一次萃取，把本轮新沉淀的事实写进
    * semantic 层（MEMORY.md）与 user 层（USER.md）。
-   * 未配置网关 / 萃取失败时静默跳过（fail-open），不阻塞对话。
+   * 显式 false 才关。未配置网关 / 萃取失败时静默跳过，不阻塞对话。
    */
   memoryAutoExtract?: boolean;
+  /**
+   * 技能写入审批（默认关）。
+   *
+   * 关 = 重复做法可直接安装，但仍走审查。
+   * 开 = 先出确认卡，未确认不写。
+   */
+  skillWriteApproval?: boolean;
   /**
    * 记忆注入的字节预算（默认 24KB；0 或负数 = 不限）。
    *
@@ -213,6 +220,7 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryEnabled: true,
   // 默认开。用户关掉后会落盘，下次启动仍尊重那个选择。没网关时萃取自己跳过。
   memoryAutoExtract: true,
+  skillWriteApproval: false,
   // 24KB：足以容纳 120+ 条事实，作用是兜住异常增长，不是压榨正常用量
   memoryBudgetBytes: 24 * 1024,
   /* 缺省即开。显式 false 才关。缓存账不再当门。 */
@@ -402,6 +410,7 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
 
   if (typeof raw.memoryEnabled === "boolean") base.memoryEnabled = raw.memoryEnabled;
   if (typeof raw.memoryAutoExtract === "boolean") base.memoryAutoExtract = raw.memoryAutoExtract;
+  if (typeof raw.skillWriteApproval === "boolean") base.skillWriteApproval = raw.skillWriteApproval;
   /**
    * 预算只接受有限数字。脏值（字符串 / NaN / Infinity）一律回落到默认，
    * 否则 `applyMemoryBudget` 会把 NaN 当"不限"，静默变成无预算保护 ——
