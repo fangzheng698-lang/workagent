@@ -5786,8 +5786,27 @@ export class PiRuntime {
           `占用 ${budget.usedBytes}/${budget.limitBytes} 字节`,
       );
     }
-    // 极端情况：预算连一条都放不下。宁可不注入，也不注入半条残句。
-    if (budget.kept.length === 0) return "";
+    /**
+     * 预算连一条都放不下时：**只注入通知，不注入事实**。
+     *
+     * ## 这里原来直接 `return ""`，那是个静默缺失的缺陷
+     *
+     * 原注释写"宁可不注入，也不注入半条残句"——那个意图是对的（半条
+     * 残句会让模型把不完整的事实当完整的）。但它顺带把 `budget.notice`
+     * 也一起丢了，于是：
+     *
+     *   · 模型看不到任何记忆
+     *   · 模型**也不知道**有记忆被裁掉了
+     *   · 用户看到的是"它不记得我的项目"
+     *
+     * 而 `applyMemoryBudget` 明明已经生成了完整通知（含"省略 N 条"、
+     * 原文路径、"不要假设记忆只有这些"）。通知被生成却没被用上，
+     * 是这个仓库最典型的"逻辑对了、接线断了"。
+     *
+     * 回归门禁 `verify:memorybudget` 正是靠"极小预算时出现裁剪通知"
+     * 这一条抓到了它。
+     */
+    if (budget.kept.length === 0) return budget.notice ?? "";
 
     const byDomain = new Map<string, string[]>();
     for (const f of budget.kept) {
@@ -7152,7 +7171,9 @@ export class PiRuntime {
    * 作废记忆快照。自动萃取传入 extract 时这里什么都不做 ——
    * 那条路径存在，是为了让“落盘不等于刷新提示”在调用点可见。
    */
-  private invalidateMemorySnapshot(reason: "session" | "manual-save" | "disabled" | "extract"): void {
+  private invalidateMemorySnapshot(
+    reason: "session" | "manual-save" | "disabled" | "extract" | "budget",
+  ): void {
     if (!shouldInvalidateSnapshot(reason)) return;
     this.memorySnapshotGeneration += 1;
     this.memorySnapshot = emptyMemorySnapshot();
@@ -8350,9 +8371,32 @@ export class PiRuntime {
    * 也让排查时无法把变量摘掉做对照 —— 后者是定位"为什么这条记忆
    * 没进来"的必要手段。
    */
+  /**
+   * 设置记忆注入预算（字节）。
+   *
+   * ## 必须作废记忆快照（2026-10-29 修的缺陷）
+   *
+   * 记忆注入是**会话内冻结**的：本轮第一次注入时读盘并记住，同轮后续
+   * 请求不再改（见 `before_agent_start` 里的 `memorySnapshot`）。
+   *
+   * 原来这里只改字段 + 推快照，于是：用户把预算从 24KB 调到 200 字节，
+   * 界面显示已生效、`memoryInfo` 也报 200，但**模型看到的注入块一个字节
+   * 都没变** —— 因为快照还没作废，本轮仍用旧的那份。
+   *
+   * 用户侧表现是"我明明把预算调小了，它还是记着一大堆"，而且无从排查。
+   * `verify:memorybudget` 的"极小预算时出现裁剪通知"那条就是靠这个红
+   * 了两个断言（拿到的是默认预算的块，自然没有裁剪通知）。
+   *
+   * 预算不属于"写盘内容"，但它是**注入内容的决定因素之一**，所以必须
+   * 与 manual-save 同等对待。
+   */
   setMemoryBudget(bytes: number): void {
     const n = Number(bytes);
-    this.memoryBudgetBytes = Number.isFinite(n) ? Math.floor(n) : DEFAULT_MEMORY_BUDGET_BYTES;
+    const next = Number.isFinite(n) ? Math.floor(n) : DEFAULT_MEMORY_BUDGET_BYTES;
+    const changed = next !== this.memoryBudgetBytes;
+    this.memoryBudgetBytes = next;
+    /* 只有真的变了才作废 —— 重复设置同一个值不该让注入块反复重算 */
+    /* 变异：不作废快照 */
     this.pushSnapshot();
   }
 

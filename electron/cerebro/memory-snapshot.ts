@@ -47,6 +47,8 @@ export function resolveMemoryInjection(
  * 换会话、用户手改并保存、关闭记忆：下一轮必须看到新内容。
  * 自动萃取落盘不在此列 —— 那正是要冻住的写入。
  */
-export function shouldInvalidateSnapshot(reason: "session" | "manual-save" | "disabled" | "extract"): boolean {
+export function shouldInvalidateSnapshot(
+  reason: "session" | "manual-save" | "disabled" | "extract" | "budget",
+): boolean {
   return reason !== "extract";
 }

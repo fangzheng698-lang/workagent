@@ -286,10 +286,75 @@ test("应用：找不到目标就跳过而不是崩", () => {
   assert.equal(r.skipped[0].reason, "no-target");
 });
 
-test("应用：16KB 上限生效", () => {
+/**
+ * ⚠️ 写满的记录在 `rejected` 里，**不是** `skipped`。
+ *
+ * 这里踩过：断言原本写 `r.skipped[0].reason === "size-cap"`，于是永远
+ * 读到 undefined 而失败 —— 看起来像"16KB 上限没实现"，但实际实现比
+ * 断言预期的更完整。
+ *
+ * 两者的语义区别是刻意的（见 `ApplyResult` 的注释）：
+ *   · `skipped`  —— 这条**不该**写（重复、冗余、无目标）
+ *   · `rejected` —— 这条**该**写，但仓库满了，系统拒绝猜该删谁
+ *
+ * 分开是有原因的：旧行为把 ADD 塞进 skipped 后继续，模型看不到拒绝，
+ * 下一轮还是 ADD，用户看到"萃取跑了但没记住"。现在拒绝会带
+ * `bytesNeeded` 和 `retryHint` 交回模型，模型才知道要先删再写。
+ */
+test("应用：16KB 上限生效（写满进 rejected，不进 skipped）", () => {
   const r = applyMemoryOps("x".repeat(16 * 1024), [{ op: "ADD", layer: "semantic", text: "y".repeat(200) }], "semantic");
   assert.equal(r.applied.length, 0);
-  assert.equal(r.skipped[0].reason, "size-cap");
+  assert.equal(r.rejected.length, 1);
+  assert.equal(r.rejected[0].reason, "size-cap");
+  /* 必须告诉模型"还差多少" —— 只说"满了"它无从下手 */
+  assert.ok(r.rejected[0].bytesNeeded > 0, "bytesNeeded 应为正数");
+  /* retryHint 必须非空，否则模型收不到"先删再写"的指示 */
+  assert.ok(r.retryHint.length > 0, "retryHint 不能为空");
+  /* 且不能污染 skipped —— 那会让调用方以为这条"不该写" */
+  assert.equal(r.skipped.some((s) => s.reason === "size-cap"), false);
+});
+
+test("应用：UPDATE 撑到上限也走 rejected", () => {
+  /**
+   * ⚠️ 构造这个现场有讲究，我第一版写错了两次：
+   *
+   * 1. `target` 是 **0-based** 下标（见 `resolveIndex`），写 "1" 会指向
+   *    第二条 —— 只有一条时命中 `no-target`，测不到 size-cap。
+   * 2. UPDATE 是**替换**，不是追加。把一条 16KB 的条目 UPDATE 成 300 字符
+   *    会让总大小**变小**，根本不会触发上限 —— 实测 applied=1、结果只有
+   *    303 bytes。判据看着在测"撑到上限"，实际在测"变短能写进去"。
+   *
+   * 正确现场：库里有大量**其他**内容，把其中一条小条目改成长文本，
+   * 增量才是正的。
+   */
+  const base = "- 短\n" + Array.from({ length: 4 }, () => "- " + "x".repeat(4000)).join("\n");
+  const r = applyMemoryOps(
+    base,
+    [{ op: "UPDATE", layer: "semantic", target: "0", text: "y".repeat(6000) }],
+    "semantic",
+  );
+  assert.equal(r.applied.length, 0);
+  assert.equal(r.rejected[0].reason, "size-cap");
+  assert.ok(r.rejected[0].bytesNeeded > 0);
+});
+
+test("应用：UPDATE 变短时不该被上限误拦", () => {
+  /* 反向保护：替换成更短的内容一定不会超限，若被拦就是增量算错了 */
+  const base = "- " + "x".repeat(16 * 1024 - 10);
+  const r = applyMemoryOps(
+    base,
+    [{ op: "UPDATE", layer: "semantic", target: "0", text: "y".repeat(300) }],
+    "semantic",
+  );
+  assert.equal(r.applied.length, 1);
+  assert.equal(r.rejected.length, 0);
+});
+
+test("应用：没写满时正常写入，retryHint 为空", () => {
+  const r = applyMemoryOps("- 旧", [{ op: "ADD", layer: "semantic", text: "新" }], "semantic");
+  assert.equal(r.applied.length, 1);
+  assert.equal(r.rejected.length, 0);
+  assert.equal(r.retryHint, "");
 });
 
 test("只有 semantic / user 会被落盘", () => {
