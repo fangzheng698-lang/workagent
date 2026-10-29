@@ -826,6 +826,30 @@ app.whenReady().then(() => {
     }
   });
 
+  /** 用户 hooks：重载配置（改完不必重启）。 */
+  ipcMain.handle("cerebro:reload-hooks", () => {
+    if (!runtime) return { enabled: false, count: 0, errors: ["运行时未启动"] };
+    try {
+      return runtime.reloadUserHooks();
+    } catch (e) {
+      return { enabled: false, count: 0, errors: [(e as Error).message] };
+    }
+  });
+
+  /**
+   * 用户 hooks 的当前状态（含解析错误 —— 配置写错必须让人看见）。
+   *
+   * **不依赖 runtime**：运行时是懒启动的，用户在启动前查状态是常态
+   * （他就是想先看看配置对不对）。直接读磁盘，判断依据与 runtime 一致
+   * （同一个 `loadUserHooks`），所以两边不会给出不同答案。
+   */
+  ipcMain.handle("cerebro:hooks-info", async () => {
+    const { loadUserHooks, hooksPath } = await import("./cerebro/user-hooks-runner.js");
+    const dir = process.env.CEREBRO_USER_DATA ?? app.getPath("userData");
+    const cfg = loadUserHooks(dir);
+    return { enabled: cfg.enabled, count: cfg.hooks.length, errors: cfg.errors, path: hooksPath(dir) };
+  });
+
   /** 当前生效的规则条数与文件路径（UI 展示）。 */
   ipcMain.handle("cerebro:rules-info", () => {
     if (!runtime) return { rules: 0, path: null as string | null, items: [] as string[] };

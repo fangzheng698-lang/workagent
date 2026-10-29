@@ -238,6 +238,10 @@ contextBridge.exposeInMainWorld("cerebro", {
   reloadRules: () => ipcRenderer.invoke("cerebro:reload-rules"),
   /** 当前生效的规则条数与文件路径。 */
   rulesInfo: () => ipcRenderer.invoke("cerebro:rules-info"),
+  /** 用户 hooks：重载配置（改完不必重启）。 */
+  reloadHooks: () => ipcRenderer.invoke("cerebro:reload-hooks"),
+  /** 用户 hooks 当前状态（含配置错误）。 */
+  hooksInfo: () => ipcRenderer.invoke("cerebro:hooks-info"),
   /** 门禁专用：用真实判定链路问一次"会不会被拦"。 */
   e2eGate: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate", req),
   /** 门禁专用：跑 task 工具的参数校验与形态判定（不真的派子代理）。 */
