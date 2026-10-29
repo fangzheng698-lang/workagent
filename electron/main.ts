@@ -752,7 +752,7 @@ app.whenReady().then(() => {
     "cerebro:rewind",
     async (
       _e,
-      req: { entryId: string; scope: "both" | "code" | "conversation" },
+      req: { entryId: string; scope: "both" | "code" | "conversation"; codeId?: string },
     ) => {
       if (!runtime) return { ok: false, reason: "运行时未启动" };
       if (!req?.entryId) return { ok: false, reason: "缺少 entryId" };
@@ -765,7 +765,7 @@ app.whenReady().then(() => {
        */
       const scope = req.scope === "code" || req.scope === "conversation" ? req.scope : "both";
       try {
-        return await runtime.rewind(req.entryId, scope);
+        return await runtime.rewind(req.entryId, scope, req.codeId);
       } catch (e) {
         return { ok: false, reason: (e as Error).message };
       }

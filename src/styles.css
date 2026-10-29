@@ -3358,3 +3358,111 @@ body { min-width: 0; min-height: 560px; }
 .lp-frame { flex: 1; min-height: 360px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
 .lp-wait { padding: 28px 12px; text-align: center; color: #6d7c96; }
 .lp-shot { width: 100%; margin-top: 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+
+/* ══════════ 回退菜单（/rewind）══════════
+ *
+ * 参照审批卡的视觉语言：浅色、边框轻、标题带图标。
+ * 但它是一个**覆盖层**而不是消息流内嵌卡片 —— 回退会改磁盘文件，
+ * 必须挡住背后交互，避免用户在菜单开着时又发送新消息导致检查点漂移。
+ */
+.rewind-backdrop {
+  position: fixed; inset: 0; z-index: 60;
+  background: rgba(20, 32, 56, .28);
+  display: flex; align-items: center; justify-content: center;
+  padding: 24px;
+}
+.rewind-panel {
+  width: min(560px, 100%); max-height: min(72vh, 640px);
+  display: flex; flex-direction: column;
+  background: #fbfcfe; border: 1px solid #d8e2f2; border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(23, 40, 77, .18);
+  overflow: hidden;
+}
+.rewind-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 11px 13px; border-bottom: 1px solid #e6edf8; background: #f6f9fe;
+}
+.rewind-title {
+  display: inline-flex; align-items: center; gap: 7px;
+  font-size: 12.5px; font-weight: 500; color: #1d3557;
+}
+.rewind-x {
+  border: none; background: transparent; cursor: pointer; color: #6b7c99;
+  display: inline-flex; padding: 3px; border-radius: 5px;
+}
+.rewind-x:hover { background: #e8eefb; color: #1d3557; }
+
+.rewind-loading,
+.rewind-empty {
+  padding: 28px 18px; text-align: center; font-size: 12px; color: #5b6b86;
+  display: flex; flex-direction: column; align-items: center; gap: 7px;
+}
+.rewind-loading { flex-direction: row; justify-content: center; gap: 8px; }
+.rewind-empty-sub { font-size: 11px; color: #8496b0; line-height: 1.6; }
+
+/* 列表：长标签要省略，但不能把右侧元信息挤出去（踩过 attach-chip 的坑） */
+.rewind-list {
+  overflow-y: auto; padding: 7px; display: flex; flex-direction: column; gap: 3px;
+  min-height: 0;
+}
+.rewind-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  width: 100%; text-align: left; cursor: pointer;
+  border: 1px solid transparent; background: transparent; border-radius: 7px;
+  padding: 7px 9px; font-size: 12px; color: #253952;
+}
+.rewind-item:hover { background: #eef3fc; }
+.rewind-item.is-on { background: var(--blue-soft); border-color: #b9cdf7; color: #1a3d8f; }
+.rewind-item-label {
+  min-width: 0; flex: 1 1 auto;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.rewind-item-meta {
+  flex: 0 0 auto; display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10.5px; color: #6b7c99;
+}
+.rewind-item.is-on .rewind-item-meta { color: #2f5fd0; }
+
+.rewind-scopes {
+  display: flex; gap: 6px; padding: 9px 13px; border-top: 1px solid #e6edf8;
+  background: #f8fafe; flex-wrap: wrap;
+}
+.rewind-scope {
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  border: 1px solid #d8e2f2; background: #fff; color: #3a4f6e;
+  border-radius: 7px; padding: 5px 9px; font-size: 11.5px;
+}
+.rewind-scope.is-on { background: var(--blue-soft); border-color: #9fbcf7; color: #1a3d8f; }
+.rewind-scope:disabled { opacity: .45; cursor: not-allowed; }
+
+.rewind-note {
+  margin: 0; padding: 0 13px 8px; font-size: 11px; color: #8a6242;
+  display: flex; align-items: center; gap: 5px;
+}
+.rewind-note.is-bad { color: #b23b3b; }
+
+.rewind-result {
+  margin: 0 13px 9px; padding: 8px 10px; border-radius: 7px;
+  background: #f1f7f4; border: 1px solid #cfe6da; font-size: 11.5px; color: #26553f;
+}
+.rewind-result-line { display: flex; flex-wrap: wrap; gap: 10px; }
+.rewind-result-line .ok { color: #1f7a55; }
+.rewind-result-line .bad { color: #b23b3b; }
+.rewind-detail {
+  margin: 6px 0 0; padding-left: 16px; font-size: 11px; color: #6b7c99;
+}
+.rewind-detail.is-bad { color: #a3392f; }
+
+.rewind-foot {
+  display: flex; justify-content: flex-end; gap: 7px;
+  padding: 10px 13px; border-top: 1px solid #e6edf8; background: #f6f9fe;
+}
+.rewind-btn {
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  border-radius: 7px; padding: 6px 13px; font-size: 12px; border: 1px solid transparent;
+}
+.rewind-btn.ghost { background: #fff; border-color: #d8e2f2; color: #3a4f6e; }
+.rewind-btn.ghost:hover { background: #eef3fc; }
+.rewind-btn.primary { background: var(--blue); color: #fff; }
+.rewind-btn.primary:hover { filter: brightness(1.05); }
+.rewind-btn:disabled { opacity: .55; cursor: not-allowed; }

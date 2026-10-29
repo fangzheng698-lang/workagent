@@ -10,6 +10,7 @@ import { CortexAvatar } from "../CortexAvatar";
 import { AttachmentBar, flattenFiles, filePathOfMany, pathsFromFiles, dirFlagsFromItems, useAutoGrow, usePrefixComposer } from "../Composer";
 import { classifyOutgoing } from "../slash-commands";
 import { ApprovalCard } from "../Approval";
+import { RewindMenu, type RewindItem } from "../RewindMenu";
 import { SkillDraftCard } from "../SkillDraftCard";
 import { ContextPopover } from "../ContextPopover";
 import { ModelPicker } from "../ModelPicker";
@@ -145,6 +146,12 @@ export default function ChatPage({
   const [files, setFiles] = useState<string[]>([]);
   const [skills, setSkills] = useState<import("../bridge").SkillInfo[]>([]);
   const [shellOut, setShellOut] = useState<string | null>(null);
+  /* ── 回退菜单（`/rewind`）── */
+  const [rewindOpen, setRewindOpen] = useState(false);
+  const [rewindItems, setRewindItems] = useState<RewindItem[]>([]);
+  const [rewindLoading, setRewindLoading] = useState(false);
+  const [rewindBusy, setRewindBusy] = useState(false);
+  const [rewindResult, setRewindResult] = useState<Parameters<typeof RewindMenu>[0]["result"]>(null);
   /**
    * 工作模式：持续状态，不是单条消息的前缀。
    * 切换后之后每条消息都按该方式执行（详见 modes.ts 的说明）。
@@ -304,6 +311,17 @@ export default function ChatPage({
           const r = await rt.setThinkingLevel(action.level);
           notify(r.ok ? `本会话思考档位：${r.level}` : r.error);
         })();
+        return;
+      }
+      if (action.kind === "rewind") {
+        /**
+         * ★ 从补全列表选中 `/rewind` 走的是**这条**路径，不是 `send()`。
+         *
+         * 踩过：只在 `send()` 里接了 rewind，于是打字 `/rewind` 再回车
+         * （内置命令选中即执行 → onCommand）落到"未知命令：/rewind"，
+         * 用户看到命令明明在补全列表里、点了却没反应。
+         */
+        openRewind(action.scope);
         return;
       }
       notify(`未知命令：/${name}`);
@@ -809,6 +827,54 @@ export default function ChatPage({
     </div>
   ) : null;
 
+  /**
+   * 打开回退菜单（`/rewind`）。
+   *
+   * ## 为什么单独抽一个函数
+   *
+   * `/rewind` 有**两个入口**：
+   *   · 打字回车 → 内置命令补全选中 → `onCommand`
+   *   · 直接走 `send()` 的斜杠分支
+   *
+   * 两处各写一份必然漂移 —— 已经在补全那条漏过一次：命令在补全列表里
+   * 点得到，却落到最后的"未知命令"。所以只留一个实现。
+   *
+   * @param scope 带范围时直接退到最新检查点，跳过菜单选择
+   */
+  const openRewind = (scope: "both" | "code" | "conversation" | null) => {
+    void (async () => {
+      if (rt.conn !== "ready") {
+        notify(rt.conn === "unavailable" ? "需在 Electron 窗口内运行" : `运行时未就绪：${rt.error || "启动中"}`);
+        return;
+      }
+      setRewindOpen(true);
+      setRewindResult(null);
+      setRewindLoading(true);
+      const r = await rt.listCheckpoints();
+      setRewindLoading(false);
+      if (!r.ok) {
+        notify(r.error ?? "读取检查点失败");
+        setRewindOpen(false);
+        return;
+      }
+      setRewindItems(r.items);
+      if (!scope) return;
+
+      const latest = r.items[r.items.length - 1];
+      if (!latest) {
+        notify("还没有可回退的检查点");
+        setRewindOpen(false);
+        return;
+      }
+      /* 这一轮没改文件时 `code` 无法执行 —— 降级成只退对话 */
+      const eff = scope === "code" && !latest.hasCode ? "conversation" : scope;
+      setRewindBusy(true);
+      const out = await rt.rewind(latest.entryId, eff, latest.codeId);
+      setRewindBusy(false);
+      setRewindResult(out as never);
+    })();
+  };
+
   const send = async (text = prompt) => {
     /**
      * 目标模式：先验目标本身，且流式期间不排队。
@@ -841,6 +907,18 @@ export default function ChatPage({
       });
       if (action.kind === "reject") {
         notify(action.message);
+        return;
+      }
+      if (action.kind === "rewind") {
+        /**
+         * `/rewind` —— 打开回退菜单；带范围参数时直接退到最新检查点。
+         *
+         * 实现在 `openRewind` 里，因为补全选中走的是另一条路径
+         * （`onCommand`），两处必须共用同一份逻辑。
+         */
+        setPrompt("");
+        saveDraft(activeConvId, "");
+        openRewind(action.scope);
         return;
       }
       if (action.kind === "compact" || action.kind === "undo" || action.kind === "thinking") {
@@ -1776,6 +1854,40 @@ export default function ChatPage({
     onDrop: dropFiles,
   };
 
+  /**
+   * 回退菜单节点 —— **必须在两个 return 里都挂**。
+   *
+   * ## 为什么抽成变量（踩过的坑）
+   *
+   * 这个组件有两条渲染路径：`isHome`（空会话欢迎页）走一个提前 `return`，
+   * 有对话时走另一个。我最初只挂在了后者，于是**在首页按 `/rewind`
+   * 什么都不出现** —— 而首页恰恰是最常见的场景（刚打开就想回退上一次）。
+   *
+   * 更隐蔽的是门禁当时只报了"菜单不存在"，看不出是"挂错了分支"，
+   * 因为两条路径的 DOM 都长得像正常页面。
+   *
+   * 抽成变量 + 两处挂载，就不会再漏。
+   */
+  const rewindMenu = rewindOpen ? (
+    <RewindMenu
+      items={rewindItems}
+      loading={rewindLoading}
+      busy={rewindBusy}
+      result={rewindResult}
+      onCancel={() => {
+        setRewindOpen(false);
+        setRewindResult(null);
+      }}
+      onConfirm={async (entryId, scope) => {
+        setRewindBusy(true);
+        setRewindResult(null);
+        const out = await rt.rewind(entryId, scope, rewindItems.find((i) => i.entryId === entryId)?.codeId);
+        setRewindBusy(false);
+        setRewindResult(out as never);
+      }}
+    />
+  ) : null;
+
   if (isHome) {
     return (
       <div className={`chat-page${dragging ? " dragging" : ""}`} {...pageDnd}>
@@ -1828,6 +1940,8 @@ export default function ChatPage({
             当前配置「{activePreset.name}」：{activeToolCount} 个工具 · {trustLabel}
           </div>
         )}
+        {/* 首页也要挂：空会话时按 /rewind 是最常见的场景 */}
+        {rewindMenu}
       </div>
     );
   }
@@ -2139,6 +2253,8 @@ export default function ChatPage({
           ))}
         </div>
       ) : null}
+      {/* 回退菜单（两条渲染路径共用同一份，见 `rewindMenu` 的说明） */}
+      {rewindMenu}
       {composer}
     </div>
   );
