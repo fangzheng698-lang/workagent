@@ -373,7 +373,7 @@ check("记忆面板返回多层结构（semantic + user + 萃取状态）",
   `语义 ${mi0?.semanticCount} / 画像 ${mi0?.userCount} auto=${mi0?.autoExtract}`);
 check("USER.md 路径与 MEMORY.md 同目录不同文件",
   Boolean(mi0?.userPath) && mi0?.userPath !== mi0?.path && mi0.userPath.endsWith("USER.md"));
-check("自动萃取默认关闭（不会静默改写用户记忆）", mi0?.autoExtract === false);
+check("自动萃取默认开启", mi0?.autoExtract === true);
 
 /**
  * 真实萃取：走 IPC → 运行时 → 桩网关 → 解析 → 写 MEMORY.md / USER.md。

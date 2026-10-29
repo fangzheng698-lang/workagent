@@ -131,8 +131,8 @@ check("记忆分区新增用户画像层（USER.md）", memBody.includes("用户
 check("记忆分区有自动萃取开关", memBody.includes("自动记忆萃取"));
 check("记忆分区有立即萃取按钮", memBody.includes("立即萃取"));
 check("记忆分区保留原注入开关", memBody.includes("自动注入记忆"));
-check("自动萃取默认关（不默认静默改写用户的记忆文件）",
-  (await count(".settings-panel .switch.on")) <= 1);
+check("自动萃取默认开",
+  (await count(".settings-panel .switch.on")) >= 1);
 
 /* ⑦b 头像弹出菜单：分组入口必须真实可达（点两项验证跳转） */
 const profileBtn = page.locator(".profile.as-btn");

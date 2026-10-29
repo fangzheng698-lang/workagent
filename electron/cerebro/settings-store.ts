@@ -211,8 +211,8 @@ export const DEFAULT_SETTINGS: Settings = {
   trust: "partial",
   activeAgentId: "coding",
   memoryEnabled: true,
-  // 默认关：每轮多一次模型调用，且会改写用户的记忆文件，必须显式开启
-  memoryAutoExtract: false,
+  // 默认开。用户关掉后会落盘，下次启动仍尊重那个选择。没网关时萃取自己跳过。
+  memoryAutoExtract: true,
   // 24KB：足以容纳 120+ 条事实，作用是兜住异常增长，不是压榨正常用量
   memoryBudgetBytes: 24 * 1024,
   /* 缺省即开。显式 false 才关。缓存账不再当门。 */

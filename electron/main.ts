@@ -504,7 +504,7 @@ app.whenReady().then(() => {
             // 网关覆盖（设置页写入的优先于 .env.local / 环境变量）
             gateway: settings.gateway,
             memoryEnabled: settings.memoryEnabled !== false,
-            memoryAutoExtract: settings.memoryAutoExtract === true,
+            memoryAutoExtract: settings.memoryAutoExtract !== false,
             /**
              * L1 轻量清理开关。从 settings 读回，**不接收渲染层在
              * pi:start 里传的值** —— 理由同 memoryBudget / policy：
