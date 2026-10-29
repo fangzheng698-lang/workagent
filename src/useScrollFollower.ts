@@ -32,6 +32,8 @@ import {
 
 export type ScrollFollower = {
   scrollRef: React.RefObject<HTMLDivElement>;
+  /** 绑到滚动容器。用回调而不是 ref 对象，才能在容器晚出现时重新挂监听。 */
+  bindScrollRef: (node: HTMLDivElement | null) => void;
   /** 用户当前是否处于"跟随底部"状态。 */
   pinned: boolean;
   /** 是否显示"回到最新"按钮（跟随被解除、且有内容可回）。 */
@@ -50,6 +52,17 @@ export type ScrollFollower = {
  */
 export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFollower {
   const scrollRef = useRef<HTMLDivElement>(null);
+  /**
+   * 滚动容器晚于 hook 首次渲染才出现。
+   *
+   * 普通 ref 赋值不会让 effect 重跑。首页先渲染时监听 effect 读到 null，
+   * 之后容器出现也不会再挂监听。回调 ref 负责把“节点出现”变成一次渲染。
+   */
+  const [scrollNode, setScrollNode] = useState<HTMLDivElement | null>(null);
+  const bindScrollRef = useCallback((node: HTMLDivElement | null) => {
+    scrollRef.current = node;
+    setScrollNode(node);
+  }, []);
   const [pinned, setPinned] = useState(true);
   const pinnedRef = useRef(true);
   /** 最近一次真实手势的时间。**只有**手势事件会写它。 */
@@ -123,7 +136,14 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
    * 而"是不是人滚的"只有手势知道。分开采集，合起来判定。
    */
   useEffect(() => {
-    const el = scrollRef.current;
+    /**
+     * 不能读 `scrollRef.current`。
+     *
+     * 首页阶段这个 effect 会先跑一次，那时容器还不存在。React 的 effect
+     * 依赖不会因为 ref 赋值而重跑，于是手势监听永远挂不上，后续上翻
+     * 不会被记成用户意图，内容一增高就被贴底拽回去。
+     */
+    const el = scrollNode;
     if (!el) return;
     const mark = () => {
       lastGestureAtRef.current = Date.now();
@@ -137,7 +157,7 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
       }
       cancelAnimationFrame(rafRef.current);
     };
-  }, []);
+  }, [scrollNode]);
 
   const onScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -183,13 +203,12 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
    * 所以 MutationObserver 负责把新子节点纳入观察。
    */
   useEffect(() => {
-    const el = scrollRef.current;
     /**
-     * ref 可能还没挂上 —— `isHome` 分支渲染的是首页，`.conversation`
-     * 根本不存在。等下一次 deps 变化（blocks 到达）时 effect 会重跑，
-     * 那时 ref 才有值。这里直接等即可，**不要**用计时常量重试
-     * （那又变成猜时间了）。
+     * 容器可能还没挂上 —— `isHome` 分支渲染的是首页，`.conversation`
+     * 根本不存在。这里依赖回调 ref 写入的节点，节点一出现 effect 会重跑。
+     * **不要**用计时常量重试（那又变成猜时间了）。
      */
+    const el = scrollNode;
     if (!el) return;
 
     const ro = new ResizeObserver(() => {
@@ -232,7 +251,7 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
       ro.disconnect();
       mo.disconnect();
     };
-  }, [pinToBottom, resetKey]);
+  }, [pinToBottom, resetKey, scrollNode]);
 
   /**
    * 内容变化 → 跟随贴底 + 持续轮询直到**真正稳定**。
@@ -302,7 +321,15 @@ export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFoll
   }, deps);
 
   const showJump = !pinned;
-  return { scrollRef, pinned, showJump, onScroll, jumpToLatest, pinToBottom };
+  return {
+    scrollRef,
+    bindScrollRef,
+    pinned,
+    showJump,
+    onScroll,
+    jumpToLatest,
+    pinToBottom,
+  };
 }
 
 /** 供门禁静态断言使用的常量出口（避免判据散落在 hook 里）。 */

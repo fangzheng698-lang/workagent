@@ -77,6 +77,13 @@ const DEFAULT_BATCH = [
    */
   { name: "verify-min-visible-e2e",       est: 180, what: "折叠：结束后保持展开约 3 秒" },
   /**
+   * 流式上翻不被拽回。
+   *
+   * 纯函数证明不了这件事：首页先渲染时滚动容器还不存在，手势监听
+   * 若只挂一次，之后上翻不会被记成用户意图。必须从首页进入对话再测。
+   */
+  { name: "verify-scroll-jitter-e2e",     est: 60,  what: "滚动：上翻后底部增高不拽回" },
+  /**
    * 思考块展示（历史回填 / 折叠可辨识 / 展开看全文 / 面板只元数据）。
    *
    * ⚠️ **前置依赖**：本机 `~/CerebroWorkspace` 下要有带 thinking 的
