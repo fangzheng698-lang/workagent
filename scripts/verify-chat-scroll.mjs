@@ -121,7 +121,23 @@ const measure = async (tag) => {
 };
 
 const initial = await measure("初始      ");
-check("真实会话渲染出内容", initial.blocks > 5, `blocks=${initial.blocks}`);
+/**
+ * ⚠️ 判据不能是"blocks 数量多"。
+ *
+ * 这里踩过：原来写 `initial.blocks > 5`，但 `.conversation` 的子节点是
+ * **turn**（一问一答算一个），不是消息条数。实测那个"最忙会话"有 248 条
+ * 历史消息，却只有 3 个 turn —— 断言永远红，看起来像渲染坏了。
+ *
+ * 真正的意图是"历史回填成功了"，所以判据分两层：
+ *   1. 主进程确实有历史（历史没丢）
+ *   2. DOM 里确实渲染出了 turn（回填到了界面）
+ */
+const histCount = await page.evaluate(async () => {
+  const h = await window.cerebro?.history?.();
+  return Array.isArray(h) ? h.length : 0;
+});
+check("主进程持有历史记录", histCount > 0, `${histCount} 条`);
+check("真实会话渲染出内容", initial.blocks > 0, `blocks=${initial.blocks}（turn 数，非消息数）`);
 check(
   "初始加载后最后一条可见（异步渲染完成后）",
   !initial.none && initial.inView,
