@@ -341,6 +341,14 @@ check("上翻后的程序滚动必须直接停手，不能按高度差改 scroll
   assert.match(src, /userScrolledAwayRef\.current\) return/);
 });
 
+check("助手正文不能把 Markdown 空行再画成空白", () => {
+  const css = fs.readFileSync(path.resolve("src/styles.css"), "utf8");
+  const plain = css.match(/\.message-content\.plain \{[^}]*\}/)?.[0] ?? "";
+  assert.match(plain, /white-space:\s*normal/);
+  assert.match(css, /\.md-body p,/);
+  assert.doesNotMatch(plain, /white-space:\s*pre-wrap/);
+});
+
 check("手势监听必须等滚动容器出现后再挂", () => {
   const src = fs.readFileSync(path.resolve("src/useScrollFollower.ts"), "utf8");
   const chat = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf8");
