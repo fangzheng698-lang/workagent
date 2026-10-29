@@ -18,8 +18,17 @@ import { DEFAULT_DENSITY, normalizeDensity, type TranscriptDensity } from "./den
 import { DEFAULT_POLICY, type SessionPolicy } from "./permission";
 import { approvalOutcomeBlocks } from "./approval-note";
 import { compactionStillRunning } from "./compaction";
+import { interpretSkillDraftConfirm } from "../electron/cerebro/skill-draft.ts";
+import type { SkillDraftConfirmResult } from "../electron/cerebro/skill-draft.ts";
 
 export type ConnState = "idle" | "starting" | "ready" | "error" | "unavailable";
+
+export interface SkillDraftCard {
+  action: "update" | "create";
+  name: string;
+  reason: "repeat-success" | "user-correction";
+  preview: string;
+}
 
 export interface ToolInvocation {
   callId: string;
@@ -275,6 +284,9 @@ export function usePiRuntime() {
   const approvalMeta = useRef(new Map<string, { tool: string; target: string }>());
   /** 正在处理中的审批 id（防重复点击）。 */
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
+  /** 待确认的技能草案。没有事件就没有卡，不从本地猜测。 */
+  const [skillDraft, setSkillDraft] = useState<SkillDraftCard | null>(null);
+  const [skillDraftBusy, setSkillDraftBusy] = useState(false);
   /** 自动重试状态（null = 没在重试）。 */
   const [retry, setRetry] = useState<{ attempt: number; max: number; delayMs: number; message: string } | null>(null);
 
@@ -798,6 +810,16 @@ export function usePiRuntime() {
             ];
             });
           }
+          return;
+
+        case "skill-draft":
+          if (!e.name || !e.preview.trim()) return;
+          setSkillDraft({
+            action: e.action,
+            name: e.name,
+            reason: e.reason,
+            preview: e.preview,
+          });
           return;
 
         case "error":
@@ -1676,6 +1698,56 @@ export function usePiRuntime() {
     return b.credentialStoreSecure();
   }, []);
 
+  const confirmSkillDraft = useCallback(async (confirmed: boolean) => {
+    const b = bridge();
+    if (!b) return;
+    setSkillDraftBusy(true);
+    try {
+      const result = await b.confirmSkillDraft(confirmed);
+      const outcome: SkillDraftConfirmResult = interpretSkillDraftConfirm(confirmed, result);
+      setSkillDraft(null);
+      if (outcome.status === "discarded") return;
+      if (outcome.status === "installed") {
+        setBlocks((prev) => [...prev, {
+          id: nextId(),
+          kind: "notice",
+          quiet: true,
+          at: Date.now(),
+          text: `已建立技能骨架：${outcome.file}`,
+        }]);
+        await refresh();
+        return;
+      }
+      if (outcome.status === "needs-review") {
+        const reviewed = await b.installSkill({
+          source: "generated",
+          name: outcome.name,
+          markdown: outcome.markdown,
+          confirmed: true,
+        });
+        setBlocks((prev) => [...prev, {
+          id: nextId(),
+          kind: reviewed.ok ? "notice" : "error",
+          quiet: reviewed.ok,
+          at: Date.now(),
+          text: reviewed.ok
+            ? `已更新技能「${outcome.name}」`
+            : `技能未写入：${reviewed.error || "审查未通过"}`,
+        }]);
+        if (reviewed.ok) await refresh();
+        return;
+      }
+      setBlocks((prev) => [...prev, {
+        id: nextId(),
+        kind: "error",
+        at: Date.now(),
+        text: outcome.error,
+      }]);
+    } finally {
+      setSkillDraftBusy(false);
+    }
+  }, [refresh]);
+
   const installSkill = useCallback(async (req: Parameters<NonNullable<ReturnType<typeof bridge>>["installSkill"]>[0]) => {
     const b = bridge();
     if (!b) return { ok: false, error: "无桥接" };
@@ -1831,6 +1903,7 @@ export function usePiRuntime() {
     projectMemory, saveProjectMemory,
     filetree, skills, chooseFiles, savePastedImage, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
+    skillDraft, skillDraftBusy, confirmSkillDraft,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
     auditInstall, installMcp, uninstallMcp, probeMcp, dryRunMcp,
     toolSecrets, setToolSecret, credentialStoreSecure,

@@ -10,6 +10,7 @@ import { CortexAvatar } from "../CortexAvatar";
 import { AttachmentBar, flattenFiles, filePathOfMany, pathsFromFiles, dirFlagsFromItems, useAutoGrow, usePrefixComposer } from "../Composer";
 import { classifyOutgoing } from "../slash-commands";
 import { ApprovalCard } from "../Approval";
+import { SkillDraftCard } from "../SkillDraftCard";
 import { ContextPopover } from "../ContextPopover";
 import { ModelPicker } from "../ModelPicker";
 import { PlusMenu } from "../PlusMenu";
@@ -2106,8 +2107,15 @@ export default function ChatPage({
         钉在输入框上方、滚动容器之外：往上翻不会把卡带走。
         多张卡各自倒计时，点了一张不等于另外几张也放行。
       */}
-      {askedApprovals.length > 0 ? (
+      {askedApprovals.length > 0 || rt.skillDraft ? (
         <div className="approval-dock" aria-label="待确认的操作">
+          {rt.skillDraft ? (
+            <SkillDraftCard
+              draft={rt.skillDraft}
+              busy={rt.skillDraftBusy}
+              onConfirm={(confirmed) => void rt.confirmSkillDraft(confirmed)}
+            />
+          ) : null}
           {askedApprovals.map((a) => (
             <ApprovalCard
               key={a.id}

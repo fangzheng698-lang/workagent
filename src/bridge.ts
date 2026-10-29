@@ -19,6 +19,8 @@ export type RuntimeEvent =
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
   /** 自动记忆萃取结论（本轮沉淀进 MEMORY.md / USER.md 多少条；仅真写入时发出）。 */
   | { type: "memory-updated"; applied: number; skipped: number }
+  /** 技能草案。只通知，不表示已安装。 */
+  | { type: "skill-draft"; action: "update" | "create"; name: string; reason: "repeat-success" | "user-correction"; preview: string }
   /** 会话内任务清单（模型通过 task_list 工具维护，UI 只渲染）。 */
   | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" }>; revision: number }
   /** 绕过审计（仅在有需要提醒的项时发出）。 */
@@ -1032,6 +1034,12 @@ export interface CerebroBridge {
   toolSecrets(owner?: string): Promise<SecretInfo[]>;
   setToolSecret(p: { owner: string; key: string; value: string }): Promise<{ ok: boolean; error?: string }>;
   credentialStoreSecure(): Promise<boolean>;
+  confirmSkillDraft(confirmed: boolean): Promise<{
+    ok: boolean;
+    error?: string;
+    file?: string;
+    pendingInstall?: { name: string; markdown: string };
+  }>;
   installSkill(req: {
     source: "generated" | "directory" | "git"; name: string;
     markdown?: string; directory?: string; repoUrl?: string; relPath?: string;

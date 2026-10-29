@@ -50,6 +50,7 @@ import {
   buildExtractPrompt,
   parseMemoryDiff,
   dropTruncatedTail,
+  retryRejectedAdds,
   shouldExtract,
   splitBullets,
 } from "./memory-ops.js";
@@ -219,6 +220,13 @@ import { resolveGateway, type GatewayConfig } from "./cerebro/gateway.js";
  */
 type ResolvedModel = NonNullable<ReturnType<ModelRegistry["find"]>>;
 import { MemoryCredentialStore } from "./cerebro/memory-credential-store.js";
+import {
+  emptyMemorySnapshot,
+  resolveMemoryInjection,
+  shouldInvalidateSnapshot,
+  type MemorySnapshot,
+} from "./cerebro/memory-snapshot.js";
+import { decideSkillDraft, skillDraftNotice, type SkillDraft } from "./cerebro/skill-draft.js";
 import {
   CEREBRO_WORKSPACE,
   isUnder,
@@ -396,6 +404,8 @@ export type RuntimeEvent =
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
   /** 自动记忆萃取结论（本轮沉淀进 MEMORY.md / USER.md 多少条；仅真写入时发出）。 */
   | { type: "memory-updated"; applied: number; skipped: number }
+  /** 技能草案。只通知，不表示已安装。preview 是步骤摘要，不是已写入的技能。 */
+  | { type: "skill-draft"; action: "update" | "create"; name: string; reason: "repeat-success" | "user-correction"; preview: string }
   /** 会话内任务清单（模型通过 task_list 工具维护，UI 只渲染）。 */
   | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" }>; revision: number }
   /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
@@ -847,6 +857,15 @@ export class PiRuntime {
   private lastExtractedTurn = -1;
   private lastExtractAt: number | null = null;
   private lastExtractOps = 0;
+  /**
+   * 发给模型的记忆快照。自动萃取落盘不刷新它。
+   * generation 变了（换会话 / 手改保存）才重新读盘。
+   */
+  private memorySnapshot: MemorySnapshot = emptyMemorySnapshot();
+  private userSnapshot: MemorySnapshot = emptyMemorySnapshot();
+  private memorySnapshotGeneration = 0;
+  /** 最近一份技能草案。未确认前不得安装。 */
+  private pendingSkillDraft: SkillDraft | null = null;
   /** 资源加载器（技能/提示模板/扩展都在它里面，供 listSkills 查询）。 */
   private resourceLoader: DefaultResourceLoader | null = null;
   /** 待审批的 shell 调用（callId → resolve）。用 Map 而非队列，支持并发审批。 */
@@ -1723,6 +1742,7 @@ export class PiRuntime {
       conversationId: next.conversationId,
       projectId: next.projectId,
     };
+    this.invalidateMemorySnapshot("session");
     const ws = this.workspace;
     if (!ws || ws !== prevWs) {
       /* 身份已经写进 opts。调用方必须立刻整段重建，不能留在这个半切换状态发消息。 */
@@ -1984,6 +2004,7 @@ export class PiRuntime {
          * 萃取再慢也不能拖住"本轮已结束"的判定。
          */
         void this.runMemoryExtract();
+        this.noteSkillDraft();
         this.emit({ type: "turn-end" });
         this.pushContext();
         this.pushStats();
@@ -2399,8 +2420,27 @@ export class PiRuntime {
          * 缓存的症状是"我明明改了它还是不知道"—— 比没有记忆更糟。
          * 文件只有几 KB，读一次的成本可以忽略。
          */
-        const memory = this.readMemory();
-        const userProfile = this.readUserProfile();
+        /**
+         * 会话内冻结：本轮第一次注入时读盘并记住。
+         * 同轮后续请求、以及本轮萃取落盘，都不再改已经发给模型的块。
+         * 换会话 / 手改保存会把快照作废，下一轮重新读盘。
+         */
+        const memoryLive = this.readMemory();
+        const memoryResolved = resolveMemoryInjection(
+          this.memorySnapshot,
+          this.memorySnapshotGeneration,
+          memoryLive,
+        );
+        this.memorySnapshot = memoryResolved.snapshot;
+        const memory = memoryResolved.text;
+        const profileLive = this.readUserProfile();
+        const profileResolved = resolveMemoryInjection(
+          this.userSnapshot,
+          this.memorySnapshotGeneration,
+          profileLive,
+        );
+        this.userSnapshot = profileResolved.snapshot;
+        const userProfile = profileResolved.text;
         const blocks: string[] = [];
         if (persona) blocks.push(`<cerebro-agent-profile>\n${persona}\n</cerebro-agent-profile>`);
         /**
@@ -6208,6 +6248,7 @@ export class PiRuntime {
       /* 时间戳是增益，失败不影响保存结果 */
     }
     this.opts = { ...this.opts, memoryEnabled: enabled };
+    this.invalidateMemorySnapshot(enabled ? "manual-save" : "disabled");
     return { ok: true, path: p };
   }
 
@@ -6221,7 +6262,118 @@ export class PiRuntime {
     } catch (e) {
       return { ok: false, error: `画像写入失败：${(e as Error).message}` };
     }
+    this.invalidateMemorySnapshot("manual-save");
     return { ok: true, path: p };
+  }
+
+  /**
+   * 作废记忆快照。自动萃取传入 extract 时这里什么都不做 ——
+   * 那条路径存在，是为了让“落盘不等于刷新提示”在调用点可见。
+   */
+  private invalidateMemorySnapshot(reason: "session" | "manual-save" | "disabled" | "extract"): void {
+    if (!shouldInvalidateSnapshot(reason)) return;
+    this.memorySnapshotGeneration += 1;
+    this.memorySnapshot = emptyMemorySnapshot();
+    this.userSnapshot = emptyMemorySnapshot();
+  }
+
+  /**
+   * 重复做法只记草案，不安装。
+   *
+   * 第一次成功不产草案。同一类再成功，或用户纠正过，才生成。
+   * 已有同类技能时 action=update，避免每轮新建一个近重复技能。
+   */
+  private noteSkillDraft(): void {
+    const steps = this.turnToolCalls
+      .map((c) => String(c.tool ?? "").trim())
+      .filter(Boolean);
+    const task = this.turnUserText.trim();
+    const corrected = /不对|不是|错了|不要这样|重做|改成/.test(task);
+    const decision = decideSkillDraft({
+      task,
+      steps,
+      priorSuccesses: this.priorSuccessCount(task),
+      corrected,
+      existing: this.skillIndex(),
+    });
+    if (!decision.ok) return;
+    const notice = skillDraftNotice(decision.draft);
+    if (!notice) return;
+    this.pendingSkillDraft = decision.draft;
+    this.emit({ type: "skill-draft", ...notice });
+  }
+
+  /** 只取技能名和描述，不读正文。草案阶段不该把全部技能灌进上下文。 */
+  private skillIndex(): Array<{ name: string; description: string }> {
+    try {
+      const root = this.skillsRoot();
+      if (!fs.existsSync(root)) return [];
+      return fs.readdirSync(root, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => {
+          const file = path.join(root, d.name, "SKILL.md");
+          const raw = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "";
+          const desc = /^description:\s*(.+)$/m.exec(raw)?.[1]?.trim() ?? "";
+          return { name: d.name, description: desc };
+        });
+    } catch {
+      return [];
+    }
+  }
+
+  /** 同一类任务此前成功过几次。日记只作计数，不注入。 */
+  private priorSuccessCount(task: string): number {
+    const key = task.trim().slice(0, 40);
+    if (key.length < 4) return 0;
+    try {
+      const dir = path.dirname(this.diaryPath());
+      if (!dir || !fs.existsSync(dir)) return 0;
+      let n = 0;
+      for (const name of fs.readdirSync(dir)) {
+        if (!name.endsWith(".md")) continue;
+        const text = fs.readFileSync(path.join(dir, name), "utf-8");
+        if (text.includes(key)) n += 1;
+      }
+      return n;
+    } catch {
+      return 0;
+    }
+  }
+
+  /** 供 UI 取草案。没有草案时返回 null，不伪装成已安装。 */
+  peekSkillDraft(): SkillDraft | null {
+    return this.pendingSkillDraft;
+  }
+
+  /**
+   * 确认草案后才安装。
+   *
+   * update 走现有审查安装器；create 只建骨架，正文仍等用户再确认写入。
+   * 未确认调用这里直接拒绝。
+   */
+  confirmSkillDraft(confirmed: boolean):
+    | { ok: true; file: string }
+    | { ok: false; error: string; pendingInstall?: { name: string; markdown: string } } {
+    const draft = this.pendingSkillDraft;
+    if (!draft) return { ok: false, error: "没有待确认的技能草案" };
+    if (!confirmed) {
+      this.pendingSkillDraft = null;
+      return { ok: false, error: "未确认，不写入技能" };
+    }
+    this.pendingSkillDraft = null;
+    if (draft.action === "update") {
+      /**
+       * 不在这里覆盖已有 SKILL.md。
+       * 返回待安装正文，调用方必须再走 installSkillFrom 的审查。
+       */
+      return {
+        ok: false,
+        error: `已有技能「${draft.targetName ?? draft.name}」，确认后仍须经过安装审查`,
+        pendingInstall: { name: draft.name, markdown: draft.markdown },
+      };
+    }
+    const description = draft.markdown.split("\n").find((l) => l.startsWith("description:"))?.slice(12).trim() || draft.name;
+    return this.createSkill(draft.name, description);
   }
 
   /** 切换自动记忆萃取（即时生效，无需重启）。 */
@@ -6378,10 +6530,30 @@ export class PiRuntime {
     }
     if (ops.length === 0) return empty;
 
-    const sem = applyMemoryOps(semantic, ops, "semantic");
-    const usr = applyMemoryOps(user, ops, "user");
+    const room = ops.filter((op) => op.op !== "ADD");
+    let sem = applyMemoryOps(semantic, ops, "semantic");
+    let usr = applyMemoryOps(user, ops, "user");
+    /**
+     * 写满即拒绝后的同一轮重试。
+     *
+     * 只用本轮已经解析出的 UPDATE/DELETE 腾位，再写被拒的 ADD。
+     * 不发第二次模型请求：那会让收尾变慢，失败时还可能再写一轮脏记忆。
+     * 腾完仍放不下就保持拒绝，原文不被猜测删除。
+     */
+    if (sem.rejected.length > 0) {
+      sem = retryRejectedAdds(semantic, sem.rejected, room, "semantic");
+    }
+    if (usr.rejected.length > 0) {
+      usr = retryRejectedAdds(user, usr.rejected, room, "user");
+    }
+    if (sem.rejected.length > 0 || usr.rejected.length > 0) {
+      console.warn(
+        `[memory-extract] 写满拒绝：semantic ${sem.rejected.length}，user ${usr.rejected.length}。` +
+          `${sem.retryHint || usr.retryHint}`,
+      );
+    }
     let applied = sem.applied.length + usr.applied.length;
-    const skipped = sem.skipped.length + usr.skipped.length;
+    const skipped = sem.skipped.length + usr.skipped.length + sem.rejected.length + usr.rejected.length;
 
     /**
      * 写入落点：semantic 层进**主域文件**，user 层始终进全局 USER.md。
@@ -6430,6 +6602,8 @@ export class PiRuntime {
     if (stamped.length > 0) this.stampFactsFreshness(stamped);
 
     this.lastExtractedTurn = this.turnCount;
+    /* 萃取落盘不得刷新已发给模型的快照。下一轮换代后才读新内容。 */
+    if (shouldInvalidateSnapshot("extract")) this.invalidateMemorySnapshot("extract");
     this.lastExtractAt = Date.now();
     this.lastExtractOps = applied;
     // 没写进去就不发事件 —— 不给 UI 制造噪音
