@@ -25,12 +25,14 @@ import {
 import {
   decideSkillDraft,
   draftRequiresConfirmation,
+  findLoadedSkill,
   findUmbrella,
   interpretSkillDraftConfirm,
   skillDraftNeedsCard,
   skillDraftNotice,
 } from "../electron/cerebro/skill-draft.ts";
 import { applySkillCuration, planSkillCuration, searchHistory } from "../electron/cerebro/skill-curation.ts";
+import { validateSkillStructure } from "../electron/cerebro/skill-structure.ts";
 
 test("写满拒绝：不改原文，并给出重试指令", () => {
   const current = "x".repeat(MAX_MEMORY_BYTES);
@@ -92,6 +94,37 @@ test("换会话才重新读盘；萃取不使快照失效", () => {
   assert.equal(shouldInvalidateSnapshot("session"), true);
 });
 
+test("一次性交付不产技能，工具名也不算步骤", () => {
+  const delivery = decideSkillDraft({
+    task: "你把结论输出一份到我桌面",
+    steps: ["write ~/Desktop/结论.md", "bash ls ~/Desktop"],
+    priorSuccesses: 2,
+    corrected: false,
+    existing: [],
+  });
+  assert.equal(delivery.ok, false);
+  if (!delivery.ok) assert.equal(delivery.reason, "one-shot-delivery");
+
+  const standing = decideSkillDraft({
+    task: "以后每次都把结论输出一份到我桌面",
+    steps: ["write ~/Desktop/结论.md", "bash ls ~/Desktop"],
+    priorSuccesses: 1,
+    corrected: false,
+    existing: [],
+  });
+  assert.equal(standing.ok, true);
+
+  const toolsOnly = decideSkillDraft({
+    task: "部署这个服务到测试环境",
+    steps: ["write", "bash"],
+    priorSuccesses: 2,
+    corrected: false,
+    existing: [],
+  });
+  assert.equal(toolsOnly.ok, false);
+  if (!toolsOnly.ok) assert.equal(toolsOnly.reason, "not-a-procedure");
+});
+
 test("第一次成功不产技能草案", () => {
   const d = decideSkillDraft({
     task: "部署这个服务到测试环境",
@@ -102,6 +135,59 @@ test("第一次成功不产技能草案", () => {
   });
   assert.equal(d.ok, false);
   if (!d.ok) assert.equal(d.reason, "first-success");
+});
+
+test("本轮加载过的技能优先于新建，也优先于文本同类", () => {
+  const existing = [
+    { name: "deploy-service", description: "部署这个服务到测试环境" },
+    { name: "release-check", description: "发布前检查清单" },
+  ];
+  assert.equal(findLoadedSkill(["missing", "release-check"], existing)?.name, "release-check");
+  const d = decideSkillDraft({
+    task: "部署这个服务到测试环境",
+    steps: ["读取配置", "执行部署命令"],
+    priorSuccesses: 1,
+    corrected: false,
+    existing,
+    loaded: ["release-check"],
+  });
+  assert.equal(d.ok, true);
+  if (d.ok) {
+    assert.equal(d.draft.action, "update");
+    assert.equal(d.draft.targetName, "release-check");
+  }
+});
+
+test("技能结构不完整就不能当合格草案", () => {
+  const skeleton = [
+    "---",
+    "name: deploy-service",
+    "description: 部署这个服务到测试环境",
+    "---",
+    "",
+    "## 触发条件",
+    "<!-- 待填 -->",
+    "",
+    "## 执行步骤",
+    "1. bash",
+    "",
+    "## 反模式（不要这样做）",
+    "",
+    "## 验证方法",
+    "",
+  ].join("\n");
+  const issues = validateSkillStructure(skeleton);
+  assert.equal(issues.some((issue) => issue.rule === "steps"), true);
+
+  const complete = decideSkillDraft({
+    task: "部署这个服务到测试环境",
+    steps: ["读取 deploy/config.json", "执行 bash deploy/build-go-binaries.sh sandbox"],
+    priorSuccesses: 1,
+    corrected: false,
+    existing: [],
+  });
+  assert.equal(complete.ok, true);
+  if (complete.ok) assert.deepEqual(validateSkillStructure(complete.draft.markdown), []);
 });
 
 test("第二次成功产草案，且已有同类时更新而不是新建", () => {

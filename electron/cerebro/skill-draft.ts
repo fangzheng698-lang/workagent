@@ -21,6 +21,11 @@ export interface SkillDraftInput {
   corrected: boolean;
   /** 已有技能索引。只看 name/description，不读正文。 */
   existing: SkillIndexEntry[];
+  /**
+   * 本轮读过正文的技能。
+   * 有它时优先更新它，不再按任务文本新建。
+   */
+  loaded?: string[];
 }
 
 export interface SkillDraft {
@@ -38,6 +43,18 @@ export type SkillDraftDecision =
   | { ok: false; reason: string };
 
 const MIN_STEPS = 2;
+
+/** 只有工具名，没有参数或做法，不能算步骤。 */
+const TOOL_ONLY = /^(read|write|edit|bash|powershell|grep|find|ls|fetch|web_search)$/i;
+
+/**
+ * 一次性交付。
+ *
+ * “把这份结论发到桌面”是这次任务的收尾，不是以后还能照做的做法。
+ * 只有用户明确说成长期要求时，才不按一次性处理。
+ */
+const ONE_SHOT_DELIVERY = /输出一份|输出到|到我桌面|发到我|发给我|放到桌面|写到桌面|保存到桌面|导出一份|拷到桌面|复制到桌面/;
+const STANDING_REQUEST = /每次|以后|总是|都要/;
 
 /** 归一后至少这么长才参与“是不是同一类”的判断，避免“修”“看”误合并。 */
 const MIN_KEY = 4;
@@ -74,6 +91,17 @@ export function skillNameForTask(task: string): string {
   return `proc-${hash.toString(16).padStart(8, "0").slice(0, 8)}`;
 }
 
+export function isOneShotDelivery(task: string): boolean {
+  const text = String(task ?? "").trim();
+  if (!text || STANDING_REQUEST.test(text)) return false;
+  return ONE_SHOT_DELIVERY.test(text);
+}
+
+/** 去掉只有工具名的步骤。`bash` 不是做法，`bash npm test` 才是。 */
+export function concreteSteps(steps: string[]): string[] {
+  return cleanSteps(steps).filter((step) => !TOOL_ONLY.test(step));
+}
+
 function cleanSteps(steps: string[]): string[] {
   const out: string[] = [];
   for (const step of steps ?? []) {
@@ -83,6 +111,20 @@ function cleanSteps(steps: string[]): string[] {
     if (out.length >= 8) break;
   }
   return out;
+}
+
+/** 本轮加载过的技能优先。名字必须真实存在，不能凭一次 read 造出目标。 */
+export function findLoadedSkill(
+  loaded: string[] | undefined,
+  existing: SkillIndexEntry[],
+): SkillIndexEntry | null {
+  const names = new Set((existing ?? []).map((skill) => skill.name));
+  for (const raw of loaded ?? []) {
+    const name = String(raw ?? "").trim();
+    if (!name || !names.has(name)) continue;
+    return (existing ?? []).find((skill) => skill.name === name) ?? null;
+  }
+  return null;
 }
 
 /**
@@ -136,15 +178,17 @@ function renderDraft(name: string, description: string, steps: string[], correct
  */
 export function decideSkillDraft(input: SkillDraftInput): SkillDraftDecision {
   const task = String(input.task ?? "").trim();
-  const steps = cleanSteps(input.steps);
+  const steps = concreteSteps(input.steps);
   if (!task) return { ok: false, reason: "no-task" };
+  if (isOneShotDelivery(task)) return { ok: false, reason: "one-shot-delivery" };
   if (steps.length < MIN_STEPS) return { ok: false, reason: "not-a-procedure" };
 
   const repeat = input.priorSuccesses >= 1;
   const corrected = input.corrected === true;
   if (!repeat && !corrected) return { ok: false, reason: "first-success" };
 
-  const umbrella = findUmbrella(task, input.existing ?? []);
+  const loaded = findLoadedSkill(input.loaded, input.existing ?? []);
+  const umbrella = loaded ?? findUmbrella(task, input.existing ?? []);
   const name = umbrella?.name || skillNameForTask(task);
   if (!/^[a-z0-9][a-z0-9-]{1,48}$/.test(name)) return { ok: false, reason: "bad-name" };
 
