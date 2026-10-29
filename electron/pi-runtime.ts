@@ -231,6 +231,7 @@ import {
   type MemorySnapshot,
 } from "./cerebro/memory-snapshot.js";
 import { decideSkillDraft, skillDraftNeedsCard, skillDraftNotice, type SkillDraft } from "./cerebro/skill-draft.js";
+import { validateSkillStructure } from "./cerebro/skill-structure.js";
 import { applySkillCuration, planSkillCuration, searchHistory } from "./cerebro/skill-curation.js";
 import {
   CEREBRO_WORKSPACE,
@@ -2045,6 +2046,11 @@ export class PiRuntime {
          * 是因为一轮可能产生几百个 delta —— 逐个写会打爆文件。
          */
         this.flushThinkingTrace();
+        /**
+         * 技能判定必须先于写日记。
+         * 日记按轮追加，若先写再数，本轮这句话会把自己算成“以前成功过”。
+         */
+        this.noteSkillDraft();
         this.writeDiaryEntry();
         /**
          * 完成自评：拿本轮的用户请求 + 最终答复，用同一个模型复核一次。
@@ -2059,7 +2065,6 @@ export class PiRuntime {
          * 萃取再慢也不能拖住"本轮已结束"的判定。
          */
         void this.runMemoryExtract();
-        this.noteSkillDraft();
         this.emit({ type: "turn-end" });
         this.pushContext();
         this.pushStats();
@@ -6446,7 +6451,11 @@ export class PiRuntime {
    */
   private noteSkillDraft(): void {
     const steps = this.turnToolCalls
-      .map((c) => String(c.tool ?? "").trim())
+      .map((c) => {
+        const tool = String(c.tool ?? "").trim();
+        const arg = String(c.arg ?? "").trim();
+        return arg ? `${tool} ${arg}` : tool;
+      })
       .filter(Boolean);
     const task = this.turnUserText.trim();
     const corrected = /不对|不是|错了|不要这样|重做|改成/.test(task);
@@ -6456,6 +6465,7 @@ export class PiRuntime {
       priorSuccesses: this.priorSuccessCount(task),
       corrected,
       existing: this.skillIndex(),
+      loaded: [...new Set(this.turnSkillHits)],
     });
     if (!decision.ok) return;
     const notice = skillDraftNotice(decision.draft);
@@ -6502,18 +6512,25 @@ export class PiRuntime {
     }
   }
 
-  /** 同一类任务此前成功过几次。日记只作计数，不注入。 */
+  /**
+   * 同一类任务此前成功过几次。日记只作计数，不注入。
+   *
+   * 只数标题行，且排除本轮刚刚写下的那条。
+   * 回复正文里复述用户原话，不能算另一次成功。
+   */
   private priorSuccessCount(task: string): number {
     const key = task.trim().slice(0, 40);
     if (key.length < 4) return 0;
     try {
       const dir = path.dirname(this.diaryPath());
       if (!dir || !fs.existsSync(dir)) return 0;
+      const needle = ` ${key}`;
       let n = 0;
       for (const name of fs.readdirSync(dir)) {
         if (!name.endsWith(".md")) continue;
-        const text = fs.readFileSync(path.join(dir, name), "utf-8");
-        if (text.includes(key)) n += 1;
+        for (const line of fs.readFileSync(path.join(dir, name), "utf-8").split("\n")) {
+          if (line.startsWith("## ") && line.includes(needle)) n += 1;
+        }
       }
       return n;
     } catch {
@@ -6553,8 +6570,7 @@ export class PiRuntime {
         pendingInstall: { name: draft.name, markdown: draft.markdown },
       };
     }
-    const description = draft.markdown.split("\n").find((l) => l.startsWith("description:"))?.slice(12).trim() || draft.name;
-    return this.createSkill(draft.name, description);
+    return this.writeGeneratedSkill(draft.name, draft.markdown);
   }
 
   /**
@@ -7137,9 +7153,27 @@ export class PiRuntime {
    * 加载器，不用重启 Runtime。
    *
    * 骨架按**技能写作标准**生成（触发条件 / 执行步骤 / 反模式 / 验证方法）：
-   * 空章节肉眼可见，想写成散文都没地方写 —— 这是让"沉淀"真的产生
-   * 可复用能力、而不是又一份文字描述的第一道闸。
+   * 自动沉淀不再使用这个空骨架。
+   * 写入前必须通过结构校验，正文里要有可照做的步骤。
    */
+  private writeGeneratedSkill(name: string, markdown: string): { ok: true; file: string } | { ok: false; error: string } {
+    const safe = name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!safe) return { ok: false, error: "技能名只能包含小写字母、数字与连字符" };
+    const structure = validateSkillStructure(markdown);
+    if (structure.length) return { ok: false, error: structure.map((issue) => issue.message).join("；") };
+    const dir = path.join(this.agentDirPath(), "skills", safe);
+    const file = path.join(dir, "SKILL.md");
+    if (fs.existsSync(file)) return { ok: false, error: `技能 "${safe}" 已存在：${file}` };
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, markdown);
+    } catch (e) {
+      return { ok: false, error: `技能文件写入失败：${(e as Error).message}` };
+    }
+    void this.resourceLoader?.reload().catch(() => undefined);
+    return { ok: true, file };
+  }
+
   createSkill(name: string, description: string): { ok: true; file: string } | { ok: false; error: string } {
     const safe = name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
     if (!safe) return { ok: false, error: "技能名只能包含小写字母、数字与连字符" };
