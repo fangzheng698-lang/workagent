@@ -85,6 +85,16 @@ export const RESIDENT_TOOLS = [
   "install_capability",
   "tool_search",
   "codemode",
+  /**
+   * task：模型自派子代理的入口。
+   *
+   * 它进常驻名单是**必须的** —— customTools 不在 allowlist 里就不会被
+   * 选中（`residentToolNames` 是过滤器），模型完全看不到它。详见
+   * `task-tool.ts` 里那段"踩过的坑"。
+   *
+   * 成本约束不靠藏起来，靠描述里的明确警告 + decideShape 的实际拦截。
+   */
+  "task",
 ] as const;
 
 export function residentToolNames(available: readonly string[]): string[] {

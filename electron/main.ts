@@ -856,6 +856,41 @@ app.whenReady().then(() => {
     },
   );
 
+  /**
+   * `task` 工具的测试出口 —— 只跑**参数校验 + 形态判定**，不真的派子代理。
+   *
+   * 为什么不真跑：真跑要调模型、耗时且不确定，门禁会变得又慢又飘。
+   * 而这里要证明的两件事都在派发**之前**：
+   *   1. 非法参数被拒（不烧钱）
+   *   2. `decideShape` 会拦下不该拆的目标（"按工种拆"这种最差形态）
+   *
+   * 第 2 条是关键 —— 模型能自派子代理，但**没有**"想拆就能拆"的权力。
+   */
+  ipcMain.handle(
+    "cerebro:e2e-task-shape",
+    async (_e, req: { goal: string }) => {
+      if (process.env.CEREBRO_E2E !== "1") return { ok: false, reason: "非测试环境" };
+      try {
+        if (!runtime) return { ok: false, reason: "运行时未启动" };
+        const { normalizeTaskArgs } = await import("./cerebro/task-tool.js");
+        const norm = normalizeTaskArgs({ goal: req?.goal });
+        if (!norm.ok) return { ok: false, rejectedBy: "args", error: norm.error };
+        /**
+         * ★ 必须走 runtime 的同一个方法，**不能**在这里自己调 decideShape。
+         *
+         * 踩过：这里原本自己调一份，而真实派发走 `runTaskTool` 里另一份。
+         * 我把真实的那个 `explicitlyRequested` 改成 true（等于让模型想拆
+         * 就能拆），门禁一条都没红 —— 因为它测的不是那条路径。
+         * 共用 `decideTaskShape` 才能保证"测的就是跑的"。
+         */
+        const shape = runtime.decideTaskShape(norm.goal);
+        return { ok: true, ...shape };
+      } catch (e) {
+        return { ok: false, reason: (e as Error).message };
+      }
+    },
+  );
+
   ipcMain.handle("cerebro:history", (): HistoryMessage[] => runtime?.history() ?? []);
 
   /**

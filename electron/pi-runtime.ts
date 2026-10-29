@@ -200,6 +200,8 @@ import {
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import { buildTaskListTool } from "./cerebro/task-list-tool.js";
+import { buildTaskTool } from "./cerebro/task-tool.js";
+import { decideShape } from "./agents/shape.js";
 import { emptyTaskList, type TaskListState } from "./cerebro/task-list.js";
 import {
   gateSecurityCall,
@@ -1713,6 +1715,8 @@ export class PiRuntime {
         "install_capability",
         "tool_search",
         "codemode",
+        /* task 必须在字面量里：residentToolNames 只是过滤器，不在清单里就被丢掉 */
+        "task",
       ])],
     });
 
@@ -1953,6 +1957,8 @@ export class PiRuntime {
         "install_capability",
         "tool_search",
         "codemode",
+        /* task 必须在字面量里：residentToolNames 只是过滤器，不在清单里就被丢掉 */
+        "task",
       ])],
     });
 
@@ -8661,6 +8667,100 @@ export class PiRuntime {
    * 理由：多 agent 的执行过程不是"一条消息流"，硬塞进流式通道会变成
    * 一堆无主语境的片段。
    */
+  /**
+   * 形态判定 —— `runTaskTool` 与测试出口共用的**唯一**一处。
+   *
+   * ## 为什么抽出来
+   *
+   * 门禁原本在 main.ts 里自己调 `decideShape`，而真实派发走的是
+   * `runTaskTool` 里那一份。两份实现意味着：改了一处、另一处不变，
+   * 门禁照样绿，但线上行为已经变了。
+   *
+   * 我实测过这个漏洞：把 `runTaskTool` 里的 `explicitlyRequested` 改成
+   * true（等于跳过启发式、模型想拆就能拆），门禁**一条都没红** ——
+   * 因为它测的根本不是那条路径。
+   *
+   * 现在两边共用本方法，那条变异就能被抓住了。
+   */
+  decideTaskShape(goal: string): {
+    shape: string;
+    reason: string;
+    costFactor: string;
+  } {
+    /**
+     * `explicitlyRequested: false` 是**安全语义**，不是随手写的。
+     *
+     * 模型自己决定拆 ≠ 用户显式要求。传 true 会跳过 decideShape 的
+     * 启发式判定（含"按工种拆"之外的一系列成本判断），等于把 3-10 倍
+     * token 的决定权白给模型。用户的显式要求走 UI 的 agents 模式入口，
+     * 那条路径才传 true。
+     */
+    const shape = decideShape({ goal, explicitlyRequested: false });
+    return { shape: shape.shape, reason: shape.reason, costFactor: shape.costFactor };
+  }
+
+  /**
+   * `task` 工具的执行体 —— 把模型自派的子任务接进既有 `runMultiAgentTask`。
+   *
+   * ## 为什么不直接把 `task` 工具接到 `runMultiAgentTask`
+   *
+   * `runMultiAgentTask` 的返回值是给 **UI** 用的（含 traceId、完整
+   * details、usage、messageCount）。工具只需要一小撮字段，而且必须
+   * 有界 —— 把 UI 那套整份 JSON 塞回模型上下文，正是"多代理更贵"
+   * 的主要来源之一。
+   *
+   * 所以这一层做两件事：映射字段名（details→parts），以及**丢掉**
+   * 模型用不上的东西（output 全文只留在运行记录里）。
+   *
+   * ## explicitlyRequested 一律 false
+   *
+   * 见 `task-tool.ts` 顶部的说明：模型自己决定拆，不等于"用户显式要求"。
+   * 传 true 会跳过 `decideShape` 的启发式，那等于把 3-10 倍成本的决定权
+   * 白给模型。
+   */
+  async runTaskTool(req: {
+    goal: string;
+    workerCount: number;
+    budgetMs: number;
+  }): Promise<{
+    ok: boolean;
+    summary: string;
+    topology: string | null;
+    parts: Array<{ title: string; ok: boolean }>;
+    unfinished: Array<{ title: string; reason: string }>;
+    error?: string;
+  }> {
+    try {
+      const r = await this.runMultiAgentTask({
+        goal: req.goal,
+        workerCount: req.workerCount,
+        budgetMs: req.budgetMs,
+        explicitlyRequested: false,
+      });
+      return {
+        ok: r.ok,
+        summary: r.summary,
+        topology: r.topology,
+        parts: r.details.map((d) => ({ title: d.title, ok: d.ok })),
+        unfinished: r.unfinished,
+        ...(r.error ? { error: r.error } : {}),
+      };
+    } catch (e) {
+      /**
+       * 抛异常会让模型只看到"工具失败"，拿不到可行动的信息。
+       * 转成结构化错误，模型才知道是"工作区未就绪"这种可以换个做法的事。
+       */
+      return {
+        ok: false,
+        summary: "",
+        topology: null,
+        parts: [],
+        unfinished: [],
+        error: (e as Error).message,
+      };
+    }
+  }
+
   async runMultiAgentTask(req: {
     goal: string;
     topology?: "supervisor" | "peer" | "pipeline" | null;
@@ -8730,7 +8830,6 @@ export class PiRuntime {
      * 这正是本仓库反复踩的那类"假成功"。明确拒绝并给出理由与建议，
      * 用户才知道该走普通对话（那才是单智能体的正确形态）。
      */
-    const { decideShape } = await import("./agents/shape.js");
     /**
      * traceId 必须**在形态判定之前**生成。
      *
@@ -9766,8 +9865,22 @@ function sessionToolsFor(rt: PiRuntime, cwd: string): ToolDefinition[] {
   return [
     ...readOnlyExtras(cwd, rt.securityContentHooks()),
     taskListToolFor(rt),
+    taskToolFor(rt),
     ...capabilityToolsFor(rt),
   ];
+}
+
+/**
+ * `task` 工具 —— 模型可自派的子代理入口。
+ *
+ * 注意它**不在** `residentToolNames` 常驻清单里（见 `task-tool.ts` 的
+ * exposure 说明）：它是高成本开关，放进常驻上下文会提高随手调用的概率。
+ * 模型需要时经 `tool_search` 显式取用。
+ */
+function taskToolFor(rt: PiRuntime): ToolDefinition {
+  return buildTaskTool({
+    run: (req) => rt.runTaskTool(req),
+  });
 }
 
 function taskListToolFor(rt: { taskListState(): TaskListState; setTaskList(next: TaskListState): void }): ToolDefinition {
