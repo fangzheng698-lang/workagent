@@ -532,6 +532,17 @@ app.whenReady().then(() => {
         );
         await runtime.start();
         /**
+         * 把 runtime 挂到 globalThis，**仅供门禁**（`verify:rewind`）。
+         *
+         * 为什么需要：验证"回退真的还原了文件"必须让文件先被真的改动。
+         * 走模型要等 LLM 决定调 write，慢且不稳定 —— 门禁一旦不稳定就会被
+         * 跳过，而"跳过"在本仓库等于假绿。
+         *
+         * 只在测试环境下暴露（`CEREBRO_E2E=1`），正常启动不挂：
+         * 一个能直接改文件、绕审批的句柄不该常驻在真实用户进程里。
+         */
+        if (process.env.CEREBRO_E2E === "1") runtime.__debugExpose();
+        /**
          * 预算必须在 start() 之后立刻套上。
          *
          * 为什么不能只放在构造参数里就算了：`pi:start` 每次都会新建 runtime，
@@ -720,6 +731,78 @@ app.whenReady().then(() => {
   });
 
   ipcMain.handle("cerebro:snapshot", (): RuntimeSnapshot | null => runtime?.snapshot() ?? null);
+
+  /**
+   * 检查点列表 —— 「回退」菜单的数据源。
+   *
+   * 返回的每一项同时带对话侧（SDK 的 entryId）与文件侧（我们索引里的
+   * 快照数），UI 才能区分「这一轮能不能连代码一起退」。
+   */
+  ipcMain.handle("cerebro:checkpoints", async () => {
+    if (!runtime) return { ok: false, error: "运行时未启动", items: [] };
+    try {
+      return { ok: true, items: await runtime.listCheckpoints() };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message, items: [] };
+    }
+  });
+
+  /** 回退到某个检查点（文件 / 对话 / 两者）。 */
+  ipcMain.handle(
+    "cerebro:rewind",
+    async (
+      _e,
+      req: { entryId: string; scope: "both" | "code" | "conversation" },
+    ) => {
+      if (!runtime) return { ok: false, reason: "运行时未启动" };
+      if (!req?.entryId) return { ok: false, reason: "缺少 entryId" };
+      /**
+       * scope 用白名单校验。
+       *
+       * 这个参数决定"要不要动磁盘文件"，从渲染进程传进来的东西不能直接信
+       * —— 传个 `"all"` 之类拼错的字符串落到 default 分支就可能变成
+       * both，把用户不打算回退的代码一起还原了。
+       */
+      const scope = req.scope === "code" || req.scope === "conversation" ? req.scope : "both";
+      try {
+        return await runtime.rewind(req.entryId, scope);
+      } catch (e) {
+        return { ok: false, reason: (e as Error).message };
+      }
+    },
+  );
+
+  /**
+   * 门禁专用：不经模型，直接走一遍「开检查点 → 拍快照」。
+   *
+   * ## 为什么走 IPC 而不是 `app.evaluate` 里摸 globalThis
+   *
+   * `app.evaluate` 的执行上下文与主进程模块作用域**不共享 globalThis**
+   * （实测拿到 undefined）。而 IPC 就是产品真实的调用路径，用它验证反而
+   * 更贴近实际。
+   *
+   * 用 `CEREBRO_E2E=1` 兜住：正常启动时这个 handler 直接拒绝，
+   * 不给外部留一个能绕审批改文件的入口。
+   */
+  ipcMain.handle(
+    "cerebro:e2e-checkpoint",
+    async (_e, req: { prompt: string; writes: Array<{ tool: string; path: string; content?: string }> }) => {
+      if (process.env.CEREBRO_E2E !== "1") return { ok: false, reason: "非测试环境" };
+      if (!runtime) return { ok: false, reason: "运行时未启动" };
+      const fsMod = await import("node:fs");
+      try {
+        const id = runtime.__debugBeginCheckpoint(req.prompt);
+        for (const w of req.writes) {
+          /* 与 tool_call 钩子里完全相同的调用顺序：先快照，再写 */
+          runtime.__debugSnapshotForTool(w.tool, { path: w.path });
+          if (typeof w.content === "string") fsMod.writeFileSync(w.path, w.content);
+        }
+        return { ok: true, checkpointId: id, current: runtime.__debugCheckpointCurrent() };
+      } catch (e) {
+        return { ok: false, reason: (e as Error).message };
+      }
+    },
+  );
 
   /**
    * 历史消息：切换会话 / 重开应用后回填界面。

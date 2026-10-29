@@ -207,6 +207,24 @@ import {
 import { appendSecurityAudit } from "./cerebro/security-audit.js";
 import { decideCommandSemantics } from "./cerebro/command-semantics.js";
 import { backupFileBeforeModify, backupRoot } from "./cerebro/auto-backup.js";
+/**
+ * 检查点 / 回退。
+ *
+ * SDK 的 `AgentSession` 只管**对话树**（`getUserMessagesForForking` /
+ * `navigateTree`），不管磁盘文件。文件那一半由这两个模块负责：
+ * `checkpoint.ts` 算该做什么（纯逻辑），`checkpoint-store.ts` 动磁盘。
+ */
+import { CheckpointIndex, type RewindScope } from "./cerebro/checkpoint.js";
+import {
+  loadIndex,
+  saveIndex,
+  snapshotFile,
+  recordAbsent,
+  rewindTo,
+  purgeSession,
+  pruneOldCheckpoints,
+  type RewindOutcome,
+} from "./cerebro/checkpoint-store.js";
 import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation } from "./cerebro/sandbox-exec.js";
 import { selfReview } from "./cerebro/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
@@ -858,6 +876,25 @@ export class PiRuntime {
   private taskList: TaskListState = emptyTaskList();
   /** 本会话是否从已有 transcript 恢复（恢复的会话更可能带陈旧能力断言）。 */
   private resumedWithHistory = false;
+  /* ── 检查点 / 回退 ── */
+  /**
+   * 文件检查点索引（懒建）。
+   *
+   * 只在真的发生文件改动时才落盘 —— 纯聊天会话不该在磁盘上留空目录。
+   * 索引随会话存（`userData/checkpoints/<tenant>/<sessionKey>/index.json`），
+   * 所以 resume 之后仍能回退。
+   */
+  private checkpoints: CheckpointIndex | null = null;
+  /** 与索引绑定的会话键（换会话要重建索引，否则会串到上一个会话）。 */
+  private checkpointsKey = "";
+  /**
+   * 运行时的创建时间戳。
+   *
+   * 只在拿不到会话 id 时用作检查点目录名的一部分，保证**同一进程内**
+   * 前后算出来的键一致。不用 `Date.now()` 现取 —— 那样每次调用都变，
+   * 索引会不停地"换会话"，等于每次都从空索引开始。
+   */
+  private readonly startedAt = Date.now();
   /* ── 自动记忆萃取的状态 ── */
   /** 已经走过的轮数（agent_end 计数），用于萃取节流。 */
   private turnCount = 0;
@@ -2471,6 +2508,16 @@ export class PiRuntime {
        * 该字段每轮重新渲染，所以不会逐轮叠加。
        */
       pi.on("before_agent_start", (event) => {
+        /**
+         * 开一个文件检查点。
+         *
+         * 时机就是「用户发了新 prompt」—— 与 Claude Code 的
+         * "every prompt you send that starts a turn creates a new checkpoint"
+         * 对齐。之后这一轮里所有文件改动都会记到它名下。
+         */
+        const p = (event as { prompt?: string }).prompt;
+        if (typeof p === "string" && p.trim()) this.beginCheckpoint(p);
+
         const persona = this.persona.trim();
         /**
          * 长期记忆注入：每轮**重读**记忆文件再拼进系统提示。
@@ -2983,6 +3030,18 @@ export class PiRuntime {
           event.parentToolCallId,
         );
         if (gate?.block) return gate;
+
+        /**
+         * 检查点快照 —— **必须放在这里**。
+         *
+         * 位置上的一切：
+         *   · 放在钩子最前面 → 为后面被拒绝的操作白拍快照（审批卡还没弹）
+         *   · 放在 gateShell 之后 → 只有**真的会执行**的写操作才占用快照
+         *
+         * `gateShell` 是最后一道否决（bash/powershell 的准入控制），
+         * 它放行之后就不会再有拦截了，所以这里是"确定要执行"的最早点。
+         */
+        this.snapshotForTool(event.toolName, event.input as Record<string, unknown>);
 
         return applyDecision(decision, input);
       });
@@ -4426,6 +4485,303 @@ export class PiRuntime {
   /** 目标机是否接了系统钥匙串（false 时 UI 必须提示降级）。 */
   credentialStoreSecure(): boolean {
     return this.vault().secure;
+  }
+
+  /* ═════════════ 检查点 / 回退（对齐 Claude Code 的 /rewind） ═════════════ */
+
+  /**
+   * 检查点用的会话键。
+   *
+   * 优先用会话文件名（`SessionManager` 落盘的 jsonl 名），它在一个租户内
+   * 唯一且稳定；取不到时退回工作区路径 + 启动时间，保证**同一进程内**
+   * 前后一致即可（跨进程换键只会让旧检查点读不到，不会串到别的会话）。
+   */
+  private checkpointSessionKey(): string {
+    const s = this.session as unknown as { getSessionId?: () => string; sessionFile?: string } | null;
+    try {
+      const id = s?.getSessionId?.();
+      if (id) return id;
+      if (s?.sessionFile) return path.basename(s.sessionFile, ".jsonl");
+    } catch {
+      /* 老版本 SDK 没有这个方法，走下面的回退 */
+    }
+    /**
+     * 回退：用会话 id（`WorkspaceContext.conversationId`）。
+     *
+     * 它在一个租户内唯一且**跨轮稳定**，正是索引需要的键。再退一步才用
+     * 进程启动时间 —— 那只是为了让"同一进程内前后一致"，跨进程会失效，
+     * 失效的后果是旧检查点读不到（不会串到别的会话，因为还带 tenant 前缀）。
+     */
+    const conv = this.wctx?.conversationId;
+    if (conv) return conv;
+    return `proc-${this.startedAt}`;
+  }
+
+  /** 懒建索引；会话变了就重新加载。 */
+  private checkpointIndex(): CheckpointIndex {
+    const key = this.checkpointSessionKey();
+    if (this.checkpoints && this.checkpointsKey === key) return this.checkpoints;
+    const ud = this.opts.userDataDir;
+    this.checkpoints = ud && this.opts.tenantId
+      ? loadIndex(ud, this.opts.tenantId, key)
+      : new CheckpointIndex();
+    this.checkpointsKey = key;
+    return this.checkpoints;
+  }
+
+  /** 把索引刷盘（失败不抛：回退能力降级，但不该影响聊天）。 */
+  private persistCheckpoints(): void {
+    const ud = this.opts.userDataDir;
+    if (!ud || !this.opts.tenantId || !this.checkpoints) return;
+    saveIndex(ud, this.opts.tenantId, this.checkpointsKey, this.checkpoints);
+  }
+
+  /**
+   * 开一个新检查点。每轮用户 prompt 开始时调一次。
+   *
+   * @returns 检查点 id（也用作 entryId 的占位）
+   */
+  private beginCheckpoint(prompt: string): string | null {
+    if (!this.opts.userDataDir || !this.opts.tenantId) return null;
+    const idx = this.checkpointIndex();
+    /**
+     * 用「时间戳 + 序号」当 id，而不是等 SDK 的 entryId。
+     *
+     * 原因：`before_agent_start` 时消息还没落盘，拿不到 entryId；
+     * 等拿到时快照可能已经拍完了。用一个自生成 id 打通"拍快照 → 回退"
+     * 就够了 —— 对话侧的回退直接调 `navigateTree`，不需要我们提供 entryId。
+     * 保留 `at` 与 `label` 供 UI 列表显示。
+     */
+    const id = `cp-${Date.now()}-${this.checkpointSeq++}`;
+    idx.begin(id, prompt);
+    return id;
+  }
+
+  /** 单调序号：同一毫秒内连开两个检查点也不会撞 id。 */
+  private checkpointSeq = 0;
+
+  /**
+   * 为一次即将发生的文件写入拍快照。
+   *
+   * 在 **tool_call 钩子里、所有否决判定之后** 调用（见挂载点注释）：
+   * 放太早会为被审批拒绝的操作白拍快照。
+   */
+  private snapshotForTool(toolName: string, input: Record<string, unknown>): void {
+    const idx = this.checkpointIndex();
+    if (!idx.current) return;
+    const p = typeof input.path === "string" ? input.path : typeof input.file_path === "string" ? input.file_path : "";
+    if (!p || !path.isAbsolute(p)) return;
+
+    const capBytes = Math.max(0, this.securityCfg.autoBackup.fileCapMB) * 1024 * 1024;
+    const ud = this.opts.userDataDir;
+    if (!ud || !this.opts.tenantId) return;
+
+    const exists = (() => {
+      try {
+        return fs.statSync(p).isFile();
+      } catch {
+        return false;
+      }
+    })();
+
+    if (exists) {
+      /**
+       * append 语义的写入不改变"原有内容"吗？—— 会改变，且无法从快照
+       * 之外还原，所以照样拍。但 `read` 类工具不拍（没有 write 语义）。
+       */
+      snapshotFile(ud, this.opts.tenantId, this.checkpointsKey, idx, p, { capBytes });
+    } else {
+      /**
+       * 文件还不存在 = 这次要新建它。记 `absent`，回退时**删掉**。
+       *
+       * 只对"会创建文件的工具"记：`write` 一定会建，`edit` 要求文件已存在
+       * （不会走到这里），其余工具（read/grep/ls）不该因为我们误记而
+       * 在回退时删掉用户后来放进去的同名文件。
+       */
+      if (toolName === "write" || toolName === "Write") recordAbsent(idx, p);
+    }
+    this.persistCheckpoints();
+    pruneOldCheckpoints(idx, 100);
+  }
+
+  /**
+   * 列出可回退的检查点（UI 菜单用）。
+   *
+   * 对话侧的点位来自 SDK（它才知道消息顺序），文件侧来自我们的索引。
+   * 两边按时间对齐 —— 以 SDK 的列表为准，因为它包含"没改文件"的轮次
+   * （那种轮次回退只回滚对话，正是 Claude Code 的 Restore conversation）。
+   */
+  async listCheckpoints(): Promise<Array<{ entryId: string; label: string; files: number; hasCode: boolean }>> {
+    const out: Array<{ entryId: string; label: string; files: number; hasCode: boolean }> = [];
+    const idx = this.checkpointIndex();
+    let userMsgs: Array<{ entryId: string; text: string }> = [];
+    try {
+      const s = this.session as unknown as { getUserMessagesForForking?: () => Array<{ entryId: string; text: string }> };
+      userMsgs = s?.getUserMessagesForForking?.() ?? [];
+    } catch {
+      userMsgs = [];
+    }
+    for (const m of userMsgs) {
+      const text = (m.text ?? "").replace(/\s+/g, " ").trim();
+      out.push({
+        entryId: m.entryId,
+        label: text.length > 48 ? `${text.slice(0, 47)}…` : text || "(空消息)",
+        files: 0,
+        hasCode: false,
+      });
+    }
+    /**
+     * 没有会话历史时（未接 SDK / 老版本），退回用文件索引自己列。
+     * 否则菜单会是空的 —— 用户明明看见改过文件却"没有可回退的点"。
+     */
+    if (out.length === 0) {
+      for (const cp of idx.all()) {
+        out.push({
+          entryId: cp.entryId,
+          label: cp.label,
+          files: cp.files.length,
+          hasCode: cp.files.length > 0,
+        });
+      }
+    } else {
+      /* 有历史时，把文件数与 SDK 列表按时间顺序粗略对齐（都按时间升序） */
+      const cps = idx.all();
+      const n = Math.min(out.length, cps.length);
+      for (let i = 0; i < n; i++) {
+        const cp = cps[cps.length - n + i];
+        out[out.length - n + i].files = cp.files.length;
+        out[out.length - n + i].hasCode = cp.files.length > 0;
+        /* 文件索引的 id 才是 rewind 认的 —— 覆盖回去 */
+        out[out.length - n + i].entryId = cp.entryId;
+      }
+    }
+    return out;
+  }
+
+  /**
+   * 回退到某个检查点。
+   *
+   * @param scope  `code` 只还原文件 / `conversation` 只回退对话 / `both` 两者
+   * @param entryId 检查点 id。对话回退时它是 SDK 的 entryId；纯文件回退时
+   *                可以是我们自己的 cp-id
+   */
+  async rewind(
+    entryId: string,
+    scope: RewindScope,
+  ): Promise<{
+    ok: boolean;
+    reason?: string;
+    code?: RewindOutcome;
+    conversation?: { rewound: boolean; editorText?: string; reason?: string };
+  }> {
+    const idx = this.checkpointIndex();
+    const result: {
+      ok: boolean;
+      reason?: string;
+      code?: RewindOutcome;
+      conversation?: { rewound: boolean; editorText?: string; reason?: string };
+    } = { ok: true };
+
+    /* ── 文件回滚 ── */
+    if (scope === "code" || scope === "both") {
+      const r = rewindTo(idx, entryId);
+      if (!r.ok) {
+        /**
+         * 只有请求里**包含**对话回退时，缺文件检查点才不致命
+         * （那说明这一轮没改文件，纯对话回退仍然有意义）。
+         */
+        if (scope === "code") {
+          return { ok: false, reason: r.reason };
+        }
+        result.code = { restored: [], deleted: [], skipped: [], failed: [] };
+      } else {
+        result.code = r.outcome!;
+        this.appendTrace({
+          type: "tool",
+          tool: "rewind:code",
+          requested: entryId,
+          ok: true,
+          reason: `还原 ${r.outcome!.restored.length} / 删除 ${r.outcome!.deleted.length} / 失败 ${r.outcome!.failed.length}`,
+        });
+      }
+    }
+
+    /* ── 对话回滚 ── */
+    if (scope === "conversation" || scope === "both") {
+      try {
+        const s = this.session as unknown as {
+          navigateTree?: (id: string, o?: { summarize?: boolean }) => Promise<{ editorText?: string; cancelled: boolean }>;
+        };
+        if (!s?.navigateTree) {
+          result.conversation = { rewound: false, reason: "当前 SDK 不支持对话回退" };
+        } else {
+          const nav = await s.navigateTree(entryId, { summarize: false });
+          result.conversation = {
+            rewound: !nav.cancelled,
+            editorText: nav.editorText,
+            reason: nav.cancelled ? "对话回退被取消" : undefined,
+          };
+        }
+      } catch (e) {
+        result.conversation = { rewound: false, reason: (e as Error).message };
+      }
+    }
+
+    /* 回退成功后把这一轮及之后的文件快照作废，避免反复回退到同一处 */
+    try {
+      const all = idx.all();
+      const at = all.findIndex((c) => c.entryId === entryId);
+      if (at >= 0) {
+        /* 保留目标检查点本身（用户可能只想回滚对话再试一次） */
+        const keep = all.slice(0, at + 1);
+        this.checkpoints = CheckpointIndex.fromJSON(keep);
+        this.checkpointsKey = this.checkpointSessionKey();
+        this.persistCheckpoints();
+      }
+    } catch {
+      /* 清理失败不影响本次回退结果 */
+    }
+
+    return result;
+  }
+
+  /** 删会话时清掉它的检查点目录。 */
+  purgeCheckpoints(): void {
+    const ud = this.opts.userDataDir;
+    if (!ud || !this.opts.tenantId) return;
+    purgeSession(ud, this.opts.tenantId, this.checkpointSessionKey());
+    this.checkpoints = null;
+  }
+
+  /**
+   * 门禁用的调试入口 —— 让 e2e 能不经模型直接驱动检查点。
+   *
+   * ## 为什么需要（不是为了偷懒）
+   *
+   * 验证"回退真的把文件还原了"必须让文件先真的被改。走模型的话要等 LLM
+   * 决定调 write、等它跑完，既慢又不稳定（模型可能只回答不动手）。门禁
+   * 一不稳定就会被跳过，而"跳过"在这个仓库里等于假绿。
+   *
+   * 这几个方法只做**和钩子里完全一样的调用**，没有第二套逻辑，
+   * 所以测到的仍是真实代码路径。
+   *
+   * 命名带 `__debug` 前缀：显式标明不是产品 API，别处不该调用。
+   */
+  __debugBeginCheckpoint(prompt: string): string | null {
+    return this.beginCheckpoint(prompt);
+  }
+
+  __debugSnapshotForTool(toolName: string, input: Record<string, unknown>): void {
+    this.snapshotForTool(toolName, input);
+  }
+
+  __debugCheckpointCurrent(): string | null {
+    return this.checkpointIndex().current;
+  }
+
+  /** 把 runtime 挂到 globalThis，供 e2e 从主进程侧取到（仅测试用）。 */
+  __debugExpose(): void {
+    (globalThis as unknown as Record<string, unknown>).__cortexRuntime = this;
   }
 
   /* ═════════════ 技能安装（三种来源，同一套审查） ═════════════ */

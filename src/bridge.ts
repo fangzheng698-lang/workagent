@@ -1011,6 +1011,29 @@ export interface CerebroBridge {
       rejected?: Array<{ shape: string; why: string }>;
     };
   }>;
+  /**
+   * 检查点列表 —— 「回退」菜单的数据源。
+   *
+   * `hasCode` 区分「这一轮能否连代码一起退」：只改对话的轮次
+   * （纯提问、没动文件）只能做 Restore conversation。
+   */
+  checkpoints(): Promise<{
+    ok: boolean;
+    error?: string;
+    items: Array<{ entryId: string; label: string; files: number; hasCode: boolean }>;
+  }>;
+  /** 回退到某个检查点。scope=code 只还原文件，conversation 只退对话。 */
+  rewind(req: { entryId: string; scope: "both" | "code" | "conversation" }): Promise<{
+    ok: boolean;
+    reason?: string;
+    code?: {
+      restored: string[];
+      deleted: string[];
+      skipped: Array<{ path: string; why: string }>;
+      failed: Array<{ path: string; why: string }>;
+    };
+    conversation?: { rewound: boolean; editorText?: string; reason?: string };
+  }>;
   mcpServers(): Promise<McpServerInfo[]>;
   saveMcpServer(name: string, cfg: unknown | null): Promise<{ ok: boolean; servers?: number; error?: string }>;
   mcpConfigPath(): Promise<string>;
