@@ -61,6 +61,7 @@ function bundle(relPath, name) {
 
 const M = await import(bundle("electron/cerebro/project-model.ts", "main"));
 const R = await import(bundle("src/project-group.ts", "renderer"));
+const W = await import(bundle("electron/cerebro/workspace.ts", "workspace"));
 
 console.log("\n== id 规范化：进磁盘路径的东西必须窄字符集 ==");
 
@@ -148,6 +149,28 @@ await check("projectRootOf = {tenant}/_projects/{id}", () => {
 
 await check("项目记忆路径落在项目根内", () => {
   assert.equal(M.projectMemoryRelPath("t1", "p1"), "t1/_projects/p1/MEMORY.md");
+});
+
+await check("★ 同一项目的两个会话工作区互不重叠", () => {
+  const root = M.projectRootOf("t1", "p1");
+  const a = W.sessionWorkspace({ tenantId: "t1", conversationId: "p1-task-1", projectRoot: root });
+  const b = W.sessionWorkspace({ tenantId: "t1", conversationId: "p1-task-2", projectRoot: root });
+  const project = path.resolve(W.CEREBRO_WORKSPACE, root);
+  assert.notEqual(a, b, "两个会话算出了同一个工作区");
+  assert.equal(a, path.join(project, "_conversations", "p1-task-1"));
+  assert.equal(b, path.join(project, "_conversations", "p1-task-2"));
+  assert.equal(path.dirname(M.projectMemoryRelPath("t1", "p1")), root);
+  assert.ok(!a.endsWith(`${path.sep}MEMORY.md`) && !a.includes(`${path.sep}MEMORY.md`));
+});
+
+await check("项目会话缺少会话边界时 fail-closed，不退回共享项目根", () => {
+  const root = M.projectRootOf("t1", "p1");
+  const project = path.resolve(W.CEREBRO_WORKSPACE, root);
+  assert.equal(W.sessionWorkspace({ tenantId: "t1", conversationId: "", projectRoot: root }), "");
+  assert.equal(W.sessionWorkspace({ tenantId: "t1", conversationId: "../..", projectRoot: root }), "");
+  const escaped = W.sessionWorkspace({ tenantId: "t1", conversationId: "../x", projectRoot: root });
+  assert.equal(escaped, path.join(project, "_conversations", "x"));
+  assert.ok(!escaped.startsWith(path.dirname(project) + path.sep) || escaped.startsWith(project + path.sep));
 });
 
 await check("★ 普通会话（租户级）不被误判为项目内", () => {
