@@ -226,6 +226,14 @@ contextBridge.exposeInMainWorld("cerebro", {
     budgetMs?: number;
   }) => ipcRenderer.invoke("cerebro:multi-agent", req),
 
+  /* 检查点 / 回退（对齐 Claude Code 的 /rewind）。 */
+  checkpoints: () => ipcRenderer.invoke("cerebro:checkpoints"),
+  rewind: (req: { entryId: string; scope: "both" | "code" | "conversation" }) =>
+    ipcRenderer.invoke("cerebro:rewind", req),
+  /** 门禁专用入口（非 CEREBRO_E2E 环境下主进程会直接拒绝）。 */
+  e2eCheckpoint: (req: { prompt: string; writes: Array<{ tool: string; path: string; content?: string }> }) =>
+    ipcRenderer.invoke("cerebro:e2e-checkpoint", req),
+
   /** MCP 服务器清单。 */
   mcpServers: () => ipcRenderer.invoke("cerebro:mcp"),
 
