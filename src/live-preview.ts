@@ -38,15 +38,31 @@ export function loopbackPreviewUrl(raw: string): string | null {
 
 const URL_RE = /https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?[^\s<>"'）)]*/gi;
 
+const API_PATH = /\/(?:api|openapi|swagger|graphql|health|metrics|status)(?:\/|$)/i;
+
+/** 接口地址不是页面。同端口有根页面时，预览改看根页面。 */
+export function preferPageUrl(raw: string): string {
+  const url = loopbackPreviewUrl(raw);
+  if (!url) return raw;
+  const parsed = new URL(url);
+  if (!API_PATH.test(parsed.pathname)) return url;
+  parsed.pathname = "/";
+  parsed.search = "";
+  parsed.hash = "";
+  return parsed.toString();
+}
+
 /** 从一段工具/正文文本里抽出最后一个合法回环地址。后面的覆盖前面的。 */
 export function extractPreviewUrl(text: string | undefined | null): string | null {
   if (!text) return null;
-  let found: string | null = null;
+  const found: string[] = [];
   for (const match of text.matchAll(URL_RE)) {
     const url = loopbackPreviewUrl(match[0]);
-    if (url) found = url;
+    if (url) found.push(url);
   }
-  return found;
+  if (found.length === 0) return null;
+  const page = [...found].reverse().find((url) => !API_PATH.test(new URL(url).pathname));
+  return preferPageUrl(page ?? found[found.length - 1]);
 }
 
 export function previewLabel(url: string): string {

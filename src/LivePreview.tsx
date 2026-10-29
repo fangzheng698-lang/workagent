@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import { ExternalLink, RefreshCw, X } from "lucide-react";
-import { previewLabel } from "./live-preview";
+import { preferPageUrl, previewLabel } from "./live-preview";
 
 export function LivePreview({
   url,
@@ -15,31 +15,47 @@ export function LivePreview({
   url: string;
   onClose: () => void;
 }) {
+  const pageUrl = preferPageUrl(url);
   const [tick, setTick] = useState(0);
   const [alive, setAlive] = useState<"checking" | "up" | "down">("checking");
+  const [shot, setShot] = useState("");
 
   useEffect(() => {
     let stop = false;
     setAlive("checking");
+    setShot("");
     const probe = () => {
-      fetch(url, { method: "GET", cache: "no-store" })
-        .then((r) => { if (!stop) setAlive(r.ok ? "up" : "down"); })
-        .catch(() => { if (!stop) setAlive("down"); });
+      fetch(pageUrl, { method: "GET", cache: "no-store" })
+        .then(async (r) => {
+          if (stop) return;
+          const type = r.headers.get("content-type") ?? "";
+          const page = r.ok && /text\/html|application\/xhtml/i.test(type);
+          setAlive(page ? "up" : "down");
+          if (page) return;
+          const snap = await window.cerebro.previewShot(pageUrl).catch(() => null);
+          if (!stop && snap?.ok && snap.dataUrl) setShot(snap.dataUrl);
+        })
+        .catch(async () => {
+          if (stop) return;
+          setAlive("down");
+          const snap = await window.cerebro.previewShot(pageUrl).catch(() => null);
+          if (!stop && snap?.ok && snap.dataUrl) setShot(snap.dataUrl);
+        });
     };
     probe();
     const timer = window.setInterval(probe, 4000);
     return () => { stop = true; window.clearInterval(timer); };
-  }, [url, tick]);
+  }, [pageUrl, tick]);
 
   return (
     <div className="live-preview">
       <div className="lp-bar">
         <span className={`lp-dot ${alive}`} title={alive === "up" ? "页面可访问" : alive === "down" ? "页面暂时打不开" : "正在确认"} />
-        <b title={url}>{previewLabel(url)}</b>
+        <b title={pageUrl}>{previewLabel(pageUrl)}</b>
         <button className="icon-button" title="刷新" onClick={() => setTick((n) => n + 1)}>
           <RefreshCw size={14} />
         </button>
-        <button className="icon-button" title="用系统浏览器打开" onClick={() => { window.open(url, "_blank", "noopener"); }}>
+        <button className="icon-button" title="用系统浏览器打开" onClick={() => { window.open(pageUrl, "_blank", "noopener"); }}>
           <ExternalLink size={14} />
         </button>
         <button className="icon-button" title="关闭预览，回到对话" onClick={onClose}>
@@ -49,13 +65,14 @@ export function LivePreview({
       {alive === "down" ? (
         <div className="lp-wait">
           <p>页面还没起来，或刚被重启。</p>
-          <small>{previewLabel(url)}</small>
+          <small>{previewLabel(pageUrl)}</small>
+          {shot && <img className="lp-shot" src={shot} alt="页面截图" />}
         </div>
       ) : (
         <iframe
-          key={`${url}#${tick}`}
+          key={`${pageUrl}#${tick}`}
           className="lp-frame"
-          src={url}
+          src={pageUrl}
           title="本地预览"
           sandbox="allow-forms allow-scripts allow-same-origin"
         />
