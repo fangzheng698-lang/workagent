@@ -62,6 +62,11 @@ check("/compact 无参数才执行", () => {
   assert.equal(classifySlash("/compact 现在").kind, "reject");
 });
 
+check("/undo 无参数才执行", () => {
+  assert.equal(classifySlash("/undo").kind, "undo");
+  assert.equal(classifySlash("/undo 上次").kind, "reject");
+});
+
 check("/thinking 必须是 SDK 的七个档位之一", () => {
   for (const level of THINKING_LEVELS) {
     const action = classifySlash(`/thinking ${level}`);
@@ -93,6 +98,7 @@ check("流式中普通文字改为插话", () => {
 
 check("流式中斜杠命令不插话", () => {
   assert.equal(classifyOutgoing("/compact", true).kind, "compact");
+  assert.equal(classifyOutgoing("/undo", true).kind, "undo");
   assert.equal(classifyOutgoing("/thinking high", true).kind, "thinking");
   assert.equal(classifyOutgoing("/login", true).kind, "reject");
 });

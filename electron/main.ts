@@ -614,6 +614,11 @@ app.whenReady().then(() => {
     return { ok: true as const };
   });
 
+  ipcMain.handle("pi:undo", () => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.undoLastEdit();
+  });
+
   ipcMain.handle("pi:compact", async (_e, instructions?: string) => {
     try {
       await runtime?.compact(instructions);
