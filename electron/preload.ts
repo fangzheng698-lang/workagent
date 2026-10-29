@@ -234,6 +234,13 @@ contextBridge.exposeInMainWorld("cerebro", {
   e2eCheckpoint: (req: { prompt: string; writes: Array<{ tool: string; path: string; content?: string }> }) =>
     ipcRenderer.invoke("cerebro:e2e-checkpoint", req),
 
+  /** 规则级审批：重载规则文件（用户改完规则后热更）。 */
+  reloadRules: () => ipcRenderer.invoke("cerebro:reload-rules"),
+  /** 当前生效的规则条数与文件路径。 */
+  rulesInfo: () => ipcRenderer.invoke("cerebro:rules-info"),
+  /** 门禁专用：用真实判定链路问一次"会不会被拦"。 */
+  e2eGate: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate", req),
+
   /** MCP 服务器清单。 */
   mcpServers: () => ipcRenderer.invoke("cerebro:mcp"),
 

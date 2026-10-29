@@ -70,6 +70,13 @@ import {
   type ToolAnnotations,
 } from "./cerebro/tool-policy.js";
 import {
+  decideByRules,
+  extractRuleValue,
+  parseRules,
+  type ParsedRule,
+} from "./cerebro/approval-rules.js";
+import { ensureRulesFile, loadRules, rulesPath } from "./cerebro/approval-rules-store.js";
+import {
   DEFAULT_POLICY,
   runPolicyHook,
   sanitizePolicy,
@@ -660,6 +667,28 @@ export class PiRuntime {
    * 变成隐含的 `alwaysAllow`（那正是本次修复的缺陷之一）。
    */
   private policyAllowed = new Map<string, number>();
+  /**
+   * 规则级审批的规则集（来自 `<userData>/policy-rules.json`）。
+   *
+   * ## 与 policy 的关系
+   *
+   * `policy` 是四档（类别级、按会话），本字段是规则（命令/路径级、跨会话）。
+   * 命中的规则**优先于** policy：规则能 allow 一个四档本来要 ask 的操作，
+   * 也能 deny 一个四档本来 allow 的。但规则不能越过 decideGate 的 block
+   * 与 security-center 的硬底线 —— 那些在更早的位置就 return 了。
+   *
+   * 空数组 = 没有规则，行为完全等同于加这个功能之前。
+   */
+  private approvalRules: ParsedRule[] = [];
+  /**
+   * 门禁专用的两个开关，只在 `__debugGate` 期间为真。
+   *
+   * `debugNoApproval` 让 `gateShell` 不真的去等审批卡（门禁里没人点，
+   * 等下去就是挂死）；`debugGatePending` 记录"这条会弹卡"，供测试出口
+   * 区分 allow 与 pending —— 两者都返回 undefined，不记一下分不开。
+   */
+  private debugNoApproval = false;
+  private debugGatePending = false;
   /** 安全中心配置（运行期可热更，见 setSecurityConfig）。 */
   private securityCfg: SecurityConfig;
   private toolSeq = 0;
@@ -998,6 +1027,21 @@ export class PiRuntime {
      * 并保证"缺项就整体回退默认"而不是半套生效。
      */
     this.policy = sanitizePolicy(opts.policy ?? DEFAULT_POLICY);
+    /**
+     * 规则级审批：首次启动铺一份带示例的样板，然后读进来。
+     *
+     * 顺序必须是「先 ensure 再 load」—— 否则第一次启动时文件还不存在，
+     * 用户打开目录看到空目录，会以为这功能没生效。
+     *
+     * 读失败时 loadRules 返回空数组，等价于关闭该功能（回落四档），
+     * 不会 fail-open 成"全部放行"。
+     */
+    try {
+      ensureRulesFile(opts.userDataDir);
+      this.approvalRules = loadRules(opts.userDataDir);
+    } catch {
+      this.approvalRules = [];
+    }
     this.securityCfg = opts.security ?? structuredClone(DEFAULT_SECURITY_CONFIG);
     /**
      * 项目根 = 会话目录上溯到含 package.json 的目录。
@@ -1188,6 +1232,68 @@ export class PiRuntime {
   /** 当前策略下每个档位的一句话摘要。 */
   policySummaryText(): string {
     return policySummary(this.policy);
+  }
+
+  /**
+   * 重新读取规则文件（用户改完规则后热更，不必重启）。
+   *
+   * 为什么需要它：规则文件是**用户手工编辑**的。不让热更的话，用户改完
+   * 一条 deny，得重启整个会话才生效 —— 而重启会丢会话历史。实际表现是
+   * "我明明加了规则还是拦不住"，然后用户以为功能坏了。
+   *
+   * 返回解析后的条数，方便 UI 回显"已加载 N 条"。
+   */
+  reloadApprovalRules(): number {
+    this.approvalRules = loadRules(this.opts.userDataDir);
+    this.pushSnapshot();
+    return this.approvalRules.length;
+  }
+
+  /** 当前生效的规则（UI 展示 / 门禁断言用）。 */
+  currentApprovalRules(): ParsedRule[] {
+    return this.approvalRules.slice();
+  }
+
+  /** 规则文件路径（UI 上"打开规则文件"用）。 */
+  approvalRulesPath(): string | null {
+    return rulesPath(this.opts.userDataDir);
+  }
+
+  /**
+   * 测试出口：用真实判定链路跑一次审批裁决，**不弹卡、不执行工具**。
+   *
+   * 为什么必须走 `gateShell` 而不是直接调 `decideByRules`：
+   * 门禁要证明的是「接进链路之后行为正确」，包括它与 decideGate、
+   * 四档策略、安全中心的**相对顺序**。只测纯函数等于只测了齿轮、
+   * 没测齿轮是否咬合 —— 而顺序搞错正是这类功能最典型的错。
+   *
+   * 会弹卡的场景这里直接报 `pending`，不真的去等：门禁里没人点，
+   * 真等下去就是挂死。判据只看 allow / block 两态 —— 那两个才是
+   * 规则能改变的结果，`pending` 是"没命中任何规则、交给档位"的表现。
+   */
+  async __debugGate(
+    tool: string,
+    args: unknown,
+  ): Promise<{ outcome: "allowed" | "blocked" | "pending"; reason: string }> {
+    const prev = this.debugNoApproval;
+    this.debugNoApproval = true;
+    this.debugGatePending = false;
+    try {
+      const r = await this.gateShell(tool, args, `dbg-${Date.now()}`, undefined);
+      /**
+       * 顺序不能反：先看 pending。
+       *
+       * 测试模式下"会弹卡"是**用 block 返回的**（否则调用方会继续执行
+       * 工具）。所以必须先吃掉 pending 标记，再判 block；反过来会把
+       * 每一条待审批都报成 blocked，门禁结论就完全失真了。
+       */
+      if (this.debugGatePending) return { outcome: "pending", reason: "" };
+      if (r?.block) return { outcome: "blocked", reason: r.reason ?? "" };
+      return { outcome: "allowed", reason: "" };
+    } finally {
+      this.debugNoApproval = prev;
+      this.debugGatePending = false;
+    }
   }
 
   /** 策略在本会话静默放行过的工具与次数（审计用，不参与授权）。 */
@@ -3163,6 +3269,71 @@ export class PiRuntime {
     });
 
     /**
+     * ★ 规则级审批 —— 在 decideGate **之后**、四档策略**之前**。
+     *
+     * ## 顺序的依据
+     *
+     * `decideGate` 的 block 是硬底线（越界 / 明知危险），规则不能翻它；
+     * 但规则要比四档**更具体**，所以排在四档前面：
+     *
+     *     用户想「git 只读放开、git push 拦住」
+     *     四档里 bash 整条归 exec → 要么全问要么全放，表达不了
+     *     规则能精确到命令 → 这是它存在的唯一理由
+     *
+     * 如果规则排在四档后面，`exec: allow` 就已经放行了，规则再也
+     * 拦不住 —— 那等于让"少问"档把用户的 deny 规则整体吃掉。
+     *
+     * ## 三个 action 的语义
+     *
+     *   deny  → 直接拦，附上命中的规则原文（用户才知道是自己写的哪条）
+     *   allow → 本次放行。**不写 alwaysAllow**：规则是"一直这样"，
+     *          但 alwaysAllow 是"用户亲手点过的本会话授权"，两者不能混
+     *   ask   → 落到下面走审批卡（不短路，保持原有提示语）
+     */
+    const ruleValue = extractRuleValue(tool, input);
+    /**
+     * cwd 用会话工作区：路径规则里写 `./.env` 的意图就是"这个项目里的"，
+     * 而工具参数是绝对路径。不传 cwd 的话这类规则永远匹配不上，
+     * 用户会以为设置坏了。
+     */
+    const byRule = decideByRules(
+      this.approvalRules,
+      tool,
+      ruleValue,
+      this.wctx ? sessionWorkspace(this.wctx) || null : null,
+    );
+    if (byRule && byRule.action === "deny") {
+      this.turnAudit.shellBlocked++;
+      const reason = `命中审批规则 ${byRule.rule.raw}（${byRule.rule.scope}）：该操作被规则禁止`;
+      this.emit({ type: "shell-blocked", tool, command: summarizeArgs(input), reason });
+      this.appendTrace({
+        type: "blocked", tool, requested: summarizeArgs(input) || "(无参数)",
+        blocked: true, reason,
+      });
+      this.pushSnapshot();
+      return {
+        block: true,
+        reason:
+          `${reason}\n` +
+          `这条规则来自 ${rulesPath(this.opts.userDataDir) ?? "policy-rules.json"}。` +
+          `若确实需要执行，请编辑该文件移除或调整这条规则。`,
+      };
+    }
+    if (byRule && byRule.action === "allow") {
+      /**
+       * 规则放行要留痕。decideGate 本来就 allow 的不必刷屏，但如果
+       * 它是被规则从 approve 降下来的，事后必须能回答"凭什么没问我"。
+       */
+      if (decision.action !== "allow") {
+        this.appendTrace({
+          type: "tool", tool, requested: summarizeArgs(input) || "(无参数)",
+          ok: true, reason: `命中审批规则 ${byRule.rule.raw}（allow）`,
+        });
+      }
+      return undefined;
+    }
+
+    /**
      * ★ 策略 hook —— 在 decideGate **之后**、审批卡**之前**。
      *
      * ## 为什么必须在 decideGate 之后
@@ -3256,6 +3427,18 @@ export class PiRuntime {
     const cmd = summarizeArgs(input) || "(无参数)";
     this.callStartedAt.set(`shell:${tool}`, Date.now());
     const id = callId || `gate-${Date.now()}-${++this.toolSeq}`;
+
+    /**
+     * 测试模式：只标记"这条会弹卡"，不去等一个永远不会来的答复。
+     *
+     * 用 block 返回是**故意的** —— 若这里返回 undefined，调用方会继续
+     * 执行工具，而门禁本意只是"问一下判定结果"。返回 block 保证
+     * 任何误用 `__debugGate` 的场景都不会真的执行工具。
+     */
+    if (this.debugNoApproval) {
+      this.debugGatePending = true;
+      return { block: true, reason: "（测试模式）此操作需要人工审批" };
+    }
 
     // 挂起，等 Renderer 回审批结果
     const reply = await this.requestApproval({ id, tool, command: cmd, parentToolCallId });
