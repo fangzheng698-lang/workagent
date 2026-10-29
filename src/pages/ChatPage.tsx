@@ -1980,7 +1980,7 @@ export default function ChatPage({
       )}
       <div
         className="conversation"
-        ref={follower.scrollRef}
+        ref={follower.bindScrollRef}
         onScroll={follower.onScroll}
         /* 屏幕阅读器把新消息当流式日志播报，而不是每次重读整块 */
         role="log"

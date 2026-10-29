@@ -326,12 +326,32 @@ check("distanceFromBottom 不返回负数（flex 容器实测会小于 0）", ()
   assert.equal(scrollIntent.distanceFromBottom({ scrollHeight: 100, scrollTop: 100, clientHeight: 50 }), 0);
 });
 
-check("手势事件清单必须是四个，且不含 scroll", () => {
+check("手势事件只认滚轮和触摸，且不含 scroll / pointerdown", () => {
   assert.deepEqual(
     [...scrollIntent.GESTURE_EVENTS].sort(),
-    ["pointerdown", "touchmove", "touchstart", "wheel"].sort(),
+    ["touchmove", "touchstart", "wheel"].sort(),
   );
   assert.ok(!scrollIntent.GESTURE_EVENTS.includes("scroll"), "scroll 无法区分用户与内容增高");
+  assert.ok(!scrollIntent.GESTURE_EVENTS.includes("pointerdown"), "点击折叠不能解除跟随");
+});
+
+check("上翻后的程序滚动必须直接停手，不能按高度差改 scrollTop", () => {
+  const src = fs.readFileSync(path.resolve("src/useScrollFollower.ts"), "utf8");
+  assert.equal(src.includes("holdReadingTop"), false);
+  assert.match(src, /userScrolledAwayRef\.current\) return/);
+});
+
+check("手势监听必须等滚动容器出现后再挂", () => {
+  const src = fs.readFileSync(path.resolve("src/useScrollFollower.ts"), "utf8");
+  const chat = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf8");
+  assert.match(src, /const el = scrollNode;/);
+  assert.match(src, /\}, \[scrollNode\]\);/);
+  assert.match(chat, /ref=\{follower\.bindScrollRef\}/);
+  assert.doesNotMatch(
+    src,
+    /手势监听[\s\S]{0,500}const el = scrollRef\.current;/,
+    "首页先渲染时 ref 为空，只挂一次就永远收不到上翻",
+  );
 });
 
 /* ══════════════ ④ 消息级操作 ══════════════ */
