@@ -51,7 +51,19 @@ export type ScrollFollower = {
  * @param resetKey 变化时**无条件**回底（当前会话 id）。
  */
 export function useScrollFollower(deps: unknown[], resetKey: string): ScrollFollower {
-  const scrollRef = useRef<HTMLDivElement>(null);
+  /**
+   * ⚠️ 类型参数必须写成 `HTMLDivElement | null`，不能只写 `HTMLDivElement`。
+   *
+   * `useRef<T>(null)` 在 React 18 的类型里命中
+   * `useRef<T>(initialValue: T | null): RefObject<T>` 这个重载，而
+   * `RefObject.current` 是 **readonly** 的 —— 于是回调 ref 里那行
+   * `scrollRef.current = node` 直接报 TS2540 "Cannot assign to 'current'"。
+   *
+   * 加上 `| null` 后命中 `useRef<T>(initialValue: T): MutableRefObject<T>`，
+   * `current` 就可写了。这不是绕过检查：这个 ref 本来就要被回调 ref
+   * 写入（容器晚于首次渲染才出现），可变才是它的真实语义。
+   */
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   /**
    * 滚动容器晚于 hook 首次渲染才出现。
    *

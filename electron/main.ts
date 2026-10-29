@@ -238,8 +238,43 @@ function createWindow() {
     },
   });
 
-  if (useDevServer) void win.loadURL("http://127.0.0.1:5173");
-  else void win.loadFile(path.join(__dirname, "../dist2/index.html"));
+  /**
+   * ⚠️ `--view=1` 必须**转成 URL query** 才能被渲染层看见。
+   *
+   * ## 这里原本是断的（2026-10-29 修）
+   *
+   * 渲染层 `App.tsx` 里有一段特判：
+   *
+   *     if (new URLSearchParams(window.location.search).has("view")) { ... }
+   *
+   * 意思是"`view=1` 启动时，点侧栏『新建任务』只切回对话页、不新建会话"
+   * —— 滚动门禁靠它验证"切页回来保持位置"。
+   *
+   * 但门禁传的是**命令行参数** `--view=1`，而 `loadFile()` 不带 query，
+   * 于是 `window.location.search` 永远是空串。那段特判从未生效过：
+   * 门禁每点一次「新建任务」就真的开一个新会话，历史被清空，
+   * `.conversation` 变成空态 —— 门禁报"切页回来最后一条不可见"，
+   * 看上去像滚动坏了，其实是**它自己在反复新建会话**。
+   *
+   * 修法：主进程读一次 argv，命中时走 `loadURL(file://...?view=1)`。
+   * 用 `loadURL` 而不是给 `loadFile` 加参数，是因为 `loadFile` 的
+   * 第二参数是 options（不是 query），传错不会报错、只会静默无效 ——
+   * 与这次踩的坑是同一类陷阱。
+   */
+  const viewMode = process.argv.some((a) => a === "--view=1" || a === "--view");
+  const indexPath = path.join(__dirname, "../dist2/index.html");
+
+  if (useDevServer) {
+    void win.loadURL(`http://127.0.0.1:5173${viewMode ? "/?view=1" : ""}`);
+  } else if (viewMode) {
+    /**
+     * file:// + query 合法，Chromium 会保留 `location.search`。
+     * 路径里的空格/中文要编码，否则 Windows 下会解析失败。
+     */
+    void win.loadURL(`file://${encodeURI(indexPath)}?view=1`);
+  } else {
+    void win.loadFile(indexPath);
+  }
 
   win.on("closed", () => {
     win = null;
