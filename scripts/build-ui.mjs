@@ -42,8 +42,30 @@ function rmQuiet(p) {
   }
 }
 
+/**
+ * 输出目录的清理**必须成功**，不能用 rmQuiet。
+ *
+ * 踩过：历次构建的哈希文件名不同，`cp` 只覆盖同名、旧的从不清。于是
+ * dist2/assets 里堆着 4 个 index-*.js 而 index.html 只引用其中一个 ——
+ * 门禁照样跑绿，但跑的是哪一版说不清；排查时 `grep` 在**旧包**里找到
+ * 了新代码，据此误判"产物没问题"，白绕好几轮。
+ *
+ * 所以这里删完要断言目录确实没了。删不掉就中止 —— 宁可构建失败，
+ * 也不要产出一个"引用的和实际跑的可能不是同一个"的目录。
+ */
+function rmStrict(p) {
+  fs.rmSync(p, { recursive: true, force: true });
+  if (fs.existsSync(p)) {
+    process.stderr.write(
+      `❌ 无法清空 ${p} —— 旧产物会让"构建成功"变得不可信（index.html 引用的可能不是实际在跑的）。\n` +
+        "   请手动删除该目录后重试。\n",
+    );
+    process.exit(1);
+  }
+}
+
 process.stdout.write("清理输出目录与 vite 临时文件…\n");
-rmQuiet(OUT);
+rmStrict(OUT);
 rmQuiet(TEMP);
 
 // 不传 --emptyOutDir：目录已经在上一步清过了
@@ -87,6 +109,75 @@ child.on("close", (code) => {
       process.exit(1);
     }
     process.stdout.write('引用路径为相对路径（./assets/），file:// 下可加载\n');
+
+    /**
+     * ── 产物一致性：引用的必须在，没被引用的不该在 ──
+     *
+     * 上面 rmStrict 已经清过目录，正常情况这两条恒成立。但它们是
+     * **跨进程**的保证：任何人（包括我）绕过本脚本、手工把 vite 产物
+     * `cp` 进 dist2 时，前者不会被调用，而后者正是那种操作留下的痕迹。
+     *
+     * ⚠️ 判断"未被引用"必须做**可达性遍历**，不能只看 index.html。
+     * vite 会做代码分割，动态 chunk（如 `index-C-lZq_A-.js`）由主包在
+     * 运行时按需 import，**不会**出现在 index.html 里。第一版按
+     * "不在 index.html 就是残留"来判，把 3 个正常 chunk 当成脏文件、
+     * 让一次完全成功的构建报了错 —— 判据错比没有判据更糟。
+     *
+     * 做法：从 index.html 的入口出发，扫每个 js 里出现的同目录 chunk
+     * 名，BFS 到底；没被走到的才算残留。
+     */
+    const refs = [...idx.matchAll(/(?:src|href)="\.\/(assets\/[^"]+)"/g)].map((m) => m[1]);
+    const missing = refs.filter((r) => !fs.existsSync(path.join(OUT, r)));
+    if (missing.length) {
+      process.stderr.write(
+        `❌ index.html 引用了不存在的资源：${missing.join(", ")}\n` +
+          "   这份产物打开会白屏或丢样式。\n",
+      );
+      process.exit(1);
+    }
+
+    let onDisk = [];
+    try {
+      onDisk = fs.readdirSync(assets).filter((f) => f.endsWith(".js"));
+    } catch {
+      /* jsCount > 0 已保证 assets 可读，这里只是兜底 */
+    }
+
+    const reachable = new Set();
+    const queue = refs.map((r) => path.basename(r)).filter((f) => f.endsWith(".js"));
+    while (queue.length) {
+      const cur = queue.shift();
+      if (reachable.has(cur)) continue;
+      reachable.add(cur);
+      let body = "";
+      try {
+        body = fs.readFileSync(path.join(assets, cur), "utf-8");
+      } catch {
+        continue; // 入口缺失已在上面报过
+      }
+      /* 动态 import 的 chunk 名可能带或不带 .js 后缀，两种都认 */
+      for (const f of onDisk) {
+        if (reachable.has(f)) continue;
+        const stem = f.replace(/\.js$/, "");
+        if (body.includes(f) || body.includes(`"${stem}"`) || body.includes(`'${stem}'`)) {
+          queue.push(f);
+        }
+      }
+    }
+
+    const orphans = onDisk.filter((f) => !reachable.has(f));
+    if (orphans.length) {
+      process.stderr.write(
+        `❌ assets 里有 ${orphans.length} 个不可达的陈旧 js：${orphans.join(", ")}\n` +
+          "   通常意味着有人绕过本脚本把产物直接 cp 进 dist2。\n" +
+          "   这些文件会让 grep / 排障看到**旧版本**的代码，据此下的结论都是错的。\n",
+      );
+      process.exit(1);
+    }
+
+    process.stdout.write(
+      `引用与产物一致：${refs.length} 个入口资源全部就位，${onDisk.length} 个 js 全部可达\n`,
+    );
     // 即便 vite 退出码非 0（沙箱删临时文件被拦），产物没问题就算成功
     process.exit(0);
   }
