@@ -47,6 +47,14 @@ export type RuntimeEvent =
   | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; timeoutMs: number; issuedAt: number }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
+  /**
+   * agent 彻底停下（无自动重试 / 压缩 / 排队续跑）。
+   *
+   * 与 `turn_end` 的区别：一轮结束就发 `turn_end`，而这条是"真的不动了"。
+   * 前端靠它把"转圈"收准确 —— 之前只能靠超时去猜，会出现「界面还在转
+   * 但模型早就停了」的假活。
+   */
+  | { type: "settled"; aborted: boolean }
   | { type: "snapshot"; snapshot: RuntimeSnapshot }
   /**
    * 旁注块：多 Agent 结果这类不属于某条 assistant 消息的产出。

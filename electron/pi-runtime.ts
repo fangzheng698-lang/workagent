@@ -76,6 +76,14 @@ import {
   type ParsedRule,
 } from "./cerebro/approval-rules.js";
 import { ensureRulesFile, loadRules, rulesPath } from "./cerebro/approval-rules-store.js";
+import { hookMatches, type HookParseResult } from "./cerebro/user-hooks.js";
+import {
+  ensureHooksFile,
+  hooksPath,
+  loadUserHooks,
+  runHooks,
+  summarizeHookRun,
+} from "./cerebro/user-hooks-runner.js";
 import {
   DEFAULT_POLICY,
   runPolicyHook,
@@ -443,6 +451,14 @@ export type RuntimeEvent =
   | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" }>; revision: number }
   /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
+  /**
+   * agent 彻底停下（无自动重试 / 压缩 / 排队续跑）。
+   *
+   * 与 `turn_end` 不同：一轮结束就有 `turn_end`，而这条是"真的不动了"。
+   * 前端靠它把"转圈"收准确 —— 之前只能靠超时猜，会出现界面还在转、
+   * 模型早就停了的假活（用户等了半分钟，其实结果早就到了）。
+   */
+  | { type: "settled"; aborted: boolean }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
   | {
       type: "tool-end";
@@ -682,6 +698,22 @@ export class PiRuntime {
    * 空数组 = 没有规则，行为完全等同于加这个功能之前。
    */
   private approvalRules: ParsedRule[] = [];
+  /**
+   * 用户 hooks（来自 `<userData>/policy-hooks.json`）。
+   *
+   * 默认 `enabled: false` —— hooks 执行任意命令，必须用户显式开启。
+   * 空配置时 `mountUserHooks` 直接 return，行为与加这个功能之前完全一致。
+   */
+  private userHooks: HookParseResult = { enabled: false, hooks: [], errors: [] };
+  /**
+   * 慢工具聚合（工具名 → 次数 / 总耗时 / 最大耗时）。
+   *
+   * 来自 `tool_execution_end` 的 `durationMs`。之前完全没有这个数据，
+   * 于是"某个工具固定 30 秒开销"这类问题只能靠外部掐表猜。
+   */
+  private slowToolStats = new Map<string, { count: number; totalMs: number; maxMs: number }>();
+  /** 本会话是怎么开始的（startup/new/resume/fork/reload）。 */
+  private sessionStartReason: string | null = null;
   /**
    * 门禁专用的两个开关，只在 `__debugGate` 期间为真。
    *
@@ -1043,6 +1075,18 @@ export class PiRuntime {
       this.approvalRules = loadRules(opts.userDataDir);
     } catch {
       this.approvalRules = [];
+    }
+    /**
+     * 用户 hooks：同样先铺样板再读。
+     *
+     * 与规则不同的是要 `ensureHooksFile` 但**不会自动启用** ——
+     * 样板里 `enabled: false`，用户改这一个字段才生效。
+     */
+    try {
+      ensureHooksFile(opts.userDataDir);
+      this.userHooks = loadUserHooks(opts.userDataDir);
+    } catch {
+      this.userHooks = { enabled: false, hooks: [], errors: [] };
     }
     this.securityCfg = opts.security ?? structuredClone(DEFAULT_SECURITY_CONFIG);
     /**
@@ -2799,6 +2843,80 @@ export class PiRuntime {
        * fail-open：压缩失败就把原始输入照常转发。
        */
       /**
+       * ★ 工具执行耗时 —— 之前完全不可观测。
+       *
+       * ## 为什么这条值得单独接
+       *
+       * `tool_call` 只能看到"开始执行"，看不到"执行了多久"。于是
+       * "浏览器工具固定 30 秒开销"这类问题只能靠外部计时猜，而用户
+       * 反馈的"为什么这么慢"永远无法定位到具体工具。
+       *
+       * `tool_execution_end` 带 `durationMs`（monotonic clock 测的），
+       * 是这个盲区唯一的真实数据源。
+       *
+       * ## 只记慢的和失败的
+       *
+       * 每次都记会让 trace 变成噪音（一次任务几十次工具调用）。慢的
+       * （>5s）和失败的两类才有诊断价值。阈值取得偏高，因为 5 秒以内
+       * 的正常工具执行不值得占一条记录。
+       */
+      pi.on("tool_execution_end", (event) => {
+        const ms = typeof event.durationMs === "number" ? event.durationMs : null;
+        const slow = ms !== null && ms > 5000;
+        if (!slow && !event.isError) return;
+        this.appendTrace({
+          type: "tool",
+          tool: event.toolName,
+          requested: "",
+          ok: !event.isError,
+          reason:
+            `${event.isError ? "失败" : "完成"}` +
+            (ms !== null ? `，耗时 ${(ms / 1000).toFixed(1)}s` : "（无耗时数据）"),
+        });
+        /* 慢工具记进按工具聚合，供"哪个工具一直很慢"的统计 */
+        if (slow) {
+          const prev = this.slowToolStats.get(event.toolName) ?? { count: 0, totalMs: 0, maxMs: 0 };
+          this.slowToolStats.set(event.toolName, {
+            count: prev.count + 1,
+            totalMs: prev.totalMs + (ms as number),
+            maxMs: Math.max(prev.maxMs, ms as number),
+          });
+        }
+      });
+
+      /**
+       * 会话生命周期 —— 之前没有任何 hook 能感知"会话开始了"。
+       *
+       * `reason` 区分 startup / reload / new / resume / fork，这解释了
+       * 很多"状态不对"的现场：从 fork 恢复的会话与全新会话，其陈旧
+       * 断言的处理方式不该一样。
+       */
+      pi.on("session_start", (event) => {
+        this.sessionStartReason = event.reason;
+        this.appendTrace({
+          type: "tool",
+          tool: "session",
+          requested: "",
+          ok: true,
+          reason: `会话开始（${event.reason}${event.previousSessionFile ? `，来自 ${path.basename(event.previousSessionFile)}` : ""}）`,
+        });
+      });
+
+      /**
+       * agent 真正结束（无自动重试 / 压缩 / 排队续跑）。
+       *
+       * 与 `agent_end` 的区别：`agent_end` 一轮结束就会触发，而
+       * `agent_settled` 是"彻底不动了"。用户看到"转圈停了"对应的
+       * 是后者 —— 之前只能靠前端超时去猜。
+       */
+      pi.on("agent_settled", (event) => {
+        if (event.aborted) {
+          this.appendTrace({ type: "tool", tool: "session", requested: "", ok: false, reason: "被用户中止" });
+        }
+        this.emit({ type: "settled", aborted: event.aborted });
+      });
+
+      /**
        * L2 主动压缩的**第二道保险**：一轮结束也检查一次。
        *
        * 主触发点在 `prompt()` 开头（用户消息前）—— 那才是省钱的时机：
@@ -2813,6 +2931,35 @@ export class PiRuntime {
           console.warn(`[cerebro] L2 主动压缩失败（fail-open）：${(err as Error).message}`);
         });
       });
+
+      /**
+       * ★ 用户可注册的生命周期 hooks（A/D 的落点）
+       *
+       * ## 解决的是哪个问题
+       *
+       * 上面那些 `pi.on(...)` 是**我们写死**的 8 个挂载点。SDK 提供 44 个
+       * 事件，缺口不只是"我们少接了几个" —— 更关键是**用户/插件无法
+       * 分发"在某个生命周期点自动执行的行为"**。Claude Code 的 plugin
+       * 能打包 hooks + commands + agents + MCP，而 Cortex 的插件单位
+       * 只有"技能"（一段 SKILL.md）和"能力"（MCP 工具）。
+       *
+       * 这段代码把挂载点从"编译期写死"变成"配置文件驱动"，于是
+       * A（挂载点数量）与 D（插件可扩展）是同一个动作的两面。
+       *
+       * ## 挂哪些、为什么不挂流式的
+       *
+       * 见 `user-hooks.ts` 的 HOOK_EVENTS。核心取舍：hooks 是**子进程**，
+       * 每次 fork 有成本，所以只挂非高频事件。`message_update` /
+       * `tool_execution_update` 这类一次回答触发几十上百次的，挂 shell
+       * 会明显拖慢响应 —— 它们是给进程内扩展用的，不是给用户脚本的。
+       *
+       * ## 失败不阻断
+       *
+       * 所有 hook 的异常在这里被吞掉并记 trace。理由：用户脚本出 bug
+       * 不该让 agent 停摆；只有它**明确**要求阻断（退出码 2 或
+       * JSON `{block:true}`）才拦。
+       */
+      this.mountUserHooks(pi);
 
       /*
        * ## ⚠️ 两个会让类型检查崩溃的坑（都报同一个误导性错误）
@@ -8667,6 +8814,127 @@ export class PiRuntime {
    * 理由：多 agent 的执行过程不是"一条消息流"，硬塞进流式通道会变成
    * 一堆无主语境的片段。
    */
+  /**
+   * 把用户配置的 hooks 挂到 SDK 的事件上。
+   *
+   * ## 为什么是一个统一循环，而不是逐个事件写 `pi.on`
+   *
+   * 逐个写的话，每加一个事件就要改这里，而用户仍然无法自己扩展 ——
+   * 那就没解决 D。循环挂载让"支持哪些事件"由 `HOOK_EVENTS` 白名单
+   * 决定，加事件只改一处数据。
+   *
+   * ## 类型上的将就
+   *
+   * `pi.on` 是重载签名（每个事件一个），运行时用字符串派发完全可行，
+   * 但 TS 无法接受"变量事件名"。这里用 `as never` 绕过 —— 已确认
+   * 安全边界在 `HOOK_EVENTS` 白名单（配置解析阶段就校验过），
+   * 所以不会出现"传了个 SDK 不认识的事件名"。
+   */
+  private mountUserHooks(pi: import("@earendil-works/pi-coding-agent").ExtensionAPI): void {
+    const cfg = this.userHooks;
+    if (!cfg.enabled || cfg.hooks.length === 0) return;
+
+    /* 按事件分组，避免为每个 hook 都遍历一次全表 */
+    const byEvent = new Map<string, typeof cfg.hooks>();
+    for (const h of cfg.hooks) {
+      const list = byEvent.get(h.event) ?? [];
+      list.push(h);
+      byEvent.set(h.event, list);
+    }
+
+    for (const [event, hooks] of byEvent) {
+      /**
+       * `tool_call` 特殊处理：它**能阻断**，所以要返回 block。
+       * 其余事件是通知性质，返回值没意义（也不该被 hook 影响）。
+       */
+      if (event === "tool_call") {
+        (pi.on as unknown as (
+          ev: string,
+          fn: (e: { toolName: string; input: unknown }) => Promise<unknown>,
+        ) => void)("tool_call", async (e) => {
+          const applicable = hooks.filter((h) => hookMatches(h, e.toolName));
+          if (applicable.length === 0) return;
+          const r = await runHooks(applicable, {
+            event,
+            tool: e.toolName,
+            sessionId: this.checkpointSessionKey(),
+            workspace: this.workspace,
+            payload: { tool: e.toolName, input: e.input },
+          });
+          if (r.results.length) {
+            this.appendTrace({
+              type: "tool",
+              tool: e.toolName,
+              requested: summarizeArgs(e.input) || "(无参数)",
+              ok: !r.block,
+              reason: `用户 hook：${summarizeHookRun(r.results)}`,
+            });
+          }
+          if (r.block) {
+            this.turnAudit.shellBlocked++;
+            this.pushSnapshot();
+            return {
+              block: true,
+              reason: `${r.reason}\n（被用户配置的 hook 拦下。见 policy-hooks.json）`,
+            };
+          }
+          return;
+        });
+        continue;
+      }
+
+      /* 通知类事件：返回值忽略，异常吞掉（用户脚本出 bug 不该停 agent） */
+      (pi.on as unknown as (ev: string, fn: (e: unknown) => void) => void)(event, (e) => {
+        void runHooks(hooks, {
+          event,
+          sessionId: this.checkpointSessionKey(),
+          workspace: this.workspace,
+          payload: e,
+        })
+          .then((r) => {
+            if (r.results.length) {
+              this.appendTrace({
+                type: "tool",
+                tool: `hook:${event}`,
+                requested: "",
+                ok: !r.block,
+                reason: summarizeHookRun(r.results),
+              });
+            }
+            /* 通知类事件即使 hook 说 block 也不拦 —— 时机已过，拦没有意义 */
+          })
+          .catch((err) => {
+            console.warn(`[cerebro] 用户 hook(${event}) 失败：${(err as Error).message}`);
+          });
+      });
+    }
+  }
+
+  /** 重新读取 hooks 配置（用户改完不必重启）。 */
+  reloadUserHooks(): { enabled: boolean; count: number; errors: string[] } {
+    this.userHooks = loadUserHooks(this.opts.userDataDir);
+    this.pushSnapshot();
+    return {
+      enabled: this.userHooks.enabled,
+      count: this.userHooks.hooks.length,
+      errors: this.userHooks.errors,
+    };
+  }
+
+  /** hooks 配置文件路径（UI 上"打开配置文件"用）。 */
+  userHooksPath(): string | null {
+    return hooksPath(this.opts.userDataDir);
+  }
+
+  /** 当前 hooks 配置（UI/门禁回读）。 */
+  currentUserHooks(): { enabled: boolean; count: number; errors: string[] } {
+    return {
+      enabled: this.userHooks.enabled,
+      count: this.userHooks.hooks.length,
+      errors: this.userHooks.errors,
+    };
+  }
+
   /**
    * 形态判定 —— `runTaskTool` 与测试出口共用的**唯一**一处。
    *
