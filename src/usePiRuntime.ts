@@ -274,6 +274,8 @@ export function usePiRuntime() {
   const settingsLoaded = useRef<Promise<unknown> | null>(null);
   /** 待审批请求。并发可能多条，所以是数组。 */
   const [approvals, setApprovals] = useState<import("./Approval").ApprovalRequest[]>([]);
+  /** 内嵌浏览器的 secret 输入卡（值经专用 IPC 回传，不进事件流）。 */
+  const [secretInput, setSecretInput] = useState<{ id: string; origin: string; method: string; timeoutMs: number; issuedAt: number } | null>(null);
   /**
    * 待审批请求的元信息（id → tool/target）。
    *
@@ -623,6 +625,11 @@ export function usePiRuntime() {
           void refresh();
           return;
         }
+
+        /** 内嵌浏览器的 secret 输入卡（值经专用 IPC 回传，不进事件流）。 */
+        case "browser-secret-input":
+          setSecretInput({ id: e.id, origin: e.origin, method: e.method, timeoutMs: e.timeoutMs, issuedAt: e.issuedAt });
+          return;
 
         /** 审批请求：挂到待决列表，UI 渲染审批卡。 */
         case "approval-request":
@@ -1429,6 +1436,11 @@ export function usePiRuntime() {
     if (!b) return { ok: false };
     return b.browserRect(rect);
   }, []);
+  const browserSecretInput = useCallback(async (payload: { id: string; value: string | null }) => {
+    const b = bridge();
+    if (!b) return { ok: false };
+    return b.browserSecretInput(payload);
+  }, []);
 
   /**
    * 上下文预算（压缩阈值 + 重读预算）。
@@ -2056,6 +2068,7 @@ export function usePiRuntime() {
     projectMemory, saveProjectMemory,
     filetree, skills, chooseFiles, savePastedImage, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
+    secretInput, setSecretInput,
     skillDraft, skillDraftBusy, confirmSkillDraft,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
     auditInstall, installMcp, uninstallMcp, probeMcp, dryRunMcp,
@@ -2063,7 +2076,7 @@ export function usePiRuntime() {
     installSkill, uninstallSkill, scanSkillRepo,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
     memoryCuration, memoryConfirm, memoryDelete, contextBudget, contextPayoff,
-    browserState, browserOpen, browserClose, browserNavigate, browserTakeover, browserRect,
+    browserState, browserOpen, browserClose, browserNavigate, browserTakeover, browserRect, browserSecretInput,
     setContextPrune, contextPruneInfo, contextPruneSettings,
     skillCreate, diary, deleteConversation, renameConversation, moveConversation, openConversationWindow, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,

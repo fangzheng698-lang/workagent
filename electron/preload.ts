@@ -121,6 +121,8 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 面板区域变化时对位 WebContentsView；null = 面板收起。 */
   browserRect: (rect: { x: number; y: number; width: number; height: number } | null) =>
     ipcRenderer.invoke("cerebro:browser:rect", rect),
+  browserSecretInput: (payload: { id: string; value: string | null }) =>
+    ipcRenderer.invoke("cerebro:browser:secret-input", payload),
 
   /** 确认一条记忆仍然成立（只刷新人工确认时间，不改文本）。 */
   memoryConfirm: (payload: { text: string }) =>

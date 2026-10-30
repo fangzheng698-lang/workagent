@@ -56,8 +56,15 @@ interface HostTab {
   queueTail: Promise<unknown>;
   /** 队列深度（UI 显示"agent 正在操作"）。 */
   pendingOperations: number;
-  /** 密钥保护态（登录流程进行中）：快照/截屏/evaluate 全拒。 */
+  /**
+   * 密钥保护态（登录流程进行中）：快照/截屏/evaluate 全拒。
+   * secret 填充期间记录受保护 origin，主帧导航后解除。
+   */
   secretProtection: boolean;
+  /** 当前 secret 保护的 origin（https 强制）。用于提交后清字段校验与跨 tab 检查。 */
+  secretOrigin?: string;
+  /** secret 已提交（进入"确认字段已清空"观察期）。 */
+  secretSubmitted?: boolean;
   /** 用户接管中：所有 agent 工具拒绝。 */
   takeoverHeld: boolean;
   lastUsedAt: number;
@@ -292,6 +299,100 @@ export class BrowserHost {
       tab.lastUsedAt = Date.now();
     });
     return run;
+  }
+
+  /* ─────────── secret 双通道（P3，引擎三段式 + Cortex 审批卡） ─────────── */
+
+  /**
+   * secret 流程编排：
+   *
+   *   1. agent 调 cortex_browser_submit_secret（声明字段+提交方式，无值）；
+   *   2. host.prepareSecret → 引擎校验字段链 + 取 enter/clear 闭包；
+   *   3. host 经 PiRuntime 审批卡请求用户批准（"此次填充到该 HTTPS origin"）；
+   *   4. 批准 → UI 把用户输入的 secret 传给 enter(secret)（native 输入）；
+   *   5. 提交后 host 调 clear(secret) 做残留扫描：全清才解除保护态。
+   *
+   * secret 值只出现在步骤 4 的内存参数里：不进 agent 上下文、不进日志、
+   * 不进 trace、不进本文件任何持久化。
+   */
+  async submitSecretFlow(
+    tabId: string,
+    ctx: BrowserToolContext,
+    input: {
+      targets: Array<Record<string, unknown>>;
+      submission: "on_input" | "enter" | "click";
+      submitTarget?: Record<string, unknown>;
+      /** 用户输入的 secret；由 UI 在批准后传入。agent 侧永远拿不到。 */
+      secret: string;
+      submitSelector?: string;
+    },
+    requestApproval: (info: { origin: string; fieldCount: number }) => Promise<boolean>,
+  ): Promise<{ status: "filled" | "denied" | "failed"; error?: string; residual?: boolean }> {
+    const tab = this.requireToolTab(tabId, ctx);
+    const url = tab.view.webContents.getURL();
+    let origin: string;
+    try {
+      origin = new URL(url).origin;
+    } catch {
+      return { status: "failed", error: "current page has no valid origin" };
+    }
+    if (!url.startsWith("https://")) {
+      return { status: "failed", error: "secret fill requires HTTPS. Use request_takeover." };
+    }
+    if (tab.secretProtection) return { status: "failed", error: "another secret flow is active" };
+
+    let enter: ((secret: string) => Promise<void>) | null = null;
+    let clear: ((secret: string) => Promise<boolean>) | null = null;
+    await this.enqueue(tab, async () => {
+      const prepared = await tab.cdp.prepareSecret({
+        targets: input.targets as never,
+        origin,
+        submission: input.submission,
+        ...(input.submitTarget ? { submitTarget: input.submitTarget as never } : {}),
+      });
+      enter = prepared.enter;
+      clear = prepared.clear;
+      return prepared.fields;
+    });
+    if (!enter || !clear) return { status: "failed", error: "target preparation failed" };
+
+    tab.secretProtection = true;
+    tab.secretOrigin = origin;
+
+    try {
+      const approved = await requestApproval({ origin, fieldCount: input.targets.length });
+      if (!approved) {
+        this.cancelSecret(tabId);
+        return { status: "denied" };
+      }
+      await this.enqueue(tab, async () => {
+        await (enter as (s: string) => Promise<void>)(input.secret);
+        return null;
+      });
+      // 提交后清残留（重试到干净或 5 次失败；失败保持保护态）
+      let residual = false;
+      for (let i = 0; i < 5; i += 1) {
+        await new Promise((r) => setTimeout(r, 1000));
+        residual = !(await (clear as (s: string) => Promise<boolean>)(input.secret));
+        if (!residual) break;
+      }
+      if (!residual) {
+        this.cancelSecret(tabId);
+        return { status: "filled" };
+      }
+      return { status: "failed", error: "secret still readable on page. Take over to check.", residual: true };
+    } catch (e) {
+      // 失败保留保护态：页面可能已收到值，需要用户接管收尾
+      return { status: "failed", error: (e as Error).message, residual: true };
+    }
+  }
+
+  cancelSecret(tabId: string): void {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    tab.secretProtection = false;
+    tab.secretOrigin = undefined;
+    tab.secretSubmitted = undefined;
   }
 
   /* ─────────── 工具入口（host 校验 → 队列 → cdp → 新快照） ─────────── */

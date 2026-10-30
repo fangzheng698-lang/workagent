@@ -153,6 +153,25 @@ export const BROWSER_TOOL_DEFINITIONS = [
     shape: z.object({ tabId }),
   }),
   browserTool({
+    name: "submit_secret",
+    description:
+      "Request a secret fill for the active authentication step found in a fresh page snapshot. Identify password, email/SMS code, or authenticator-app code from the page before calling. The user authorizes one fill-and-submit to the shown HTTPS origin via an approval card; you never see or pass the secret value. Use request_takeover for CAPTCHA, passkeys, or payment confirmation instead.",
+    shape: z.object({
+      tabId,
+      method: z
+        .enum(["password", "otp", "authenticator"])
+        .describe("password for an account password; otp for a numeric email/SMS code; authenticator for an authenticator-app code."),
+      targets: z
+        .array(browserTargetSchema)
+        .min(1)
+        .max(12)
+        .describe("Active step only: one password/whole-code field, or all single-digit fields in entry order. Use fresh snapshot refs."),
+      digits: z.number().int().min(0).max(12).default(6).describe("Code length from page instructions (4-12); omit or 0 for passwords."),
+      submission: z.enum(["click", "enter", "on_input"]).describe("click with submitTarget preferred; enter only for Enter-submitted forms; on_input ONLY fills."),
+      submitTarget: browserTargetSchema.optional().describe("Required with click: the Continue/Verify/Sign in button from the same fresh snapshot."),
+    }),
+  }),
+  browserTool({
     name: "request_takeover",
     description:
       "Ask the user to take over the tab: CAPTCHA, passkeys, payment confirmation such as 3-D Secure, or a sign-in the browser cannot complete. While the user holds the tab your tools are refused until they release it.",

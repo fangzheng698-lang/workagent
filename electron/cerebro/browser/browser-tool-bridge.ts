@@ -24,6 +24,19 @@ export type BrowserToolHooks = {
   host: BrowserHost;
   /** 当前会话上下文（threadId 隔离 tab 可见性）。 */
   context: () => BrowserToolContext;
+  /**
+   * submit_secret 的完成回调：由 UI 弹卡收集 secret 并批准后调用。
+   * agent 侧只拿到 { status }，secret 值永远不经过 agent 上下文。
+   * 未提供该钩子时 submit_secret 返回 takeover 提示。
+   */
+  submitSecret?: (req: {
+    tabId: string;
+    method: string;
+    origin: string;
+    targets: Array<Record<string, unknown>>;
+    submission: "on_input" | "enter" | "click";
+    submitTarget?: Record<string, unknown>;
+  }) => Promise<{ status: "filled" | "denied" | "failed"; error?: string }>;
 };
 
 function truncateSnapshotJson(text: string): string {
@@ -43,7 +56,8 @@ function truncateSnapshotJson(text: string): string {
   return `${text.slice(0, MAX_TOOL_OUTPUT_BYTES)}…(truncated)`;
 }
 
-async function dispatch(host: BrowserHost, ctx: BrowserToolContext, call: BrowserToolCall): Promise<unknown> {
+async function dispatch(hooks: BrowserToolHooks, ctx: BrowserToolContext, call: BrowserToolCall): Promise<unknown> {
+  const host = hooks.host;
   const a = call.args as Record<string, unknown>;
   switch (call.tool) {
     case "open":
@@ -86,6 +100,24 @@ async function dispatch(host: BrowserHost, ctx: BrowserToolContext, call: Browse
       const png = await host.screenshot(String(a.tabId), ctx);
       return { imageBase64: png.toString("base64"), mime: "image/jpeg" };
     }
+    case "submit_secret": {
+      if (!hooks.submitSecret) {
+        return {
+          status: "failed",
+          error: "Secret fill needs the desktop UI. Use request_takeover.",
+        };
+      }
+      // origin 在钩子里校验（host 侧），这里只做转发
+      const result = await hooks.submitSecret({
+        tabId: String(a.tabId),
+        method: String(a.method ?? "password"),
+        origin: "", // 由 host 从 tab 现查，agent 传的不作数
+        targets: (a.targets as Array<Record<string, unknown>>) ?? [],
+        submission: (a.submission as "on_input" | "enter" | "click") ?? "click",
+        ...(a.submitTarget !== undefined ? { submitTarget: a.submitTarget as Record<string, unknown> } : {}),
+      });
+      return result;
+    }
     case "request_takeover":
       host.setTakeover(String(a.tabId), true);
       return {
@@ -111,7 +143,7 @@ export function buildBrowserTools(hooks: BrowserToolHooks): ToolDefinition[] {
       const ctx = hooks.context();
       try {
         const call = parseBrowserToolCall(definition.name, params);
-        const result = await dispatch(hooks.host, ctx, call);
+        const result = await dispatch(hooks, ctx, call);
         const text = truncateSnapshotJson(JSON.stringify(result, null, 1) ?? "null");
         return {
           content: [{ type: "text" as const, text }],

@@ -1950,6 +1950,12 @@ app.whenReady().then(() => {
     return { ok: true as const };
   });
 
+  /** Renderer 回传 secret 输入（专用卡，值不落日志不进 trace）。 */
+  ipcMain.handle("cerebro:browser:secret-input", (_e, payload: { id: string; value: string | null }) => {
+    runtime?.resolveSecretInput(String(payload.id ?? ""), payload.value ?? null);
+    return { ok: true as const };
+  });
+
   /** Renderer 量出面板区域后对位 WebContentsView（窗口内容区坐标）。 */
   ipcMain.handle("cerebro:browser:rect", (_e, rect: { x: number; y: number; width: number; height: number } | null) => {
     const host = sharedBrowser();

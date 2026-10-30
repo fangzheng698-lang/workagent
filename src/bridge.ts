@@ -45,6 +45,7 @@ export type RuntimeEvent =
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
   | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; timeoutMs: number; issuedAt: number }
+  | { type: "browser-secret-input"; id: string; origin: string; method: string; timeoutMs: number; issuedAt: number }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
   /**
@@ -749,6 +750,7 @@ export interface CerebroBridge {
   browserNavigate(payload: { threadId: string; tabId: string; url?: string; direction?: "back" | "forward" | "reload" }): Promise<{ ok: boolean; snapshot?: unknown; error?: string }>;
   browserTakeover(payload: { tabId: string; held: boolean }): Promise<{ ok: boolean }>;
   browserRect(rect: { x: number; y: number; width: number; height: number } | null): Promise<{ ok: boolean }>;
+  browserSecretInput(payload: { id: string; value: string | null }): Promise<{ ok: boolean }>;
 
   start(opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }): Promise<
     | { ok: true; workspace: string; tenantId: string; conversationId: string; model?: string }

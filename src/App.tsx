@@ -96,6 +96,7 @@ export default function App() {
   const [inspectorOpen, setInspectorOpen] = useState(true);
   /** 内嵌浏览器面板（ADR-0011）：右缘与 inspector 并列，收起时 native view 让位。 */
   const [browserPanelOpen, setBrowserPanelOpen] = useState(false);
+  const [localSecretDone, setLocalSecretDone] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<"conv" | "expert" | "preview">("conv");
   const [previewDismissed, setPreviewDismissed] = useState("");
   const [toast, setToast] = useState("");
@@ -946,6 +947,52 @@ export default function App() {
           {/* 空间管理：两个 tab 都需要的常驻信息，不随 tab 切换消失 */}
           <SpaceSection rt={rt} />
         </aside>
+      )}
+
+      {/* ══════ 浏览器 secret 输入卡（agent 发起、用户填值，值不进对话流） ══════ */}
+      {rt.secretInput && !localSecretDone && (
+        <div style={{ position: "fixed", inset: 0, zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(15,23,42,0.45)" }}>
+          <form
+            style={{ width: 420, background: "#fff", borderRadius: 14, padding: 20, boxShadow: "0 12px 40px rgba(0,0,0,0.25)" }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              const input = (e.currentTarget.elements.namedItem("secret-value") as HTMLInputElement) ?? null;
+              void rt.browserSecretInput({ id: rt.secretInput!.id, value: input?.value ?? null });
+              input!.value = "";
+              setLocalSecretDone(true);
+            }}
+          >
+            <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 6 }}>
+              {rt.secretInput.method === "password" ? "输入密码" : "输入验证码"}
+            </div>
+            <div style={{ fontSize: 12, color: "#5c6b85", marginBottom: 12 }}>
+              agent 正在登录 <b>{rt.secretInput.origin}</b>，需要你提供凭据。值只用于本次页面填充，不会进入对话记录。
+            </div>
+            <input
+              name="secret-value"
+              type={rt.secretInput.method === "password" ? "password" : "text"}
+              inputMode={rt.secretInput.method === "password" ? undefined : "numeric"}
+              autoFocus
+              required
+              style={{ width: "100%", padding: "8px 10px", borderRadius: 8, border: "1px solid #dbe4f5", marginBottom: 14, fontSize: 13 }}
+            />
+            <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                style={{ fontSize: 12, padding: "6px 14px", borderRadius: 8, border: "1px solid #dbe4f5", background: "#fff" }}
+                onClick={() => {
+                  void rt.browserSecretInput({ id: rt.secretInput!.id, value: null });
+                  setLocalSecretDone(false);
+                }}
+              >
+                取消
+              </button>
+              <button type="submit" style={{ fontSize: 12, padding: "6px 14px", borderRadius: 8, border: 0, background: "#3b82f6", color: "#fff" }}>
+                填充并提交
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       {/* ══════ 内嵌浏览器面板（ADR-0011）：native WebContentsView 对位区 ══════ */}
