@@ -205,8 +205,13 @@ import {
   selectCurationItems,
   type StaleItem,
 } from "./cerebro/memory-curation.js";
-import { RecallIndex } from "./cerebro/memory-recall.js";
+import { RecallIndex, parseRecallQuery } from "./cerebro/memory-recall.js";
 import { buildMemorySearchTool } from "./cerebro/memory-search-tool.js";
+import {
+  mergeProviderFacts,
+  recallViaProvider,
+  type SemanticRecallProvider,
+} from "./cerebro/memory-provider.js";
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import { buildTaskListTool } from "./cerebro/task-list-tool.js";
@@ -993,6 +998,17 @@ export class PiRuntime {
       this._recallIndex = new RecallIndex(dir);
     }
     return this._recallIndex;
+  }
+  /**
+   * 语义召回 provider 插槽（默认 null = 不启用，行为与无插槽完全一致）。
+   *
+   * 设置入口留给未来：评测基线证明词法命中率不够时，接一个
+   * SemanticRecallProvider 实现（Mem0 / Honcho 适配器）即可，
+   * 本地召回链路不改。见 memory-provider.ts 的决策注释。
+   */
+  private semanticProvider: SemanticRecallProvider | null = null;
+  setSemanticRecallProvider(p: SemanticRecallProvider | null): void {
+    this.semanticProvider = p;
   }
   /**
    * 发给模型的记忆快照。自动萃取落盘不刷新它。
@@ -8076,15 +8092,47 @@ export class PiRuntime {
   }
 
   /** 工具检索事实。失败返回空（fail-open），不让检索弄挂对话。 */
-  recallSearchFacts(query: string, limit: number): Array<{ text: string; domain: string; source: string }> {
+  async recallSearchFacts(query: string, limit: number): Promise<Array<{ text: string; domain: string; source: string; origin?: "local" | "provider"; provider?: string }>> {
     try {
       const files = this.recallFactFiles();
       this.recallIndex.ensureFresh(files, this.recallDiaryFiles(), (p) => this.readFileSafe(p));
-      return this.recallIndex.searchFacts(query, limit).map((h) => ({
+      const local = this.recallIndex.searchFacts(query, limit).map((h) => ({
         text: h.text,
         domain: h.domain,
         source: h.source,
+        score: h.score,
       }));
+      // 插槽未启用：纯本地，行为与无插槽一致（同步路径，零额外开销）
+      if (!this.semanticProvider) {
+        return local.map(({ text, domain, source }) => ({ text, domain, source }));
+      }
+      // 插槽启用：语义补充 + 归一化去重 + 本地优先。provider 挂了返回空，
+      // 合并退化为纯本地 —— 外挂故障不损伤本地召回。
+      const parsed = parseRecallQuery(query);
+      const hits = await recallViaProvider(this.semanticProvider, query, {
+        limit,
+        sinceMs: parsed.sinceMs,
+      });
+      const merged = mergeProviderFacts(
+        local.map((l) => ({ text: l.text, score: l.score })),
+        hits,
+        normalizeFact,
+        limit,
+      );
+      // provider 条目没有 domain/source（不来自本地索引），标注来源供 UI 区分
+      const localByText = new Map(local.map((l) => [l.text, l]));
+      return merged.map((m) => {
+        const l = localByText.get(m.text);
+        return l
+          ? { text: l.text, domain: l.domain, source: l.source, origin: "local" as const }
+          : {
+              text: m.text,
+              domain: "provider",
+              source: m.provider ?? this.semanticProvider?.name ?? "provider",
+              origin: "provider" as const,
+              provider: m.provider,
+            };
+      });
     } catch (e) {
       console.warn(`[recall] facts 检索失败：${(e as Error).message}`);
       return [];
@@ -10518,7 +10566,10 @@ function sessionToolsFor(rt: PiRuntime, cwd: string): ToolDefinition[] {
  */
 function memorySearchToolFor(rt: PiRuntime): ToolDefinition {
   return buildMemorySearchTool({
-    searchFacts: (query, limit) => rt.recallSearchFacts(query, limit),
+    searchFacts: (query, limit) =>
+      rt.recallSearchFacts(query, limit).then((r) =>
+        r.map(({ text, domain, source }) => ({ text, domain, source })),
+      ),
     searchDiary: (query, limit) => rt.recallSearchDiary(query, limit),
     recordHits: (texts, query) => rt.recallRecordHits(texts, query),
   });

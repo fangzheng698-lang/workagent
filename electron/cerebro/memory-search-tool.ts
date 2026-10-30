@@ -21,10 +21,13 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
 export type MemorySearchHooks = {
-  /** 检索记忆事实（MEMORY.md / USER.md / domains）。 */
-  searchFacts: (query: string, limit: number) => Array<{
+  /**
+   * 检索记忆事实（MEMORY.md / USER.md / domains）。
+   * 异步：接入语义 provider 插槽后内部可能有网络调用（memory-provider.ts）。
+   */
+  searchFacts: (query: string, limit: number) => Promise<Array<{
     text: string; domain: string; source: string;
-  }>;
+  }>>;
   /** 检索日记（跨会话回溯）。 */
   searchDiary: (query: string, limit: number) => Array<{
     text: string; file: string; line: number; day: string;
@@ -79,7 +82,7 @@ export function buildMemorySearchTool(hooks: MemorySearchHooks): ToolDefinition 
       let diaryHits: Array<{ text: string; file: string; line: number; day: string }> = [];
       if (scope !== "diary") {
         try {
-          factHits = hooks.searchFacts(query, limit);
+          factHits = await hooks.searchFacts(query, limit);
         } catch {
           factHits = [];
         }
