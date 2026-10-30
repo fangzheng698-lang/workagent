@@ -60,6 +60,21 @@ export interface StaleItem {
   /** 是否曾被人工确认过（界面可据此说明"你确认过一次，又过了 N 天"）。 */
   confirmed: boolean;
   /**
+   * 衰减引用得分（null = 索引不可用 / 该条不在索引里）。
+   *
+   * ## 为什么给清理列表加这个维度
+   *
+   * "过期"与"没用"是两个正交信号：一条 60 天前写的 pandoc 事实
+   * 可能每天都被检索命中（关键但会变旧的），一条上周写的可能从没
+   * 被需要过（新但无用）。新鲜度只回答前者；这个分数回答后者 ——
+   * **分数低 + 过期**才是最该先过目的组合。
+   *
+   * 分数来源：RecallIndex.evictionCandidates（半衰期衰减 × 来源权重），
+   * 数据是 FTS/工具检索的真实命中回写。null 时界面退化为纯时间排序，
+   * 与旧行为一致。
+   */
+  recallScore: number | null;
+  /**
    * 是否可删/可确认。
    *
    * 三种情况为 false：
@@ -180,6 +195,8 @@ export function selectCurationItems(
   metaFacts: Record<string, FactMeta>,
   fingerprint: (text: string) => string,
   now: Date = new Date(),
+  /** 归一化文本 → 衰减引用得分（可选；缺省 = 无召回数据，纯时间排序）。 */
+  recallScores?: Map<string, number>,
 ): StaleItem[] {
   /*
    * 先按归一化分组，用于判断"能不能确定是哪一条"。
@@ -201,6 +218,8 @@ export function selectCurationItems(
     if (level !== "aging" && level !== "stale") continue;
     const p = String(f.path ?? "");
     const dup = (byNorm.get(normalizeFact(f.text)) ?? 0) > 1;
+    // 得分按归一化文本查：指纹对空白/标点敏感，归一化键更稳（与撞车判定同键）
+    const score = recallScores?.get(normalizeFact(f.text));
     out.push({
       text: f.text,
       domain: f.domain,
@@ -208,11 +227,22 @@ export function selectCurationItems(
       days,
       level,
       confirmed: Boolean(m?.confirmedAt),
+      recallScore: typeof score === "number" ? score : null,
       /* 有路径、且能唯一定位才允许操作 */
       canAct: Boolean(p) && !dup,
     });
   }
-  /* 最旧的排前面：它们最可能是错的，也最该先处理。 */
-  out.sort((a, b) => (b.days ?? -1) - (a.days ?? -1));
+  /*
+   * 排序：过期 + 低引用的排最前 —— 它们是"时间说旧了、使用说没用"
+   * 的双重信号，最该先人工过目。同分（或都无分数）时按旧行为取更旧
+   * 的优先。null 分数视为"中等偏高"（0.5）：没有召回数据不等于没用，
+   * 不能把时间未知排序的旧条目顶到最前。
+   */
+  const rank = (it: StaleItem): number => it.recallScore ?? 0.5;
+  out.sort((a, b) => {
+    const byScore = rank(a) - rank(b);
+    if (Math.abs(byScore) > 1e-9) return byScore;
+    return (b.days ?? -1) - (a.days ?? -1);
+  });
   return out;
 }

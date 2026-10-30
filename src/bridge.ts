@@ -513,6 +513,11 @@ export interface CurationItem {
   days: number | null;
   level: "unknown" | "fresh" | "aging" | "stale";
   confirmed: boolean;
+  /**
+   * 衰减引用得分（null = 无召回数据）。低分 + 过期 = 最该先过目：
+   * 时间说旧了、使用说没用。排序已按它优先，界面可不展示。
+   */
+  recallScore: number | null;
   /** 能否唯一定位并操作（无路径 / 归一化撞车 → false）。 */
   canAct: boolean;
 }
