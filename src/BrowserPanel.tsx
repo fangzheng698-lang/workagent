@@ -285,9 +285,16 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
   const closeTab = useCallback(
     async (tabId: string) => {
       await rt.browserClose({ threadId, tabId });
+      // 豆包语义：关掉最后一个 tab = 收起整个浏览器侧栏
+      // （panel 会话内只剩这一个 tab 时，关闭即无页面可显示，留着空壳没有意义）
+      if (tabs.length <= 1) {
+        onClose();
+        await refresh();
+        return;
+      }
       await refresh();
     },
-    [rt, threadId, refresh],
+    [rt, threadId, refresh, tabs.length, onClose],
   );
 
   const toggleTakeover = useCallback(
