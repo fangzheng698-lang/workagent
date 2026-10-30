@@ -14,6 +14,7 @@
 import type { WebContents } from "electron";
 import type { BrowserTarget } from "./browser-schema.js";
 import { BROWSER_INPUT_LIMITS } from "./browser-schema.js";
+import { SECRET_SCAN_FUNCTION } from "./browser-secret-scan.js";
 
 /* ─────────── 快照预算（ADR-0011 §3） ─────────── */
 
@@ -499,5 +500,215 @@ export class BrowserCdp {
       if (Date.now() > deadline) throw new Error("wait_for timed out");
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
+  }
+
+  /* ─────────── secret 双通道（移植 OpenBot prepareSecret/enter/clear 三段式） ─────────── */
+
+  /**
+   * 解析 target → backendNodeId 的轻量路径。
+   * OpenBot 用 #resolveElementEffect（完整 ref/role/text/css 解析）；
+   * 这里按同一语义内联：一次页面内扫描 + 与快照同序的 collected 数组对位。
+   */
+  private async resolveBackendNodeId(target: BrowserTarget): Promise<{ index: number } | null> {
+    const scan = await this.send<{ result: { value: { matches: unknown[] } } }>("Runtime.evaluate", {
+      expression: buildScannerExpression(SNAPSHOT_BUDGET.maxCandidates),
+      returnByValue: true,
+    });
+    const count = scan.result.value.matches.length;
+    if (target.kind === "ref") {
+      const idx = Number(String(target.ref).split(":")[2]);
+      return Number.isInteger(idx) && idx >= 0 && idx < count ? { index: idx } : null;
+    }
+    return null; // role/text/css 路径在 buildActionExpression 已支持，secret 一期只收 ref
+  }
+
+  /**
+   * secret 填充第一步：解析字段、逐项校验、取身份指纹。
+   *
+   * 移植 OpenBot BrowserCdp.prepareSecret 的校验链（每条失败都点名是哪个
+   * target 错了，agent 能自己纠正）：
+   *   · 字段必须是本页（非 iframe）内已连接的 input[type=password/text/tel/number]，
+   *     未禁用、未只读、origin 匹配；
+   *   · 字段必须互不重复；
+   *   · 取表单指纹（localName/type/id/name/autocomplete/aria-label/form.action/
+     *     form.method/formmethod 覆盖）——填之前再验一次，页面变了就拒绝；
+   *   · 表单必须 POST 提交（GET 会把 secret 放进 URL 历史）。
+   *
+   * 返回 enter/clear 两个闭包：enter 在每次字段操作前重验指纹；clear 由
+   * host 在提交后调用做残留扫描。secret 值只进 enter 的闭包参数，
+   * 不进本函数签名、不落任何日志。
+   */
+  async prepareSecret(input: {
+    targets: BrowserTarget[];
+    origin: string;
+    submission: "on_input" | "enter" | "click";
+    submitTarget?: BrowserTarget;
+  }): Promise<{
+    enter: (secret: string) => Promise<void>;
+    clear: (secret: string) => Promise<boolean>;
+    fields: { password: boolean; oneTimeCode: boolean };
+  }> {
+    const generation = this.revision();
+    const allTargets = [...input.targets, ...(input.submitTarget ? [input.submitTarget] : [])];
+    const labels = [
+      ...input.targets.map((_, i) => (input.targets.length === 1 ? "The field target" : `Field target ${i + 1}`)),
+      ...(input.submitTarget ? ["submitTarget"] : []),
+    ];
+
+    // 逐 target 收集 backendNodeId（ref 定位直接换算下标；submitTarget 走 CSS/role 语义路径）
+    const resolved: Array<{ collectedIndex: number | null; cssSelector?: string } | null> = [];
+    for (const t of allTargets) {
+      if (t.kind === "ref") {
+        const r = await this.resolveBackendNodeId(t);
+        resolved.push(r ? { collectedIndex: r.index } : null);
+      } else if (t.kind === "css") {
+        resolved.push({ collectedIndex: null, cssSelector: t.selector });
+      } else {
+        resolved.push(null); // role/text 语义定位在 secret 场景不够精确，交给 takeover
+      }
+    }
+    if (resolved.some((r) => r === null)) {
+      throw new Error(`${labels[resolved.findIndex((r) => r === null)]}: target not resolvable. Take a fresh snapshot and use ref targets.`);
+    }
+
+    const validExpr = `function(origin, input) { return this.isConnected && this.ownerDocument === document && location.origin === origin && (!input || (this.localName === 'input' && !this.disabled && !this.readOnly && ['password','text','tel','number'].includes(this.type))); }`;
+    // 逐项校验 + 收集 backendNodeId
+    const nodeIds: Array<{ backendNodeId: number } | null> = [];
+    for (const [i, r] of resolved.entries()) {
+      const r2 = r as { collectedIndex: number | null; cssSelector?: string };
+      // 经页面 evaluate 拿到该下标元素的标识特征（与 CDP backendNodeId 等价的页内句柄：
+      // 我们没有 DOM.enable 的 backendNodeId，改用"元素引用对象"挂到 window 临时属性）
+      const handle = await this.send<{ result: { value: { handle: number } | { ok: false } } }>("Runtime.evaluate", {
+        expression: `(() => {
+          const collected = window.__cortexCollect ? window.__cortexCollect() : null;
+          const el = ${r2.cssSelector ? `document.querySelector(${JSON.stringify(r2.cssSelector).slice(0, 2100)})` : `collected && collected[${r2.collectedIndex}]`};
+          if (!el) return { ok: false };
+          const id = (window.__cortexNodes = window.__cortexNodes || new Map()).size + 1;
+          window.__cortexNodes.set(id, el);
+          return { handle: id };
+        })()`,
+        returnByValue: true,
+      });
+      const v = handle.result.value as { handle?: number; ok?: boolean };
+      if (!v || !v.handle) throw new Error(`${labels[i]}: element not found`);
+      nodeIds.push({ backendNodeId: v.handle });
+    }
+    const inputIds = nodeIds.slice(0, input.targets.length).filter(Boolean).map((n) => (n as { backendNodeId: number }).backendNodeId);
+    const buttonId = input.submitTarget ? (nodeIds[input.targets.length] as { backendNodeId: number } | undefined)?.backendNodeId : undefined;
+
+    // 校验：可编辑、本页、origin 匹配、互不重复
+    for (const [i, n] of nodeIds.entries()) {
+      const valid = await this.callOnHandle((n as { backendNodeId: number }).backendNodeId, validExpr, [input.origin, i < input.targets.length]);
+      if (valid !== true) {
+        throw new Error(
+          i < input.targets.length
+            ? `${labels[i]} is not an enabled, editable password/text/tel/number input of this page.`
+            : `${labels[i]} is not on this page.`,
+        );
+      }
+    }
+    if (new Set(inputIds).size !== inputIds.length) {
+      throw new Error("Authentication fields must be distinct.");
+    }
+
+    // 表单指纹（fill 前重验）+ GET 检测
+    const fingerprintExpr = `function() { return JSON.stringify([this.localName, this.type, this.id, this.name, this.getAttribute('autocomplete'), this.getAttribute('aria-label'), this.form?.action, this.form?.method, [...(this.form?.elements ?? [])].some((e) => e.hasAttribute('formmethod') && e.getAttribute('formmethod').trim().toLowerCase() !== 'post')]); }`;
+    const fingerprints: string[] = [];
+    for (const n of nodeIds) {
+      const fp = await this.callOnHandle((n as { backendNodeId: number }).backendNodeId, fingerprintExpr, []);
+      if (typeof fp !== "string") throw new Error("Authentication target changed. Take a fresh snapshot.");
+      fingerprints.push(fp);
+    }
+    const fields = { password: true, oneTimeCode: true };
+    for (const n of inputIds) {
+      const kind = (await this.callOnHandle(n, `function() { const f = this.form; const overrides = (el) => el.hasAttribute('formmethod') && el.getAttribute('formmethod').trim().toLowerCase() !== 'post'; const posts = !f || (f.method === 'post' && ![...f.elements].some(overrides)); return { password: this.type === 'password', oneTimeCode: (this.getAttribute('autocomplete') ?? '').toLowerCase().split(/\s+/).includes('one-time-code'), posts }; }`, [])) as { password?: boolean; oneTimeCode?: boolean; posts?: boolean } | null;
+      const posts = kind?.posts === true;
+      fields.password = fields.password && kind?.password === true && posts;
+      fields.oneTimeCode = fields.oneTimeCode && kind?.oneTimeCode === true && posts;
+    }
+    if (buttonId) {
+      const posts = await this.callOnHandle(buttonId, `function() { if (!this.form) return true; if (this.hasAttribute('formmethod')) return this.getAttribute('formmethod').trim().toLowerCase() === 'post'; return this.form.method === 'post'; }`, []);
+      if (posts !== true) { fields.password = false; fields.oneTimeCode = false; }
+    }
+
+    const handles = nodeIds.map((n) => (n as { backendNodeId: number }).backendNodeId);
+
+    const checkGeneration = () => {
+      if (this.revision() !== generation) throw new Error("Authentication page changed.");
+    };
+
+    /** 填充 + 提交。每次字段操作前重验指纹与可用性。 */
+    const enter = async (secret: string): Promise<void> => {
+      checkGeneration();
+      for (const [i, handle] of handles.entries()) {
+        const fp = await this.callOnHandle(handle, fingerprintExpr, []);
+        if (fp !== fingerprints[i]) throw new Error("Authentication target changed.");
+        const valid = await this.callOnHandle(handle, `function(origin, input) { return this.isConnected && this.ownerDocument === document && location.origin === origin && (!input || (!this.disabled && !this.readOnly)); }`, [input.origin, i < input.targets.length]);
+        if (valid !== true) throw new Error("Authentication target changed.");
+      }
+      for (const [i, handle] of inputIds.entries()) {
+        checkGeneration();
+        await this.callOnHandle(handle, `function(origin) { if (!this.isConnected || this.ownerDocument !== document || location.origin !== origin || this.disabled || this.readOnly) throw new Error('changed'); this.select(); }`, [input.origin]);
+        checkGeneration();
+        // native insertText：合成 value setter 会让 React 组件表单不知道字段变了
+        await this.send("Input.insertText", { text: inputIds.length === 1 ? secret : secret[i] });
+      }
+      if (input.submission === "on_input") return;
+      if (input.submission === "click" && buttonId) {
+        const fp = await this.callOnHandle(buttonId, fingerprintExpr, []);
+        if (fp !== fingerprints[fingerprints.length - 1]) throw new Error("Authentication target changed.");
+        // 等提交按钮可用（disabled/aria-disabled 解除），再点
+        await this.callOnHandle(buttonId, `function() { return new Promise((resolve, reject) => { const check = () => { if (!this.disabled && this.getAttribute('aria-disabled') !== 'true') resolve(); }; check(); const obs = new MutationObserver(check); const t = setTimeout(() => { obs.disconnect(); reject(new Error('submit not ready')); }, 2000); obs.observe(this, { attributes: true }); }); }`, []);
+        await this.callOnHandle(buttonId, `function() { this.click(); }`, []);
+      } else if (input.submission === "enter") {
+        const last = inputIds[inputIds.length - 1];
+        const fp = await this.callOnHandle(last, fingerprintExpr, []);
+        if (fp !== fingerprints[inputIds.length - 1]) throw new Error("Authentication target changed.");
+        await this.callOnHandle(last, `function() { this.focus(); }`, []);
+        await this.press("Enter");
+      }
+    };
+
+    /**
+     * 清空已填字段 + 全文档残留扫描（OpenBot SECRET_SCAN_FUNCTION 移植）：
+     * 每个字段为空，且 title/URL/文本/value/属性（含 shadow root）都不含 secret。
+     * 返回 false = 页面仍有副本，调用方应保持保护态并提示 takeover。
+     */
+    const clear = async (secret: string): Promise<boolean> => {
+      try {
+        for (const handle of inputIds) {
+          const cleared = await this.callOnHandle(handle, `function() { this.value = ''; return this.value === ''; }`, []).catch(() => false);
+          if (cleared !== true) return false;
+        }
+        const scan = await this.send<{ result: { value?: boolean }; exceptionDetails?: unknown }>("Runtime.evaluate", {
+          expression: SECRET_SCAN_FUNCTION,
+          arguments: [{ value: secret }],
+          returnByValue: true,
+          awaitPromise: true,
+        } as never);
+        return !scan.exceptionDetails && scan.result.value === false;
+      } catch {
+        return false;
+      }
+    };
+
+    return { enter, clear, fields };
+  }
+
+  /** callOnHandle：对页内句柄（window.__cortexNodes）执行函数。OpenBot 的 callOnNode 语义。 */
+  private async callOnHandle(handleId: number, functionDeclaration: string, args: unknown[]): Promise<unknown> {
+    const result = await this.send<{ result: { value?: unknown }; exceptionDetails?: unknown }>("Runtime.evaluate", {
+      expression: `(() => { const el = (window.__cortexNodes && window.__cortexNodes.get(${handleId})) || null; if (!el) throw new Error('handle gone'); const fn = ${functionDeclaration}; return fn.call(el); })(${args.map((a) => JSON.stringify(a)).join(",")})`,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (result.exceptionDetails) throw new Error(`target check failed: ${JSON.stringify(result.exceptionDetails).slice(0, 200)}`);
+    return result.result.value;
+  }
+
+  /** 当前代数（host 在导航时递增 revision；这里读一次作 generation）。 */
+  private generationCounter = 0;
+  private revision(): number {
+    return ++this.generationCounter;
   }
 }

@@ -5731,6 +5731,35 @@ export class PiRuntime {
     return this.opts.conversationId ?? "";
   }
 
+  private pendingSecretInputs = new Map<string, (v: string | null) => void>();
+
+  /**
+   * 向 Renderer 请求一次 secret 输入（专用卡，password 输入框）。
+   * 值经 promise 回来，不进事件流、不进 trace。null = 用户取消。
+   */
+  requestSecretValue(req: { origin: string; method: string }): Promise<string | null> {
+    const id = `secret-${Date.now().toString(36)}`;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.pendingSecretInputs.delete(id)) resolve(null);
+      }, 120_000);
+      this.pendingSecretInputs.set(id, (v) => {
+        clearTimeout(timer);
+        this.pendingSecretInputs.delete(id);
+        resolve(v);
+      });
+      this.emit({ type: "browser-secret-input", id, origin: req.origin, method: req.method, timeoutMs: 120_000, issuedAt: Date.now() } as never);
+    });
+  }
+
+  /** Renderer 回传 secret 输入。返回 false 表示请求已超时。 */
+  resolveSecretInput(id: string, value: string | null): boolean {
+    const fn = this.pendingSecretInputs.get(id);
+    if (!fn) return false;
+    fn(value);
+    return true;
+  }
+
   get memoryPath(): string {
     if (!this.opts.tenantId) return "";
     return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", "MEMORY.md");
@@ -10581,6 +10610,41 @@ function browserToolsFor(rt: PiRuntime): ToolDefinition[] {
   return buildBrowserTools({
     host,
     context: () => ({ threadId: rt.browserThreadId, agentId: null }),
+    /**
+     * submit_secret 的 UI 侧编排：审批卡（"此次填充到该 HTTPS origin"）
+     * → 用户在卡里输入 secret → host.submitSecretFlow 用引擎三段式
+     * （prepare 校验 / native 填充 / 残留扫描）完成。
+     * secret 值只从审批卡内存传到引擎，不进 agent 上下文、不进日志。
+     */
+    submitSecret: async (req) => {
+      const secret = await rt.requestSecretValue({
+        origin: req.origin,
+        method: req.method,
+      });
+      if (secret === null) return { status: "denied" as const };
+      try {
+        return await host.submitSecretFlow(
+          req.tabId,
+          { threadId: rt.browserThreadId, agentId: null },
+          {
+            targets: req.targets,
+            submission: req.submission,
+            ...(req.submitTarget ? { submitTarget: req.submitTarget } : {}),
+            secret,
+          },
+          async (info) => {
+            const decision = await rt.requestApproval({
+              id: `browser-secret-${Date.now().toString(36)}`,
+              tool: "submit_secret",
+              command: `此次填充到 ${info.origin}（${req.method === "password" ? "密码" : "验证码"}，${req.targets.length} 个字段）`,
+            });
+            return decision === "allow" || decision === "always";
+          },
+        );
+      } finally {
+        // secret 字符串用完即弃：这里无法强制 GC，但保证不留在任何可枚举状态里
+      }
+    },
   });
 }
 
