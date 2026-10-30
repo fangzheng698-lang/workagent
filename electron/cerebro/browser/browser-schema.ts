@@ -153,6 +153,21 @@ export const BROWSER_TOOL_DEFINITIONS = [
     shape: z.object({ tabId }),
   }),
   browserTool({
+    name: "fill_fields",
+    description:
+      "Fill 1-16 main-frame native text inputs or textareas from one fresh snapshot revision. No submit, no Enter, no click, no navigation. Refuses password/one-time-code/payment fields — those use submit_secret or request_takeover. Each field is verified after input; result has confirmed indices and failed/uncertain indexes only.",
+    shape: z.object({
+      tabId,
+      revision: z.number().int().nonnegative().describe("The snapshot revision the refs came from."),
+      fields: z
+        .array(z.object({ ref: identifier, text: z.string().max(BROWSER_INPUT_LIMITS.actionText) }))
+        .min(1)
+        .max(16)
+        .describe("All refs from the same fresh snapshot. Combined literal text up to 16 KiB."),
+      timeoutMs: timeout,
+    }),
+  }),
+  browserTool({
     name: "submit_secret",
     description:
       "Request a secret fill for the active authentication step found in a fresh page snapshot. Identify password, email/SMS code, or authenticator-app code from the page before calling. The user authorizes one fill-and-submit to the shown HTTPS origin via an approval card; you never see or pass the secret value. Use request_takeover for CAPTCHA, passkeys, or payment confirmation instead.",

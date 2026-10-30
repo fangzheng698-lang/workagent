@@ -22,6 +22,7 @@ import { BrowserCdp, type BrowserSnapshot } from "./browser-cdp.js";
 import type { BrowserTarget } from "./browser-schema.js";
 import {
   DOWNLOAD_LIMITS,
+  agentBrowserPartition,
   isAllowedBrowserPermission,
   isAllowedMainUrl,
   normalizeBrowserUrl,
@@ -67,6 +68,8 @@ interface HostTab {
   secretSubmitted?: boolean;
   /** 用户接管中：所有 agent 工具拒绝。 */
   takeoverHeld: boolean;
+  /** 空闲睡眠中：页面已卸载成空白页，tab 保留，工具触碰时唤醒。 */
+  pageUnloaded: boolean;
   lastUsedAt: number;
 }
 
@@ -146,8 +149,16 @@ export class BrowserHost {
 
   /* ─────────── 分区与 session ─────────── */
 
-  /** tab 用哪个分区：一期全部共享（agent 独立分区留到有需求时开）。 */
-  private partitionFor(_agentId: string | null): string {
+  /**
+   * tab 用哪个分区。
+   *
+   * CEREBRO_BROWSER_ISOLATE_AGENT=1 时每个 agent 独立分区（登录态互不可见）；
+   * 默认共享（多 agent 协作同一站点的登录）。tab 建立后分区终身固定。
+   */
+  private partitionFor(agentId: string | null): string {
+    if (agentId && process.env.CEREBRO_BROWSER_ISOLATE_AGENT === "1") {
+      return agentBrowserPartition(agentId);
+    }
     return SHARED_PARTITION;
   }
 
@@ -222,6 +233,7 @@ export class BrowserHost {
       pendingOperations: 0,
       secretProtection: false,
       takeoverHeld: false,
+      pageUnloaded: false,
       lastUsedAt: Date.now(),
     };
     this.tabs.set(tab.id, tab);
@@ -276,6 +288,7 @@ export class BrowserHost {
     if (!tab || tab.ownerThreadId !== ctx.threadId) throw new Error(`Unknown browser tab: ${tabId}`);
     if (tab.takeoverHeld) throw new Error(`Browser tab is under user takeover: ${tabId}`);
     if (tab.secretProtection) throw new Error("Browser inspection is protected during authentication. Use takeover.");
+    if (tab.pageUnloaded) this.wakeTab(tab);
     return tab;
   }
 
@@ -480,6 +493,36 @@ export class BrowserHost {
     return this.enqueue(tab, () => tab.cdp.evaluate(expression).then((r) => r.value));
   }
 
+  /**
+   * fill_fields 事务编排（OpenBot 语义）：快照 revision 校验 → 引擎事务
+   * → 结束后回新快照。进度只含下标，不含字段文本。
+   */
+  async fillFields(
+    tabId: string,
+    ctx: BrowserToolContext,
+    input: { fields: Array<{ ref: string; text: string }>; revision: number; timeoutMs?: number },
+  ): Promise<{ progress: { confirmed: number[]; failedIndex: number | null; uncertainIndex: number | null } }> {
+    const tab = this.requireToolTab(tabId, ctx);
+    return this.enqueue(tab, async () => {
+      const progress = { confirmed: [] as number[], failedIndex: null as number | null, uncertainIndex: null as number | null, stopped: false };
+      try {
+        await tab.cdp.fillFields(
+          input.revision,
+          input.fields,
+          Date.now() + Math.min(input.timeoutMs ?? 30_000, 30_000),
+          progress,
+          () => {
+            if (tab.takeoverHeld) throw new Error("policy_changed");
+            if (tab.secretProtection) throw new Error("policy_changed");
+          },
+        );
+      } finally {
+        tab.revision += 1; // 填充后旧快照失效
+      }
+      return { progress };
+    });
+  }
+
   async screenshot(tabId: string, ctx: BrowserToolContext): Promise<Buffer> {
     const tab = this.requireToolTab(tabId, ctx);
     return this.enqueue(tab, () => tab.cdp.screenshot());
@@ -564,15 +607,36 @@ export class BrowserHost {
 
   /* ─────────── 空闲清扫 ─────────── */
 
+  /**
+   * 空闲清扫（OpenBot 语义：睡眠而非关闭）。
+   *
+   * tab 保留（用户还能看到标题/URL，agent 下轮还能续），只把页面
+   * 卸载成空白页省内存——每个空闲 tab 都是一个活的 renderer 进程。
+   * 下次任何工具触碰该 tab 时自动重新加载。
+   */
   private sweepIdleTabs(): void {
     if (this.destroying) return;
     const now = Date.now();
     for (const tab of this.tabs.values()) {
-      if (tab.pendingOperations > 0) continue;
+      if (tab.pendingOperations > 0 || tab.pageUnloaded) continue;
       if (now - tab.lastUsedAt < IDLE_TAB_SLEEP_MS) continue;
-      // 页面卸载省内存：tab 保留，下次使用重新加载（二期做 pendingRestore）
-      this.closeTab(tab.id);
+      this.sleepTab(tab);
     }
+  }
+
+  /** 卸载页面省内存；tab 与它的持久分区都保留。 */
+  private sleepTab(tab: HostTab): void {
+    if (tab.pageUnloaded || tab.pendingOperations > 0) return;
+    tab.pageUnloaded = true;
+    tab.cdp.detach();
+    void tab.view.webContents.loadURL("about:blank").catch(() => undefined);
+  }
+
+  /** 工具触碰前唤醒：pageUnloaded 的 tab 重新加载它记住的 URL。 */
+  private wakeTab(tab: HostTab): void {
+    if (!tab.pageUnloaded) return;
+    tab.pageUnloaded = false;
+    void tab.view.webContents.loadURL(tab.requestedUrl).catch(() => undefined);
   }
 
   /* ─────────── 持久化：state 文件 ─────────── */

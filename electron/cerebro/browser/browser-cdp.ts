@@ -15,6 +15,12 @@ import type { WebContents } from "electron";
 import type { BrowserTarget } from "./browser-schema.js";
 import { BROWSER_INPUT_LIMITS } from "./browser-schema.js";
 import { SECRET_SCAN_FUNCTION } from "./browser-secret-scan.js";
+import {
+  FILL_FIELD_STATE_FUNCTION,
+  FILL_FIELDS_LIMITS,
+  fillPreparedFields,
+  type FillFieldsProgress,
+} from "./browser-fill-fields.js";
 
 /* ─────────── 快照预算（ADR-0011 §3） ─────────── */
 
@@ -306,12 +312,15 @@ function modifierBits(modifiers: string[]): number {
 
 export class BrowserCdp {
   private readonly contents: WebContents;
+  /** 供 fillFields 的 origin 校验读取（与 contents 同一引用，只读转发）。 */
+  private contentsRef!: WebContents;
   private attached = false;
   private readonly tabId: string;
 
   constructor(tabId: string, contents: WebContents) {
     this.tabId = tabId;
     this.contents = contents;
+    this.contentsRef = contents;
   }
 
   /** 惰性 attach：首次 CDP 调用时挂 debugger（detach 状态由调用方在 tab 关闭时处理）。 */
@@ -704,6 +713,121 @@ export class BrowserCdp {
     });
     if (result.exceptionDetails) throw new Error(`target check failed: ${JSON.stringify(result.exceptionDetails).slice(0, 200)}`);
     return result.result.value;
+  }
+
+  /**
+   * fill_fields 事务（移植 OpenBot BrowserCdp.fillFields）。
+   *
+   * fields 的 ref 来自同 revision 的 snapshot（collected 下标对位）。
+   * preflight 全过才开始输入；每字段填后确认 value === text。
+   * 任何变化 → 抛固定 reason，progress 只留下标。
+   */
+  async fillFields(
+    revision: number,
+    fields: ReadonlyArray<{ ref: string; text: string }>,
+    deadline: number,
+    progress: FillFieldsProgress,
+    checkPolicy: () => void,
+  ): Promise<void> {
+    if (fields.length > FILL_FIELDS_LIMITS.maxFields) throw new Error("stale_snapshot");
+    let totalBytes = 0;
+    for (const f of fields) totalBytes += Buffer.byteLength(f.text, "utf8");
+    if (totalBytes > FILL_FIELDS_LIMITS.maxTextBytes) throw new Error("stale_snapshot");
+    const generation = ++this.generationCounter;
+    const origin = new URL(this.pageUrl()).origin;
+
+    const state = async (
+      handle: number,
+      expected: string | null,
+      select = false,
+      text: string | null = null,
+      requireActive = false,
+    ): Promise<string> => {
+      const result = await this.send<{ result: { value?: unknown }; exceptionDetails?: unknown }>("Runtime.evaluate", {
+        expression: `(() => { const el = (window.__cortexNodes && window.__cortexNodes.get(${handle})) || null; if (!el) return null; const fn = ${FILL_FIELD_STATE_FUNCTION}; return fn.call(el); })(${[expected, origin, select, text, requireActive].map((v) => JSON.stringify(v)).join(",")})`,
+        returnByValue: true,
+      });
+      const value = result.result?.value;
+      if (result.exceptionDetails || typeof value !== "string") throw new Error("target_changed");
+      return value;
+    };
+
+    // ① preflight：全部字段先解析、校验、取指纹。无焦点、无输入发生。
+    const prepared: Array<{ verify: () => Promise<void>; replace: (onDispatch: () => void) => Promise<void> }> = [];
+    {
+      // 与快照同序重扫，为 ref 下标提供 collected 对位
+      const scan = await this.send<{ result: { value: { matches: unknown[] } } }>("Runtime.evaluate", {
+        expression: buildScannerExpression(SNAPSHOT_BUDGET.maxCandidates),
+        returnByValue: true,
+      });
+      const count = scan.result.value.matches.length;
+      const handles: number[] = [];
+      for (const [index, field] of fields.entries()) {
+        progress.failedIndex = index;
+        if (Date.now() >= deadline) throw new Error("deadline");
+        if (generation !== this.generationCounter) throw new Error("document_changed");
+        const idx = Number(String(field.ref).split(":")[2]);
+        if (!Number.isInteger(idx) || idx < 0 || idx >= count) throw new Error("invalid_target");
+        // 页内句柄登记（callOnHandle/state 复用）
+        const reg = await this.send<{ result: { value: { handle: number } | null } }>("Runtime.evaluate", {
+          expression: `(() => {
+            const el = (window.__cortexCollect ? window.__cortexCollect() : [])[${idx}];
+            if (!el) return null;
+            const id = (window.__cortexNodes = window.__cortexNodes || new Map()).size + 1;
+            window.__cortexNodes.set(id, el);
+            return { handle: id };
+          })()`,
+          returnByValue: true,
+        });
+        const handle = reg.result.value?.handle;
+        if (!handle) throw new Error("invalid_target");
+        handles.push(handle);
+        const fingerprint = await state(handle, null).catch(() => {
+          throw new Error("invalid_target");
+        });
+        const preflightEmpty = JSON.parse(fingerprint)[1] === "";
+
+        const verify = async (): Promise<void> => {
+          if (Date.now() >= deadline) throw new Error("deadline");
+          if (generation !== this.generationCounter) throw new Error("document_changed");
+          checkPolicy();
+          await state(handle, fingerprint);
+        };
+        const replace = async (onDispatch: () => void): Promise<void> => {
+          await this.send<{ result: { value?: unknown } }>("Runtime.evaluate", {
+            expression: `(() => { const el = (window.__cortexNodes && window.__cortexNodes.get(${handle})) || null; if (el) el.focus(); })()`,
+          });
+          // focus handler 可能换节点/改策略：重新取选中态，而不是找替代目标
+          await state(handle, fingerprint, true);
+          await verify();
+          await state(handle, fingerprint, false, null, true);
+          if (generation !== this.generationCounter) throw new Error("document_changed");
+          if (Date.now() >= deadline) throw new Error("deadline");
+          checkPolicy();
+          onDispatch();
+          if (field.text.length > 0) {
+            await this.send("Input.insertText", { text: field.text });
+          } else if (!preflightEmpty) {
+            await this.press("Backspace");
+          }
+          checkPolicy();
+          if (generation !== this.generationCounter) throw new Error("document_changed");
+          // 确认：这一字段 value === text（ack 不能证明哪个字段留住了文本）
+          await state(handle, fingerprint, false, field.text);
+          if (generation !== this.generationCounter) throw new Error("document_changed");
+        };
+        prepared.push({ verify, replace });
+      }
+      void handles;
+    }
+
+    // ② 按序执行（fillPreparedFields 事务器）
+    await fillPreparedFields(prepared, progress, deadline, checkPolicy);
+  }
+
+  /** 当前页面 URL（引擎侧转发；contents 是构造参数的私有引用）。 */
+  private pageUrl(): string {
+    return this.contentsRef.getURL();
   }
 
   /** 当前代数（host 在导航时递增 revision；这里读一次作 generation）。 */
