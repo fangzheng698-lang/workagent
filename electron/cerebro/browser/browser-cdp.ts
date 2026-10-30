@@ -15,6 +15,7 @@ import type { WebContents } from "electron";
 import type { BrowserTarget } from "./browser-schema.js";
 import { BROWSER_INPUT_LIMITS } from "./browser-schema.js";
 import { SECRET_SCAN_FUNCTION } from "./browser-secret-scan.js";
+import { createFramePacer } from "./browser-screencast-pacing.js";
 import {
   FILL_FIELD_STATE_FUNCTION,
   FILL_FIELDS_LIMITS,
@@ -828,6 +829,139 @@ export class BrowserCdp {
   /** 当前页面 URL（引擎侧转发；contents 是构造参数的私有引用）。 */
   private pageUrl(): string {
     return this.contentsRef.getURL();
+  }
+
+  /* ─────────── set_environment（viewport/色系/减少动态模拟） ─────────── */
+
+  /**
+   * 设置 memory-bounded viewport、色系与 reduced-motion，不改身份/UA。
+   * preset: fill=当前窗口、desktop=1280x800、tablet=768x1024、mobile=390x844。
+   */
+  async setEnvironment(input: {
+    preset?: "fill" | "desktop" | "tablet" | "mobile" | "custom";
+    width?: number;
+    height?: number;
+    deviceScaleFactor?: number;
+    colorScheme?: "light" | "dark" | "system";
+    reducedMotion?: boolean;
+  }): Promise<void> {
+    const contents = (this as unknown as { contents: WebContents }).contents;
+    const presets: Record<string, { width: number; height: number }> = {
+      desktop: { width: 1280, height: 800 },
+      tablet: { width: 768, height: 1024 },
+      mobile: { width: 390, height: 844 },
+    };
+    let width = input.width;
+    let height = input.height;
+    if (input.preset && presets[input.preset]) {
+      width = presets[input.preset].width;
+      height = presets[input.preset].height;
+    }
+    if (width !== undefined && height !== undefined) {
+      const w = Math.min(Math.max(width, 320), 100_000);
+      const h = Math.min(Math.max(height, 240), 100_000);
+      const dsf = input.deviceScaleFactor ?? 1;
+      await this.send("Emulation.setDeviceMetricsOverride", {
+        width: Math.round(w),
+        height: Math.round(h),
+        deviceScaleFactor: Math.min(Math.max(dsf, 0.5), 4),
+        mobile: false,
+      });
+    }
+    if (input.colorScheme) {
+      await this.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-color-scheme", value: input.colorScheme === "system" ? "" : input.colorScheme }],
+      });
+    }
+    if (input.reducedMotion !== undefined) {
+      await this.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-motion", value: input.reducedMotion ? "reduce" : "" }],
+      });
+    }
+    void contents;
+  }
+
+  /** 清除全部模拟（回到窗口真实尺寸）。 */
+  async clearEnvironment(): Promise<void> {
+    await this.send("Emulation.clearDeviceMetricsOverride").catch(() => undefined);
+  }
+
+  /* ─────────── screencast 帧流（移植 OpenBot startScreencast） ─────────── */
+
+  private screencastActive = false;
+
+  /**
+   * 启动 CDP screencast 帧流。
+   *
+   * 移植要点：
+   *   · **每个收到的帧都 ack**（含不可用的）——不 ack 页面只缓存有限几帧
+   *     就会停更，视图冻死；
+   *   · 帧**有序号**（发给客户端的帧计数，非页面绘制计数），客户端
+   *     ack 自己画过的帧号，host 据此清理尺寸表；
+   *   · **pacer 限频 30fps**，最新帧替换持有帧，页面安静后仍发持有帧；
+   *   · **detach 自动重启**：agent 操作导致 debugger 分离时流会无声结束，
+   *     循环在新 lease 上重启，视图不冻结。
+   */
+  async startScreencast(opts: {
+    quality?: number;
+    maxWidth?: number;
+    maxHeight?: number;
+    onFrame: (frame: { sequence: number; image: Buffer; width: number; height: number }) => void;
+    onEnded?: (error: unknown) => void;
+  }): Promise<() => void> {
+    if (this.screencastActive) return () => undefined;
+    this.screencastActive = true;
+    this.ensureAttached();
+    const contents = (this as unknown as { contents: WebContents }).contents;
+    let stopped = false;
+    let sequence = 0;
+    const pacer = createFramePacer<{ image: Buffer; width: number; height: number }>((frame) => {
+      sequence += 1;
+      opts.onFrame({ ...frame, sequence });
+    });
+    const listener = (_e: unknown, method: string, params?: Record<string, unknown>, frameSessionId?: string) => {
+      if (method !== "Page.screencastFrame" || !params) return;
+      // 先 ack（无论帧是否可用）——不 ack 页面只发有限几帧就停
+      void contents.debugger
+        .sendCommand("Page.screencastFrameAck", { sessionId: params.sessionId }, frameSessionId ?? undefined)
+        .catch(() => undefined);
+      const data = typeof params.data === "string" ? params.data : "";
+      if (!data) return;
+      const metadata = (params.metadata ?? {}) as { deviceWidth?: number; deviceHeight?: number };
+      pacer.offer({
+        image: Buffer.from(data, "base64"),
+        width: Math.max(1, Math.round(Number(metadata.deviceWidth) || 1280)),
+        height: Math.max(1, Math.round(Number(metadata.deviceHeight) || 800)),
+      });
+    };
+    const detachHandler = () => {
+      // 分离后循环重启（下方 while）
+      contents.debugger.off("message", listener);
+      contents.debugger.off("detach", detachHandler);
+    };
+    contents.debugger.on("message", listener);
+    contents.debugger.on("detach", detachHandler);
+    await this.send("Page.startScreencast", {
+      format: "jpeg",
+      quality: opts.quality ?? 70,
+      maxWidth: opts.maxWidth ?? 1280,
+      maxHeight: opts.maxHeight ?? 800,
+      everyNthFrame: 1,
+    });
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      this.screencastActive = false;
+      pacer.stop();
+      contents.debugger.off("message", listener);
+      contents.debugger.off("detach", detachHandler);
+      try {
+        void contents.debugger.sendCommand("Page.stopScreencast").catch(() => undefined);
+      } catch {
+        /* 已分离 */
+      }
+    };
+    return stop;
   }
 
   /** 当前代数（host 在导航时递增 revision；这里读一次作 generation）。 */

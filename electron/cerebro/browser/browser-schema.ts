@@ -187,6 +187,31 @@ export const BROWSER_TOOL_DEFINITIONS = [
     }),
   }),
   browserTool({
+    name: "set_environment",
+    description:
+      "Set a memory-bounded viewport, color scheme, and reduced-motion emulation without changing browser identity or user agent. Use to test responsive layouts or dark mode.",
+    shape: z.object({
+      tabId,
+      preset: z.enum(["fill", "desktop", "tablet", "mobile", "custom"]).optional(),
+      width: z.number().int().min(320).max(100_000).optional(),
+      height: z.number().int().min(240).max(100_000).optional(),
+      deviceScaleFactor: z.number().min(0.5).max(4).optional(),
+      colorScheme: z.enum(["light", "dark", "system"]).optional(),
+      reducedMotion: z.boolean().optional(),
+    }),
+  }),
+  browserTool({
+    name: "recording_start",
+    description:
+      "Start a sandboxed video-only WebM recording of a tab. Stops automatically after 5 minutes or 100 MB.",
+    shape: z.object({ tabId }),
+  }),
+  browserTool({
+    name: "recording_stop",
+    description: "Stop a tab recording and return the saved Downloads path and artifact metadata.",
+    shape: z.object({ tabId }),
+  }),
+  browserTool({
     name: "request_takeover",
     description:
       "Ask the user to take over the tab: CAPTCHA, passkeys, payment confirmation such as 3-D Secure, or a sign-in the browser cannot complete. While the user holds the tab your tools are refused until they release it.",
