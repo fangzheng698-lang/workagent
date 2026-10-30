@@ -89,7 +89,7 @@ export function resolveGateway(
   return {
     baseUrl: baseUrl.replace(/\/+$/, ""),
     apiKey,
-    model: pick("CEREBRO_LLM_MODEL", "CEREBRO_LLM_MODEL", override?.model) || "deepseek-v4-flash",
+    model: pick("CEREBRO_LLM_MODEL", "CEREBRO_LLM_MODEL", override?.model) || "deepseek-flash",
     providerId: pick("CEREBRO_LLM_PROVIDER_ID", "CEREBRO_LLM_PROVIDER_ID", override?.providerId) || "baizhi",
   };
 }

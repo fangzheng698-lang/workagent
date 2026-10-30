@@ -327,10 +327,19 @@ export interface ConversationSnapshot {
   files: number;
   updatedAt: string;
   active: boolean;
-  /** 用户第一条消息。空会话没有标题，UI 才回落到日期。 */
+  /** 显示名。用户改过名时优先于第一条消息。 */
   title?: string;
   /** 最近一条用户或助手正文，供悬停预览。 */
   preview?: string;
+  /** 为真表示 title 来自用户改名，而不是首条消息。 */
+  titleCustom?: boolean;
+  /**
+   * 侧栏状态点。
+   *
+   * 一个窗口只有一个运行时，别的会话的状态只能读它自己目录里的标记。
+   * 缺文件 = 空闲，不标点。过期的 running 不当成还在跑。
+   */
+  activity?: "running" | "confirming" | "done";
 }
 
 /** 路径守卫的自检结果：**真的跑了一遍 decidePath**，不是描述。 */
@@ -1102,6 +1111,11 @@ export class PiRuntime {
     console.log("[cerebro] gateway:", this.gateway
       ? `${this.gateway.providerId}/${this.gateway.model} @ ${this.gateway.baseUrl}`
       : "未配置（走 Pi 自带 provider）");
+  }
+
+  /** 切回这条会话时换事件出口。停放期间的事件不能画进当前画面。 */
+  setEventSink(emit: (e: RuntimeEvent) => void): void {
+    this.emit = emit;
   }
 
   /**
@@ -1932,8 +1946,8 @@ export class PiRuntime {
     if (!this.session || !this.resourceLoader || !this.modelRuntimeRef || !this.pinnedModelRef || !this.agentDirRef) {
       return { ok: false, error: "运行时未就绪，无法复用", reason: "not-ready" };
     }
-    if (this.session.isStreaming) {
-      return { ok: false, error: "当前会话还在执行，先中止再切换", reason: "streaming" };
+    if (this.session.isStreaming || this.pendingApprovals.size > 0 || this.pendingSkillDraft != null) {
+      return { ok: false, error: "当前会话还在执行或等待确认，不能改去另一条会话", reason: "streaming" };
     }
 
     const prevWs = this.workspace;
@@ -2236,6 +2250,18 @@ export class PiRuntime {
       case "agent_end":
         this.turnCount += 1;
         /**
+         * 模型失败时正文是空的。不把 errorMessage 送出去，
+         * 界面上就只剩用户那一句，看起来像没反应。
+         */
+        {
+          const failed = (e as { message?: { stopReason?: string; errorMessage?: string } }).message;
+          if (failed?.stopReason === "error" || failed?.errorMessage) {
+            const why = failed.errorMessage || "模型没有返回内容";
+            this.emit({ type: "error", message: `模型没有回复：${why}` });
+            this.appendTrace({ type: "error", message: why });
+          }
+        }
+        /**
          * 思考元数据落盘（只记数字，不记原文）。
          *
          * 放在 writeDiaryEntry 之前：日记会读 trace，顺序反了这条就不会
@@ -2263,6 +2289,7 @@ export class PiRuntime {
          */
         void this.runMemoryExtract();
         this.emit({ type: "turn-end" });
+        writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "idle");
         this.pushContext();
         this.pushStats();
         this.pushSnapshot();
@@ -2918,6 +2945,7 @@ export class PiRuntime {
           this.appendTrace({ type: "tool", tool: "session", requested: "", ok: false, reason: "被用户中止" });
         }
         this.emit({ type: "settled", aborted: event.aborted });
+        writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "idle");
       });
 
       /**
@@ -3657,7 +3685,11 @@ export class PiRuntime {
   }): Promise<ApprovalDecision> {
     return new Promise<ApprovalDecision>((resolve) => {
       const timer = setTimeout(() => {
-        if (this.pendingApprovals.delete(req.id)) resolve("timeout");
+        if (this.pendingApprovals.delete(req.id)) {
+          this.approvalMeta.delete(req.id);
+          this.noteLiveActivity();
+          resolve("timeout");
+        }
       }, APPROVAL_TIMEOUT_MS);
 
       this.pendingApprovals.set(req.id, (d) => {
@@ -3668,6 +3700,7 @@ export class PiRuntime {
       });
       this.approvalMeta.set(req.id, { tool: req.tool, command: req.command });
 
+      writeActivity(this.workspace, "confirming");
       this.emit({
         type: "approval-request",
         id: req.id,
@@ -3691,7 +3724,41 @@ export class PiRuntime {
     const fn = this.pendingApprovals.get(id);
     if (!fn) return false;
     fn(decision);
+    this.noteLiveActivity();
     return true;
+  }
+
+  /**
+   * 当前会话的稳定键。
+   *
+   * 项目会话和租户会话可以同名。停放时必须带上项目，否则切回会接到另一条。
+   * 侧栏只认会话 id，查找时再去掉前缀。
+   */
+  conversationKey(): string {
+    const project = String(this.opts.projectId ?? "").trim();
+    return project ? `${project}::${this.opts.conversationId}` : this.opts.conversationId;
+  }
+
+  /** 这一条还在跑，或还停着审批卡。切走时不能拆掉。 */
+  sessionBusy(): boolean {
+    return this.isStreaming || this.pendingApprovals.size > 0 || this.pendingSkillDraft != null;
+  }
+
+  /** 切回这条会话时，把还没处理的审批卡再画一次。卡还是原来那张，不会新开一轮。 */
+  replayPendingApprovals(): void {
+    const now = Date.now();
+    for (const id of this.pendingApprovals.keys()) {
+      const meta = this.approvalMeta.get(id);
+      if (!meta) continue;
+      this.emit({
+        type: "approval-request",
+        id,
+        tool: meta.tool,
+        target: meta.command,
+        timeoutMs: APPROVAL_TIMEOUT_MS,
+        issuedAt: now,
+      });
+    }
   }
 
   /** 当前待审批列表（重连/重开后能恢复审批卡，不至于卡死）。 */
@@ -4151,6 +4218,18 @@ export class PiRuntime {
    * 本方法只负责**把所有真实存在的会话目录列出来**，
    * 并让每个会话的 `path` 保留完整路径 —— 分组方靠 path 判断归属。
    */
+  /** 同一进程里其它还活着的会话。列表要读它们的真实状态，不能只看磁盘。 */
+  peerRuntimes: PiRuntime[] = [];
+
+  private liveActivity(id: string): "running" | "confirming" | "done" | undefined {
+    const peers = [this, ...this.peerRuntimes];
+    const hit = peers.find((rt) => rt.conversationKey() === id || rt.conversationKey().endsWith(`::${id}`));
+    if (!hit) return undefined;
+    if (hit.pendingApprovalList().length > 0 || hit.pendingSkillDraft != null) return "confirming";
+    if (hit.isStreaming) return "running";
+    return undefined;
+  }
+
   listConversations(): ConversationSnapshot[] {
     const tenant = String(this.opts.tenantId || "").trim();
     if (!tenant) return [];
@@ -4177,14 +4256,17 @@ export class PiRuntime {
         } catch {
           /* 目录读不到就按 0 计，不影响其它会话 */
         }
+        const texts = conversationTexts(full);
         out.push({
           id: ent.name,
           path: full,
           files,
           updatedAt: new Date(mtime || Date.now()).toISOString(),
           active: ent.name === current,
-          title: conversationTexts(full).title,
-          preview: conversationTexts(full).preview,
+          title: texts.title,
+          preview: texts.preview,
+          titleCustom: texts.titleCustom,
+          activity: this.liveActivity(ent.name) ?? readActivity(full),
         });
       }
     };
@@ -4437,27 +4519,93 @@ export class PiRuntime {
   deleteConversation(id: string): { ok: true } | { ok: false; error: string } {
     const tenant = String(this.opts.tenantId || "").trim();
     if (!tenant) return { ok: false, error: "租户未配置" };
-    if (!/^[A-Za-z0-9_-]+$/.test(id)) return { ok: false, error: "非法的会话 ID" };
     if (id === this.opts.conversationId) {
       return { ok: false, error: "当前会话正在使用，先切换到其他会话再删除" };
     }
-    const volume = path.resolve(CEREBRO_WORKSPACE);
-    const hit = this.listConversations().find((c) => c.id === id);
-    if (!hit) return { ok: false, error: "会话目录不存在" };
-    const target = path.resolve(hit.path);
-    /* 反查到的路径也要再验一次：必须是工作卷内的真实目录，防止清单被污染 */
-    if (target !== volume && !target.startsWith(volume + path.sep)) {
-      return { ok: false, error: "会话目录不在工作卷内，拒绝删除" };
-    }
-    if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
-      return { ok: false, error: "会话目录不存在" };
-    }
+    const hit = this.resolveConversation(id);
+    if (!hit.ok) return hit;
     try {
-      fs.rmSync(target, { recursive: true, force: false });
+      fs.rmSync(hit.path, { recursive: true, force: false });
     } catch (e) {
       return { ok: false, error: `删除失败：${(e as Error).message}` };
     }
     return { ok: true };
+  }
+
+  /**
+   * 重命名只改显示名，不改会话目录。
+   *
+   * 目录名里嵌着创建时间，侧栏日期、空会话分组都靠它。改目录会让
+   * 「昨天的对话」变成今天，也会让正在打开的窗口对不上 id。
+   * 用户名写在 `.cerebro/title.txt`，列表读取时优先于首条消息。
+   */
+  renameConversation(id: string, title: string): { ok: true; title: string } | { ok: false; error: string } {
+    const hit = this.resolveConversation(id);
+    if (!hit.ok) return hit;
+    const next = String(title ?? "").replace(/\s+/g, " ").trim();
+    if (!next) return { ok: false, error: "名称不能为空" };
+    if (next.length > 80) return { ok: false, error: "名称不能超过 80 个字" };
+    try {
+      const dir = path.join(hit.path, ".cerebro");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "title.txt"), next, "utf-8");
+    } catch (e) {
+      return { ok: false, error: `重命名失败：${(e as Error).message}` };
+    }
+    return { ok: true, title: next };
+  }
+
+  /**
+   * 把未归属的会话目录搬进已有工作空间。
+   *
+   * 这不是 WorkBuddy 的云端「保存到工作空间」。Cortex 没有账号和云盘，
+   * 能做的是把本地会话归到用户已经建好的项目目录下。当前会话拒绝移动：
+   * 运行时的工具 cwd 钉在旧目录，搬走后下一刀会写到已经不存在的路径。
+   */
+  moveConversationToProject(
+    id: string,
+    projectId: string,
+  ): { ok: true; path: string } | { ok: false; error: string } {
+    const tenant = String(this.opts.tenantId || "").trim();
+    if (!tenant) return { ok: false, error: "租户未配置" };
+    if (id === this.opts.conversationId) {
+      return { ok: false, error: "当前会话正在使用，先切换到其他会话再保存" };
+    }
+    const hit = this.resolveConversation(id);
+    if (!hit.ok) return hit;
+    const looseRoot = path.resolve(path.join(CEREBRO_WORKSPACE, tenant, "_conversations"));
+    if (path.dirname(hit.path) !== looseRoot) {
+      return { ok: false, error: "这个会话已经在工作空间里" };
+    }
+    const project = this.loadStore().projects.find((p) => p.id === projectId);
+    if (!project) return { ok: false, error: "工作空间不存在" };
+    const destRoot = path.resolve(path.join(CEREBRO_WORKSPACE, project.root, "_conversations"));
+    const dest = path.join(destRoot, id);
+    if (fs.existsSync(dest)) return { ok: false, error: "目标工作空间里已有同名会话" };
+    try {
+      fs.mkdirSync(destRoot, { recursive: true });
+      fs.renameSync(hit.path, dest);
+    } catch (e) {
+      return { ok: false, error: `保存失败：${(e as Error).message}` };
+    }
+    this.updateProject(projectId, {});
+    return { ok: true, path: dest };
+  }
+
+  /** 按会话 id 反查真实目录。删除、改名、移动共用这一道路径校验。 */
+  private resolveConversation(id: string): { ok: true; path: string } | { ok: false; error: string } {
+    if (!/^[A-Za-z0-9_-]+$/.test(id)) return { ok: false, error: "非法的会话 ID" };
+    const volume = path.resolve(CEREBRO_WORKSPACE);
+    const hit = this.listConversations().find((c) => c.id === id);
+    if (!hit) return { ok: false, error: "会话目录不存在" };
+    const target = path.resolve(hit.path);
+    if (target !== volume && !target.startsWith(volume + path.sep)) {
+      return { ok: false, error: "会话目录不在工作卷内" };
+    }
+    if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
+      return { ok: false, error: "会话目录不存在" };
+    }
+    return { ok: true, path: target };
   }
 
   /**
@@ -7215,6 +7363,7 @@ export class PiRuntime {
     if (!notice) return;
     this.pendingSkillDraft = decision.draft;
     if (skillDraftNeedsCard(this.opts.skillWriteApproval)) {
+      writeActivity(this.workspace, "confirming");
       this.emit({ type: "skill-draft", ...notice });
       return;
     }
@@ -7299,9 +7448,11 @@ export class PiRuntime {
     if (!draft) return { ok: false, error: "没有待确认的技能草案" };
     if (!confirmed) {
       this.pendingSkillDraft = null;
+      writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "idle");
       return { ok: false, error: "未确认，不写入技能" };
     }
     this.pendingSkillDraft = null;
+    writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "done");
     if (draft.action === "update") {
       /**
        * 不在这里覆盖已有 SKILL.md。
@@ -9664,6 +9815,7 @@ export class PiRuntime {
     this.idleBeforeTurn = lastActivityBefore ? Date.now() - lastActivityBefore : null;
     this.lastActivityAt = Date.now();
     this.appendTrace({ type: "prompt", message: text.slice(0, 200) });
+    writeActivity(this.workspace, "running");
     // 开始新一轮记录（日记在 agent_end 时落盘）
     this.turnUserText = text;
     this.turnToolCalls = [];
@@ -9735,7 +9887,41 @@ export class PiRuntime {
 
   async abort(): Promise<void> {
     this.turnAborted = true;
+    writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "done");
     await this.session?.abort();
+  }
+
+  /** 黄点只表示此刻真有弹窗在等。没有待确认就不是黄。 */
+  private needsConfirmation(): boolean {
+    return this.pendingApprovals.size > 0 || this.pendingSkillDraft != null;
+  }
+
+  /** 没有弹窗、也不在跑，就清掉标记，侧栏回到日期。 */
+  private noteLiveActivity(): void {
+    const streaming = Boolean(this.session?.isStreaming);
+    writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : streaming ? "running" : "idle");
+  }
+
+  /**
+   * 测试用：弹出一张真审批卡，但不执行命令。
+   *
+   * 多会话门禁要同时停住两条会话。等模型自己发起 bash 不稳定，
+   * 而且不能为了测黄点真的去跑命令。这里只走发卡和状态标记。
+   */
+  holdApproval(command: string): { id: string } {
+    const id = `hold-${Date.now()}-${++this.toolSeq}`;
+    this.emit({ type: "tool-start", callId: id, tool: "bash", arg: command });
+    void this.requestApproval({ id, tool: "bash", command }).then((decision) => {
+      this.emit({
+        type: "approval-resolved",
+        id,
+        allowed: decision === "allow" || decision === "always",
+        scope: decision === "always" ? "session" : "once",
+      });
+      this.emit({ type: "tool-end", callId: id, tool: "bash", ok: true, result: "测试审批已结束，命令未执行" });
+      this.noteLiveActivity();
+    });
+    return { id };
   }
 
   /**
@@ -10321,7 +10507,64 @@ export function assertMainProcess(): void {
  * 只读最近一份 jsonl 的前 256KB：系统提示在用户消息之前，但首条用户消息
  * 不会出现在文件末尾。读不到就返回空，UI 回落到日期，不能用目录名冒充标题。
  */
-function conversationTexts(convDir: string): { title: string; preview: string } {
+function conversationTexts(convDir: string): { title: string; preview: string; titleCustom: boolean } {
+  const empty = { title: "", preview: "", titleCustom: false };
+  const custom = readCustomTitle(convDir);
+  const scanned = scanConversationTexts(convDir);
+  if (!custom) return { ...scanned, titleCustom: false };
+  return { title: custom, preview: scanned.preview, titleCustom: true };
+}
+
+const ACTIVITY_STALE_MS = 15 * 60 * 1000;
+
+/**
+ * 侧栏三色点的磁盘标记。
+ *
+ * 每个会话目录自己写一份。独立窗口读同一份目录，才能同时看到
+ * 一条在跑、另一条在等确认。不写进内存：窗口之间不共享运行时。
+ */
+export function writeActivity(convDir: string, state: "running" | "confirming" | "done" | "idle"): void {
+  if (!convDir) return;
+  const file = path.join(convDir, ".cerebro", "activity.json");
+  try {
+    if (state === "idle") {
+      fs.rmSync(file, { force: true });
+      return;
+    }
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ state, at: Date.now() }), "utf-8");
+  } catch {
+    /* 标记写失败不能挡住真正的执行或审批 */
+  }
+}
+
+export function readActivity(convDir: string, now = Date.now()): "running" | "confirming" | "done" | undefined {
+  try {
+    const raw = JSON.parse(fs.readFileSync(path.join(convDir, ".cerebro", "activity.json"), "utf-8")) as {
+      state?: string;
+      at?: number;
+    };
+    const state = raw.state;
+    if (state !== "running" && state !== "confirming" && state !== "done") return undefined;
+    const at = Number(raw.at);
+    if (!Number.isFinite(at) || now - at > ACTIVITY_STALE_MS) return undefined;
+    return state;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 用户改过的名称。不存在或空白都算没改过，列表继续用首条消息。 */
+function readCustomTitle(convDir: string): string {
+  try {
+    return fs.readFileSync(path.join(convDir, ".cerebro", "title.txt"), "utf-8")
+      .replace(/\s+/g, " ").trim().slice(0, 80);
+  } catch {
+    return "";
+  }
+}
+
+function scanConversationTexts(convDir: string): { title: string; preview: string } {
   const empty = { title: "", preview: "" };
   const dir = path.join(convDir, ".cerebro", "sessions");
   let files: string[] = [];
@@ -10336,13 +10579,15 @@ function conversationTexts(convDir: string): { title: string; preview: string } 
   const fp = path.join(dir, file);
   let title = "";
   let preview = "";
+  let lastAssistant = "";
   const take = (raw: string, first: boolean) => {
     for (const line of raw.split("\n")) {
       if (!line.includes('"role"')) continue;
       try {
-        const entry = JSON.parse(line) as { message?: { role?: string; content?: unknown } };
+        const entry = JSON.parse(line) as { message?: { role?: string; content?: unknown; stopReason?: string } };
         const role = entry.message?.role;
         if (role !== "user" && role !== "assistant") continue;
+        if (entry.message?.stopReason === "error") continue;
         const content = entry.message?.content;
         const text = (Array.isArray(content)
           ? content.map((c) => (typeof c === "object" && c && "text" in c ? String((c as { text: unknown }).text) : "")).join(" ")
@@ -10350,6 +10595,7 @@ function conversationTexts(convDir: string): { title: string; preview: string } 
           .replace(/\s+/g, " ").trim();
         if (!text) continue;
         if (first && role === "user" && !title) title = text.slice(0, 80);
+        if (role === "assistant") lastAssistant = text.slice(0, 180);
         if (!first) preview = `${role === "user" ? "你" : "Cortex"}：${text.slice(0, 90)}`;
       } catch { /* 半行 JSON 跳过 */ }
     }
@@ -10375,7 +10621,7 @@ function conversationTexts(convDir: string): { title: string; preview: string } 
   } catch {
     return empty;
   }
-  return { title, preview };
+  return { title: lastAssistant || title, preview };
 }
 
 /** 递归数文件（限深，跳过噪音目录）—— 会话列表的"文件数"用。 */

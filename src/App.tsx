@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
   PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
-  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen,
+  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput, ListChecks,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
@@ -18,7 +19,7 @@ import {
   type SessionMeta,
 } from "./session-meta";
 import { groupByProjectPath } from "./project-group";
-import { collapseEmptySidebarConvs, conversationDateLabel, conversationListLabel, conversationUpdatedLabel } from "./conversation-label";
+import { collapseEmptySidebarConvs, conversationDateLabel, conversationHoverSnippet, conversationListLabel, conversationUpdatedLabel } from "./conversation-label";
 import WorkspacePicker from "./WorkspacePicker";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
@@ -108,6 +109,11 @@ export default function App() {
   const [busy, setBusy] = useState("");
 
   const rt = usePiRuntime();
+  /** 别的窗口写入的状态点，这边靠轮询看见。当前窗口自己的点不靠这一拍。 */
+  useEffect(() => {
+    const timer = window.setInterval(() => { void rt.refreshList(); }, 1000);
+    return () => window.clearInterval(timer);
+  }, [rt]);
 
   /**
    * ★ 有内容就必须进对话页 —— 这条不变式覆盖所有发送入口。
@@ -225,6 +231,9 @@ export default function App() {
    */
   const [sessionMeta, setSessionMeta] = useState<SessionMeta>(EMPTY_META);
   const [showArchived, setShowArchived] = useState(false);
+  /** 批量操作：勾选后才能归档或删除，当前会话不进可选集。 */
+  const [batchMode, setBatchMode] = useState(false);
+  const [batchSelected, setBatchSelected] = useState<string[]>([]);
   /** 展开过的空会话分组（按日期）。默认收起，避免一排相同的「新建对话」。 */
   const [openEmptyGroups, setOpenEmptyGroups] = useState<Record<string, boolean>>({});
   const tenantId = rt.settings?.tenantId ?? "";
@@ -235,7 +244,31 @@ export default function App() {
     setSessionMeta(next);
     saveMeta(localStorage, sessionMetaKey(tenantId), next);
   };
-  const activeConvId = rt.conversations.find((c) => c.active)?.id ?? "";
+  const activeConv = rt.conversations.find((c) => c.active);
+  const activeConvId = activeConv?.id ?? "";
+  /**
+   * 只有还没结束才占右侧：弹窗审批是黄，正在跑是蓝。
+   * 结束后回到日期，不留绿点。
+   */
+  const localConfirm = rt.approvals.length > 0 || rt.skillDraft != null;
+  const rowTone = (id: string): "confirming" | "running" | "" => {
+    if (id === activeConvId) {
+      if (localConfirm) return "confirming";
+      if (rt.streaming) return "running";
+    }
+    const marked = rt.conversations.find((c) => c.id === id)?.activity;
+    if (marked === "confirming" || marked === "running") return marked;
+    return "";
+  };
+  /**
+   * 横幅要指向「现在没在看」的那条。
+   * 当前这条自己也在等确认时，find 会先命中它，点「查看会话」就原地不动。
+   */
+  const confirming = rt.conversations.filter((c) => rowTone(c.id) === "confirming");
+  const confirmTarget = confirming.find((c) => c.id !== activeConvId) ?? confirming[0];
+  const confirmLabel = confirmTarget
+    ? conversationListLabel(confirmTarget.id, confirmTarget.title)
+    : "当前会话";
   const archiveOne = (id: string) => {
     const r = archiveSession(sessionMeta, id, activeConvId);
     if (!r.ok) { notify(r.reason ?? "归档失败"); return; }
@@ -245,6 +278,63 @@ export default function App() {
   const removeConversation = async (id: string) => {
     const r = await rt.deleteConversation(id);
     notify(r.ok ? "已删除会话" : `删除失败：${r.error}`);
+  };
+  const renameConversation = async (id: string, title: string) => {
+    const r = await rt.renameConversation(id, title);
+    notify(r.ok ? `已重命名为「${r.title}」` : `重命名失败：${r.error}`);
+    return r.ok;
+  };
+  const openConversationWindow = async (id: string) => {
+    const r = await rt.openConversationWindow(id);
+    notify(r.ok ? "已在独立窗口打开" : `打开失败：${r.error}`);
+  };
+  const moveConversation = async (id: string, projectId: string) => {
+    const project = projects.find((p) => p.id === projectId);
+    const r = await rt.moveConversation(id, projectId);
+    notify(r.ok ? `已保存到「${project?.name ?? "工作空间"}」` : `保存失败：${r.error}`);
+    if (r.ok) setProjects(await rt.projects());
+  };
+  const shareConversation = async (id: string, title: string) => {
+    const text = `Cortex 会话：${title}\n会话 ID：${id}\n这是本机副本，没有云端分享链接。`;
+    try {
+      await navigator.clipboard.writeText(text);
+      notify("已复制会话副本，Cortex 没有云端分享链接");
+    } catch {
+      notify("复制失败，Cortex 没有云端分享链接");
+    }
+  };
+  const toggleBatch = (id: string) => {
+    setBatchSelected((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+  };
+  const exitBatch = () => {
+    setBatchMode(false);
+    setBatchSelected([]);
+  };
+  const batchArchive = () => {
+    let next = sessionMeta;
+    let skipped = 0;
+    let done = 0;
+    for (const id of batchSelected) {
+      const r = archiveSession(next, id, activeConvId);
+      if (!r.ok) { skipped += 1; continue; }
+      next = r.meta;
+      done += 1;
+    }
+    updateMeta(next);
+    setBatchSelected([]);
+    notify(skipped ? `已归档 ${done} 个，${skipped} 个当前会话已跳过` : `已归档 ${done} 个会话`);
+  };
+  const batchDelete = async () => {
+    let done = 0;
+    let failed = 0;
+    for (const id of batchSelected) {
+      if (id === activeConvId) { failed += 1; continue; }
+      const r = await rt.deleteConversation(id);
+      if (r.ok) done += 1;
+      else failed += 1;
+    }
+    setBatchSelected([]);
+    notify(failed ? `已删除 ${done} 个，${failed} 个失败或被跳过` : `已删除 ${done} 个会话`);
   };
   const archivedN = useMemo(
     () => archivedCount(rt.conversations, sessionMeta),
@@ -499,30 +589,50 @@ export default function App() {
                                 )];
                               }
                               const items = row.kind === "empty-group" ? row.convs : [row.conv];
-                              return items.map((c) => (
+                              return items.map((c) => {
+                              const tone = rowTone(c.id);
+                              return (
                               <ConversationRow key={c.id}
-                                className={`recent-item sub ${c.active ? "selected" : ""}`}
+                                convId={c.id}
+                                className={`recent-item sub ${c.active ? "selected" : ""} ${batchSelected.includes(c.id) ? "batched" : ""} ${tone}`}
                                 title={conversationListLabel(c.id, c.title)}
                                 preview={c.preview}
                                 where={p.name}
                                 files={c.files}
                                 updatedAt={c.updatedAt}
-                                onClick={() => void openProjectConversation(c.id, p.id)}>
+                                onClick={() => batchMode ? toggleBatch(c.id) : void openProjectConversation(c.id, p.id)}>
+                                {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
                                 <MessageSquare size={13} />
-                                <span className="recent-title">{conversationListLabel(c.id, c.title)}</span>
-                                <small className="recent-when">{conversationDateLabel(c.id)}</small>
-                                <ConversationMenu
-                                  path={c.path}
-                                  active={c.active}
-                                  pinned={isPinned(sessionMeta, c.id)}
-                                  archived={isArchived(sessionMeta, c.id)}
-                                  onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
-                                  onArchive={() => archiveOne(c.id)}
-                                  onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
-                                  onDelete={() => void removeConversation(c.id)}
-                                />
+                                <SidebarTitle text={conversationListLabel(c.id, c.title)} />
+                                {tone === "confirming"
+                                  ? <span className="recent-run confirm" title="需要确认" />
+                                  : tone === "running"
+                                    ? <span className="recent-run" title="运行中" />
+                                    : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
+                                {!batchMode && (
+                                  <ConversationMenu
+                                    id={c.id}
+                                    path={c.path}
+                                    label={conversationListLabel(c.id, c.title)}
+                                    active={c.active}
+                                    pinned={isPinned(sessionMeta, c.id)}
+                                    archived={isArchived(sessionMeta, c.id)}
+                                    movable={false}
+                                    projects={projects}
+                                    onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
+                                    onArchive={() => archiveOne(c.id)}
+                                    onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
+                                    onDelete={() => void removeConversation(c.id)}
+                                    onRename={(title) => renameConversation(c.id, title)}
+                                    onShare={() => void shareConversation(c.id, conversationListLabel(c.id, c.title))}
+                                    onOpenWindow={() => void openConversationWindow(c.id)}
+                                    onMove={(projectId) => void moveConversation(c.id, projectId)}
+                                    onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
+                                  />
+                                )}
                               </ConversationRow>
-                              ));
+                              );
+                              });
                             })
                           )}
                         </div>
@@ -593,30 +703,48 @@ export default function App() {
                   return items.map((c) => {
                   const pinned = isPinned(sessionMeta, c.id);
                   const archived = isArchived(sessionMeta, c.id);
+                  const tone = rowTone(c.id);
                   return (
                     <ConversationRow key={c.id}
-                      className={`recent-item ${c.active ? "selected" : ""} ${busy === c.id ? "busy" : ""} ${archived ? "archived" : ""}`}
+                      convId={c.id}
+                      className={`recent-item ${c.active ? "selected" : ""} ${busy === c.id ? "busy" : ""} ${archived ? "archived" : ""} ${batchSelected.includes(c.id) ? "batched" : ""} ${tone}`}
                       title={conversationListLabel(c.id, c.title)}
                       preview={c.preview}
                       where="最近会话"
                       files={c.files}
                       updatedAt={c.updatedAt}
-                      onClick={() => void switchConversation(c.id)}>
+                      onClick={() => batchMode ? toggleBatch(c.id) : void switchConversation(c.id)}>
+                      {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
                       <MessageSquare size={15} />
-                      <span className="recent-title">{conversationListLabel(c.id, c.title)}</span>
+                      <SidebarTitle text={conversationListLabel(c.id, c.title)} />
                       {pinned && <Pin size={11} className="recent-pin-ic" />}
                       {archived && <span className="recent-tag">已归档</span>}
-                      <small className="recent-when">{conversationDateLabel(c.id)}</small>
-                      <ConversationMenu
-                        path={c.path}
-                        active={c.active}
-                        pinned={pinned}
-                        archived={archived}
-                        onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
-                        onArchive={() => archiveOne(c.id)}
-                        onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
-                        onDelete={() => void removeConversation(c.id)}
-                      />
+                      {tone === "confirming"
+                        ? <span className="recent-run confirm" title="需要确认" />
+                        : tone === "running"
+                          ? <span className="recent-run" title="运行中" />
+                          : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
+                      {!batchMode && (
+                        <ConversationMenu
+                          id={c.id}
+                          path={c.path}
+                          label={conversationListLabel(c.id, c.title)}
+                          active={c.active}
+                          pinned={pinned}
+                          archived={archived}
+                          movable
+                          projects={projects}
+                          onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
+                          onArchive={() => archiveOne(c.id)}
+                          onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
+                          onDelete={() => void removeConversation(c.id)}
+                          onRename={(title) => renameConversation(c.id, title)}
+                          onShare={() => void shareConversation(c.id, conversationListLabel(c.id, c.title))}
+                          onOpenWindow={() => void openConversationWindow(c.id)}
+                          onMove={(projectId) => void moveConversation(c.id, projectId)}
+                          onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
+                        />
+                      )}
                     </ConversationRow>
                   );
                   });
@@ -624,6 +752,14 @@ export default function App() {
               )}
               </div>
             </div>
+            {batchMode && (
+              <div className="batch-bar">
+                <span>已选 {batchSelected.length}</span>
+                <button type="button" disabled={batchSelected.length === 0} onClick={batchArchive}>归档</button>
+                <button type="button" className="danger" disabled={batchSelected.length === 0} onClick={() => void batchDelete()}>删除</button>
+                <button type="button" onClick={exitBatch}>取消</button>
+              </div>
+            )}
 
             <div className="sidebar-spacer" />
             <div className="profile as-btn" title="账号与设置"
@@ -691,6 +827,33 @@ export default function App() {
 
       {/* ══════ 主区域 ══════ */}
       <main className="main-area">
+        {confirmTarget && (page !== "新建任务" || confirmTarget.id !== activeConvId) && (
+          <button
+            type="button"
+            className="confirm-banner"
+            onClick={() => {
+              setPage("新建任务");
+              setIsHome(false);
+              setHomeByUser(false);
+              if (confirmTarget.id !== activeConvId) {
+                const projectId = projects.find((p) => confirmTarget.path.includes(`/${p.id}/`))?.id;
+                /*
+                 * 横幅只负责把人带回那条会话。审批卡由切回后的运行时恢复，
+                 * 不能在这里另建一条，否则原来那张卡会留在被拆掉的运行时里。
+                 */
+                if (projectId) void openProjectConversation(confirmTarget.id, projectId);
+                else void switchConversation(confirmTarget.id);
+              }
+            }}
+          >
+            <span className="recent-run confirm" aria-hidden />
+            <span className="confirm-copy">
+              <b>会话需要你的确认</b>
+              <small>{confirmLabel}</small>
+            </span>
+            <span className="confirm-open">查看会话</span>
+          </button>
+        )}
         {/*
           顶栏标题已去掉：首页上方的 cortex 只占高度，不提供导航。
           执行面板开关改成浮在内容右上角，避免为了一个按钮留 76px 顶栏。
@@ -788,25 +951,37 @@ export default function App() {
 /**
  * 会话行右侧的「⋯」。
  *
- * 对齐 WorkBuddy：行内不铺固定/归档/删除三个图标，悬停才出现一个点，
- * 点开才看到操作。菜单里只放现在真能做的事——置顶、打开文件夹、归档、删除。
- * 重命名、分享、独立窗口没有对应能力，不放空项。
+ * 对齐 WorkBuddy 的分组：置顶/重命名/分享，独立窗口/保存/打开文件夹/批量，
+ * 归档/删除。分享没有云端账号，只复制本机副本；保存只搬进已有工作空间。
  */
 function ConversationMenu({
-  path, active, pinned, archived, onPin, onArchive, onUnarchive, onDelete,
+  id, path, label, active, pinned, archived, movable, projects,
+  onPin, onArchive, onUnarchive, onDelete, onRename, onShare, onOpenWindow, onMove, onBatch,
 }: {
+  id: string;
   path: string;
+  label: string;
   active: boolean;
   pinned: boolean;
   archived: boolean;
+  movable: boolean;
+  projects: import("./bridge").ProjectInfo[];
   onPin: () => void;
   onArchive: () => void;
   onUnarchive: () => void;
   onDelete: () => void;
+  onRename: (title: string) => Promise<boolean>;
+  onShare: () => void;
+  onOpenWindow: () => void;
+  onMove: (projectId: string) => void;
+  onBatch: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const [armed, setArmed] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState(label);
+  const [saveOpen, setSaveOpen] = useState(false);
   useEffect(() => {
     if (!armed) return;
     const t = window.setTimeout(() => setArmed(false), 2500);
@@ -814,55 +989,108 @@ function ConversationMenu({
   }, [armed]);
   const openAt = (el: HTMLElement) => {
     const r = el.getBoundingClientRect();
-    const width = 196;
-    const height = 168;
+    const width = 220;
+    const height = 320;
     const x = Math.min(r.right - 8, window.innerWidth - width - 8);
     const y = Math.min(r.bottom + 6, window.innerHeight - height - 8);
     setPos({ x: Math.max(8, x), y: Math.max(8, y) });
     setArmed(false);
+    setRenaming(false);
+    setSaveOpen(false);
+    setDraft(label);
     setOpen(true);
     const row = el.closest(".recent-item");
     row?.setAttribute("data-menu", "open");
-    row?.querySelector(".conv-hover-card")?.remove();
+    /* 只通知这一行收起悬停卡片。不能直接 remove，那会把 React 管的节点拆掉，界面白屏。 */
+    row?.dispatchEvent(new Event("conv-menu"));
   };
-  const close = (el?: HTMLElement | null) => {
+  const close = () => {
     setOpen(false);
     setArmed(false);
-    el?.closest(".recent-item")?.removeAttribute("data-menu");
+    setRenaming(false);
+    setSaveOpen(false);
+    document.querySelector(`[data-conv-menu="${id}"]`)
+      ?.closest(".recent-item")?.removeAttribute("data-menu");
+  };
+  const submitRename = async () => {
+    const next = draft.replace(/\s+/g, " ").trim();
+    if (!next || next === label) { setRenaming(false); return; }
+    const ok = await onRename(next);
+    if (ok) close();
   };
   return (
     <>
       <button
         className="recent-more"
         title="更多"
+        data-conv-menu={id}
         onMouseEnter={(e) => e.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation();
-          if (open) close(e.currentTarget);
+          if (open) close();
           else openAt(e.currentTarget);
         }}
       >
         <MoreHorizontal size={15} />
       </button>
-      {open && (
+      {open && createPortal(
         <>
-          <div className="menu-backdrop" onClick={(e) => { e.stopPropagation(); close(e.currentTarget); }} />
+          <div className="menu-backdrop conv-menu-backdrop" onClick={(e) => { e.stopPropagation(); close(); }} />
           <div className="conv-more-menu" style={{ left: pos.x, top: pos.y }} role="menu" onClick={(e) => e.stopPropagation()}>
-            <button type="button" onClick={(e) => { onPin(); close(e.currentTarget); }}>
+            <button type="button" onClick={() => { onPin(); close(); }}>
               <Pin size={15} /> {pinned ? "取消置顶" : "置顶"}
             </button>
-            <button type="button" onClick={(e) => { void window.cerebro?.openPath(path); close(e.currentTarget); }}>
+            {renaming ? (
+              <form className="conv-rename" onSubmit={(e) => { e.preventDefault(); void submitRename(); }}>
+                <input autoFocus value={draft} maxLength={80}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Escape") setRenaming(false); }} />
+              </form>
+            ) : (
+              <button type="button" onClick={() => setRenaming(true)}>
+                <Pencil size={15} /> 重命名
+              </button>
+            )}
+            <button type="button" title="没有云端分享，只复制本机副本" onClick={() => { onShare(); close(); }}>
+              <Share2 size={15} /> 分享任务
+            </button>
+            <div className="conv-more-sep" />
+            <button type="button" onClick={() => { onOpenWindow(); close(); }}>
+              <AppWindow size={15} /> 在独立窗口中打开
+            </button>
+            {movable && (
+              <div className="conv-save">
+                <button type="button" disabled={projects.length === 0 || active}
+                  title={active ? "先切换到其他会话再保存" : projects.length === 0 ? "还没有工作空间" : "搬进已有工作空间"}
+                  onClick={() => setSaveOpen((v) => !v)}>
+                  <FolderInput size={15} /> 保存到工作空间
+                </button>
+                {saveOpen && (
+                  <div className="conv-save-list">
+                    {projects.map((p) => (
+                      <button key={p.id} type="button" onClick={() => { onMove(p.id); close(); }}>
+                        {p.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            <button type="button" onClick={() => { void window.cerebro?.openPath(path); close(); }}>
               <FolderOpen size={15} /> 打开文件夹
+            </button>
+            <button type="button" onClick={() => { onBatch(); close(); }}>
+              <ListChecks size={15} /> 批量操作
             </button>
             <div className="conv-more-sep" />
             {archived ? (
-              <button type="button" onClick={(e) => { onUnarchive(); close(e.currentTarget); }}>
+              <button type="button" onClick={() => { onUnarchive(); close(); }}>
                 <ArchiveRestore size={15} /> 取消归档
               </button>
             ) : (
               <button type="button" className={active ? "disabled" : ""} disabled={active}
                 title={active ? "先切换到其他会话，再归档这一个" : "归档，不删除"}
-                onClick={(e) => { onArchive(); close(e.currentTarget); }}>
+                onClick={() => { onArchive(); close(); }}>
                 <Archive size={15} /> 归档
               </button>
             )}
@@ -881,15 +1109,45 @@ function ConversationMenu({
               <Trash2 size={15} /> {armed ? "再点一次确认删除" : "删除会话"}
             </button>
           </div>
-        </>
+        </>,
+        document.body,
       )}
     </>
   );
 }
 
+/** 显示不下时，鼠标停在这一行，文字才往左走。短标题不动。走得慢，方便读。 */
+function SidebarTitle({ text }: { text: string }) {
+  const shift = (el: HTMLElement) => {
+    const inner = el.firstElementChild as HTMLElement | null;
+    if (!inner) return;
+    const overflow = inner.scrollWidth - el.clientWidth;
+    if (overflow <= 4) {
+      inner.style.transform = "";
+      return;
+    }
+    /* 大约每秒 18 像素。长标题不再 1.6 秒就滑完。 */
+    inner.style.transitionDuration = `${Math.max(4.5, overflow / 18).toFixed(1)}s`;
+    inner.style.transform = `translateX(-${overflow}px)`;
+  };
+  return (
+    <span
+      className="recent-title"
+      onMouseEnter={(e) => shift(e.currentTarget)}
+      onMouseLeave={(e) => {
+        const inner = e.currentTarget.firstElementChild as HTMLElement | null;
+        if (inner) inner.style.transform = "";
+      }}
+    >
+      <span>{text}</span>
+    </span>
+  );
+}
+
 function ConversationRow({
-  className, title, preview, where, files, updatedAt, onClick, children,
+  convId, className, title, preview, where, files, updatedAt, onClick, children,
 }: {
+  convId: string;
   className: string;
   title: string;
   preview?: string;
@@ -901,8 +1159,20 @@ function ConversationRow({
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ x: 0, y: 0 });
+  const rowRef = useRef<HTMLDivElement>(null);
   const timer = useState<{ id?: number }>(() => ({}))[0];
-  const latest = preview || "还没有新的对话内容";
+  const latest = conversationHoverSnippet(preview || title) || "还没有新的对话内容";
+  const heading = conversationHoverSnippet(title, 48) || latest;
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!el) return;
+    const hide = () => {
+      window.clearTimeout(timer.id);
+      setOpen(false);
+    };
+    el.addEventListener("conv-menu", hide);
+    return () => el.removeEventListener("conv-menu", hide);
+  }, [timer]);
   const menuHeld = (el: HTMLElement) => el.closest(".recent-item")?.getAttribute("data-menu") === "open";
   const clear = () => {
     window.clearTimeout(timer.id);
@@ -919,6 +1189,8 @@ function ConversationRow({
   };
   return (
     <div
+      ref={rowRef}
+      data-conv={convId}
       className={className}
       onMouseEnter={(e) => arm(e.currentTarget)}
       onMouseLeave={(e) => { if (!menuHeld(e.currentTarget)) clear(); }}
@@ -927,12 +1199,11 @@ function ConversationRow({
       {children}
       {open && (
         <div className="conv-hover-card" style={{ left: pos.x, top: pos.y }}>
-          <b>{title}</b>
+          <span className="conv-hover-title">{heading}</span>
           <div><MessageSquare size={13} /> {where}{files > 0 ? ` · ${files} 个文件` : ""}</div>
           <div>更新于 {conversationUpdatedLabel(updatedAt)}</div>
           <div className="conv-preview-window">
-            <span>{latest}</span>
-            <span>{latest}</span>
+            <span style={{ animationDuration: `${Math.max(18, latest.length * 0.28).toFixed(1)}s` }}>{latest}</span>
           </div>
         </div>
       )}

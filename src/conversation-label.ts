@@ -52,14 +52,31 @@ export function conversationUpdatedLabel(iso: string, now: number = Date.now()):
   return `${y}/${m}/${day} ${hh}:${mm}:${ss}`;
 }
 
-/** 侧栏标题：优先用用户第一句话，没有内容时才显示日期。 */
+/**
+ * 悬停卡片只展示一句可读摘要。
+ *
+ * 最后一条回复可能是整张表格。原样放进卡片会变成又粗又大的一块，
+ * 再拿去滚动会把界面拖死。
+ */
+export function conversationHoverSnippet(text: string, limit = 72): string {
+  const clean = String(text ?? "")
+    .replace(/\|/g, " ")
+    .replace(/[-]{3,}/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "";
+  if (clean.length <= limit) return clean;
+  return `${clean.slice(0, limit).trimEnd()}…`;
+}
+
+/** 侧栏标题：跟最后一条助手回复走。还没回复时用用户第一句，再没有才显示日期。 */
 export function conversationListLabel(
   id: string,
   title?: string,
   now: number = Date.now(),
 ): string {
   const text = String(title ?? "").replace(/\s+/g, " ").trim();
-  if (text) return text.length > 42 ? `${text.slice(0, 41)}…` : text;
+  if (text) return text;
   const when = conversationDateLabel(id, now);
   return when ? `新建对话 · ${when}` : id;
 }
@@ -69,6 +86,7 @@ export interface SidebarConv {
   title?: string;
   updatedAt: string;
   files: number;
+  activity?: "running" | "confirming" | "done";
 }
 
 export type SidebarRow<T extends SidebarConv> =
@@ -100,7 +118,7 @@ export function collapseEmptySidebarConvs<T extends SidebarConv>(
   for (const c of convs) {
     const titled = String(c.title ?? "").trim().length > 0;
     const when = conversationDateLabel(c.id, now) || "更早";
-    if (titled || c.id === activeId) {
+    if (titled || c.id === activeId || c.activity === "running" || c.activity === "confirming") {
       staged.push({ kind: "conv", conv: c });
       continue;
     }

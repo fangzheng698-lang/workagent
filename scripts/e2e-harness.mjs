@@ -94,7 +94,7 @@ export function cleanupOwnedDirs(spec) {
     try { rmSync(ud, { recursive: true, force: true }); } catch { /* 无害 */ }
   }
   if (!ws) return;
-  if (spec.passed) {
+  if (spec.passed && !spec.keepWorkspace) {
     try { rmSync(ws, { recursive: true, force: true }); } catch { /* 无害 */ }
   } else {
     console.log(`   ↪ 失败现场已保留：${ws}`);
@@ -168,7 +168,7 @@ export async function launchApp(opts = {}) {
    * （详见 close 里的说明：不清会累积到 1.2GB 并拖垮后续跑批）。
    */
   const udDir = path.join(os.tmpdir(), `cortex-${runId}-ud`);
-  const wsDir = path.join(os.tmpdir(), `cortex-${runId}-ws`);
+  const wsDir = opts.workspaceHost ?? path.join(os.tmpdir(), `cortex-${runId}-ws`);
 
   const app = await electron.launch({
     executablePath: ELECTRON_BIN,
