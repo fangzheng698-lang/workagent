@@ -1,4 +1,5 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, screen } from "electron";
+import { spawn } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -128,8 +129,67 @@ import { DEFAULT_SANDBOX_CONFIG } from "./cerebro/sandbox-policy.js";
  */
 const useDevServer = process.env.CEREBRO_DEV_SERVER === "1";
 
-/** 当前会话的 Runtime。单窗口单会话，桌面版一期先这样。 */
+/** 独立窗口通过 `--conversation=<id>` 指定要打开的会话，不继承主窗口当前会话。 */
+function conversationFromArgv(argv: string[]): string {
+  const hit = argv.find((a) => a.startsWith("--conversation="));
+  const id = hit?.slice("--conversation=".length) ?? "";
+  return /^[A-Za-z0-9_-]+$/.test(id) ? id : "";
+}
+
+/**
+ * 当前正在看的 Runtime。
+ *
+ * 同一应用里可以有多条会话同时在跑或等审批。那些运行时留在
+ * `parked` 里，不因为切走就被拆掉。事件只从当前这条送给界面。
+ */
 let runtime: PiRuntime | null = null;
+const parked = new Map<string, PiRuntime>();
+
+/** 每个活着的运行时都能看见其它会话，侧栏才不会只显示当前这一条的状态。 */
+function linkPeers(): void {
+  const all = [...parked.values()];
+  if (runtime) all.push(runtime);
+  for (const rt of all) rt.peerRuntimes = all.filter((other) => other !== rt);
+}
+
+/**
+ * 停放键必须和侧栏会话 id 一致。
+ *
+ * 运行时内部键带项目前缀，而「查看会话」只传侧栏上的 id。
+ * 两边对不上时，切回会新建一份运行时，原来那张审批卡留在被拆掉的那份里。
+ */
+function parkKey(rt: PiRuntime): string {
+  return rt.conversationKey().split("::").pop() || rt.conversationKey();
+}
+
+function parkRuntime(rt: PiRuntime): void {
+  parked.set(parkKey(rt), rt);
+  rt.setEventSink(() => {});
+}
+
+/**
+ * 切回时按侧栏 id 找。
+ *
+ * 项目会话的键是 `项目::会话`。项目对不上就不要接：
+ * 两个项目里的同名会话接错，审批卡会留在另一边。
+ */
+function takeParked(conversationId: string, projectId?: string): PiRuntime | undefined {
+  const matches = [...parked.entries()].filter(([, rt]) => {
+    const key = rt.conversationKey();
+    return key === conversationId || key.endsWith(`::${conversationId}`);
+  });
+  const wanted = projectId
+    ? matches.filter(([, rt]) => rt.conversationKey().startsWith(`${projectId}::`))
+    : matches;
+  /*
+   * 没带项目时，只有唯一一条同名会话才接。
+   * 两条同名就不要猜，猜错会把审批卡留在另一边。
+   */
+  if (wanted.length !== 1) return undefined;
+  const [storedKey, rt] = wanted[0];
+  parked.delete(storedKey);
+  return rt;
+}
 let win: BrowserWindow | null = null;
 let settings: Settings = DEFAULT_SETTINGS;
 
@@ -140,7 +200,9 @@ const identity = {
   projectRoot: process.env.CEREBRO_PROJECT_ROOT || undefined,
 };
 
-function push(e: RuntimeEvent) {
+/** 只有当前正在看的运行时才能往界面推事件。停在一边的会话继续跑，但不改当前画面。 */
+function pushFrom(source: PiRuntime, e: RuntimeEvent) {
+  if (source !== runtime) return;
   win?.webContents.send("pi:event", e);
   /**
    * 审批卡发出时把窗口拽回前台。
@@ -387,6 +449,8 @@ app.whenReady().then(() => {
   // 环境身份仍可覆盖，但界面上的选择优先（用户改过就以用户为准）
   if (settings.tenantId) identity.tenantId = settings.tenantId;
   if (settings.conversationId) identity.conversationId = settings.conversationId;
+  const requested = conversationFromArgv(process.argv);
+  if (requested) identity.conversationId = requested;
 
   /* ─────────── 基础 IPC ─────────── */
   ipcMain.handle("app:version", () => app.getVersion());
@@ -495,7 +559,39 @@ app.whenReady().then(() => {
          * 工作区变了、或本轮还在执行，adopt 会拒绝，下面照旧整段重建。
          */
         const current = runtime;
-        if (current && canReuseRuntime(
+        /**
+         * 这条会话如果还停在审批或执行里，直接把它接回来。
+         * 不能新建一份：两份运行时写同一个会话目录会抢文件。
+         */
+        const parkedHit = takeParked(conversationId, opts.projectId);
+        if (parkedHit) {
+          if (current && current !== parkedHit && current.sessionBusy()) {
+            parkRuntime(current);
+          } else if (current && current !== parkedHit) {
+            current.dispose();
+          }
+          parkedHit.setEventSink((e) => pushFrom(parkedHit, e));
+          runtime = parkedHit;
+          linkPeers();
+          parkedHit.replayPendingApprovals();
+          return {
+            ok: true as const,
+            workspace: parkedHit.workspace,
+            tenantId,
+            conversationId,
+            model: parkedHit.modelName,
+            reused: true as const,
+          };
+        }
+        /**
+         * 当前这条还在跑或还在等审批，不能改去另一条会话，也不能拆掉。
+         * 先停放，再为要看的那条另起一份。否则「查看会话」会把审批卡一起清掉。
+         */
+        if (current?.sessionBusy()) {
+          parkRuntime(current);
+          runtime = null;
+          linkPeers();
+        } else if (current && canReuseRuntime(
           { ready: current.isReady, trust: current.currentTrust },
           opts,
         )) {
@@ -506,6 +602,8 @@ app.whenReady().then(() => {
           });
           if (adopted.ok) {
             current.setMemoryBudget(settings.memoryBudgetBytes ?? 24 * 1024);
+            linkPeers();
+            current.replayPendingApprovals();
             return {
               ok: true as const,
               workspace: adopted.workspace,
@@ -515,15 +613,13 @@ app.whenReady().then(() => {
               reused: true as const,
             };
           }
-          if (adopted.reason === "streaming") {
-            return { ok: false as const, error: adopted.error };
-          }
           /* not-ready / workspace-changed：身份可能已写进 opts，必须整段重建。 */
         }
 
         runtime?.dispose();
 
-        runtime = new PiRuntime(
+        let created!: PiRuntime;
+        created = new PiRuntime(
           {
             tenantId,
             conversationId,
@@ -563,8 +659,10 @@ app.whenReady().then(() => {
             policy: settings.policy,
             userDataDir: app.getPath("userData"),
           },
-          push,
+          (e) => pushFrom(created, e),
         );
+        runtime = created;
+        linkPeers();
         await runtime.start();
         /**
          * 把 runtime 挂到 globalThis，**仅供门禁**（`verify:rewind`）。
@@ -999,6 +1097,40 @@ app.whenReady().then(() => {
   ipcMain.handle("cerebro:conversations:delete", (_e, id: string) =>
     runtime?.deleteConversation(id) ?? { ok: false as const, error: "运行时未启动" },
   );
+
+  /** 重命名只改显示名。目录名保持不变，日期和 id 都不跟着变。 */
+  ipcMain.handle("cerebro:conversations:rename", (_e, id: string, title: string) =>
+    runtime?.renameConversation(id, title) ?? { ok: false as const, error: "运行时未启动" },
+  );
+
+  /** 把未归属会话搬进已有工作空间。当前会话拒绝移动。 */
+  ipcMain.handle("cerebro:conversations:move", (_e, id: string, projectId: string) =>
+    runtime?.moveConversationToProject(id, projectId) ?? { ok: false as const, error: "运行时未启动" },
+  );
+
+  /**
+   * 在独立窗口打开同一个会话。
+   *
+   * 不能在当前进程再开一个 BrowserWindow：主进程只有一份 runtime，
+   * 两个窗口会抢同一条事件流，后发出的消息写进先打开的会话。
+   * 这里另起一个 Electron 进程，并用启动参数指定会话 id。会话目录仍是同一份。
+   */
+  ipcMain.handle("cerebro:conversations:open-window", async (_e, id: string) => {
+    if (!/^[A-Za-z0-9_-]+$/.test(String(id ?? ""))) {
+      return { ok: false as const, error: "非法的会话 ID" };
+    }
+    try {
+      const child = spawn(process.execPath, [...process.argv.slice(1), `--conversation=${id}`], {
+        detached: true,
+        stdio: "ignore",
+        env: { ...process.env, CEREBRO_CONVERSATION_ID: id },
+      });
+      child.unref();
+      return { ok: true as const };
+    } catch (err) {
+      return { ok: false as const, error: `打开独立窗口失败：${(err as Error).message}` };
+    }
+  });
 
   /** 工作区空间占用（真实递归统计，按类分）。 */
   ipcMain.handle("cerebro:workspace-stats", () =>
@@ -1457,6 +1589,16 @@ app.whenReady().then(() => {
   /** 当前待审批列表（重开窗口后能恢复审批卡，避免模型永远挂着）。 */
   ipcMain.handle("cerebro:pending-approvals", () => runtime?.pendingApprovalList() ?? []);
 
+  /**
+   * 多会话状态点的测试出口：只弹审批卡，不执行命令。
+   * 非测试环境直接拒绝，避免外部随意把会话停在待确认。
+   */
+  ipcMain.handle("cerebro:e2e-hold-approval", (_e, command: string) => {
+    if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return { ok: true as const, ...runtime.holdApproval(String(command ?? "")) };
+  });
+
   /** MCP 服务器清单（读真实 mcp.json，逐项校验）。 */
   ipcMain.handle("cerebro:mcp", () => runtime?.listMcpServers() ?? []);
 
@@ -1800,6 +1942,8 @@ app.whenReady().then(() => {
 
 app.on("window-all-closed", () => {
   runtime?.dispose();
+  for (const rt of parked.values()) rt.dispose();
+  parked.clear();
   if (process.platform !== "darwin") app.quit();
 });
 

@@ -84,6 +84,14 @@ const DEFAULT_BATCH = [
    */
   { name: "verify-scroll-jitter-e2e",     est: 60,  what: "滚动：上翻后底部增高不拽回" },
   /**
+   * 同一应用里多条会话同时停在审批。
+   *
+   * 纯函数看不出运行时有没有被切走拆掉。必须只开一个窗口，
+   * 让两条会话都弹出审批，再看黄、蓝、绿三种状态。
+   */
+  { name: "verify-session-status-e2e",    est: 90,  what: "同应用多会话：查看会话恢复原审批卡 / 黄蓝 / 结束回日期" },
+{ name: "verify-sidebar-menu-e2e",      est: 60,  what: "侧栏三点菜单不白屏 / 悬停卡片正常字重 / 摘要慢滚" },
+  /**
    * 思考块展示（历史回填 / 折叠可辨识 / 展开看全文 / 面板只元数据）。
    *
    * ⚠️ **前置依赖**：本机 `~/CerebroWorkspace` 下要有带 thinking 的

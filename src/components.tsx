@@ -4,6 +4,7 @@ import {
   FileDiff,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { AgentRunState, ChatBlock, ToolInvocation } from "./usePiRuntime";
 import { MessageBody } from "./Markdown";
 import { compactionStillRunning, compactionView } from "./compaction";
@@ -88,13 +89,12 @@ export function ToolCallCard({ call }: { call: ToolInvocation }) {
         className="tool-line-head"
         onClick={() => hasDetail && setOpen(!open)}
         disabled={!hasDetail}
-        title={hasDetail ? (open ? "收起详情" : "查看详情") : undefined}
       >
         <span className={`tool-line-ic ${phase}`}>
           {phase === "running" ? <RefreshCw size={12} className="spin" /> : <ToolIcon id={call.tool} size={12} />}
         </span>
         <span className="tool-line-verb">{toolVerb(call, phase)}</span>
-        <code className="tool-line-arg">{call.arg || "—"}</code>
+        <CommandPeek tool={call.tool} arg={call.arg || "—"} />
         {call.diffStat && (
           <span className="tool-line-diff">
             {call.diffStat.added > 0 && <em className="add">+{call.diffStat.added}</em>}
@@ -155,6 +155,47 @@ export function ToolCallCard({ call }: { call: ToolInvocation }) {
  *
  * 拿不到对应动词时退回工具名：宁可技术上精确，也不要编一个不准确的动词。
  */
+/**
+ * 命令被省略时，停在这一行上看全文。
+ *
+ * 不用原生 title：它又慢、又单行，长脚本会被压成一行。
+ * 卡片挂到 body 上，避免被对话滚动区裁掉。
+ */
+function CommandPeek({ tool, arg }: { tool: string; arg: string }) {
+  const ref = useRef<HTMLElement>(null);
+  const [box, setBox] = useState<{ left: number; top: number; width: number } | null>(null);
+  const first = arg.split("\n")[0]?.trim() || arg;
+  const show = (el: HTMLElement) => {
+    const clipped = el.scrollWidth > el.clientWidth + 1 || arg.includes("\n");
+    if (!clipped) { setBox(null); return; }
+    const r = el.getBoundingClientRect();
+    const width = Math.min(560, window.innerWidth - 24);
+    const left = Math.max(12, Math.min(r.left, window.innerWidth - width - 12));
+    const top = r.bottom + 280 > window.innerHeight ? Math.max(12, r.top - 8) : r.bottom + 6;
+    setBox({ left, top, width });
+  };
+  return (
+    <>
+      <code
+        ref={ref}
+        className="tool-line-arg"
+        onMouseEnter={(e) => show(e.currentTarget)}
+        onMouseLeave={() => setBox(null)}
+      >{arg}</code>
+      {box && createPortal(
+        <div
+          className={`cmd-peek${box.top < (ref.current?.getBoundingClientRect().top ?? 0) ? " above" : ""}`}
+          style={{ left: box.left, width: box.width, top: box.top }}
+        >
+          <b>{tool} · {first}</b>
+          <pre>{arg}</pre>
+        </div>,
+        document.body,
+      )}
+    </>
+  );
+}
+
 function toolVerb(call: ToolInvocation, phase: string): string {
   if (phase === "running") {
     const live: Record<string, string> = {

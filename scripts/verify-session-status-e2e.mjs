@@ -1,0 +1,151 @@
+/**
+ * 同一个 Cortex 里的多会话状态。
+ *
+ * 不另开应用。一条会话停在审批弹窗，再切到另一条也停在审批弹窗。
+ * 两条都还在等时必须是黄点。放行后跑起来是蓝点，结束后回到日期。
+ * 从「查看会话」切回时，原来那张审批卡必须还在，不能另开一条卡住。
+ */
+import { launchApp } from "./e2e-harness.mjs";
+
+let fails = 0;
+const check = (label, ok, extra = "") => {
+  console.log(`${ok ? "✅" : "❌"} ${label}${extra ? `  ${extra}` : ""}`);
+  if (!ok) fails += 1;
+};
+
+const toneOf = async (page, id) => page.evaluate((cid) => {
+  const row = document.querySelector(`.recent-item[data-conv="${cid}"]`);
+  if (!row) return "missing";
+  const dot = row.querySelector(".recent-run");
+  if (!dot) return "none";
+  if (dot.classList.contains("confirm")) return "confirm";
+  if (dot.classList.contains("done")) return "done";
+  return "running";
+}, id);
+
+const waitTone = async (page, id, want, ms = 12000) => {
+  const deadline = Date.now() + ms;
+  let last = "";
+  while (Date.now() < deadline) {
+    last = await toneOf(page, id).catch(() => "missing");
+    if (last === want) return last;
+    await page.waitForTimeout(400);
+  }
+  return last;
+};
+
+const ids = async (page) => page.evaluate(async () => {
+  const list = await window.cerebro.conversations();
+  const active = (list || []).find((c) => c.active)?.id || "";
+  const rows = [...document.querySelectorAll(".recent-item[data-conv]")].map((el) => el.getAttribute("data-conv"));
+  return { current: active, all: (list || []).map((c) => c.id), rows };
+});
+
+const tag = `status-${Date.now()}`;
+const longCmd = [
+  `echo status-hold-${tag}`,
+  "python3 - <<'EOF'",
+  "print('line-2')",
+  "print('line-3-visible-only-on-hover')",
+  "EOF",
+].join("\n");
+
+const app = await launchApp({ tag, env: { CEREBRO_E2E: "1" } });
+try {
+  if (!app.ready) {
+    console.log("⏭️  应用未就绪，同一应用多会话状态未验证");
+    process.exit(2);
+  }
+  const page = app.page;
+  const first = await ids(page);
+  const convA = first.current;
+  check("当前会话已出现在侧栏", Boolean(convA) && first.all.includes(convA), convA);
+
+  const holdA = await page.evaluate((cmd) => window.cerebro.e2eHoldApproval(cmd), longCmd);
+  check("会话 A 弹出审批", holdA?.ok === true, holdA?.error || holdA?.id || "");
+  const cardA = await page.waitForSelector(".approval-card", { timeout: 8000 }).then(() => true).catch(() => false);
+  check("会话 A 的审批弹窗还在", cardA);
+  const yellowA = await waitTone(page, convA, "confirm");
+  check("会话 A 等审批时是黄点", yellowA === "confirm", yellowA);
+
+  await page.getByRole("button", { name: "新建任务（发出第一条消息时才创建会话）" }).click();
+  await page.locator(".composer textarea").fill("只回复一个字：好。不要调用任何工具。");
+  await page.locator(".composer textarea").press("Enter");
+  await page.waitForFunction(async (prev) => {
+    const list = await window.cerebro.conversations();
+    const active = (list || []).find((c) => c.active)?.id || "";
+    return Boolean(active) && active !== prev;
+  }, convA, { timeout: 20000 }).catch(() => null);
+
+  const second = await ids(page);
+  const convB = second.current;
+  check("同一应用里切出了另一条会话", Boolean(convB) && convB !== convA, `${convA} -> ${convB}`);
+  const holdB = await page.evaluate((cmd) => window.cerebro.e2eHoldApproval(cmd), `echo status-b-${tag}`);
+  check("会话 B 弹出审批", holdB?.ok === true, holdB?.error || "");
+  const cardB = await page.waitForSelector(".approval-card", { timeout: 8000 }).then(() => true).catch(() => false);
+  check("切到 B 后审批弹窗仍在", cardB);
+
+  const yellowB = await waitTone(page, convB, "confirm");
+  const stillA = await waitTone(page, convA, "confirm");
+  check("当前会话 B 等审批时是黄点", yellowB === "confirm", yellowB);
+  check("切走后会话 A 仍是黄点", stillA === "confirm", stillA);
+
+  await page.locator(".profile.as-btn, .profile-mini").first().click();
+  await page.getByRole("menuitem", { name: "通用" }).click();
+  const banner = await page.waitForSelector(".confirm-banner", { timeout: 8000 }).then(() => true).catch(() => false);
+  check("离开当前会话后出现查看会话", banner);
+  await page.locator(".confirm-banner").click();
+  await page.waitForFunction(async (id) => {
+    const list = await window.cerebro.conversations();
+    return (list || []).find((c) => c.active)?.id === id;
+  }, convA, { timeout: 15000 }).catch(() => null);
+  const backCard = await page.waitForSelector(".approval-card", { timeout: 8000 }).then(() => true).catch(() => false);
+  check("从查看会话切回后，审批弹窗还在", backCard);
+  const pendingBack = await page.evaluate(async () => {
+    const list = await window.cerebro.conversations();
+    const active = (list || []).find((c) => c.active)?.id || "";
+    const pending = await window.cerebro.pendingApprovals();
+    const banner = document.querySelector(".confirm-banner")?.innerText || "";
+    return { active, pending, banner };
+  });
+  check(
+    "切回的是原来那张审批，不是新建一条",
+    pendingBack.active === convA && pendingBack.pending.some((a) => a.id === holdA.id),
+    `active=${pendingBack.active} pending=${pendingBack.pending.map((a) => a.id).join(",")} banner=${pendingBack.banner.replace(/\s+/g, " ")}`,
+  );
+  const backTone = await waitTone(page, convB, "confirm");
+  check("切回 A 时，B 继续是黄点", backTone === "confirm", backTone);
+
+  const peek = await page.evaluate(async () => {
+    const arg = [...document.querySelectorAll(".tool-line-arg")].find((el) => (el.textContent || "").includes("line-3"));
+    if (!arg) return { ok: false, text: "没有被截断的命令行" };
+    arg.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    await new Promise((r) => setTimeout(r, 80));
+    const card = document.querySelector(".cmd-peek");
+    return { ok: Boolean(card), text: card?.innerText || "" };
+  });
+  check("截断命令悬停后显示全文", peek.ok && peek.text.includes("line-3-visible-only-on-hover"), peek.text.slice(0, 80));
+
+  await page.evaluate((id) => window.cerebro.approve(id, "allow"), holdA.id);
+  await page.waitForFunction(() => document.querySelectorAll(".approval-card").length === 0, { timeout: 8000 }).catch(() => null);
+  const prompt = page.evaluate(() => window.cerebro.prompt("只回复一个字：好。不要调用任何工具。"));
+  const blue = await waitTone(page, convA, "running", 15000);
+  check("放行后、任务还在跑时是蓝点", blue === "running", blue);
+  const otherStill = await toneOf(page, convB);
+  check("另一条还在弹窗审批，继续是黄点", otherStill === "confirm", otherStill);
+
+  await page.evaluate(() => window.cerebro.abort()).catch(() => {});
+  await prompt.catch(() => {});
+  const quiet = await waitTone(page, convA, "none");
+  check("任务结束后回到日期，不再显示状态点", quiet === "none", quiet);
+
+  await page.locator(`.recent-item[data-conv="${convB}"]`).click();
+  await page.evaluate((id) => window.cerebro.approve(id, "deny"), holdB.id);
+  const quietB = await waitTone(page, convB, "none");
+  check("拒绝审批后回到日期，不再显示黄点", quietB === "none", quietB);
+} finally {
+  await app.close();
+}
+
+if (fails) process.exit(1);
+console.log("同一应用多会话状态点通过");

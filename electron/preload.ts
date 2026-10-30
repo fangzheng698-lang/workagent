@@ -157,6 +157,12 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   /** 删除会话（连目录一起删；当前活跃会话会被拒绝）。 */
   deleteConversation: (id: string) => ipcRenderer.invoke("cerebro:conversations:delete", id),
+  /** 重命名只写显示名，不改目录。 */
+  renameConversation: (id: string, title: string) => ipcRenderer.invoke("cerebro:conversations:rename", id, title),
+  /** 把未归属会话搬进已有工作空间。 */
+  moveConversation: (id: string, projectId: string) => ipcRenderer.invoke("cerebro:conversations:move", id, projectId),
+  /** 用独立进程打开同一个会话目录。 */
+  openConversationWindow: (id: string) => ipcRenderer.invoke("cerebro:conversations:open-window", id),
 
   /** 上下文用量分布（按消息来源分类）。 */
   contextBreakdown: () => ipcRenderer.invoke("cerebro:context-breakdown"),
@@ -211,6 +217,8 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   /** 当前待审批列表。 */
   pendingApprovals: () => ipcRenderer.invoke("cerebro:pending-approvals"),
+  /** 测试环境才可用：弹出审批卡但不执行。 */
+  e2eHoldApproval: (command: string) => ipcRenderer.invoke("cerebro:e2e-hold-approval", command),
 
   /* 后台任务：长命令不阻塞对话，左下角胶囊显示运行中数量。 */
   bgStart: (command: string) => ipcRenderer.invoke("cerebro:bg-start", command),

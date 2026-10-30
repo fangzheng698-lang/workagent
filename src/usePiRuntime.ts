@@ -312,6 +312,12 @@ export function usePiRuntime() {
   /** 事件里没有 callId 时按 tool 名回填（Pi 的 end 事件可能不带）。 */
   const lastCall = useRef(new Map<string, string>());
 
+  const refreshList = useCallback(async () => {
+    const b = bridge();
+    if (!b) return;
+    setConversations(await b.conversations());
+  }, []);
+
   const refresh = useCallback(async () => {
     const b = bridge();
     if (!b) return;
@@ -621,6 +627,7 @@ export function usePiRuntime() {
         /** 审批请求：挂到待决列表，UI 渲染审批卡。 */
         case "approval-request":
           approvalMeta.current.set(e.id, { tool: e.tool, target: e.target });
+          void refreshList();
           setApprovals((prev) => [
             ...prev.filter((a) => a.id !== e.id),
             {
@@ -750,6 +757,7 @@ export function usePiRuntime() {
         case "turn-end":
           setStreaming(false);
           setTurnEndedAt(Date.now());
+          void refreshList();
           /**
            * 过程块收尾：把本轮所有 thinking 块标记为 done。
            *
@@ -874,6 +882,21 @@ export function usePiRuntime() {
     if (r.ok) {
       setWorkspace(r.workspace);
       setConn("ready");
+      /**
+       * 切回一条还在等审批的会话时，主进程会立刻重发原来的卡。
+       * 这里不能先清空：事件比下面的历史回填更早到，先清会把卡清掉。
+       */
+      const restored = await b.pendingApprovals().catch(() => []);
+      if (restored.length) {
+        setApprovals(restored.map((a) => ({
+          id: a.id,
+          tool: a.tool,
+          target: a.command,
+          timeoutMs: 180_000,
+          issuedAt: Date.now(),
+        })));
+        for (const a of restored) approvalMeta.current.set(a.id, { tool: a.tool, target: a.command });
+      }
       await refresh();
       /**
        * 首次启动也要回填：上次关掉应用时这个会话里已有的对话，
@@ -1266,7 +1289,12 @@ export function usePiRuntime() {
     pendingNew.current = null;
     setBlocks([]);
     setTurnEndedAt(null);
-    /* 切走 = 这一轮的执行指示不再属于当前界面。主进程拒绝正在执行的切换。 */
+    /*
+     * 切走时先清画面上的卡。目标会话如果还停着审批，
+     * start() 会在历史回填之前把原来那张卡放回来。
+     */
+    setApprovals([]);
+    approvalMeta.current.clear();
     setStreaming(false);
     const b = bridge();
     if (b) await b.saveSettings({ conversationId });
@@ -1275,6 +1303,27 @@ export function usePiRuntime() {
       await refresh();
       // 切会话必须 force：界面刚被清空，历史是唯一内容来源
       await hydrateHistory({ force: true });
+      const pending = await b?.pendingApprovals().catch(() => []) ?? [];
+      if (pending.length) {
+        setApprovals(pending.map((a) => ({
+          id: a.id,
+          tool: a.tool,
+          target: a.command,
+          timeoutMs: 180_000,
+          issuedAt: Date.now(),
+        })));
+        for (const a of pending) approvalMeta.current.set(a.id, { tool: a.tool, target: a.command });
+        setBlocks((prev) => {
+          const seen = new Set(prev.flatMap((row) => row.kind === "tool" && row.call?.callId ? [row.call.callId] : []));
+          const restored = pending.filter((a) => !seen.has(a.id)).map((a) => ({
+            id: a.id,
+            kind: "tool" as const,
+            at: Date.now(),
+            call: { callId: a.id, tool: a.tool, arg: a.command, phase: "running" as const },
+          }));
+          return restored.length ? [...restored, ...prev] : prev;
+        });
+      }
     }
     return ok;
   }, [start, refresh, hydrateHistory]);
@@ -1447,6 +1496,31 @@ export function usePiRuntime() {
     if (r.ok) void refresh();
     return r;
   }, [refresh]);
+
+  /** 重命名只改显示名。成功后立刻刷新，避免侧栏还显示旧的首条消息。 */
+  const renameConversation = useCallback(async (id: string, title: string) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    const r = await b.renameConversation(id, title);
+    if (r.ok) void refresh();
+    return r;
+  }, [refresh]);
+
+  /** 保存到已有工作空间 = 搬目录。当前会话主进程会拒绝。 */
+  const moveConversation = useCallback(async (id: string, projectId: string) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    const r = await b.moveConversation(id, projectId);
+    if (r.ok) void refresh();
+    return r;
+  }, [refresh]);
+
+  /** 独立窗口走另一个进程，当前列表不需要刷新。 */
+  const openConversationWindow = useCallback(async (id: string) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, error: "无桥接" };
+    return b.openConversationWindow(id);
+  }, []);
 
   /* ─────────── 项目（Project） ─────────── */
 
@@ -1945,7 +2019,7 @@ export function usePiRuntime() {
     showThinking, setShowThinking,
     density, setDensity,
     copyText, regenerateTurn, branchFromTurn, resolveEntryId,
-    switchConversation, newConversation, readFile, refresh, hydrateHistory,
+    switchConversation, newConversation, readFile, refresh, refreshList, hydrateHistory,
     projects, createProject, updateProject, deleteProject, newProjectConversation,
     projectMemory, saveProjectMemory,
     filetree, skills, chooseFiles, savePastedImage, runShell, pushShellResult,
@@ -1958,7 +2032,7 @@ export function usePiRuntime() {
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
     memoryCuration, memoryConfirm, memoryDelete, contextBudget, contextPayoff,
     setContextPrune, contextPruneInfo, contextPruneSettings,
-    skillCreate, diary, deleteConversation, contextBreakdown, compactRecall,
+    skillCreate, diary, deleteConversation, renameConversation, moveConversation, openConversationWindow, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,
     securityAuditList, securityAuditClear, securityAuditExport, openBackupDir, sandboxProbe,
     attachAgentCost,

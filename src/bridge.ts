@@ -133,10 +133,14 @@ export interface ConversationSnapshot {
   files: number;
   updatedAt: string;
   active: boolean;
-  /** 用户第一条消息。空会话没有标题，UI 才回落到日期。 */
+  /** 显示名。用户改过名时优先于第一条消息；空会话没有标题，UI 才回落到日期。 */
   title?: string;
   /** 最近一条用户或助手正文，供悬停预览。 */
   preview?: string;
+  /** 为真表示 title 来自用户改名，而不是首条消息。 */
+  titleCustom?: boolean;
+  /** 侧栏状态点。来自会话目录里的标记，不靠当前窗口猜别的会话。 */
+  activity?: "running" | "confirming" | "done";
 }
 
 export interface GuardProbeResult {
@@ -943,6 +947,12 @@ export interface CerebroBridge {
   }>;
   diary(): Promise<{ path: string; exists: boolean; content: string }>;
   deleteConversation(id: string): Promise<{ ok: boolean; error?: string }>;
+  /** 只改显示名，不改会话目录。 */
+  renameConversation(id: string, title: string): Promise<{ ok: boolean; title?: string; error?: string }>;
+  /** 把未归属会话搬进已有工作空间。 */
+  moveConversation(id: string, projectId: string): Promise<{ ok: boolean; path?: string; error?: string }>;
+  /** 另起一个进程打开同一个会话。 */
+  openConversationWindow(id: string): Promise<{ ok: boolean; error?: string }>;
 
   /** 上下文用量分布（token 分项为估算，总量来自 SDK 真实值）。 */
   contextBreakdown(): Promise<ContextBreakdown | null>;
@@ -972,6 +982,7 @@ export interface CerebroBridge {
   savePastedImage(name: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; error?: string }>;
   approve(id: string, decision: "allow" | "always" | "deny"): Promise<{ ok: boolean }>;
   pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string }>>;
+  e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
 
   /* 后台任务：起/列/取消/读日志。 */
   bgStart(command: string): Promise<

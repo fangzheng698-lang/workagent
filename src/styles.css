@@ -144,6 +144,9 @@ code { font-family: var(--mono); }
   overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1;
   font-size: 13px; font-weight: 400; line-height: 20px; color: #31415f;
 }
+.recent-item .recent-title > span {
+  display: inline-block; transition: transform 8s linear;
+}
 .recent-item .recent-when {
   flex: 0 0 auto; margin-left: auto; color: #9aa6bc; font-size: 11px; line-height: 20px;
 }
@@ -161,13 +164,18 @@ code { font-family: var(--mono); }
   box-shadow: 0 16px 40px #1d2b451f, 0 0 0 1px #e7edf6;
   display: grid; gap: 9px; white-space: normal;
 }
-.conv-hover-card b { font-size: 15px; line-height: 1.35; }
-.conv-hover-card div { display: flex; align-items: center; gap: 7px; color: #7d8ba3; font-size: 12px; }
-.conv-preview-window { overflow: hidden; height: 20px; }
-.conv-preview-window span {
-  display: inline-block; padding-right: 32px; white-space: nowrap; color: #5f6d86;
-  animation: conv-preview-slide 8s linear infinite;
+.conv-hover-title {
+  font-size: 13px; font-weight: 400; line-height: 1.45; color: #31415f;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
 }
+.conv-hover-card div { display: flex; align-items: center; gap: 7px; color: #7d8ba3; font-size: 12px; font-weight: 400; }
+.conv-preview-window { overflow: hidden; height: 18px; }
+.conv-preview-window span {
+  display: inline-block; white-space: nowrap; color: #7d8ba3; font-size: 12px; font-weight: 400;
+  animation: conv-preview-slide 22s linear infinite;
+}
+.recent-item[data-menu="open"] .conv-hover-card { display: none; }
 @keyframes conv-preview-slide { from { transform: translateX(0); } to { transform: translateX(-100%); } }
 /**
  * 撑开块：把底部身份行推到侧栏底边。
@@ -956,6 +964,20 @@ code { font-family: var(--mono); }
 .tool-line-arg {
   font-family: var(--mono); font-size: 10.5px; color: #71809a;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+}
+.cmd-peek {
+  position: fixed; z-index: 80; max-height: 280px; overflow: auto;
+  background: #f6f7f9; border: 1px solid #e3e7ee; border-radius: 10px;
+  box-shadow: 0 12px 28px #17284d1c; padding: 10px 12px; pointer-events: none;
+}
+.cmd-peek.above { transform: translateY(-100%); }
+.cmd-peek b {
+  display: block; margin-bottom: 6px; color: #243047; font-size: 12px;
+  font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cmd-peek pre {
+  margin: 0; white-space: pre-wrap; word-break: break-word;
+  font-family: var(--mono); font-size: 12px; line-height: 1.55; color: #3c4c66;
 }
 .tool-line-dur { margin-left: auto; font-size: 10px; color: #a8b3c6; font-style: normal; flex-shrink: 0; }
 /* diff 统计（+N −M），git 同款配色 */
@@ -2643,14 +2665,73 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   z-index: 2;
 }
 .recent-item:hover .recent-more,
-.recent-item.selected .recent-more { display: grid; }
+.recent-item[data-menu="open"] .recent-more { display: grid; }
 .recent-item.selected .recent-more { background: #e8efff; }
+/* 运行中蓝点占右侧时间位。悬停或菜单打开时让位，不盖住三点。 */
+.recent-run {
+  position: absolute; right: 12px; top: 50%; width: 6px; height: 6px;
+  margin-top: -3px; border-radius: 50%; background: #3b7cff;
+  box-shadow: 0 0 0 3px #3b7cff2e; pointer-events: none; z-index: 1;
+  animation: recent-run-pulse 1.4s ease-in-out infinite;
+}
+.recent-run.confirm { background: #e5a341; box-shadow: 0 0 0 3px #e5a34133; animation: none; }
+.recent-run.done { background: #35a87c; box-shadow: 0 0 0 3px #35a87c2e; animation: none; }
+.recent-item.running:not(:hover):not([data-menu="open"]) .recent-title,
+.recent-item.confirming:not(:hover):not([data-menu="open"]) .recent-title,
+.recent-item.done:not(:hover):not([data-menu="open"]) .recent-title { margin-right: 16px; }
+.confirm-banner {
+  position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+  z-index: 8; width: min(560px, calc(100% - 88px));
+  display: flex; align-items: center; gap: 10px;
+  border: 1px solid #f3dfb0; border-radius: 12px; background: #fffaf0;
+  box-shadow: 0 8px 24px #17284d14; padding: 8px 10px 8px 28px;
+  color: #7a5a16; text-align: left;
+}
+.confirm-banner .recent-run { left: 12px; right: auto; }
+.confirm-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.confirm-copy b { font-size: 13px; color: #8a6418; }
+.confirm-copy small {
+  margin: 0; color: #a7843d; font-size: 12px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.confirm-open {
+  flex-shrink: 0; height: 26px; border-radius: 8px; padding: 0 9px;
+  display: grid; place-items: center; background: #fff; color: #8a6418;
+  border: 1px solid #f0d59a; font-size: 12px;
+}
+.recent-item:hover .recent-run,
+.recent-item[data-menu="open"] .recent-run { visibility: hidden; }
+@keyframes recent-run-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .4; }
+}
 .recent-more:hover { background: #e7eefc; color: #315fcb; }
+.conv-menu-backdrop { z-index: 85; }
 .conv-more-menu {
-  position: fixed; z-index: 40; width: 196px; padding: 6px;
+  position: fixed; z-index: 90; width: 220px; padding: 6px;
   background: #fff; border: 1px solid #e6edf6; border-radius: 12px;
   box-shadow: 0 12px 32px #17284d1f;
 }
+.conv-rename { padding: 4px; }
+.conv-rename input {
+  width: 100%; height: 30px; border: 1px solid #d7e1f0; border-radius: 8px;
+  padding: 0 8px; font-size: 13px; color: #243047;
+}
+.conv-save-list { display: flex; flex-direction: column; padding: 0 0 4px 22px; }
+.conv-save-list button { height: 28px; color: #4d5c74; font-size: 12px; }
+.batch-bar {
+  display: flex; align-items: center; gap: 6px; margin: 6px 4px 0;
+  padding: 6px; border: 1px solid #e6edf6; border-radius: 10px; background: #fff;
+}
+.batch-bar span { flex: 1; font-size: 12px; color: #6b7a92; }
+.batch-bar button {
+  height: 26px; border: 0; border-radius: 7px; padding: 0 8px;
+  background: #eef3fb; color: #315fcb; font-size: 12px;
+}
+.batch-bar button.danger { background: #fdeaea; color: #d15f66; }
+.batch-bar button:disabled { color: #b0b8c6; background: #f4f6fa; }
+.recent-item.batched { background: #f3f7ff; }
+.recent-item input[type="checkbox"] { margin: 0 2px 0 0; }
 .conv-more-menu button {
   width: 100%; height: 34px; border: 0; background: transparent;
   display: flex; align-items: center; gap: 8px; padding: 0 8px;
