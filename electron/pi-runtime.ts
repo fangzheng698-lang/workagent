@@ -205,6 +205,7 @@ import {
   selectCurationItems,
   type StaleItem,
 } from "./cerebro/memory-curation.js";
+import { RecallIndex } from "./cerebro/memory-recall.js";
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import { buildTaskListTool } from "./cerebro/task-list-tool.js";
@@ -978,6 +979,20 @@ export class PiRuntime {
   private lastExtractedTurn = -1;
   private lastExtractAt: number | null = null;
   private lastExtractOps = 0;
+  /**
+   * 召回索引（FTS5 trigram + LIKE 回退）。
+   * 惰性创建：首次 searchPastSessions 才落库，不用记忆功能就零开销。
+   */
+  private _recallIndex: RecallIndex | null = null;
+  private get recallIndex(): RecallIndex {
+    if (!this._recallIndex) {
+      const dir = this.opts.tenantId
+        ? path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory")
+        : path.join(os.tmpdir(), "cortex-recall");
+      this._recallIndex = new RecallIndex(dir);
+    }
+    return this._recallIndex;
+  }
   /**
    * 发给模型的记忆快照。自动萃取落盘不刷新它。
    * generation 变了（换会话 / 手改保存）才重新读盘。
@@ -7966,8 +7981,10 @@ export class PiRuntime {
   /**
    * 跨会话找过去说过的话。
    *
-   * 只搜日记原文，不摘要，不调用模型。日记不注入提示，
-   * 所以这里是唯一能把旧会话找回来的口。
+   * FTS5(trigram) + LIKE 回退（RecallIndex），不再逐行 grep：
+   * 子串匹配要求查询词与原话逐字一致，改述就找不到（"上周那个
+   * auth bug" 搜不到 "认证中间件 401"）。索引按 mtime 自动重建，
+   * 平时零开销。不摘要，不调用模型。
    */
   searchPastSessions(query: string, limit = 8): Array<{ file: string; line: number; text: string }> {
     const today = this.diaryPath();
@@ -7981,9 +7998,25 @@ export class PiRuntime {
       .slice(0, 30)
       .map((name) => {
         const file = path.join(dir, name);
-        return { file, text: this.readFileSafe(file).slice(-12_000) };
+        return { file, day: name.replace(/\.md$/, ""), text: this.readFileSafe(file) };
       });
-    return searchHistory(files, query, limit);
+    try {
+      this.recallIndex.ensureFresh(
+        [],
+        files.map((f) => ({ file: f.file, day: f.day })),
+        (p) => files.find((f) => f.file === p)?.text ?? "",
+      );
+      const hits = this.recallIndex.searchDiary(query, limit);
+      return hits.map((h) => ({ file: h.file, line: h.line, text: h.text.slice(0, 180) }));
+    } catch (e) {
+      // 索引层失败（sqlite 损坏等）回落到旧 grep —— 召回是增益，不能反过来弄丢已有能力
+      console.warn(`[recall] FTS 检索失败，回落子串匹配：${(e as Error).message}`);
+      return searchHistory(
+        files.map((f) => ({ file: f.file, text: f.text.slice(-12_000) })),
+        query,
+        limit,
+      );
+    }
   }
 
   /**
