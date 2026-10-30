@@ -1,0 +1,533 @@
+/**
+ * BrowserHost —— 内嵌浏览器的 tab 状态机与安全外壳（ADR-0011 §4/§5/§6）。
+ *
+ * ## 职责
+ *
+ *   · tab 创建/关闭/popup 收编（window-open 拦截为受管 tab）
+ *   · revision 递增（页内导航也递增 —— stale ref 防护的另一半）
+ *   · 每 tab 串行操作队列（Promise 链：响应即返，收尾 drain 完才放行下一个）
+ *   · 持久分区（登录态）与 state 文件恢复
+ *   · 导航/权限/下载策略接线（browser-policy.ts 全部钩子）
+ *   · 接管一票否决（用户接管中，所有带 tabId 的工具拒绝）
+ *   · 空闲卸载（30 分钟清扫）
+ *
+ * 不负责：CDP 语义（browser-cdp.ts）、工具 schema（browser-schema.ts）。
+ */
+
+import { randomUUID } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { type BrowserWindow, session as electronSession, type Session, WebContentsView } from "electron";
+import { BrowserCdp, type BrowserSnapshot } from "./browser-cdp.js";
+import type { BrowserTarget } from "./browser-schema.js";
+import {
+  DOWNLOAD_LIMITS,
+  isAllowedBrowserPermission,
+  isAllowedMainUrl,
+  normalizeBrowserUrl,
+  persistentBrowserUrl,
+  sanitizeDownloadName,
+  sessionBrowserUserAgent,
+} from "./browser-policy.js";
+
+/* ─────────── 生命周期常量（ADR-0011 §5） ─────────── */
+
+const IDLE_TAB_SLEEP_MS = 30 * 60_000;
+const IDLE_TAB_SWEEP_MS = 60_000;
+const MAX_ACTIVE_DOWNLOADS = DOWNLOAD_LIMITS.maxActive;
+const MAX_DOWNLOAD_BYTES = DOWNLOAD_LIMITS.maxBytes;
+const STATE_VERSION = 2;
+
+export const SHARED_PARTITION = "persist:cortex-browser";
+
+interface HostTab {
+  id: string;
+  view: WebContentsView;
+  cdp: BrowserCdp;
+  /** 持久化用的 URL（剥 OAuth 凭据、只记 http/https）。 */
+  requestedUrl: string;
+  ownerThreadId: string | null;
+  ownerAgentId: string | null;
+  revision: number;
+  partition: string;
+  popup: boolean;
+  openerTabId?: string;
+  /** 串行队列：前一个操作的收尾 Promise。 */
+  queueTail: Promise<unknown>;
+  /** 队列深度（UI 显示"agent 正在操作"）。 */
+  pendingOperations: number;
+  /** 密钥保护态（登录流程进行中）：快照/截屏/evaluate 全拒。 */
+  secretProtection: boolean;
+  /** 用户接管中：所有 agent 工具拒绝。 */
+  takeoverHeld: boolean;
+  lastUsedAt: number;
+}
+
+export interface TabSummary {
+  id: string;
+  url: string;
+  title: string;
+  ownerThreadId: string | null;
+  popup: boolean;
+  openerTabId?: string;
+  pendingOperations: number;
+  loading: boolean;
+}
+
+export interface BrowserToolContext {
+  threadId: string;
+  agentId: string | null;
+}
+
+interface StoredTab {
+  id: string;
+  url: string;
+  ownerThreadId: string | null;
+  ownerAgentId: string | null;
+  partition: string;
+  popup: boolean;
+  openerTabId?: string;
+}
+
+interface StoredState {
+  version: typeof STATE_VERSION;
+  activeTabId: string | null;
+  tabs: StoredTab[];
+}
+
+export class BrowserHost {
+  private readonly tabs = new Map<string, HostTab>();
+  private activeTabId: string | null = null;
+  private readonly downloadsRoot: string;
+  private readonly statePath: string;
+  private activeDownloads = 0;
+  private destroying = false;
+  private sweepTimer: NodeJS.Timeout | null = null;
+  private configuredSessions = new Set<Session>();
+  private attachedViewId: string | null = null;
+  private browserRect: { x: number; y: number; width: number; height: number } | null = null;
+  private persistTimer: NodeJS.Timeout | null = null;
+
+  constructor(
+    private readonly mainWindow: BrowserWindow,
+    /** state 文件与下载数据根目录（默认 userData/browser）。 */
+    private readonly rootDir: string,
+  ) {
+    this.downloadsRoot = path.join(rootDir, "downloads");
+    this.statePath = path.join(rootDir, "browser-state.json");
+    fs.mkdirSync(this.downloadsRoot, { recursive: true });
+  }
+
+  /** 应用就绪后调用：恢复上次会话的 tab 并启动空闲清扫。 */
+  start(): void {
+    this.restoreState();
+    this.sweepTimer = setInterval(() => this.sweepIdleTabs(), IDLE_TAB_SWEEP_MS);
+    this.sweepTimer.unref?.();
+  }
+
+  shutdown(): void {
+    this.destroying = true;
+    if (this.sweepTimer) clearInterval(this.sweepTimer);
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistState();
+    for (const tab of this.tabs.values()) {
+      tab.cdp.detach();
+      this.detachFromWindow(tab);
+    }
+    this.tabs.clear();
+  }
+
+  /* ─────────── 分区与 session ─────────── */
+
+  /** tab 用哪个分区：一期全部共享（agent 独立分区留到有需求时开）。 */
+  private partitionFor(_agentId: string | null): string {
+    return SHARED_PARTITION;
+  }
+
+  private sessionFor(partition: string): Session {
+    const session = electronSession.fromPartition(partition);
+    if (!this.configuredSessions.has(session)) {
+      this.configuredSessions.add(session);
+      this.configureSession(session);
+    }
+    return session;
+  }
+
+  /** 对分区施加统一策略（UA/权限/下载）。每分区一次。 */
+  private configureSession(session: Session): void {
+    // Electron 无 app.getUserAgent()：从默认 session 取 UA 再剥自标识
+    session.setUserAgent(sessionBrowserUserAgent(electronSession.defaultSession.getUserAgent()));
+    session.setPermissionRequestHandler((_wc, permission, callback) =>
+      callback(isAllowedBrowserPermission(permission)),
+    );
+    session.setPermissionCheckHandler((_wc, permission) => isAllowedBrowserPermission(permission));
+    session.on("will-download", (_event, item) => {
+      if (this.activeDownloads >= MAX_ACTIVE_DOWNLOADS || item.getTotalBytes() > MAX_DOWNLOAD_BYTES) {
+        item.cancel();
+        return;
+      }
+      const savePath = path.join(this.downloadsRoot, sanitizeDownloadName(item.getFilename()));
+      item.setSavePath(savePath);
+      this.activeDownloads += 1;
+      item.once("done", () => {
+        this.activeDownloads -= 1;
+      });
+    });
+  }
+
+  /* ─────────── tab 创建/关闭 ─────────── */
+
+  openTab(
+    url: string,
+    ctx: BrowserToolContext,
+    opts: { popup?: boolean; openerTabId?: string; partition?: string } = {},
+  ): TabSummary {
+    if (this.destroying) throw new Error("browser is shutting down");
+    const normalized = normalizeBrowserUrl(url);
+    const partition = opts.partition ?? this.partitionFor(ctx.agentId);
+    const session = this.sessionFor(partition);
+
+    const view = new WebContentsView({
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        nodeIntegrationInSubFrames: false,
+        nodeIntegrationInWorker: false,
+        webviewTag: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        session,
+      },
+    });
+    const tab: HostTab = {
+      id: randomUUID(),
+      view,
+      cdp: new BrowserCdp("", view.webContents),
+      requestedUrl: persistentBrowserUrl(normalized),
+      ownerThreadId: ctx.threadId,
+      ownerAgentId: ctx.agentId,
+      revision: 0,
+      partition,
+      popup: opts.popup ?? false,
+      ...(opts.openerTabId ? { openerTabId: opts.openerTabId } : {}),
+      queueTail: Promise.resolve(),
+      pendingOperations: 0,
+      secretProtection: false,
+      takeoverHeld: false,
+      lastUsedAt: Date.now(),
+    };
+    this.tabs.set(tab.id, tab);
+    this.bindTabEvents(tab);
+    this.attachToWindow(tab);
+    void view.webContents.loadURL(normalized);
+    this.activeTabId = tab.id;
+    this.schedulePersist();
+    return this.summaryOf(tab);
+  }
+
+  closeTab(tabId: string): { closed: boolean } {
+    const tab = this.tabs.get(tabId);
+    if (!tab) return { closed: false };
+    tab.cdp.detach();
+    this.detachFromWindow(tab);
+    this.tabs.delete(tabId);
+    if (this.activeTabId === tabId) this.activeTabId = this.tabs.keys().next().value ?? null;
+    this.schedulePersist();
+    return { closed: true };
+  }
+
+  listTabs(ctx: BrowserToolContext): TabSummary[] {
+    return [...this.tabs.values()]
+      .filter((t) => t.ownerThreadId === ctx.threadId)
+      .map((t) => this.summaryOf(t));
+  }
+
+  activeTab(): TabSummary | null {
+    const tab = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+    return tab ? this.summaryOf(tab) : null;
+  }
+
+  private summaryOf(tab: HostTab): TabSummary {
+    return {
+      id: tab.id,
+      url: tab.requestedUrl,
+      title: tab.view.webContents.getTitle(),
+      ownerThreadId: tab.ownerThreadId,
+      popup: tab.popup,
+      ...(tab.openerTabId ? { openerTabId: tab.openerTabId } : {}),
+      pendingOperations: tab.pendingOperations,
+      loading: tab.view.webContents.isLoading(),
+    };
+  }
+
+  /* ─────────── 接管判定（一票否决，所有 tab 工具的必经之路） ─────────── */
+
+  /** 接管中抛"under takeover"；保护中抛"protected"；不存在抛"unknown tab"。 */
+  private requireToolTab(tabId: string, ctx: BrowserToolContext): HostTab {
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.ownerThreadId !== ctx.threadId) throw new Error(`Unknown browser tab: ${tabId}`);
+    if (tab.takeoverHeld) throw new Error(`Browser tab is under user takeover: ${tabId}`);
+    if (tab.secretProtection) throw new Error("Browser inspection is protected during authentication. Use takeover.");
+    return tab;
+  }
+
+  setTakeover(tabId: string, held: boolean): void {
+    const tab = this.tabs.get(tabId);
+    if (tab) tab.takeoverHeld = held;
+  }
+
+  /* ─────────── 串行队列：响应即返，收尾 drain 完才放行下一个 ─────────── */
+
+  private enqueue<A>(tab: HostTab, operation: () => Promise<A>): Promise<A> {
+    const previous = tab.queueTail;
+    tab.pendingOperations += 1;
+    const run = previous.then(operation, operation);
+    tab.queueTail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    void run.finally(() => {
+      tab.pendingOperations -= 1;
+      tab.lastUsedAt = Date.now();
+    });
+    return run;
+  }
+
+  /* ─────────── 工具入口（host 校验 → 队列 → cdp → 新快照） ─────────── */
+
+  async snapshot(tabId: string, ctx: BrowserToolContext): Promise<BrowserSnapshot> {
+    const tab = this.requireToolTab(tabId, ctx);
+    return this.enqueue(tab, async () => {
+      tab.revision += 1;
+      return tab.cdp.snapshot({ tabId, revision: tab.revision });
+    });
+  }
+
+  async navigate(
+    tabId: string,
+    ctx: BrowserToolContext,
+    input: { url?: string; direction?: "back" | "forward" | "reload"; timeoutMs?: number },
+  ): Promise<BrowserSnapshot> {
+    const tab = this.requireToolTab(tabId, ctx);
+    return this.enqueue(tab, async () => {
+      if (input.url) {
+        const url = normalizeBrowserUrl(input.url);
+        if (!isAllowedMainUrl(url)) throw new Error("navigation blocked by policy");
+        tab.requestedUrl = persistentBrowserUrl(url);
+        await tab.view.webContents.loadURL(url);
+      } else if (input.direction === "back") {
+        if (!tab.view.webContents.navigationHistory.canGoBack()) throw new Error("no back entry");
+        tab.view.webContents.navigationHistory.goBack();
+      } else if (input.direction === "forward") {
+        if (!tab.view.webContents.navigationHistory.canGoForward()) throw new Error("no forward entry");
+        tab.view.webContents.navigationHistory.goForward();
+      } else if (input.direction === "reload") {
+        tab.view.webContents.reload();
+      } else {
+        throw new Error("navigate needs url or direction");
+      }
+      await tab.cdp.waitFor({ state: "load" }, input.timeoutMs ?? 15_000);
+      tab.revision += 1;
+      return tab.cdp.snapshot({ tabId, revision: tab.revision });
+    });
+  }
+
+  async act(
+    tabId: string,
+    ctx: BrowserToolContext,
+    action: { type: "click" | "type" | "press" | "scroll" | "select_option"; args: Record<string, unknown> },
+  ): Promise<BrowserSnapshot> {
+    const tab = this.requireToolTab(tabId, ctx);
+    return this.enqueue(tab, async () => {
+      tab.revision += 1; // 动作必然使旧快照失效
+      const revision = tab.revision;
+      if (action.type === "click") {
+        const result = await tab.cdp.click(action.args.target as BrowserTarget);
+        if (!result.ok) throw new Error(result.error ?? "click failed");
+      } else if (action.type === "type") {
+        const result = await tab.cdp.type(action.args.target as BrowserTarget, String(action.args.text ?? ""));
+        if (!result.ok) throw new Error(result.error ?? "type failed");
+      } else if (action.type === "select_option") {
+        const result = await tab.cdp.selectOption(action.args.target as BrowserTarget, String(action.args.value ?? ""));
+        if (!result.ok) throw new Error(result.error ?? "select_option failed");
+      } else if (action.type === "press") {
+        await tab.cdp.press(String(action.args.key ?? "Enter"), (action.args.modifiers as string[]) ?? []);
+      } else if (action.type === "scroll") {
+        await tab.cdp.scroll(Number(action.args.deltaY ?? 600));
+      }
+      await tab.cdp.waitFor({ state: "load" }, 8_000).catch(() => undefined);
+      return tab.cdp.snapshot({ tabId, revision });
+    });
+  }
+
+  async waitFor(
+    tabId: string,
+    ctx: BrowserToolContext,
+    cond: { text?: string; url?: string; state?: "load" | "domcontentloaded" | "dom-quiet"; timeoutMs?: number },
+  ): Promise<BrowserSnapshot> {
+    const tab = this.requireToolTab(tabId, ctx);
+    return this.enqueue(tab, async () => {
+      await tab.cdp.waitFor(cond, cond.timeoutMs ?? 10_000);
+      tab.revision += 1;
+      return tab.cdp.snapshot({ tabId, revision: tab.revision });
+    });
+  }
+
+  async evaluate(tabId: string, ctx: BrowserToolContext, expression: string): Promise<unknown> {
+    const tab = this.requireToolTab(tabId, ctx);
+    return this.enqueue(tab, () => tab.cdp.evaluate(expression).then((r) => r.value));
+  }
+
+  async screenshot(tabId: string, ctx: BrowserToolContext): Promise<Buffer> {
+    const tab = this.requireToolTab(tabId, ctx);
+    return this.enqueue(tab, () => tab.cdp.screenshot());
+  }
+
+  /* ─────────── 事件绑定：revision 递增 + 导航守卫 + popup 收编 ─────────── */
+
+  private bindTabEvents(tab: HostTab): void {
+    const contents = tab.view.webContents;
+    contents.on("did-navigate", (_e, url) => {
+      if (!this.tabs.has(tab.id)) return;
+      if (isAllowedMainUrl(url)) tab.requestedUrl = persistentBrowserUrl(url);
+      tab.revision += 1; // 导航 = 所有旧 ref 全部失效
+      this.schedulePersist();
+    });
+    contents.on("did-navigate-in-page", (_e, url) => {
+      if (!this.tabs.has(tab.id)) return;
+      if (isAllowedMainUrl(url)) tab.requestedUrl = persistentBrowserUrl(url);
+      tab.revision += 1; // SPA 路由同样使 ref 失效
+      this.schedulePersist();
+    });
+    contents.on("will-navigate", (event, url) => {
+      if (!isAllowedMainUrl(url)) event.preventDefault();
+    });
+    contents.on("will-redirect", (event) => {
+      if (!event.isMainFrame) return;
+      if (!isAllowedMainUrl(event.url)) event.preventDefault();
+    });
+    contents.setWindowOpenHandler(({ url }) => {
+      if (this.destroying || !this.tabs.has(tab.id)) return { action: "deny" };
+      if (!isAllowedMainUrl(url)) return { action: "deny" };
+      if (tab.secretProtection) return { action: "deny" };
+      // 收编为受管 popup tab：保留 opener 关系与 OAuth 回调消息。
+      // 自己建 tab 后拒绝 Electron 默认建窗。
+      try {
+        this.openTab(url, { threadId: tab.ownerThreadId ?? "", agentId: tab.ownerAgentId }, {
+          popup: true,
+          openerTabId: tab.id,
+          partition: tab.partition,
+        });
+      } catch {
+        return { action: "deny" };
+      }
+      return { action: "deny" };
+    });
+    contents.on("render-process-gone", () => {
+      this.closeTab(tab.id);
+    });
+  }
+
+  /* ─────────── 窗口挂载（右侧面板显示当前 active tab） ─────────── */
+
+  private attachToWindow(tab: HostTab): void {
+    if (this.attachedViewId && this.attachedViewId !== tab.id) {
+      const prev = this.tabs.get(this.attachedViewId);
+      if (prev) this.mainWindow.contentView.removeChildView(prev.view);
+    }
+    this.mainWindow.contentView.addChildView(tab.view);
+    this.attachedViewId = tab.id;
+    this.layoutAttachedView();
+  }
+
+  private detachFromWindow(tab: HostTab): void {
+    if (this.attachedViewId === tab.id) {
+      this.mainWindow.contentView.removeChildView(tab.view);
+      this.attachedViewId = null;
+    }
+  }
+
+  /** 右侧面板的显示区域（Renderer 量出后告知；坐标 = 内容区坐标）。 */
+  setBrowserRect(rect: { x: number; y: number; width: number; height: number } | null): void {
+    this.browserRect = rect;
+    this.layoutAttachedView();
+  }
+
+  private layoutAttachedView(): void {
+    if (!this.attachedViewId || !this.browserRect) return;
+    const tab = this.tabs.get(this.attachedViewId);
+    if (!tab) return;
+    tab.view.setBounds({ ...this.browserRect });
+  }
+
+  /* ─────────── 空闲清扫 ─────────── */
+
+  private sweepIdleTabs(): void {
+    if (this.destroying) return;
+    const now = Date.now();
+    for (const tab of this.tabs.values()) {
+      if (tab.pendingOperations > 0) continue;
+      if (now - tab.lastUsedAt < IDLE_TAB_SLEEP_MS) continue;
+      // 页面卸载省内存：tab 保留，下次使用重新加载（二期做 pendingRestore）
+      this.closeTab(tab.id);
+    }
+  }
+
+  /* ─────────── 持久化：state 文件 ─────────── */
+
+  private schedulePersist(): void {
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => this.persistState(), 500);
+  }
+
+  private persistState(): void {
+    if (this.destroying) return;
+    try {
+      const state: StoredState = {
+        version: STATE_VERSION,
+        activeTabId: this.activeTabId,
+        tabs: [...this.tabs.values()]
+          .filter((t) => !t.popup) // popup 不恢复：OAuth 回调无法续
+          .map((t) => ({
+            id: t.id,
+            url: t.requestedUrl,
+            ownerThreadId: t.ownerThreadId,
+            ownerAgentId: t.ownerAgentId,
+            partition: t.partition,
+            popup: false,
+            ...(t.openerTabId && this.tabs.has(t.openerTabId) ? { openerTabId: t.openerTabId } : {}),
+          })),
+      };
+      fs.mkdirSync(path.dirname(this.statePath), { recursive: true });
+      const tmp = `${this.statePath}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(state, null, 2), "utf8");
+      fs.renameSync(tmp, this.statePath);
+    } catch (e) {
+      console.warn(`[browser] state 保存失败：${(e as Error).message}`);
+    }
+  }
+
+  private restoreState(): void {
+    try {
+      if (!fs.existsSync(this.statePath)) return;
+      const parsed = JSON.parse(fs.readFileSync(this.statePath, "utf8")) as StoredState;
+      if (parsed?.version !== STATE_VERSION || !Array.isArray(parsed.tabs)) return;
+      for (const stored of parsed.tabs) {
+        if (!isAllowedMainUrl(stored.url)) continue; // malformed url 的 tab 丢弃，不回退
+        try {
+          const summary = this.openTab(stored.url, {
+            threadId: stored.ownerThreadId ?? "",
+            agentId: stored.ownerAgentId,
+          }, { partition: stored.partition, popup: false, ...(stored.openerTabId ? { openerTabId: stored.openerTabId } : {}) });
+          void summary;
+        } catch {
+          /* 单个 tab 恢复失败不影响其他 */
+        }
+      }
+      this.activeTabId = parsed.activeTabId && this.tabs.has(parsed.activeTabId) ? parsed.activeTabId : this.tabs.keys().next().value ?? null;
+    } catch (e) {
+      console.warn(`[browser] state 恢复失败（按全新会话处理）：${(e as Error).message}`);
+    }
+  }
+}

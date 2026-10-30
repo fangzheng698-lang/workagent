@@ -109,6 +109,7 @@ import {
   type GuardProbeResult,
   type TraceRecord,
 } from "./pi-runtime.js";
+import { initSharedBrowserHost } from "./pi-runtime.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
 import { canReuseRuntime } from "./cerebro/session-reuse.js";
 import {
@@ -358,6 +359,19 @@ function createWindow() {
     if (process.platform === "darwin") app.focus({ steal: true });
     logWindow("ready-to-show");
   });
+
+  /**
+   * 内嵌浏览器单例（ADR-0011）：首个窗口就绪后初始化，PiRuntime 的
+   * cortex_browser_* 工具经 initSharedBrowserHost 的单例使用它。
+   * CEREBRO_BROWSER_TOOLS=0 时跳过（工具面也不会注册）。
+   */
+  if (process.env.CEREBRO_BROWSER_TOOLS !== "0") {
+    try {
+      initSharedBrowserHost(win, path.join(app.getPath("userData"), "browser"));
+    } catch (e) {
+      console.warn(`[browser] 初始化失败，浏览器工具不可用：${(e as Error).message}`);
+    }
+  }
 
   /**
    * 窗口状态落盘诊断。
