@@ -112,6 +112,7 @@
     "verify:memrecallcuration": "node scripts/verify-recall-curation.mjs",
     "verify:memprovider": "node scripts/verify-memory-provider.mjs",
     "verify:browserschema": "node scripts/verify-browser-schema.mjs",
+    "verify:browsere2e": "node scripts/verify-browser-e2e.mjs",
     "verify:memstrengthen": "node --experimental-strip-types --test scripts/verify-memory-strengthen.mjs",
     "verify:ctxbudget": "node scripts/verify-context-budget.mjs",
     "verify:sandbox:mounts": "node scripts/verify-sandbox-mounts.mjs",

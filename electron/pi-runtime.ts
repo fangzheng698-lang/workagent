@@ -10599,6 +10599,11 @@ function getSharedBrowserHost(): BrowserHost | null {
   return sharedBrowserHost;
 }
 
+/** 供 IPC 层操作共享浏览器（面板状态/接管/视口对位）；未初始化返回 null。 */
+export function sharedBrowser(): BrowserHost | null {
+  return sharedBrowserHost;
+}
+
 /**
  * `memory_search` 工具 —— 模型主动翻长期记忆与日记。
  *

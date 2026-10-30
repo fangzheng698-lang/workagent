@@ -109,7 +109,7 @@ import {
   type GuardProbeResult,
   type TraceRecord,
 } from "./pi-runtime.js";
-import { initSharedBrowserHost } from "./pi-runtime.js";
+import { initSharedBrowserHost, sharedBrowser } from "./pi-runtime.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
 import { canReuseRuntime } from "./cerebro/session-reuse.js";
 import {
@@ -1892,6 +1892,55 @@ app.whenReady().then(() => {
     } catch (e) {
       return { ok: false as const, error: (e as Error).message, hits: [] };
     }
+  });
+
+  /* ─────────── 内嵌浏览器面板（ADR-0011）：状态/接管/视口对位 ─────────── */
+
+  /** 面板拉取当前 tab 状态（active + 会话内 tabs）。 */
+  ipcMain.handle("cerebro:browser:state", (_e, threadId: string) => {
+    const host = sharedBrowser();
+    if (!host) return { enabled: false as const, tabs: [], active: null };
+    const ctx = { threadId: String(threadId ?? ""), agentId: null };
+    return { enabled: true as const, tabs: host.listTabs(ctx), active: host.activeTab() };
+  });
+
+  /** 用户在面板里打开/关闭 tab（与 agent 工具同一条路径，策略一致）。 */
+  ipcMain.handle("cerebro:browser:open", (_e, payload: { threadId: string; url: string }) => {
+    const host = sharedBrowser();
+    if (!host) return { ok: false as const, error: "browser unavailable" };
+    try {
+      const tab = host.openTab(String(payload.url ?? ""), { threadId: String(payload.threadId ?? ""), agentId: null });
+      return { ok: true as const, tab };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  ipcMain.handle("cerebro:browser:close", (_e, payload: { threadId: string; tabId: string }) => {
+    const host = sharedBrowser();
+    if (!host) return { ok: false as const, error: "browser unavailable" };
+    try {
+      // 用户关 tab 走 host.closeTab（不查接管——用户本来就是控制方）
+      return { ok: true as const, ...host.closeTab(String(payload.tabId)) };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /** 用户接管/释放：held=true 时 agent 的 tab 工具全部被拒。 */
+  ipcMain.handle("cerebro:browser:takeover", (_e, payload: { tabId: string; held: boolean }) => {
+    const host = sharedBrowser();
+    if (!host) return { ok: false as const };
+    host.setTakeover(String(payload.tabId), Boolean(payload.held));
+    return { ok: true as const };
+  });
+
+  /** Renderer 量出面板区域后对位 WebContentsView（窗口内容区坐标）。 */
+  ipcMain.handle("cerebro:browser:rect", (_e, rect: { x: number; y: number; width: number; height: number } | null) => {
+    const host = sharedBrowser();
+    if (!host) return { ok: false as const };
+    host.setBrowserRect(rect);
+    return { ok: true as const };
   });
 
   ipcMain.handle("cerebro:skills:usage", () => {

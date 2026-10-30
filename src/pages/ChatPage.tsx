@@ -1893,7 +1893,7 @@ export default function ChatPage({
       <div className={`chat-page${dragging ? " dragging" : ""}`} {...pageDnd}>
         <div className="welcome">
           <div className="orb"><CortexAvatar /></div>
-          <h2>你好，cortex</h2>
+          <h2>你好，Cortex</h2>
           <p>
             {rt.conn === "ready"
               ? "我可以帮你完成任务，从问题解答到复杂的工作流协作。"

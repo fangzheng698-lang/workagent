@@ -145,6 +145,7 @@ function buildScannerExpression(maxCandidates: number): string {
       scanned,
       hasVisualSurface,
       hitLimit: scanned >= maxNodes || matches.length >= ${maxCandidates},
+      viewport: { width: window.innerWidth, height: window.innerHeight },
     };
   })()`;
 }
@@ -348,6 +349,7 @@ export class BrowserCdp {
       scanned: number;
       hasVisualSurface: boolean;
       hitLimit: boolean;
+      viewport?: { width: number; height: number };
     } } }>("Runtime.evaluate", {
       expression: buildScannerExpression(SNAPSHOT_BUDGET.maxCandidates),
       returnByValue: true,
@@ -396,9 +398,9 @@ export class BrowserCdp {
       title: this.contents.getTitle().slice(0, 500),
       url: this.contents.getURL(),
       loading: this.contents.isLoading(),
-      // 视口用页面自身的 CSS 视口尺寸（由页面内 collect 阶段得知），host 层
-      // 没有 WebContents→window 的同步查询 API，窗口尺寸由 host 补充
-      viewport: { width: 1280, height: 800 },
+      // 视口取页面自身的 CSS 视口（扫描器回传 window.innerWidth/Height），
+      // 比窗口 bounds 准（不受窗口装饰/缩放影响）；页面未回传时兜底
+      viewport: scan.viewport ?? { width: 1280, height: 800 },
       text,
       elements,
       truncated: scan.hitLimit || text.length >= SNAPSHOT_BUDGET.maxText || elements.length >= SNAPSHOT_BUDGET.maxElements,
