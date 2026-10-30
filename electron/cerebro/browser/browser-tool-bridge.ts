@@ -108,6 +108,23 @@ async function dispatch(hooks: BrowserToolHooks, ctx: BrowserToolContext, call: 
       });
       return result;
     }
+    case "set_environment": {
+      await host.setEnvironment(String(a.tabId), ctx, {
+        ...(a.preset !== undefined ? { preset: a.preset as "fill" | "desktop" | "tablet" | "mobile" | "custom" } : {}),
+        ...(a.width !== undefined ? { width: Number(a.width) } : {}),
+        ...(a.height !== undefined ? { height: Number(a.height) } : {}),
+        ...(a.deviceScaleFactor !== undefined ? { deviceScaleFactor: Number(a.deviceScaleFactor) } : {}),
+        ...(a.colorScheme !== undefined ? { colorScheme: a.colorScheme as "light" | "dark" | "system" } : {}),
+        ...(a.reducedMotion !== undefined ? { reducedMotion: Boolean(a.reducedMotion) } : {}),
+      });
+      return { ok: true, note: "environment applied. Take a fresh snapshot if layout-dependent refs are stale." };
+    }
+    case "recording_start":
+      return host.recordingStart(String(a.tabId), ctx);
+    case "recording_stop": {
+      const artifact = await host.recordingStop(String(a.tabId), ctx);
+      return { artifact };
+    }
     case "submit_secret": {
       if (!hooks.submitSecret) {
         return {

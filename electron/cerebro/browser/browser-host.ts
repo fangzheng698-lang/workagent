@@ -19,6 +19,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { type BrowserWindow, session as electronSession, type Session, WebContentsView } from "electron";
 import { BrowserCdp, type BrowserSnapshot } from "./browser-cdp.js";
+import { BrowserRecorder, type RecordingArtifact } from "./browser-recorder.js";
 import type { BrowserTarget } from "./browser-schema.js";
 import {
   DOWNLOAD_LIMITS,
@@ -117,6 +118,8 @@ export class BrowserHost {
   private attachedViewId: string | null = null;
   private browserRect: { x: number; y: number; width: number; height: number } | null = null;
   private persistTimer: NodeJS.Timeout | null = null;
+  /** tab 录制（WebM，5min/100MB 上限）。 */
+  private readonly recorder: BrowserRecorder;
 
   constructor(
     private readonly mainWindow: BrowserWindow,
@@ -126,6 +129,7 @@ export class BrowserHost {
     this.downloadsRoot = path.join(rootDir, "downloads");
     this.statePath = path.join(rootDir, "browser-state.json");
     fs.mkdirSync(this.downloadsRoot, { recursive: true });
+    this.recorder = new BrowserRecorder(this.downloadsRoot);
   }
 
   /** 应用就绪后调用：恢复上次会话的 tab 并启动空闲清扫。 */
@@ -521,6 +525,38 @@ export class BrowserHost {
       }
       return { progress };
     });
+  }
+
+  async setEnvironment(
+    tabId: string,
+    ctx: BrowserToolContext,
+    input: {
+      preset?: "fill" | "desktop" | "tablet" | "mobile" | "custom";
+      width?: number;
+      height?: number;
+      deviceScaleFactor?: number;
+      colorScheme?: "light" | "dark" | "system";
+      reducedMotion?: boolean;
+    },
+  ): Promise<void> {
+    const tab = this.requireToolTab(tabId, ctx);
+    await this.enqueue(tab, async () => {
+      await tab.cdp.setEnvironment(input);
+      tab.revision += 1; // 视口变化可能触发响应式布局
+      return null;
+    });
+  }
+
+  async recordingStart(tabId: string, ctx: BrowserToolContext): Promise<{ ok: boolean }> {
+    const tab = this.requireToolTab(tabId, ctx);
+    if (tab.pageUnloaded) this.wakeTab(tab);
+    await this.recorder.start(tabId, tab.view.webContents);
+    return { ok: true };
+  }
+
+  async recordingStop(tabId: string, ctx: BrowserToolContext): Promise<RecordingArtifact> {
+    this.requireToolTab(tabId, ctx);
+    return this.recorder.stop(tabId);
   }
 
   async screenshot(tabId: string, ctx: BrowserToolContext): Promise<Buffer> {
