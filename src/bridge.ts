@@ -707,6 +707,23 @@ export interface ProjectInfo {
   conversationCount: number;
 }
 
+export interface BrowserTabSummary {
+  id: string;
+  url: string;
+  title: string;
+  ownerThreadId: string | null;
+  popup: boolean;
+  openerTabId?: string;
+  pendingOperations: number;
+  loading: boolean;
+}
+
+export interface BrowserPanelState {
+  enabled: boolean;
+  tabs: BrowserTabSummary[];
+  active: BrowserTabSummary | null;
+}
+
 export interface CerebroBridge {
   getAppVersion(): Promise<string>;
   env(): Promise<AppEnv>;
@@ -724,6 +741,13 @@ export interface CerebroBridge {
   backupDir(): Promise<string>;
   /** 沙箱能力真实探测。 */
   sandboxProbe(): Promise<SandboxProbe>;
+
+  /* ── 内嵌浏览器面板（ADR-0011）── */
+  browserState(threadId: string): Promise<BrowserPanelState>;
+  browserOpen(payload: { threadId: string; url: string }): Promise<{ ok: boolean; tab?: BrowserTabSummary; error?: string }>;
+  browserClose(payload: { threadId: string; tabId: string }): Promise<{ ok: boolean; closed?: boolean; error?: string }>;
+  browserTakeover(payload: { tabId: string; held: boolean }): Promise<{ ok: boolean }>;
+  browserRect(rect: { x: number; y: number; width: number; height: number } | null): Promise<{ ok: boolean }>;
 
   start(opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }): Promise<
     | { ok: true; workspace: string; tenantId: string; conversationId: string; model?: string }

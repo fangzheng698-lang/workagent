@@ -4,11 +4,12 @@ import {
   Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
   PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
-  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput, ListChecks,
+  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput, ListChecks, Globe,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
 import { ConvInfoPanel, ExpertInfoPanel, SpaceSection } from "./InspectorPanels";
+import { BrowserPanel } from "./BrowserPanel";
 import { LivePreview } from "./LivePreview";
 import { extractPreviewUrl } from "./live-preview";
 import { shortenPath } from "./components";
@@ -93,6 +94,8 @@ export default function App() {
   const [page, setPage] = useState<Page>("新建任务");
   const [navOpen, setNavOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  /** 内嵌浏览器面板（ADR-0011）：右缘与 inspector 并列，收起时 native view 让位。 */
+  const [browserPanelOpen, setBrowserPanelOpen] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<"conv" | "expert" | "preview">("conv");
   const [previewDismissed, setPreviewDismissed] = useState("");
   const [toast, setToast] = useState("");
@@ -921,6 +924,14 @@ export default function App() {
                 </button>
               )}
             </div>
+            <button
+              className="icon-button"
+              title="内置浏览器"
+              onClick={() => setBrowserPanelOpen((v) => !v)}
+              style={browserPanelOpen ? { color: "var(--accent, #3b82f6)" } : undefined}
+            >
+              <Globe size={17} />
+            </button>
             <button className="icon-button" onClick={() => setInspectorOpen(false)}><X size={17} /></button>
           </div>
 
@@ -934,6 +945,18 @@ export default function App() {
 
           {/* 空间管理：两个 tab 都需要的常驻信息，不随 tab 切换消失 */}
           <SpaceSection rt={rt} />
+        </aside>
+      )}
+
+      {/* ══════ 内嵌浏览器面板（ADR-0011）：native WebContentsView 对位区 ══════ */}
+      {browserPanelOpen && (
+        <aside className="browser-aside" style={{ width: 520, minWidth: 380, display: "flex", flexDirection: "column" }}>
+          <BrowserPanel
+            rt={rt}
+            threadId={rt.snapshot?.session?.id ?? ""}
+            open={browserPanelOpen}
+            onClose={() => setBrowserPanelOpen(false)}
+          />
         </aside>
       )}
 

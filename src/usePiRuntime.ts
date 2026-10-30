@@ -1398,6 +1398,33 @@ export function usePiRuntime() {
     return b.memoryCuration();
   }, []);
 
+  /* ── 内嵌浏览器面板（ADR-0011）── */
+  const browserState = useCallback(async (threadId: string) => {
+    const b = bridge();
+    if (!b) return { enabled: false, tabs: [], active: null };
+    return b.browserState(threadId);
+  }, []);
+  const browserOpen = useCallback(async (payload: { threadId: string; url: string }) => {
+    const b = bridge();
+    if (!b) return { ok: false, error: "no bridge" };
+    return b.browserOpen(payload);
+  }, []);
+  const browserClose = useCallback(async (payload: { threadId: string; tabId: string }) => {
+    const b = bridge();
+    if (!b) return { ok: false, error: "no bridge" };
+    return b.browserClose(payload);
+  }, []);
+  const browserTakeover = useCallback(async (payload: { tabId: string; held: boolean }) => {
+    const b = bridge();
+    if (!b) return { ok: false };
+    return b.browserTakeover(payload);
+  }, []);
+  const browserRect = useCallback(async (rect: { x: number; y: number; width: number; height: number } | null) => {
+    const b = bridge();
+    if (!b) return { ok: false };
+    return b.browserRect(rect);
+  }, []);
+
   /**
    * 上下文预算（压缩阈值 + 重读预算）。
    *
@@ -2031,6 +2058,7 @@ export function usePiRuntime() {
     installSkill, uninstallSkill, scanSkillRepo,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
     memoryCuration, memoryConfirm, memoryDelete, contextBudget, contextPayoff,
+    browserState, browserOpen, browserClose, browserTakeover, browserRect,
     setContextPrune, contextPruneInfo, contextPruneSettings,
     skillCreate, diary, deleteConversation, renameConversation, moveConversation, openConversationWindow, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,

@@ -108,6 +108,18 @@ contextBridge.exposeInMainWorld("cerebro", {
    */
   memoryCuration: () => ipcRenderer.invoke("cerebro:memory:curation"),
 
+  /* ── 内嵌浏览器面板（ADR-0011）── */
+  browserState: (threadId: string) => ipcRenderer.invoke("cerebro:browser:state", threadId),
+  browserOpen: (payload: { threadId: string; url: string }) =>
+    ipcRenderer.invoke("cerebro:browser:open", payload),
+  browserClose: (payload: { threadId: string; tabId: string }) =>
+    ipcRenderer.invoke("cerebro:browser:close", payload),
+  browserTakeover: (payload: { tabId: string; held: boolean }) =>
+    ipcRenderer.invoke("cerebro:browser:takeover", payload),
+  /** 面板区域变化时对位 WebContentsView；null = 面板收起。 */
+  browserRect: (rect: { x: number; y: number; width: number; height: number } | null) =>
+    ipcRenderer.invoke("cerebro:browser:rect", rect),
+
   /** 确认一条记忆仍然成立（只刷新人工确认时间，不改文本）。 */
   memoryConfirm: (payload: { text: string }) =>
     ipcRenderer.invoke("cerebro:memory:confirm", payload),
