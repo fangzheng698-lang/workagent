@@ -206,6 +206,7 @@ import {
   type StaleItem,
 } from "./cerebro/memory-curation.js";
 import { RecallIndex } from "./cerebro/memory-recall.js";
+import { buildMemorySearchTool } from "./cerebro/memory-search-tool.js";
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import { buildTaskListTool } from "./cerebro/task-list-tool.js";
@@ -6972,7 +6973,27 @@ export class PiRuntime {
     try {
       const facts = this.collectMemoryFacts();
       const meta = this.memoryMeta();
-      const items = selectCurationItems(facts, meta.facts, factFingerprint);
+      /**
+       * 衰减引用得分：给清理列表加"使用维度"。
+       *
+       * "过期"与"没用"正交 —— 旧但高频命中的事实（pandoc 约定）
+       * 不该排在清理列表前面，旧且从未被检索到的才该。取数失败
+       * （索引库损坏 / 首次使用）传 undefined，排序退化为纯时间，
+       * 与旧行为一致 —— 评分是增益，不是依赖。
+       */
+      let recallScores: Map<string, number> | undefined;
+      try {
+        const files = this.recallFactFiles();
+        this.recallIndex.ensureFresh(files, this.recallDiaryFiles(), (p) => this.readFileSafe(p));
+        const cands = this.recallIndex.evictionCandidates({
+          graceDays: 0, // 清理列表本来就只列 aging/stale，宽限期会漏掉最旧的
+          limit: 500,
+        });
+        recallScores = new Map(cands.map((c) => [normalizeFact(c.text), c.score]));
+      } catch {
+        recallScores = undefined;
+      }
+      const items = selectCurationItems(facts, meta.facts, factFingerprint, new Date(), recallScores);
       return { items, total: facts.length };
     } catch (e) {
       console.warn(`[cerebro] 读取清理清单失败：${(e as Error).message}`);
@@ -8017,6 +8038,86 @@ export class PiRuntime {
         limit,
       );
     }
+  }
+
+  /* ─────────── memory_search 工具的运行时钩子 ─────────── */
+
+  /** 全部记忆源文件（域 + 项目 + 通用 + 用户画像），供工具检索 facts。 */
+  private recallFactFiles(): Array<{ file: string; domain: string }> {
+    const out: Array<{ file: string; domain: string }> = [];
+    for (const d of this.memoryDomains) {
+      if (!d || d === "general") continue;
+      const dp = this.domainMemoryPath(d);
+      if (dp) out.push({ file: dp, domain: d });
+    }
+    const projId = this.currentProjectId;
+    if (projId) {
+      const pp = this.projectMemoryPath(projId);
+      if (pp) out.push({ file: pp, domain: "project" });
+    }
+    if (this.memoryPath) out.push({ file: this.memoryPath, domain: "general" });
+    if (this.userProfilePath) out.push({ file: this.userProfilePath, domain: "user" });
+    return out;
+  }
+
+  /** 日记源文件（最近 30 个）。 */
+  private recallDiaryFiles(): Array<{ file: string; day: string }> {
+    const today = this.diaryPath();
+    if (!today) return [];
+    const dir = path.dirname(today);
+    if (!fs.existsSync(dir)) return [];
+    return fs
+      .readdirSync(dir)
+      .filter((name) => name.endsWith(".md"))
+      .sort()
+      .reverse()
+      .slice(0, 30)
+      .map((name) => ({ file: path.join(dir, name), day: name.replace(/\.md$/, "") }));
+  }
+
+  /** 工具检索事实。失败返回空（fail-open），不让检索弄挂对话。 */
+  recallSearchFacts(query: string, limit: number): Array<{ text: string; domain: string; source: string }> {
+    try {
+      const files = this.recallFactFiles();
+      this.recallIndex.ensureFresh(files, this.recallDiaryFiles(), (p) => this.readFileSafe(p));
+      return this.recallIndex.searchFacts(query, limit).map((h) => ({
+        text: h.text,
+        domain: h.domain,
+        source: h.source,
+      }));
+    } catch (e) {
+      console.warn(`[recall] facts 检索失败：${(e as Error).message}`);
+      return [];
+    }
+  }
+
+  /** 工具检索日记。失败返回空（fail-open）。 */
+  recallSearchDiary(query: string, limit: number): Array<{ text: string; file: string; line: number; day: string }> {
+    try {
+      const files = this.recallFactFiles();
+      this.recallIndex.ensureFresh(files, this.recallDiaryFiles(), (p) => this.readFileSafe(p));
+      return this.recallIndex.searchDiary(query, limit);
+    } catch (e) {
+      console.warn(`[recall] diary 检索失败：${(e as Error).message}`);
+      return [];
+    }
+  }
+
+  /** 工具命中回写：按指纹命中 usage 表（衰减引用计分的信号源）。 */
+  recallRecordHits(texts: string[], query: string): void {
+    try {
+      const hits = this.recallIndex.searchFacts(query, 20);
+      const wanted = new Set(texts.map((t) => this.recallFingerprint(t)));
+      const matched = hits.filter((h) => wanted.has(h.fingerprint));
+      if (matched.length) this.recallIndex.recordHits(matched, query);
+    } catch (e) {
+      console.warn(`[recall] usage 回写失败（增益，忽略）：${(e as Error).message}`);
+    }
+  }
+
+  /** 事实文本 → 指纹（与索引侧同一套归一化）。 */
+  private recallFingerprint(text: string): string {
+    return factFingerprint(text);
   }
 
   /**
@@ -10403,8 +10504,24 @@ function sessionToolsFor(rt: PiRuntime, cwd: string): ToolDefinition[] {
     ...readOnlyExtras(cwd, rt.securityContentHooks()),
     taskListToolFor(rt),
     taskToolFor(rt),
+    memorySearchToolFor(rt),
     ...capabilityToolsFor(rt),
   ];
+}
+
+/**
+ * `memory_search` 工具 —— 模型主动翻长期记忆与日记。
+ *
+ * 检索走 RecallIndex（FTS5 trigram + LIKE 回退），命中事实回写 usage
+ * （衰减引用计分的真实信号源）。检索范围限定在本租户记忆目录内，
+ * 只读、无审批面。
+ */
+function memorySearchToolFor(rt: PiRuntime): ToolDefinition {
+  return buildMemorySearchTool({
+    searchFacts: (query, limit) => rt.recallSearchFacts(query, limit),
+    searchDiary: (query, limit) => rt.recallSearchDiary(query, limit),
+    recordHits: (texts, query) => rt.recallRecordHits(texts, query),
+  });
 }
 
 /**
