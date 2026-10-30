@@ -38,11 +38,16 @@ code { font-family: var(--mono); }
 .sidebar {
   width: 236px; flex-shrink: 0; background: #ffffff;
   /**
+   * 必须压过主区页脚。页脚是主区 flex 子项，但主区 z-index 更高时，
+   * 页脚左缘会盖住侧栏最后一条会话（用户看到的「最新对话被挡住」）。
+   */
+  z-index: 2;
+  /**
    * 顶部不留内边距：macOS hiddenInset 的红绿灯浮在窗口左上（约 y=16 起），
    * 折叠按钮必须与灯同高。之前 padding-top 20px 把按钮压低了 20px，
    * 视觉上就是"和红绿灯没对齐"。
    */
-  border-right: 1px solid var(--line); padding: 0 14px 14px;
+  border-right: 1px solid var(--line); padding: 0 14px 0;
   display: flex; flex-direction: column; transition: width .18s;
   position: relative; /* 头像弹出菜单的定位上下文 */
 }
@@ -126,11 +131,44 @@ code { font-family: var(--mono); }
 }
 .recent-item {
   border: 0; background: transparent; color: #64738e; display: flex; align-items: center;
-  gap: 9px; text-align: left; padding: 11px 8px; border-radius: 8px; white-space: nowrap; overflow: hidden;
+  gap: 8px; text-align: left; padding: 0 8px; height: 36px; border-radius: 8px;
+  white-space: nowrap; overflow: hidden;
 }
-.recent-item span { overflow: hidden; text-overflow: ellipsis; }
-.recent-item small { font-size: 10px; margin-left: auto; color: #9aa6bc; }
+/*
+ * 对齐 WorkBuddy conversation-agent-card：单行。
+ * 标题占中间并省略，相对时间固定在右侧，不跟标题抢同一段 flex。
+ * 文件数不进这一行（进悬停卡片），否则窄侧栏里标题会被压成 0。
+ * 操作按钮绝对定位，悬停时盖住时间，不额外预留 78px。
+ */
+.recent-item .recent-title {
+  overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1;
+  font-size: 13px; font-weight: 400; line-height: 20px; color: #31415f;
+}
+.recent-item .recent-when {
+  flex: 0 0 auto; margin-left: auto; color: #9aa6bc; font-size: 11px; line-height: 20px;
+}
+.recent-item small { font-size: 11px; color: #9aa6bc; flex: 0 0 auto; }
+.recent-item:hover .recent-when,
+.recent-item:hover > small:not(.recent-tag) { visibility: hidden; }
+.recent-item .recent-tag { margin-left: 0; }
 .recent-item.selected { background: #e8efff; color: #315fcb; }
+.recent-item.selected .recent-title { color: #315fcb; }
+.recent-item.empty-group { width: 100%; color: #8b98b2; }
+.recent-item.empty-group .recent-title { color: #7d8ba3; }
+.conv-hover-card {
+  position: fixed; z-index: 80; width: 280px; padding: 14px 16px;
+  border-radius: 16px; background: #fff; color: #243047;
+  box-shadow: 0 16px 40px #1d2b451f, 0 0 0 1px #e7edf6;
+  display: grid; gap: 9px; white-space: normal;
+}
+.conv-hover-card b { font-size: 15px; line-height: 1.35; }
+.conv-hover-card div { display: flex; align-items: center; gap: 7px; color: #7d8ba3; font-size: 12px; }
+.conv-preview-window { overflow: hidden; height: 20px; }
+.conv-preview-window span {
+  display: inline-block; padding-right: 32px; white-space: nowrap; color: #5f6d86;
+  animation: conv-preview-slide 8s linear infinite;
+}
+@keyframes conv-preview-slide { from { transform: translateX(0); } to { transform: translateX(-100%); } }
 /**
  * 撑开块：把底部身份行推到侧栏底边。
  *
@@ -143,11 +181,26 @@ code { font-family: var(--mono); }
 .sidebar-spacer { flex: 0 0 auto; min-height: 0; }
 /* 底部身份行：可点击，点开头像菜单（对齐 WorkBuddy 左下角头像） */
 .profile {
-  border-top: 1px solid #e4eaf4; padding: 16px 4px 3px;
+  border-top: 1px solid var(--line-2);
   display: flex; align-items: center; gap: 9px;
   position: relative;
 }
-.profile.as-btn { cursor: pointer; border-radius: 0 0 10px 10px; margin: 0 -4px; padding: 16px 8px 6px; }
+/*
+ * 和右侧页脚是同一条底栏：同高 43px、同贴窗口底边。
+ *
+ * 之前侧栏 padding-bottom: 14px，身份行被整条抬高，顶边比页脚高一截。
+ * 负边距抵消侧栏左右内边距，顶部分割线才能和页脚连成一条。
+ */
+.profile.as-btn {
+  cursor: pointer;
+  align-self: stretch;
+  height: 43px;
+  box-sizing: border-box;
+  margin: 0 -14px;
+  padding: 0 14px;
+  border-radius: 0;
+  gap: 9px;
+}
 .profile.as-btn:hover { background: #f0f4fd; }
 .profile .chev { color: #9aa6bc; }
 .avatar {
@@ -155,9 +208,12 @@ code { font-family: var(--mono); }
   background: #dce8ff; color: #3975ef; font-weight: 700; font-size: 11px;
   flex-shrink: 0;
 }
-.profile-copy { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
-.profile-copy b { font-size: 11px; }
-.profile-copy small { font-size: 10px; color: #8a98b1; overflow: hidden; text-overflow: ellipsis; }
+.profile-copy { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; }
+.profile-copy b {
+  font-size: 13px; font-weight: 650; line-height: 1.2; color: #1d2433;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.profile-copy small { display: none; }
 
 /* 收起态的头像入口：只露一个圆 */
 .profile-mini {
@@ -204,7 +260,7 @@ code { font-family: var(--mono); }
 }
 
 /* ══════════════ 主区域 ══════════════ */
-.main-area { flex: 1; min-width: 500px; display: flex; flex-direction: column; overflow: hidden; position: relative; }
+.main-area { flex: 1; min-width: 500px; display: flex; flex-direction: column; overflow: hidden; position: relative; z-index: 0; }
 /* 原顶栏只剩这一个开关。浮在内容上，不占对话区高度。 */
 .inspector-toggle {
   position: absolute; top: 8px; right: 12px; z-index: 7;
@@ -1353,7 +1409,14 @@ td b { color: #405372; font-weight: 600; }
 .app-footer {
   height: 43px; flex-shrink: 0; border-top: 1px solid var(--line-2);
   display: flex; align-items: center; justify-content: space-between; padding: 0 28px;
-  color: #7e8da7; font-size: 10px; background: #ffffff7a;
+  color: #7e8da7; font-size: 10px; background: #ffffff;
+  /**
+   * 页脚只属于主区。不设 isolation / 负边距，避免它的背景画到侧栏上，
+   * 把侧栏最底下那条会话盖住（截图里「最新对话」被 cortex 页脚挡住）。
+   */
+  position: relative;
+  z-index: 0;
+  overflow: hidden;
 }
 .app-footer > span:first-child {
   display: flex; align-items: center; gap: 7px; color: #2e4265; font-weight: 700;
@@ -1618,7 +1681,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   border-left: 1px solid #e6ecf6;
   display: flex; flex-direction: column; gap: 1px;
 }
-.proj-convs .recent-item.sub { font-size: 11px; padding: 5px 7px; }
+.proj-convs .recent-item.sub { font-size: 12px; padding: 0 8px 0 7px; height: 32px; }
 
 /* 项目区块的空态用独立类名，不复用 .recent-empty ——
    前者属于「项目」这个区块，后者是会话列表的空态。共用会让人（和
@@ -2567,41 +2630,38 @@ body.col-resizing { cursor: col-resize; user-select: none; }
  * ⚠️ 不要加 scrollbar-gutter: stable。全局滚动条在 `.conversation` 处
  * 已讨论过：它会永久预留 7px 宽度，内容不足一屏时右侧就是一条突兀空白。
  */
-.recent-scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px; }
+.recent-scroll { flex: 1; min-height: 0; overflow-y: auto; margin: 0 -4px; padding: 0 4px 8px; }
 
-/* 悬停出现的删除按钮（两段式确认） */
+/* 悬停才出现的「⋯」，点开才看到置顶 / 打开文件夹 / 归档 / 删除 */
 .recent-item { position: relative; cursor: pointer; }
-.recent-item small { margin-right: 2px; }
-.recent-del {
+.recent-item small { margin-right: 22px; }
+.recent-more {
   position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
-  width: 22px; height: 22px; border: 0; border-radius: 6px;
-  display: grid; place-items: center;
-  background: transparent; color: #9aa6bc;
-  /* 常驻可见：opacity:0 只在悬停出现，窄侧栏里鼠标一滑就找不到，
-     用户会以为"最近会话不能删"。当前活跃会话仍不渲染该按钮。 */
-  opacity: 1; transition: background .12s, color .12s;
+  width: 22px; height: 22px; border: 0; border-radius: 6px; padding: 0;
+  display: none; place-items: center;
+  background: #fff; color: #7d8ba3; cursor: pointer;
+  z-index: 2;
 }
-.recent-item:hover .recent-del { opacity: 1; }
-.recent-del:hover { background: #fdeaea; color: #d05a5a; }
-.recent-del.arm { background: #d05a5a; color: #fff; opacity: 1; }
-.recent-item.selected .recent-del { color: #9db6e8; }
-.recent-item.selected .recent-del:hover { background: #fdeaea; color: #d05a5a; }
-
-/* 固定 / 归档按钮：与删除键同一套悬停出现规则，位置在其左侧 */
-.recent-actions {
-  position: absolute; right: 30px; top: 50%; transform: translateY(-50%);
-  display: flex; gap: 2px;
-  opacity: 0; transition: opacity .12s;
+.recent-item:hover .recent-more,
+.recent-item.selected .recent-more { display: grid; }
+.recent-item.selected .recent-more { background: #e8efff; }
+.recent-more:hover { background: #e7eefc; color: #315fcb; }
+.conv-more-menu {
+  position: fixed; z-index: 40; width: 196px; padding: 6px;
+  background: #fff; border: 1px solid #e6edf6; border-radius: 12px;
+  box-shadow: 0 12px 32px #17284d1f;
 }
-.recent-item:hover .recent-actions { opacity: 1; }
-.recent-actions .icon-button {
-  width: 22px; height: 22px; border: 0; border-radius: 6px;
-  display: grid; place-items: center;
-  background: transparent; color: #9aa6bc;
+.conv-more-menu button {
+  width: 100%; height: 34px; border: 0; background: transparent;
+  display: flex; align-items: center; gap: 8px; padding: 0 8px;
+  border-radius: 8px; color: #243047; font-size: 13px; text-align: left;
 }
-.recent-actions .icon-button:hover { background: #e8efff; color: #315fcb; }
-.recent-item.selected .recent-actions .icon-button { color: #9db6e8; }
-.recent-item.selected .recent-actions .icon-button:hover { background: #ffffff5e; color: #fff; }
+.conv-more-menu button:hover:not(:disabled) { background: #f3f6fb; }
+.conv-more-menu button:disabled,
+.conv-more-menu button.disabled { color: #b0b8c6; cursor: not-allowed; }
+.conv-more-menu button.danger { color: #d15f66; }
+.conv-more-menu button.danger.armed { background: #fdeaea; }
+.conv-more-sep { height: 1px; margin: 4px 6px; background: #e8eef6; }
 
 /* 固定标记：常驻小图标（不只是悬停才看见）——钉住的状态要一眼可辨 */
 .recent-pin-ic { color: #b78a2e; flex-shrink: 0; }

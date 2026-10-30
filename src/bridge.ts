@@ -133,6 +133,10 @@ export interface ConversationSnapshot {
   files: number;
   updatedAt: string;
   active: boolean;
+  /** 用户第一条消息。空会话没有标题，UI 才回落到日期。 */
+  title?: string;
+  /** 最近一条用户或助手正文，供悬停预览。 */
+  preview?: string;
 }
 
 export interface GuardProbeResult {

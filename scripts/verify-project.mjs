@@ -274,6 +274,19 @@ await check("项目内会话 id 带项目前缀（trace 里能看出归属）", 
   assert.equal(M.newConversationIdInProject("p1", 1700000000000), "p1-task-1700000000000");
 });
 
+const L = await import(bundle("src/conversation-label.ts", "label"));
+
+await check("★ 会话标题优先用首句，时间单独显示且不占标题", () => {
+  const now = Date.parse("2026-10-29T15:41:00+08:00");
+  const ts = now - 2 * 60 * 1000;
+  assert.equal(L.conversationListLabel(`task-${ts}`, "Cortex多智能体架构可行性评估", now), "Cortex多智能体架构可行性评估");
+  assert.equal(L.conversationDateLabel(`task-${ts}`, now), "今天");
+  const yesterday = now - 26 * 60 * 60 * 1000;
+  assert.equal(L.conversationDateLabel(`task-${yesterday}`, now), "昨天");
+  assert.equal(L.conversationListLabel(`task-${ts}`, "", now), "新建对话 · 今天");
+  assert.equal(L.conversationListLabel("manual-name", "", now), "manual-name");
+});
+
 console.log("\n== 源码接线：项目真的接进了会话列表 / 记忆注入 / UI ==");
 
 const strip = (s) => s
