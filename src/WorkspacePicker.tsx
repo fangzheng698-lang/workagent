@@ -23,6 +23,7 @@ import { Check, ChevronDown, ChevronUp, Folder, FolderOpen, FolderPlus, Search }
 import type { ProjectInfo } from "./bridge";
 import type { usePiRuntime } from "./usePiRuntime";
 import { projectIdFromPath } from "./project-group";
+import { conversationListLabel } from "./conversation-label";
 
 type Rt = ReturnType<typeof usePiRuntime>;
 
@@ -128,9 +129,9 @@ export default function WorkspacePicker({
                       <div className="ws-convs">
                         {convs.map((c) => (
                           <button key={c.id} className={`ws-conv ${c.active ? "selected" : ""}`}
-                            title={c.path}
+                            title={`${c.id}\n${c.path}`}
                             onClick={() => { setOpen(false); onOpenConversation(c.id, p.id); }}>
-                            <span>{c.id}</span>
+                            <span>{conversationListLabel(c.id)}</span>
                             {c.files > 0 && <small>{c.files} 个文件</small>}
                           </button>
                         ))}

@@ -3,7 +3,7 @@ import {
   Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
   PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
-  CircleHelp, Archive, ArchiveRestore, ChevronDown,
+  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
@@ -18,6 +18,7 @@ import {
   type SessionMeta,
 } from "./session-meta";
 import { groupByProjectPath } from "./project-group";
+import { collapseEmptySidebarConvs, conversationDateLabel, conversationListLabel, conversationUpdatedLabel } from "./conversation-label";
 import WorkspacePicker from "./WorkspacePicker";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
@@ -224,6 +225,8 @@ export default function App() {
    */
   const [sessionMeta, setSessionMeta] = useState<SessionMeta>(EMPTY_META);
   const [showArchived, setShowArchived] = useState(false);
+  /** 展开过的空会话分组（按日期）。默认收起，避免一排相同的「新建对话」。 */
+  const [openEmptyGroups, setOpenEmptyGroups] = useState<Record<string, boolean>>({});
   const tenantId = rt.settings?.tenantId ?? "";
   useEffect(() => {
     setSessionMeta(loadMeta(localStorage, sessionMetaKey(tenantId)));
@@ -233,6 +236,16 @@ export default function App() {
     saveMeta(localStorage, sessionMetaKey(tenantId), next);
   };
   const activeConvId = rt.conversations.find((c) => c.active)?.id ?? "";
+  const archiveOne = (id: string) => {
+    const r = archiveSession(sessionMeta, id, activeConvId);
+    if (!r.ok) { notify(r.reason ?? "归档失败"); return; }
+    updateMeta(r.meta);
+    notify("已归档（数据未动，可随时恢复）");
+  };
+  const removeConversation = async (id: string) => {
+    const r = await rt.deleteConversation(id);
+    notify(r.ok ? "已删除会话" : `删除失败：${r.error}`);
+  };
   const archivedN = useMemo(
     () => archivedCount(rt.conversations, sessionMeta),
     [rt.conversations, sessionMeta],
@@ -468,23 +481,49 @@ export default function App() {
                           {convs.length === 0 ? (
                             <div className="proj-empty">这个项目还没有会话</div>
                           ) : (
-                            convs.map((c) => (
-                              <div key={c.id}
+                            collapseEmptySidebarConvs(convs, { activeId: activeConvId }).flatMap((row) => {
+                              const gkey = `${p.id}:${row.kind === "empty-group" ? row.when : ""}`;
+                              if (row.kind === "empty-group" && !openEmptyGroups[gkey]) {
+                                return [(
+                                  <button
+                                    key={`empty-${gkey}`}
+                                    type="button"
+                                    className="recent-item sub empty-group"
+                                    title={`展开 ${row.count} 个没有内容的${row.when}对话`}
+                                    onClick={() => setOpenEmptyGroups((prev) => ({ ...prev, [gkey]: true }))}
+                                  >
+                                    <MessageSquare size={13} />
+                                    <span className="recent-title">新建对话 · {row.when}</span>
+                                    <small className="recent-when">{row.count} 个</small>
+                                  </button>
+                                )];
+                              }
+                              const items = row.kind === "empty-group" ? row.convs : [row.conv];
+                              return items.map((c) => (
+                              <ConversationRow key={c.id}
                                 className={`recent-item sub ${c.active ? "selected" : ""}`}
-                                title={c.path}
+                                title={conversationListLabel(c.id, c.title)}
+                                preview={c.preview}
+                                where={p.name}
+                                files={c.files}
+                                updatedAt={c.updatedAt}
                                 onClick={() => void openProjectConversation(c.id, p.id)}>
                                 <MessageSquare size={13} />
-                                <span>{c.id}</span>
-                                {c.files > 0 && <small>{c.files} 个文件</small>}
-                                <RecentDeleteButton
+                                <span className="recent-title">{conversationListLabel(c.id, c.title)}</span>
+                                <small className="recent-when">{conversationDateLabel(c.id)}</small>
+                                <ConversationMenu
+                                  path={c.path}
                                   active={c.active}
-                                  onDelete={() => void (async () => {
-                                    const r = await rt.deleteConversation(c.id);
-                                    notify(r.ok ? `已删除会话 ${c.id}` : `删除失败：${r.error}`);
-                                  })()}
+                                  pinned={isPinned(sessionMeta, c.id)}
+                                  archived={isArchived(sessionMeta, c.id)}
+                                  onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
+                                  onArchive={() => archiveOne(c.id)}
+                                  onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
+                                  onDelete={() => void removeConversation(c.id)}
                                 />
-                              </div>
-                            ))
+                              </ConversationRow>
+                              ));
+                            })
                           )}
                         </div>
                       )}
@@ -530,60 +569,57 @@ export default function App() {
                  * 另一个还在 —— 用户会以为删除没生效。
                  * 分组判据是路径，见 project-group.ts。
                  */
-                orderConversations(grouped.loose, sessionMeta, { showArchived }).slice(0, 30).map((c) => {
+                collapseEmptySidebarConvs(
+                  orderConversations(grouped.loose, sessionMeta, { showArchived }).slice(0, 30),
+                  { activeId: activeConvId },
+                ).flatMap((row) => {
+                  if (row.kind === "empty-group" && !openEmptyGroups[row.when]) {
+                    return [(
+                      <button
+                        key={`empty-${row.when}`}
+                        type="button"
+                        className="recent-item empty-group"
+                        title={`展开 ${row.count} 个没有内容的${row.when}对话`}
+                        onClick={() => setOpenEmptyGroups((prev) => ({ ...prev, [row.when]: true }))}
+                      >
+                        <MessageSquare size={15} />
+                        <span className="recent-title">新建对话 · {row.when}</span>
+                        <small className="recent-when">{row.count} 个</small>
+                        <ChevronRight size={13} />
+                      </button>
+                    )];
+                  }
+                  const items = row.kind === "empty-group" ? row.convs : [row.conv];
+                  return items.map((c) => {
                   const pinned = isPinned(sessionMeta, c.id);
                   const archived = isArchived(sessionMeta, c.id);
                   return (
-                    <div key={c.id}
+                    <ConversationRow key={c.id}
                       className={`recent-item ${c.active ? "selected" : ""} ${busy === c.id ? "busy" : ""} ${archived ? "archived" : ""}`}
-                      title={c.path}
+                      title={conversationListLabel(c.id, c.title)}
+                      preview={c.preview}
+                      where="最近会话"
+                      files={c.files}
+                      updatedAt={c.updatedAt}
                       onClick={() => void switchConversation(c.id)}>
                       <MessageSquare size={15} />
-                      <span>{c.id}</span>
+                      <span className="recent-title">{conversationListLabel(c.id, c.title)}</span>
                       {pinned && <Pin size={11} className="recent-pin-ic" />}
                       {archived && <span className="recent-tag">已归档</span>}
-                      {c.files > 0 && <small>{c.files} 个文件</small>}
-                      <span className="recent-actions">
-                        <button
-                          className="icon-button"
-                          title={pinned ? "取消固定" : "固定到顶部"}
-                          onClick={(e) => { e.stopPropagation(); updateMeta(togglePin(sessionMeta, c.id)); }}
-                        >
-                          <Pin size={13} fill={pinned ? "currentColor" : "none"} />
-                        </button>
-                        {archived ? (
-                          <button
-                            className="icon-button"
-                            title="恢复（移出归档）"
-                            onClick={(e) => { e.stopPropagation(); updateMeta(unarchiveSession(sessionMeta, c.id)); }}
-                          >
-                            <ArchiveRestore size={13} />
-                          </button>
-                        ) : (
-                          <button
-                            className="icon-button"
-                            title="归档（不删除，随时可恢复）"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const r = archiveSession(sessionMeta, c.id, activeConvId);
-                              if (!r.ok) { notify(r.reason ?? "归档失败"); return; }
-                              updateMeta(r.meta);
-                              notify(`已归档 ${c.id}（数据未动，可随时恢复）`);
-                            }}
-                          >
-                            <Archive size={13} />
-                          </button>
-                        )}
-                      </span>
-                      <RecentDeleteButton
+                      <small className="recent-when">{conversationDateLabel(c.id)}</small>
+                      <ConversationMenu
+                        path={c.path}
                         active={c.active}
-                        onDelete={() => void (async () => {
-                          const r = await rt.deleteConversation(c.id);
-                          notify(r.ok ? `已删除会话 ${c.id}` : `删除失败：${r.error}`);
-                        })()}
+                        pinned={pinned}
+                        archived={archived}
+                        onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
+                        onArchive={() => archiveOne(c.id)}
+                        onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
+                        onDelete={() => void removeConversation(c.id)}
                       />
-                    </div>
+                    </ConversationRow>
                   );
+                  });
                 })
               )}
               </div>
@@ -594,14 +630,14 @@ export default function App() {
               onClick={() => setAvatarOpen(true)}
               role="button" tabIndex={0}
               onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setAvatarOpen(true); }}>
-              <CortexAvatar size={31} />
+              <CortexAvatar size={28} />
               <div className="profile-copy">
                 <b>{rt.settings?.tenantId || "会话工作区"}</b>
                 <small title={rt.workspace || "未就绪"}>
                   {rt.workspace ? shortenPath(rt.workspace) : "未就绪"}
                 </small>
               </div>
-              <ChevronRight size={15} />
+              <ChevronRight size={16} />
             </div>
           </>
         )}
@@ -749,25 +785,158 @@ export default function App() {
  * 为什么不用 window.confirm：Electron 里同步 confirm 会阻塞渲染进程，
  * 体验差；两段式既防误删又不阻塞。当前活跃会话不可删（主进程也会再拦一层）。
  */
-function RecentDeleteButton({ active, onDelete }: { active: boolean; onDelete: () => void }) {
-  const [arm, setArm] = useState(false);
+/**
+ * 会话行右侧的「⋯」。
+ *
+ * 对齐 WorkBuddy：行内不铺固定/归档/删除三个图标，悬停才出现一个点，
+ * 点开才看到操作。菜单里只放现在真能做的事——置顶、打开文件夹、归档、删除。
+ * 重命名、分享、独立窗口没有对应能力，不放空项。
+ */
+function ConversationMenu({
+  path, active, pinned, archived, onPin, onArchive, onUnarchive, onDelete,
+}: {
+  path: string;
+  active: boolean;
+  pinned: boolean;
+  archived: boolean;
+  onPin: () => void;
+  onArchive: () => void;
+  onUnarchive: () => void;
+  onDelete: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState({ x: 0, y: 0 });
+  const [armed, setArmed] = useState(false);
   useEffect(() => {
-    if (!arm) return;
-    const t = window.setTimeout(() => setArm(false), 2500);
+    if (!armed) return;
+    const t = window.setTimeout(() => setArmed(false), 2500);
     return () => window.clearTimeout(t);
-  }, [arm]);
-  if (active) return null;
+  }, [armed]);
+  const openAt = (el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    const width = 196;
+    const height = 168;
+    const x = Math.min(r.right - 8, window.innerWidth - width - 8);
+    const y = Math.min(r.bottom + 6, window.innerHeight - height - 8);
+    setPos({ x: Math.max(8, x), y: Math.max(8, y) });
+    setArmed(false);
+    setOpen(true);
+    const row = el.closest(".recent-item");
+    row?.setAttribute("data-menu", "open");
+    row?.querySelector(".conv-hover-card")?.remove();
+  };
+  const close = (el?: HTMLElement | null) => {
+    setOpen(false);
+    setArmed(false);
+    el?.closest(".recent-item")?.removeAttribute("data-menu");
+  };
   return (
-    <button
-      className={`recent-del ${arm ? "arm" : ""}`}
-      title={arm ? "再点一次确认删除" : "删除会话"}
-      onClick={(e) => {
-        e.stopPropagation();
-        if (arm) onDelete();
-        else setArm(true);
-      }}
-    >
-      {arm ? <X size={12} /> : <Trash2 size={13} />}
-    </button>
+    <>
+      <button
+        className="recent-more"
+        title="更多"
+        onMouseEnter={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (open) close(e.currentTarget);
+          else openAt(e.currentTarget);
+        }}
+      >
+        <MoreHorizontal size={15} />
+      </button>
+      {open && (
+        <>
+          <div className="menu-backdrop" onClick={(e) => { e.stopPropagation(); close(e.currentTarget); }} />
+          <div className="conv-more-menu" style={{ left: pos.x, top: pos.y }} role="menu" onClick={(e) => e.stopPropagation()}>
+            <button type="button" onClick={(e) => { onPin(); close(e.currentTarget); }}>
+              <Pin size={15} /> {pinned ? "取消置顶" : "置顶"}
+            </button>
+            <button type="button" onClick={(e) => { void window.cerebro?.openPath(path); close(e.currentTarget); }}>
+              <FolderOpen size={15} /> 打开文件夹
+            </button>
+            <div className="conv-more-sep" />
+            {archived ? (
+              <button type="button" onClick={(e) => { onUnarchive(); close(e.currentTarget); }}>
+                <ArchiveRestore size={15} /> 取消归档
+              </button>
+            ) : (
+              <button type="button" className={active ? "disabled" : ""} disabled={active}
+                title={active ? "先切换到其他会话，再归档这一个" : "归档，不删除"}
+                onClick={(e) => { onArchive(); close(e.currentTarget); }}>
+                <Archive size={15} /> 归档
+              </button>
+            )}
+            <button
+              type="button"
+              className={`danger ${armed ? "armed" : ""}`}
+              disabled={active}
+              title={active ? "当前会话不能删除" : armed ? "再点一次确认删除" : "删除会话"}
+              onClick={() => {
+                if (active) return;
+                if (!armed) { setArmed(true); return; }
+                onDelete();
+                close();
+              }}
+            >
+              <Trash2 size={15} /> {armed ? "再点一次确认删除" : "删除会话"}
+            </button>
+          </div>
+        </>
+      )}
+    </>
   );
 }
+
+function ConversationRow({
+  className, title, preview, where, files, updatedAt, onClick, children,
+}: {
+  className: string;
+  title: string;
+  preview?: string;
+  where: string;
+  files: number;
+  updatedAt: string;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState({ x: 0, y: 0 });
+  const timer = useState<{ id?: number }>(() => ({}))[0];
+  const latest = preview || "还没有新的对话内容";
+  const menuHeld = (el: HTMLElement) => el.closest(".recent-item")?.getAttribute("data-menu") === "open";
+  const clear = () => {
+    window.clearTimeout(timer.id);
+    setOpen(false);
+  };
+  const arm = (el: HTMLElement) => {
+    if (menuHeld(el)) return;
+    window.clearTimeout(timer.id);
+    const r = el.getBoundingClientRect();
+    setPos({ x: r.right + 8, y: r.top });
+    timer.id = window.setTimeout(() => {
+      if (!menuHeld(el)) setOpen(true);
+    }, 700);
+  };
+  return (
+    <div
+      className={className}
+      onMouseEnter={(e) => arm(e.currentTarget)}
+      onMouseLeave={(e) => { if (!menuHeld(e.currentTarget)) clear(); }}
+      onClick={onClick}
+    >
+      {children}
+      {open && (
+        <div className="conv-hover-card" style={{ left: pos.x, top: pos.y }}>
+          <b>{title}</b>
+          <div><MessageSquare size={13} /> {where}{files > 0 ? ` · ${files} 个文件` : ""}</div>
+          <div>更新于 {conversationUpdatedLabel(updatedAt)}</div>
+          <div className="conv-preview-window">
+            <span>{latest}</span>
+            <span>{latest}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+

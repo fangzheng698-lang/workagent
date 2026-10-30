@@ -28,6 +28,7 @@ import {
   AlertTriangle, FolderKanban, FolderOpen, MessageSquare, Plus, Save, Trash2,
 } from "lucide-react";
 import type { ProjectInfo } from "./bridge";
+import { conversationDateLabel, conversationListLabel } from "./conversation-label";
 import type { usePiRuntime } from "./usePiRuntime";
 import { groupByProjectPath } from "./project-group";
 
@@ -225,11 +226,11 @@ export default function ProjectPanel({
                       <div key={c.id} className={`proj-conv-row ${c.active ? "selected" : ""}`}
                         onClick={() => onOpenConversation(c.id, active.id)}>
                         <MessageSquare size={13} />
-                        <span className="proj-conv-id">{c.id}</span>
+                        <span className="proj-conv-id" title={c.id}>{conversationListLabel(c.id)}</span>
                         {c.active && <span className="tag">当前</span>}
                         {c.files > 0 && <small>{c.files} 个文件</small>}
-                        <small className="proj-conv-time">
-                          {new Date(c.updatedAt).toLocaleString()}
+                        <small className="proj-conv-time" title={`最近活动 ${new Date(c.updatedAt).toLocaleString()}`}>
+                          {conversationDateLabel(c.id) || new Date(c.updatedAt).toLocaleString()}
                         </small>
                       </div>
                     ))}

@@ -327,6 +327,10 @@ export interface ConversationSnapshot {
   files: number;
   updatedAt: string;
   active: boolean;
+  /** 用户第一条消息。空会话没有标题，UI 才回落到日期。 */
+  title?: string;
+  /** 最近一条用户或助手正文，供悬停预览。 */
+  preview?: string;
 }
 
 /** 路径守卫的自检结果：**真的跑了一遍 decidePath**，不是描述。 */
@@ -4179,6 +4183,8 @@ export class PiRuntime {
           files,
           updatedAt: new Date(mtime || Date.now()).toISOString(),
           active: ent.name === current,
+          title: conversationTexts(full).title,
+          preview: conversationTexts(full).preview,
         });
       }
     };
@@ -10307,6 +10313,69 @@ function summarizeResult(result: unknown): string {
 /** 供 main.ts 引用 app 以确保打包时不被 tree-shake（也是环境探测点）。 */
 export function assertMainProcess(): void {
   if (!app?.isReady) throw new Error("PiRuntime 必须在 Electron 主进程中使用");
+}
+
+/**
+ * 从会话快照里取用户第一条消息，作为侧栏标题。
+ *
+ * 只读最近一份 jsonl 的前 256KB：系统提示在用户消息之前，但首条用户消息
+ * 不会出现在文件末尾。读不到就返回空，UI 回落到日期，不能用目录名冒充标题。
+ */
+function conversationTexts(convDir: string): { title: string; preview: string } {
+  const empty = { title: "", preview: "" };
+  const dir = path.join(convDir, ".cerebro", "sessions");
+  let files: string[] = [];
+  try {
+    files = fs.readdirSync(dir).filter((f) => f.endsWith(".jsonl"));
+  } catch {
+    return empty;
+  }
+  files.sort();
+  const file = files.at(-1);
+  if (!file) return empty;
+  const fp = path.join(dir, file);
+  let title = "";
+  let preview = "";
+  const take = (raw: string, first: boolean) => {
+    for (const line of raw.split("\n")) {
+      if (!line.includes('"role"')) continue;
+      try {
+        const entry = JSON.parse(line) as { message?: { role?: string; content?: unknown } };
+        const role = entry.message?.role;
+        if (role !== "user" && role !== "assistant") continue;
+        const content = entry.message?.content;
+        const text = (Array.isArray(content)
+          ? content.map((c) => (typeof c === "object" && c && "text" in c ? String((c as { text: unknown }).text) : "")).join(" ")
+          : typeof content === "string" ? content : "")
+          .replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        if (first && role === "user" && !title) title = text.slice(0, 80);
+        if (!first) preview = `${role === "user" ? "你" : "Cortex"}：${text.slice(0, 90)}`;
+      } catch { /* 半行 JSON 跳过 */ }
+    }
+  };
+  try {
+    const st = fs.statSync(fp);
+    const fd = fs.openSync(fp, "r");
+    try {
+      const head = Buffer.alloc(Math.min(256 * 1024, st.size));
+      fs.readSync(fd, head, 0, head.length, 0);
+      take(head.toString("utf8"), true);
+      if (st.size > head.length) {
+        const tail = Buffer.alloc(Math.min(256 * 1024, st.size));
+        fs.readSync(fd, tail, 0, tail.length, Math.max(0, st.size - tail.length));
+        take(tail.toString("utf8"), false);
+      } else {
+        preview = "";
+        take(head.toString("utf8"), false);
+      }
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return empty;
+  }
+  return { title, preview };
 }
 
 /** 递归数文件（限深，跳过噪音目录）—— 会话列表的"文件数"用。 */

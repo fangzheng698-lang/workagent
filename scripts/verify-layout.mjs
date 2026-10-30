@@ -65,7 +65,8 @@ const app = await electron.launch({
 
 const page = await app.firstWindow();
 await page.waitForLoadState("domcontentloaded");
-await page.waitForTimeout(6000);
+/** 冷启动时模块还没执行完，固定等 6 秒会量到空文档。等侧栏出现再量。 */
+await page.waitForSelector(".profile", { timeout: 30000 });
 
 const m = await page.evaluate(() => {
   const scroll = document.querySelector(".recent-scroll");
@@ -77,20 +78,44 @@ const m = await page.evaluate(() => {
 
   const rowH = scroll.querySelector(".recent-item")?.getBoundingClientRect().height || 38;
 
-  /** 注入 20 条：即便真实会话很少，也要把"多会话"这个场景量出来。 */
+  /**
+   * 注入 20 条：即便真实会话很少，也要把"多会话"这个场景量出来。
+   * 必须插进 `.recent-list`：直接挂到 `.recent-scroll` 上会变成 flex 子项，
+   * 被 shrink 掉，scrollHeight 不再增长，门禁会误报「不能滚」。
+   */
   const proto = scroll.querySelector(".recent-item");
+  const host = scroll.querySelector(".recent-list") || scroll;
   if (proto) {
     for (let i = 0; i < 20; i++) {
       const c = proto.cloneNode(true);
       const span = c.querySelector("span");
       if (span) span.textContent = `layout-probe-${i}`;
       c.classList.remove("selected");
-      scroll.appendChild(c);
+      host.appendChild(c);
     }
   }
 
   const listRect = scroll.getBoundingClientRect();
   const profileRect = profile.getBoundingClientRect();
+  const footer = document.querySelector(".app-footer");
+  const footerRect = footer?.getBoundingClientRect();
+  const sidebar = document.querySelector(".sidebar");
+  const sidebarRect = sidebar?.getBoundingClientRect();
+  /**
+   * 页脚画进侧栏 = 最后一条会话被挡住。
+   * 用几何重叠而不是 z-index 字面量：字面量改了、绘制顺序没改，门禁必须仍红。
+   */
+  const footerOverlap = footerRect && sidebarRect
+    ? Math.max(0, Math.min(footerRect.right, sidebarRect.right) - Math.max(footerRect.left, sidebarRect.left))
+    : 0;
+  /** 滚到底后再量：最后一条若被身份行盖住，点击点会命中 profile 而不是会话行。 */
+  scroll.scrollTop = scroll.scrollHeight;
+  const probeY = Math.min(listRect.bottom, profileRect.top) - 4;
+  const probeX = listRect.left + 24;
+  const hit = document.elementFromPoint(probeX, probeY);
+  const lastHitOk = !!hit && (hit.closest(".recent-item") != null || hit.closest(".recent-scroll") != null)
+    && hit.closest(".profile") == null
+    && hit.closest(".app-footer") == null;
 
   return {
     rowH: Math.round(rowH),
@@ -102,6 +127,14 @@ const m = await page.evaluate(() => {
     /** 列表底 → 身份行顶 的空隙：死白高度 */
     gap: Math.round(profileRect.top - listRect.bottom),
     spacerH: Math.round(spacer.getBoundingClientRect().height),
+    footerOverlap: Math.round(footerOverlap),
+    lastHitOk,
+    hit: hit ? hit.className : "",
+    /** 左身份行与右页脚必须是同一条底栏：顶边、底边、高度都对齐 */
+    barDeltaTop: footerRect ? Math.round(profileRect.top - footerRect.top) : null,
+    barDeltaBottom: footerRect ? Math.round(profileRect.bottom - footerRect.bottom) : null,
+    profileH: Math.round(profileRect.height),
+    footerH: footerRect ? Math.round(footerRect.height) : null,
   };
 });
 
@@ -137,6 +170,25 @@ if (!m.error) {
 
   /** spacer 不该再抢空间 */
   check("撑开块不再平分空间", m.spacerH === 0, `spacerH=${m.spacerH}px`);
+
+  /** 主区页脚不能画进侧栏，否则最底下那条会话被 cortex 页脚挡住 */
+  check("页脚不盖住侧栏", m.footerOverlap === 0, `overlap=${m.footerOverlap}px`);
+  check(
+    "左右底栏顶边对齐",
+    m.barDeltaTop === 0,
+    `profile.top - footer.top = ${m.barDeltaTop}px`,
+  );
+  check(
+    "左右底栏底边对齐",
+    m.barDeltaBottom === 0,
+    `profile.bottom - footer.bottom = ${m.barDeltaBottom}px`,
+  );
+  check(
+    "左右底栏同高",
+    m.profileH === m.footerH,
+    `profileH=${m.profileH}px footerH=${m.footerH}px`,
+  );
+  check("滚到底后最后一条不被身份行或页脚盖住", m.lastHitOk === true, `hit=${m.hit}`);
 }
 
 await app.close();

@@ -3331,3 +3331,109 @@ test("L1 开关：非布尔值不被接受（防止字符串 'false' 被当成�
   assert.equal(r.sessionPruneEnabled, true);
   assert.equal(normalizeSettingsForTest({ sessionPruneEnabled: false }).sessionPruneEnabled, false);
 });
+
+/* ── 侧栏空会话折叠 ──
+ *
+ * 复制 conversation-label.ts 的折叠规则，而不是 import .ts：
+ * unit.test.mjs 是纯 node --test，不走 tsx。两份必须一起改。
+ * 变异：去掉「有标题不进组」或「当前会话不进组」，下面的断言会红。
+ */
+
+function sidebarDateLabel(id, now) {
+  const m = /(?:^|-)task-(\d{13})$/.exec(String(id ?? "").trim());
+  if (!m) return "";
+  const ts = Number(m[1]);
+  const d = new Date(ts);
+  const today = new Date(now);
+  const startToday = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const startThen = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startToday - startThen) / 86_400_000);
+  if (days === 0) return "今天";
+  if (days === 1) return "昨天";
+  return "";
+}
+
+function collapseEmptySidebarConvs(convs, opts = {}) {
+  const now = opts.now ?? Date.now();
+  const activeId = opts.activeId ?? "";
+  const pending = new Map();
+  const take = (when) => {
+    const group = pending.get(when);
+    if (!group || group.length === 0) return null;
+    pending.delete(when);
+    if (group.length === 1) return { kind: "conv", conv: group[0] };
+    return { kind: "empty-group", when, count: group.length, convs: group };
+  };
+  const staged = [];
+  for (const c of convs) {
+    const titled = String(c.title ?? "").trim().length > 0;
+    const when = sidebarDateLabel(c.id, now) || "更早";
+    if (titled || c.id === activeId) {
+      staged.push({ kind: "conv", conv: c });
+      continue;
+    }
+    const group = pending.get(when) ?? [];
+    group.push(c);
+    pending.set(when, group);
+    if (group.length === 1) staged.push({ kind: "hold", when });
+  }
+  return staged.flatMap((row) => {
+    if (row.kind !== "hold") return [row];
+    const taken = take(row.when);
+    return taken ? [taken] : [];
+  });
+}
+
+const NOW = Date.parse("2026-10-30T01:00:00+08:00");
+const day = (offsetMs, n) => ({
+  id: `task-${NOW - offsetMs - n}`,
+  title: "",
+  updatedAt: new Date(NOW - offsetMs).toISOString(),
+  files: 3,
+});
+
+test("空会话：同一天的多个「新建对话」收成一组", () => {
+  const rows = collapseEmptySidebarConvs([
+    day(0, 1), day(0, 2), day(0, 3), day(0, 4),
+  ], { now: NOW });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].kind, "empty-group");
+  assert.equal(rows[0].count, 4);
+  assert.equal(rows[0].when, "今天");
+});
+
+test("空会话：有标题的对话不进折叠", () => {
+  const titled = { ...day(86_400_000, 1), title: "修侧栏遮挡" };
+  const rows = collapseEmptySidebarConvs([
+    titled, day(86_400_000, 2), day(86_400_000, 3), day(86_400_000, 4),
+  ], { now: NOW });
+  assert.equal(rows[0].kind, "conv");
+  assert.equal(rows[0].conv.title, "修侧栏遮挡");
+  assert.equal(rows.filter((r) => r.kind === "empty-group").length, 1);
+  assert.equal(rows.find((r) => r.kind === "empty-group").count, 3);
+});
+
+test("空会话：当前正在看的那条不进折叠", () => {
+  const active = day(86_400_000, 9);
+  const rows = collapseEmptySidebarConvs([
+    active, day(86_400_000, 2), day(86_400_000, 3),
+  ], { now: NOW, activeId: active.id });
+  assert.equal(rows[0].kind, "conv");
+  assert.equal(rows[0].conv.id, active.id);
+  assert.equal(rows[1].kind, "empty-group");
+  assert.equal(rows[1].count, 2);
+});
+
+test("空会话：只有一个时不包一层分组", () => {
+  const rows = collapseEmptySidebarConvs([day(0, 1)], { now: NOW });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].kind, "conv");
+});
+
+test("空会话：今天和昨天分开折叠", () => {
+  const rows = collapseEmptySidebarConvs([
+    day(0, 1), day(0, 2),
+    day(86_400_000, 1), day(86_400_000, 2), day(86_400_000, 3),
+  ], { now: NOW });
+  assert.deepEqual(rows.map((r) => [r.when, r.count]), [["今天", 2], ["昨天", 3]]);
+});
