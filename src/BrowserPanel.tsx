@@ -1,21 +1,19 @@
 /**
- * BrowserPanel —— 右侧内嵌浏览器面板（ADR-0011 P1 收尾）。
+ * BrowserPanel —— 右侧内嵌浏览器面板（豆包风格视觉重构）。
  *
- * ## 职责与边界
+ * ## 布局（对齐豆包浏览器截图的要点）
  *
- * 面板只是**控制壳**：tab 条 + 地址栏 + 状态条 + 接管按钮。页面本体是
- * 主进程的 WebContentsView（native，层级在 renderer 之上），面板通过
- * `browserRect` 把自己量出的区域告知主进程，主进程对位 view 的 bounds。
- * 视觉"洞"的位置就是页面显示的位置。
- *
- * ## 量取与对位
- *
- * ResizeObserver 监听容器尺寸变化（含面板收起 → 高度 0）→
- * getBoundingClientRect → 换算窗口内容区坐标 → browserRect(rect)。
- * 收起时传 null，主进程把 view 移出面板区。
+ *   · tab 行：胶囊 tab（favicon 点 + 标题 + hover 才出现的 ×）、
+ *     末尾一个圆形 + 新开 tab 按钮，行高 44、无下边框分隔——
+ *     tab 和工具栏之间靠背景明度差分层，不靠线；
+ *   · 工具行：前进/后退/刷新三个圆形 ghost 按钮居左，
+ *     地址栏占中间（浅灰胶囊、聚焦白底描边），右侧接管/弹出/收起；
+ *   · 页面区：native WebContentsView 只对位这一块（控制条永远可见可点）；
+ *   · 状态条：只保留域名 + agent 状态，10.5px 弱化。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight, Grip, Loader2, PanelRightClose, RotateCw, X } from "lucide-react";
 import type { usePiRuntime } from "./usePiRuntime";
 import type { BrowserTabSummary } from "./bridge";
 
@@ -29,13 +27,153 @@ interface BrowserPanelProps {
   onClose: () => void;
 }
 
-function shortUrl(url: string): string {
+const HOST_OF = (url: string): string => {
   try {
-    const u = new URL(url);
-    return `${u.hostname}${u.pathname === "/" ? "" : u.pathname.slice(0, 40)}`;
+    return new URL(url).hostname.replace(/^www\./, "");
   } catch {
     return url.slice(0, 60);
   }
+};
+
+/** favicon 色（无网络请求：按 host 哈希取一组柔和底色 + 首字母）。 */
+const FAVICOLORS = ["#60a5fa", "#34d399", "#f472b6", "#fbbf24", "#a78bfa", "#fb923c", "#4ade80"];
+function faviconOf(url: string): { letter: string; color: string } {
+  const host = HOST_OF(url);
+  let h = 0;
+  for (let i = 0; i < host.length; i += 1) h = (h * 31 + host.charCodeAt(i)) >>> 0;
+  return { letter: (host[0] ?? "?").toUpperCase(), color: FAVICOLORS[h % FAVICOLORS.length] };
+}
+
+/** 胶囊 tab（豆包式：圆角 10、hover 浮出 ×、激活白底浮起）。 */
+function TabChip({
+  tab,
+  active,
+  onSelect,
+  onClose,
+}: {
+  tab: BrowserTabSummary;
+  active: boolean;
+  onSelect: () => void;
+  onClose: () => void;
+}) {
+  const fav = faviconOf(tab.url);
+  return (
+    <div
+      onClick={onSelect}
+      title={`${tab.url}${tab.openerTabId ? "（弹窗）" : ""}`}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 7,
+        height: 32,
+        padding: "0 8px 0 10px",
+        maxWidth: 180,
+        minWidth: 0,
+        borderRadius: 10,
+        cursor: "pointer",
+        fontSize: 12,
+        color: active ? "#1f2937" : "#6b7280",
+        background: active ? "#ffffff" : "transparent",
+        boxShadow: active ? "0 1px 3px rgba(15,23,42,0.08), 0 0 0 1px rgba(15,23,42,0.04)" : "none",
+        flexShrink: 0,
+        transition: "background 120ms ease",
+      }}
+    >
+      <span
+        style={{
+          width: 16,
+          height: 16,
+          borderRadius: 5,
+          flexShrink: 0,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          fontSize: 9,
+          fontWeight: 600,
+          color: "#fff",
+          background: fav.color,
+        }}
+      >
+        {tab.loading ? <Loader2 size={10} className="spin" /> : fav.letter}
+      </span>
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        {tab.title || tab.url}
+      </span>
+      <button
+        type="button"
+        aria-label="关闭标签页"
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        style={{
+          border: 0,
+          background: "transparent",
+          cursor: "pointer",
+          padding: 2,
+          borderRadius: 5,
+          lineHeight: 0,
+          color: "#9ca3af",
+          opacity: 0,
+          flexShrink: 0,
+        }}
+        onMouseEnter={(e) => {
+          e.currentTarget.style.opacity = "1";
+          e.currentTarget.style.background = "#f3f4f6";
+        }}
+        onMouseLeave={(e) => {
+          e.currentTarget.style.opacity = "0";
+          e.currentTarget.style.background = "transparent";
+        }}
+      >
+        <X size={12} />
+      </button>
+    </div>
+  );
+}
+
+/** 圆形 ghost 工具按钮（豆包式：32px、hover 浅灰底、禁用降透明）。 */
+function CircleButton({
+  title,
+  disabled,
+  onClick,
+  children,
+}: {
+  title: string;
+  disabled?: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      title={title}
+      disabled={disabled}
+      onClick={onClick}
+      style={{
+        width: 30,
+        height: 30,
+        borderRadius: 999,
+        border: 0,
+        background: "transparent",
+        color: disabled ? "#d1d5db" : "#4b5563",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        cursor: disabled ? "default" : "pointer",
+        flexShrink: 0,
+        padding: 0,
+      }}
+      onMouseEnter={(e) => {
+        if (!disabled) e.currentTarget.style.background = "#f3f4f6";
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.background = "transparent";
+      }}
+    >
+      {children}
+    </button>
+  );
 }
 
 export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps) {
@@ -44,6 +182,12 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
   const [addressDraft, setAddressDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * native WebContentsView 只对位**页面显示区**（工具行下方的 flex 块）。
+   * 若量整个面板容器，view 会盖住 tab 条/地址栏/收起按钮——native 层
+   * 在 renderer 之上，被盖住的按钮永远点不到（实测：面板关不掉）。
+   */
+  const pageAreaRef = useRef<HTMLDivElement | null>(null);
 
   /** 拉状态：面板打开时 + 每 3 秒轮询（agent 操作会改变 tab 集合）。 */
   const refresh = useCallback(async () => {
@@ -51,7 +195,9 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
       const state = await rt.browserState(threadId);
       setTabs(state.tabs ?? []);
       setActiveId(state.active?.id ?? null);
-      if (state.active) setAddressDraft((d) => (document.activeElement?.id !== "browser-address" ? state.active!.url : d));
+      if (state.active) {
+        setAddressDraft((d) => (document.activeElement?.id !== "browser-address" ? state.active!.url : d));
+      }
     } catch {
       /* 主进程未就绪（浏览器关闭）时保持静默 */
     }
@@ -69,12 +215,12 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
     const el = containerRef.current;
     if (!el) return;
     const report = () => {
-      if (!open) {
+      const pageEl = pageAreaRef.current;
+      if (!open || !pageEl) {
         void rt.browserRect(null);
         return;
       }
-      const rect = el.getBoundingClientRect();
-      // 面板自身是 renderer 布局的一部分；内容区坐标 = 视口坐标（无滚动偏移）
+      const rect = pageEl.getBoundingClientRect();
       void rt.browserRect({
         x: Math.round(rect.left),
         y: Math.round(rect.top),
@@ -85,6 +231,7 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
     report();
     const observer = new ResizeObserver(report);
     observer.observe(el);
+    if (pageAreaRef.current) observer.observe(pageAreaRef.current);
     window.addEventListener("resize", report);
     return () => {
       observer.disconnect();
@@ -104,14 +251,14 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
     }
   }, [rt, threadId, addressDraft, refresh]);
 
-  /** 地址栏回车：有 active tab 时在当前 tab 导航（host.navigate），否则开新 tab。 */
+  /** 地址栏回车：有 active tab 时在当前 tab 导航，否则开新 tab。 */
   const navigateActive = useCallback(async () => {
     if (!addressDraft.trim()) return;
     setBusy(true);
     try {
       if (activeId) {
         const res = await rt.browserNavigate({ threadId, tabId: activeId, url: addressDraft.trim() });
-        if (!res.ok) await rt.browserOpen({ threadId, url: addressDraft.trim() }); // tab 已关等场景兜底
+        if (!res.ok) await rt.browserOpen({ threadId, url: addressDraft.trim() });
       } else {
         await rt.browserOpen({ threadId, url: addressDraft.trim() });
       }
@@ -121,29 +268,38 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
     }
   }, [rt, threadId, activeId, addressDraft, refresh]);
 
-  /** 前进/后退/刷新（当前 tab）。 */
-  const navDirection = useCallback(async (direction: "back" | "forward" | "reload") => {
-    if (!activeId) return;
-    setBusy(true);
-    try {
-      await rt.browserNavigate({ threadId, tabId: activeId, direction });
+  const navDirection = useCallback(
+    async (direction: "back" | "forward" | "reload") => {
+      if (!activeId) return;
+      setBusy(true);
+      try {
+        await rt.browserNavigate({ threadId, tabId: activeId, direction });
+        await refresh();
+      } finally {
+        setBusy(false);
+      }
+    },
+    [rt, threadId, activeId, refresh],
+  );
+
+  const closeTab = useCallback(
+    async (tabId: string) => {
+      await rt.browserClose({ threadId, tabId });
       await refresh();
-    } finally {
-      setBusy(false);
-    }
-  }, [rt, threadId, activeId, refresh]);
+    },
+    [rt, threadId, refresh],
+  );
 
-  const closeTab = useCallback(async (tabId: string) => {
-    await rt.browserClose({ threadId, tabId });
-    await refresh();
-  }, [rt, threadId, refresh]);
-
-  const toggleTakeover = useCallback(async (tabId: string, held: boolean) => {
-    await rt.browserTakeover({ tabId, held });
-    await refresh();
-  }, [rt, refresh]);
+  const toggleTakeover = useCallback(
+    async (tabId: string, held: boolean) => {
+      await rt.browserTakeover({ tabId, held });
+      await refresh();
+    },
+    [rt, refresh],
+  );
 
   const active = tabs.find((t) => t.id === activeId) ?? null;
+  const agentBusy = active && active.pendingOperations > 0;
 
   return (
     <div
@@ -153,112 +309,148 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
         display: "flex",
         flexDirection: "column",
         height: "100%",
-        minWidth: 320,
-        borderLeft: "1px solid rgba(0,0,0,0.08)",
-        background: "var(--bg-panel, #f7f8fa)",
+        minWidth: 340,
+        background: "#f6f7f9",
+        borderLeft: "1px solid rgba(15,23,42,0.06)",
       }}
     >
-      {/* 头部：标题 + 收起 */}
-      <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 10px", borderBottom: "1px solid rgba(0,0,0,0.06)" }}>
-        <strong style={{ fontSize: 12 }}>内置浏览器</strong>
-        {active?.loading ? <span style={{ fontSize: 11, color: "#888" }}>加载中…</span> : null}
-        {active && active.pendingOperations > 0 ? (
-          <span style={{ fontSize: 11, color: "#b58900" }}>agent 操作中…</span>
-        ) : null}
-        <span style={{ flex: 1 }} />
+      {/* ── tab 行：胶囊 tab + 新开按钮（豆包式，无下边框，靠明度差分层） ── */}
+      <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "8px 10px 4px", overflowX: "auto" }}>
+        {tabs.map((tab) => (
+          <TabChip
+            key={tab.id}
+            tab={tab}
+            active={tab.id === activeId}
+            onSelect={() => setActiveId(tab.id)}
+            onClose={() => void closeTab(tab.id)}
+          />
+        ))}
+        <CircleButton
+          title="新开标签页"
+          onClick={() => {
+            void rt.browserOpen({ threadId, url: "https://www.bing.com" }).then(() => refresh());
+          }}
+        >
+          <span style={{ fontSize: 15, lineHeight: 1 }}>+</span>
+        </CircleButton>
+        <span style={{ flex: 1, minWidth: 8 }} />
         {active ? (
-          <button
-            type="button"
-            title={active.id ? "接管此 tab（agent 工具将被拒绝）" : ""}
-            onClick={() => active && void toggleTakeover(active.id, true)}
-            style={{ fontSize: 11, padding: "2px 8px" }}
-          >
-            接管
-          </button>
+          <CircleButton title="接管此 tab（agent 工具将被拒绝）" onClick={() => void toggleTakeover(active.id, true)}>
+            <Grip size={15} />
+          </CircleButton>
         ) : null}
-        <button type="button" onClick={onClose} style={{ fontSize: 11, padding: "2px 8px" }}>
-          收起
-        </button>
+        <CircleButton title="收起面板" onClick={onClose}>
+          <PanelRightClose size={16} />
+        </CircleButton>
       </div>
 
-      {/* tab 条 */}
-      {tabs.length > 0 ? (
-        <div style={{ display: "flex", gap: 4, overflowX: "auto", padding: "4px 8px", borderBottom: "1px solid rgba(0,0,0,0.06)" }}>
-          {tabs.map((tab) => (
-            <span
-              key={tab.id}
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 4,
-                fontSize: 11,
-                padding: "2px 8px",
-                borderRadius: 6,
-                cursor: "pointer",
-                background: tab.id === activeId ? "rgba(59,130,246,0.15)" : "transparent",
-                border: tab.id === activeId ? "1px solid rgba(59,130,246,0.4)" : "1px solid transparent",
-                whiteSpace: "nowrap",
-              }}
-              onClick={() => setActiveId(tab.id)}
-              title={`${tab.url}${tab.openerTabId ? "（弹窗）" : ""}`}
-            >
-              {tab.popup ? "↗ " : ""}
-              {tab.title || shortUrl(tab.url)}
-              <button
-                type="button"
-                aria-label="关闭标签页"
-                style={{ border: "none", background: "none", cursor: "pointer", padding: 0, lineHeight: 1 }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void closeTab(tab.id);
-                }}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
-      ) : null}
-
-      {/* 地址栏 */}
-      <div style={{ display: "flex", gap: 6, padding: "6px 10px", borderBottom: "1px solid rgba(0,0,0,0.06)" }}>
+      {/* ── 工具行：导航按钮 + 地址栏胶囊 ── */}
+      <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "4px 10px 8px" }}>
+        <CircleButton title="后退" disabled={busy || !activeId} onClick={() => void navDirection("back")}>
+          <ChevronLeft size={17} />
+        </CircleButton>
+        <CircleButton title="前进" disabled={busy || !activeId} onClick={() => void navDirection("forward")}>
+          <ChevronRight size={17} />
+        </CircleButton>
+        <CircleButton title="刷新" disabled={busy || !activeId} onClick={() => void navDirection("reload")}>
+          <RotateCw size={14} />
+        </CircleButton>
         <input
           id="browser-address"
           value={addressDraft}
-          placeholder="输入网址（https://…）"
+          placeholder="搜索或输入网址"
           onChange={(e) => setAddressDraft(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter") void (activeId ? navigateActive() : openUrl());
           }}
-          style={{ flex: 1, fontSize: 12, padding: "4px 8px", borderRadius: 6, border: "1px solid rgba(0,0,0,0.12)" }}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            height: 32,
+            fontSize: 12.5,
+            padding: "0 14px",
+            borderRadius: 999,
+            border: "1px solid rgba(15,23,42,0.07)",
+            background: active ? "#ffffff" : "#eceef1",
+            color: "#374151",
+            outline: "none",
+          }}
+          onFocus={(e) => {
+            e.currentTarget.style.borderColor = "rgba(59,130,246,0.5)";
+            e.currentTarget.style.background = "#fff";
+          }}
+          onBlur={(e) => {
+            e.currentTarget.style.borderColor = "rgba(15,23,42,0.07)";
+            if (!active) e.currentTarget.style.background = "#eceef1";
+          }}
         />
-        {activeId ? (
-          <>
-            <button type="button" title="后退" disabled={busy} onClick={() => void navDirection("back")} style={{ fontSize: 12, padding: "2px 8px" }}>‹</button>
-            <button type="button" title="前进" disabled={busy} onClick={() => void navDirection("forward")} style={{ fontSize: 12, padding: "2px 8px" }}>›</button>
-            <button type="button" title="刷新" disabled={busy} onClick={() => void navDirection("reload")} style={{ fontSize: 12, padding: "2px 8px" }}>⟳</button>
-          </>
+        {agentBusy ? (
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11, color: "#b45309", flexShrink: 0 }}>
+            <Loader2 size={12} className="spin" />
+            agent 操作中
+          </span>
         ) : null}
-        <button type="button" disabled={busy} onClick={() => void (activeId ? navigateActive() : openUrl())} style={{ fontSize: 12, padding: "2px 10px" }}>
-          {tabs.length ? "前往" : "打开"}
-        </button>
       </div>
 
-      {/* 页面显示区：native WebContentsView 对位到这里（面板背景就是"洞"的边框） */}
-      <div style={{ flex: 1, position: "relative", background: "transparent" }}>
+      {/* ── 页面显示区：native view 对位这里 ── */}
+      <div
+        ref={pageAreaRef}
+        style={{
+          flex: 1,
+          position: "relative",
+          background: "#fff",
+          borderTop: "1px solid rgba(15,23,42,0.06)",
+        }}
+      >
         {tabs.length === 0 ? (
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", height: "100%", color: "#9aa1ab", fontSize: 12, flexDirection: "column", gap: 6 }}>
-            <span>在地址栏输入网址打开页面</span>
-            <span style={{ fontSize: 11 }}>agent 也可以用 cortex_browser_open 自己打开</span>
+          <div
+            style={{
+              height: "100%",
+              display: "flex",
+              flexDirection: "column",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: 8,
+              color: "#9ca3af",
+            }}
+          >
+            <div
+              style={{
+                width: 44,
+                height: 44,
+                borderRadius: 12,
+                background: "#f3f4f6",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                marginBottom: 4,
+              }}
+            >
+              <Grip size={20} color="#c7ccd4" />
+            </div>
+            <div style={{ fontSize: 13, color: "#6b7280" }}>在上方输入网址，打开一个页面</div>
+            <div style={{ fontSize: 11.5 }}>
+              agent 也可以用 <code style={{ background: "#f3f4f6", padding: "1px 5px", borderRadius: 4 }}>cortex_browser_open</code> 自己打开
+            </div>
           </div>
         ) : null}
-        {/* active tab 的页面由 native view 渲染在这块区域之上 */}
       </div>
 
-      {/* 状态条 */}
+      {/* ── 状态条：域名 + URL（弱化） ── */}
       {active ? (
-        <div style={{ padding: "3px 10px", fontSize: 10, color: "#8b9199", borderTop: "1px solid rgba(0,0,0,0.05)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-          {active.url}
+        <div
+          style={{
+            padding: "4px 12px",
+            fontSize: 10.5,
+            color: "#9ca3af",
+            borderTop: "1px solid rgba(15,23,42,0.05)",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            background: "#fbfbfc",
+          }}
+        >
+          {HOST_OF(active.url)} · {active.url}
         </div>
       ) : null}
     </div>

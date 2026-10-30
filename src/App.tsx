@@ -928,7 +928,14 @@ export default function App() {
             <button
               className="icon-button"
               title="内置浏览器"
-              onClick={() => setBrowserPanelOpen((v) => !v)}
+              onClick={() => {
+                setBrowserPanelOpen((v) => {
+                  const next = !v;
+                  // 豆包式互斥：浏览器面板吃主宽度，inspector 同时开会挤成一窄条
+                  if (next) setInspectorOpen(false);
+                  return next;
+                });
+              }}
               style={browserPanelOpen ? { color: "var(--accent, #3b82f6)" } : undefined}
             >
               <Globe size={17} />
@@ -997,7 +1004,7 @@ export default function App() {
 
       {/* ══════ 内嵌浏览器面板（ADR-0011）：native WebContentsView 对位区 ══════ */}
       {browserPanelOpen && (
-        <aside className="browser-aside" style={{ width: 520, minWidth: 380, display: "flex", flexDirection: "column" }}>
+        <aside className="browser-aside" style={{ width: 560, minWidth: 460, display: "flex", flexDirection: "column" }}>
           <BrowserPanel
             rt={rt}
             threadId={rt.snapshot?.session?.id ?? ""}
