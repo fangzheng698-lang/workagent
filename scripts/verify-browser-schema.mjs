@@ -29,10 +29,10 @@ await build({ entryPoints: ["electron/cerebro/browser/browser-policy.ts"], bundl
 const schema = await import(`file://${outSchema}`);
 const policy = await import(`file://${outPolicy}`);
 
-test("15 个工具定义齐全，未知工具拒绝", () => {
+test("16 个工具定义齐全，未知工具拒绝", () => {
   assert.deepEqual(
     [...schema.BROWSER_TOOL_NAMES].sort(),
-    ["click", "close_tab", "evaluate", "list_tabs", "navigate", "open", "press", "request_takeover",
+    ["click", "close_tab", "evaluate", "fill_fields", "list_tabs", "navigate", "open", "press", "request_takeover",
      "screenshot", "scroll", "select_option", "snapshot", "submit_secret", "type", "wait_for"].sort(),
   );
   // open 可解析

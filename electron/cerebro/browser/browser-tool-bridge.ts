@@ -100,6 +100,14 @@ async function dispatch(hooks: BrowserToolHooks, ctx: BrowserToolContext, call: 
       const png = await host.screenshot(String(a.tabId), ctx);
       return { imageBase64: png.toString("base64"), mime: "image/jpeg" };
     }
+    case "fill_fields": {
+      const result = await host.fillFields(String(a.tabId), ctx, {
+        fields: (a.fields as Array<{ ref: string; text: string }>) ?? [],
+        revision: Number(a.revision ?? 0),
+        ...(a.timeoutMs !== undefined ? { timeoutMs: Number(a.timeoutMs) } : {}),
+      });
+      return result;
+    }
     case "submit_secret": {
       if (!hooks.submitSecret) {
         return {
