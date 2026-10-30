@@ -76,7 +76,16 @@ export function startMockGateway(opts = {}) {
   const isSummaryRequest = (text) =>
     text.includes("structured context checkpoint summary") ||
     text.includes("Additional focus:") ||
-    text.includes("<previous-summary>");
+    text.includes("<previous-summary>") ||
+    /**
+     * SDK 有第二种摘要：**Turn prefix**（`TURN_PREFIX_SUMMARIZATION_PROMPT`，
+     * compaction.js —— "The messages above are earlier context"）。它不认
+     * 上面的关键词时会被当普通对话，mock 回 tool_call(read)，SDK 检测到
+     * "摘要响应带 toolCall" 直接抛错，压缩失败 → 重读链路整个走不到。
+     * （实测 verify-compaction-recall 因此 4 项红。）
+     */
+    text.includes("The messages above are earlier context") ||
+    text.includes("Original Request") && text.includes("Progress So Far");
 
   /**
    * 造一个 tool_call 响应。

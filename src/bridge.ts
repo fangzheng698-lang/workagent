@@ -746,6 +746,7 @@ export interface CerebroBridge {
   browserState(threadId: string): Promise<BrowserPanelState>;
   browserOpen(payload: { threadId: string; url: string }): Promise<{ ok: boolean; tab?: BrowserTabSummary; error?: string }>;
   browserClose(payload: { threadId: string; tabId: string }): Promise<{ ok: boolean; closed?: boolean; error?: string }>;
+  browserNavigate(payload: { threadId: string; tabId: string; url?: string; direction?: "back" | "forward" | "reload" }): Promise<{ ok: boolean; snapshot?: unknown; error?: string }>;
   browserTakeover(payload: { tabId: string; held: boolean }): Promise<{ ok: boolean }>;
   browserRect(rect: { x: number; y: number; width: number; height: number } | null): Promise<{ ok: boolean }>;
 
