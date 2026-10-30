@@ -207,6 +207,9 @@ import {
 } from "./cerebro/memory-curation.js";
 import { RecallIndex, parseRecallQuery } from "./cerebro/memory-recall.js";
 import { buildMemorySearchTool } from "./cerebro/memory-search-tool.js";
+import type { BrowserWindow } from "electron";
+import { BrowserHost } from "./cerebro/browser/browser-host.js";
+import { buildBrowserTools } from "./cerebro/browser/browser-tool-bridge.js";
 import {
   mergeProviderFacts,
   recallViaProvider,
@@ -5723,6 +5726,11 @@ export class PiRuntime {
    * **人的属性**，渗透/CTF/投标完全一样。按域复制会导致"在每个智能体里
    * 重新说一遍"，且三份副本各自演化、很快互相矛盾。
    */
+  /** 浏览器工具的会话标识（tab 可见性按 conversationId 隔离）。 */
+  get browserThreadId(): string {
+    return this.opts.conversationId ?? "";
+  }
+
   get memoryPath(): string {
     if (!this.opts.tenantId) return "";
     return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", "MEMORY.md");
@@ -10553,8 +10561,42 @@ function sessionToolsFor(rt: PiRuntime, cwd: string): ToolDefinition[] {
     taskListToolFor(rt),
     taskToolFor(rt),
     memorySearchToolFor(rt),
+    ...browserToolsFor(rt),
     ...capabilityToolsFor(rt),
   ];
+}
+
+/**
+ * 内嵌浏览器工具（cortex_browser_* 命名空间）。
+ *
+ * BrowserHost 是主进程单例（首个 PiRuntime 创建时惰性初始化），所有
+ * 会话共享同一个浏览器与登录态分区。tab 可见性按 threadId 隔离。
+ * 旗标关闭（CEREBRO_BROWSER_TOOLS=0）时完全不注册 —— 浏览器是
+ * 增量能力，出问题能一键退回旧行为。
+ */
+function browserToolsFor(rt: PiRuntime): ToolDefinition[] {
+  if (process.env.CEREBRO_BROWSER_TOOLS === "0") return [];
+  const host = getSharedBrowserHost();
+  if (!host) return [];
+  return buildBrowserTools({
+    host,
+    context: () => ({ threadId: rt.browserThreadId, agentId: null }),
+  });
+}
+
+/** 主进程级单例：window 由 main.ts 注入（避免 PiRuntime 依赖 BrowserWindow）。 */
+let sharedBrowserHost: BrowserHost | null = null;
+let sharedBrowserRoot: string | null = null;
+export function initSharedBrowserHost(mainWindow: BrowserWindow, rootDir: string): BrowserHost {
+  if (!sharedBrowserHost || sharedBrowserRoot !== rootDir) {
+    sharedBrowserHost = new BrowserHost(mainWindow, rootDir);
+    sharedBrowserRoot = rootDir;
+    sharedBrowserHost.start();
+  }
+  return sharedBrowserHost;
+}
+function getSharedBrowserHost(): BrowserHost | null {
+  return sharedBrowserHost;
 }
 
 /**

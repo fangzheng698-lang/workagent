@@ -1,0 +1,501 @@
+/**
+ * CDP 会话引擎 —— 每个 tab 一个实例，包装 `webContents.debugger`。
+ *
+ * ## 职责边界
+ *
+ *   · 快照：viewport 优先文本 + 可操作元素（预算截断，ADR-0011 §3）
+ *   · 动作：click/type/press/scroll/select_option（target 解析后执行）
+ *   · 截屏与只读 evaluate
+ *
+ * 不负责：tab 生命周期、操作队列、分区绑定、接管判定（在 browser-host.ts）。
+ * 本引擎假设调用方已持有串行权（每 tab 同一时刻只有一个操作在飞）。
+ */
+
+import type { WebContents } from "electron";
+import type { BrowserTarget } from "./browser-schema.js";
+import { BROWSER_INPUT_LIMITS } from "./browser-schema.js";
+
+/* ─────────── 快照预算（ADR-0011 §3） ─────────── */
+
+export const SNAPSHOT_BUDGET = {
+  maxElements: 200,
+  maxCandidates: 400,
+  maxText: 20_000,
+  maxScannedNodes: 10_000,
+  maxElementValue: 2_000,
+  maxNameLength: 500,
+  maxSerializedBytes: 128 * 1024,
+} as const;
+
+const BROWSER_INPUT_LIMITS_SAFE = BROWSER_INPUT_LIMITS;
+
+/** 可操作角色白名单：语义快照只收集这些 + 语义标签。 */
+const ACTIONABLE_ROLES = [
+  "button", "checkbox", "combobox", "link", "listbox", "menuitem",
+  "menuitemcheckbox", "menuitemradio", "option", "radio", "searchbox",
+  "slider", "spinbutton", "switch", "tab", "textbox", "treeitem",
+];
+
+const TRACKED_STATES = ["checked", "disabled", "expanded", "focused", "pressed", "readonly", "required", "selected"];
+
+export interface SnapshotElement {
+  ref: string;
+  role: string;
+  name: string;
+  description: string;
+  tag: string;
+  value: string | null;
+  states: string[];
+  disabled: boolean;
+}
+
+export interface BrowserSnapshot {
+  tabId: string;
+  revision: number;
+  title: string;
+  url: string;
+  loading: boolean;
+  viewport: { width: number; height: number };
+  text: string;
+  elements: SnapshotElement[];
+  truncated: boolean;
+  hasVisualSurface: boolean;
+}
+
+export interface SnapshotInput {
+  tabId: string;
+  revision: number;
+}
+
+/**
+ * 页面内收集器（快照与动作定位共用同一扫描序 —— ref 序号才能在两次
+ * evaluate 之间对位）。TreeWalker + shadow root/iframe 递归 + 可见性
+ * 剪枝 + viewport 优先文本。
+ */
+function buildScannerExpression(maxCandidates: number): string {
+  const roles = JSON.stringify(ACTIONABLE_ROLES);
+  return `(() => {
+    const roles = new Set(${roles});
+    const maxNodes = ${SNAPSHOT_BUDGET.maxScannedNodes};
+    const roots = [document];
+    const seenRoots = new Set();
+    const matches = [];
+    let scanned = 0;
+    let hasVisualSurface = false;
+    const isCandidate = (node) => {
+      if (node.nodeType !== 1) return false;
+      let element = node;
+      while (element) {
+        if (element.hidden || element.inert || String(element.getAttribute('aria-hidden')).toLowerCase() === 'true') return false;
+        const style = element.ownerDocument.defaultView?.getComputedStyle(element);
+        if (!style || style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.contentVisibility === 'hidden' || style.opacity === '0') return false;
+        const parent = element.parentElement;
+        if (parent) element = parent;
+        else {
+          const root = element.getRootNode();
+          element = root?.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? root.host : null;
+        }
+      }
+      const explicitRole = (node.getAttribute('role') || '').trim().split(/\\s+/)[0].toLowerCase();
+      const tag = node.localName;
+      const semantic = tag === 'button' || tag === 'summary' || (tag === 'a' && node.hasAttribute('href')) ||
+        tag === 'select' || tag === 'textarea' || (tag === 'input' && node.type !== 'hidden') || node.isContentEditable;
+      if (!semantic && !roles.has(explicitRole)) return false;
+      return node.getClientRects().length > 0;
+    };
+    while (roots.length && scanned < maxNodes && matches.length < ${maxCandidates}) {
+      const root = roots.shift();
+      if (!root || seenRoots.has(root)) continue;
+      seenRoots.add(root);
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      let node;
+      while ((node = walker.nextNode()) && scanned < maxNodes && matches.length < ${maxCandidates}) {
+        scanned++;
+        if (node.shadowRoot) roots.push(node.shadowRoot);
+        if (node.localName === 'iframe' || node.localName === 'frame') {
+          try { if (node.contentDocument) roots.push(node.contentDocument); } catch {}
+        }
+        if (node.localName === 'canvas' || node.localName === 'video') hasVisualSurface = true;
+        if (isCandidate(node)) matches.push(node);
+      }
+    }
+    const inView = { parts: [], chars: 0 };
+    const outside = { parts: [], chars: 0 };
+    const maxText = ${SNAPSHOT_BUDGET.maxText};
+    const body = document.body || document.documentElement;
+    if (body) {
+      const textWalker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+      let textNode;
+      while ((textNode = textWalker.nextNode()) && inView.chars + outside.chars < maxText) {
+        const t = (textNode.textContent || '').replace(/\\s+/g, ' ').trim();
+        if (!t) continue;
+        const el = textNode.parentElement;
+        if (!el) continue;
+        const rect = el.getBoundingClientRect();
+        const visible = rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.top < window.innerHeight;
+        const bucket = visible ? inView : outside;
+        if (bucket.chars + t.length > maxText) { bucket.parts.push(t.slice(0, Math.max(0, maxText - bucket.chars))); bucket.chars = maxText; break; }
+        bucket.parts.push(t);
+        bucket.chars += t.length;
+      }
+    }
+    return {
+      matches: matches.map((node) => ({ tag: node.localName, ariaRole: node.getAttribute('role') || '' })),
+      text: { inView: inView.parts.join(' '), outside: outside.parts.join(' ') },
+      scanned,
+      hasVisualSurface,
+      hitLimit: scanned >= maxNodes || matches.length >= ${maxCandidates},
+    };
+  })()`;
+}
+
+/** 二遍收集：候选元素的 role/name/value/states（同一扫描序，按 index 对位）。 */
+function buildMetadataExpression(count: number): string {
+  return `(() => {
+    const out = [];
+    let i = 0;
+    const roles = new Set(${JSON.stringify(ACTIONABLE_ROLES)});
+    const walk = (root) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (i >= ${count}) return;
+        if (node.shadowRoot) walk(node.shadowRoot);
+        if (node.localName === 'iframe' || node.localName === 'frame') {
+          try { if (node.contentDocument) walk(node.contentDocument); } catch {}
+        }
+        const explicitRole = (node.getAttribute('role') || '').trim().split(/\\s+/)[0].toLowerCase();
+        const tag = node.localName;
+        const semantic = tag === 'button' || tag === 'summary' || (tag === 'a' && node.hasAttribute('href')) || tag === 'select' || tag === 'textarea' || (tag === 'input' && node.type !== 'hidden') || node.isContentEditable;
+        const visible = node.getClientRects().length > 0;
+        const ancestorHidden = (() => { let e = node; while (e) { if (e.hidden || e.inert) return true; const st = e.ownerDocument.defaultView?.getComputedStyle(e); if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return true; const par = e.parentElement; if (par) e = par; else { const r = e.getRootNode(); e = r?.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? r.host : null; } } return false; })();
+        const isCandidate = (semantic || roles.has(explicitRole)) && visible && !ancestorHidden;
+        if (isCandidate) {
+          const role = explicitRole || (tag === 'a' ? 'link' : tag === 'select' ? 'combobox' : (tag === 'textarea' || (tag === 'input' && node.type !== 'hidden')) ? 'textbox' : tag === 'summary' ? 'button' : tag);
+          const name = node.getAttribute('aria-label') || (typeof node.textContent === 'string' ? node.textContent.replace(/\\s+/g, ' ').trim().slice(0, ${SNAPSHOT_BUDGET.maxNameLength}) : '');
+          let value = null;
+          try { if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement) value = String(node.value ?? '').slice(0, ${SNAPSHOT_BUDGET.maxElementValue}); } catch {}
+          const states = ${JSON.stringify(TRACKED_STATES)}.filter((s) => {
+            try {
+              if (s === 'disabled') return node.disabled === true || node.getAttribute('aria-disabled') === 'true';
+              if (s === 'checked') return node.checked === true || node.getAttribute('aria-checked') === 'true';
+              if (s === 'expanded') return node.getAttribute('aria-expanded') === 'true';
+              if (s === 'focused') return node === document.activeElement;
+              if (s === 'pressed') return node.getAttribute('aria-pressed') === 'true';
+              if (s === 'readonly') return node.readOnly === true;
+              if (s === 'required') return node.required === true;
+              if (s === 'selected') return node.selected === true || node.getAttribute('aria-selected') === 'true';
+            } catch {}
+            return false;
+          });
+          out.push({ index: i, role, name, description: node.getAttribute('aria-description') || node.getAttribute('title') || '', value, states });
+        }
+        i++;
+      }
+    };
+    walk(document);
+    return out;
+  })()`;
+}
+
+/** 动作执行表达式：同一扫描序定位 + DOM 事件派发。 */
+function buildActionExpression(action:
+  | { type: "click"; target: BrowserTarget }
+  | { type: "type"; target: BrowserTarget; text: string }
+  | { type: "select_option"; target: BrowserTarget; value: string }): string {
+  const targetJson = JSON.stringify(action.target).slice(0, 4500);
+  const textJson = action.type === "type" ? JSON.stringify(action.text).slice(0, 1000) : "null";
+  const valueJson = action.type === "select_option" ? JSON.stringify(action.value).slice(0, 500) : "null";
+  return `(() => {
+    const target = ${targetJson};
+    const typeText = ${textJson};
+    const selectValue = ${valueJson};
+    const collected = [];
+    const roles = new Set(${JSON.stringify(ACTIONABLE_ROLES)});
+    const isVisible = (node) => { let e = node; while (e) { if (e.hidden || e.inert) return false; const st = e.ownerDocument.defaultView?.getComputedStyle(e); if (st && (st.display === 'none' || st.visibility === 'hidden' || st.opacity === '0')) return false; const par = e.parentElement; if (par) e = par; else { const r = e.getRootNode(); e = r?.nodeType === Node.DOCUMENT_FRAGMENT_NODE ? r.host : null; } } return node.getClientRects().length > 0; };
+    const walk = (root) => {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.shadowRoot) walk(node.shadowRoot);
+        if (node.localName === 'iframe' || node.localName === 'frame') { try { if (node.contentDocument) walk(node.contentDocument); } catch {} }
+        const explicitRole = (node.getAttribute('role') || '').trim().split(/\\s+/)[0].toLowerCase();
+        const tag = node.localName;
+        const semantic = tag === 'button' || tag === 'summary' || (tag === 'a' && node.hasAttribute('href')) || tag === 'select' || tag === 'textarea' || (tag === 'input' && node.type !== 'hidden') || node.isContentEditable;
+        if ((semantic || roles.has(explicitRole)) && isVisible(node)) collected.push(node);
+      }
+    };
+    walk(document);
+    let element = null;
+    if (target.kind === 'ref') {
+      const parts = String(target.ref).split(':');
+      const idx = Number(parts[2]);
+      if (Number.isInteger(idx)) element = collected[idx] ?? null;
+    } else if (target.kind === 'css') {
+      try { element = document.querySelector(target.selector); } catch {}
+    } else if (target.kind === 'role') {
+      const roleWanted = target.role.toLowerCase();
+      element = collected.find((el) => {
+        const r = (el.getAttribute('role') || '').toLowerCase() || (el.localName === 'a' ? 'link' : el.localName === 'select' ? 'combobox' : (el.localName === 'textarea' || (el.localName === 'input' && el.type !== 'hidden')) ? 'textbox' : el.localName);
+        if (r !== roleWanted) return false;
+        if (target.name) {
+          const name = el.getAttribute('aria-label') || (el.textContent || '').replace(/\\s+/g, ' ').trim();
+          return target.exact ? name === target.name : name.includes(target.name);
+        }
+        return true;
+      }) ?? null;
+    } else if (target.kind === 'text') {
+      element = collected.find((el) => {
+        const name = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+        return target.exact ? name === target.text : name.includes(target.text);
+      }) ?? null;
+    }
+    if (!element) return { ok: false, error: 'target not found' };
+    element.scrollIntoView({ block: 'center' });
+    if (selectValue !== null) {
+      if (element.localName !== 'select') return { ok: false, error: 'target is not a select' };
+      const option = [...element.options].find((o) => o.value === selectValue || o.text.trim() === selectValue);
+      if (!option) return { ok: false, error: 'option not found' };
+      element.value = option.value;
+      element.dispatchEvent(new Event('input', { bubbles: true }));
+      element.dispatchEvent(new Event('change', { bubbles: true }));
+      return { ok: true };
+    }
+    if (typeText !== null) {
+      element.focus();
+      if (element.isContentEditable) { element.textContent = typeText; }
+      else if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+        element.value = typeText;
+        element.dispatchEvent(new Event('input', { bubbles: true }));
+        element.dispatchEvent(new Event('change', { bubbles: true }));
+      } else return { ok: false, error: 'target is not a text input' };
+      return { ok: true };
+    }
+    element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    element.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    element.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    element.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    return { ok: true };
+  })()`;
+}
+
+/** 控制键的 Windows VK 码（常用子集；单字符键走 insertText 不经过这里）。 */
+const NAMED_KEYS: Record<string, number> = {
+  Enter: 13, Tab: 9, Escape: 27, Backspace: 8, Delete: 46,
+  ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39,
+  Home: 36, End: 35, PageUp: 33, PageDown: 34,
+};
+
+function namedKeyCode(key: string): number {
+  return NAMED_KEYS[key] ?? 0;
+}
+
+function modifierBits(modifiers: string[]): number {
+  let bits = 0;
+  if (modifiers.includes("Alt")) bits |= 1;
+  if (modifiers.includes("Control")) bits |= 2;
+  if (modifiers.includes("Meta")) bits |= 4;
+  if (modifiers.includes("Shift")) bits |= 8;
+  return bits;
+}
+
+/* ─────────── 引擎 ─────────── */
+
+export class BrowserCdp {
+  private readonly contents: WebContents;
+  private attached = false;
+  private readonly tabId: string;
+
+  constructor(tabId: string, contents: WebContents) {
+    this.tabId = tabId;
+    this.contents = contents;
+  }
+
+  /** 惰性 attach：首次 CDP 调用时挂 debugger（detach 状态由调用方在 tab 关闭时处理）。 */
+  private ensureAttached(): void {
+    if (this.attached) return;
+    if (!this.contents.debugger.isAttached()) {
+      this.contents.debugger.attach("1.3");
+    }
+    this.attached = true;
+  }
+
+  detach(): void {
+    if (this.attached && this.contents.debugger.isAttached()) {
+      try {
+        this.contents.debugger.detach();
+      } catch {
+        /* 已分离 = 目标状态 */
+      }
+    }
+    this.attached = false;
+  }
+
+  async send<T = Record<string, unknown>>(method: string, params?: Record<string, unknown>): Promise<T> {
+    this.ensureAttached();
+    return (await this.contents.debugger.sendCommand(method, params ?? {})) as T;
+  }
+
+  /**
+   * 语义快照。两遍收集：一遍扫描定位 + 一遍补元数据。
+   * 文本按 viewport 内/外两段拼接；预算截断在 truncated 里显式告知。
+   */
+  async snapshot(input: SnapshotInput): Promise<BrowserSnapshot> {
+    const scanResult = await this.send<{ result: { value: {
+      matches: Array<{ tag: string; ariaRole: string }>;
+      text: { inView: string; outside: string };
+      scanned: number;
+      hasVisualSurface: boolean;
+      hitLimit: boolean;
+    } } }>("Runtime.evaluate", {
+      expression: buildScannerExpression(SNAPSHOT_BUDGET.maxCandidates),
+      returnByValue: true,
+    });
+    const scan = scanResult.result.value;
+
+    const elements: SnapshotElement[] = [];
+    if (scan.matches.length > 0) {
+      const metaResult = await this.send<{ result: { value: Array<{
+        index: number; role: string; name: string; description: string; value: string | null; states: string[];
+      }> } }>("Runtime.evaluate", {
+        expression: buildMetadataExpression(scan.matches.length),
+        returnByValue: true,
+      });
+      const byIndex = new Map(metaResult.result.value.map((m) => [m.index, m]));
+      for (let i = 0; i < scan.matches.length && elements.length < SNAPSHOT_BUDGET.maxElements; i += 1) {
+        const match = scan.matches[i];
+        const info = byIndex.get(i);
+        const states = info?.states ?? [];
+        elements.push({
+          ref: `${input.revision}:main:${i}`,
+          role: info?.role || match.ariaRole || "generic",
+          name: (info?.name ?? "").slice(0, SNAPSHOT_BUDGET.maxNameLength),
+          description: (info?.description ?? "").slice(0, SNAPSHOT_BUDGET.maxNameLength),
+          tag: match.tag,
+          value: info?.value ?? null,
+          states,
+          disabled: states.includes("disabled"),
+        });
+      }
+    }
+
+    const textParts: string[] = [];
+    let used = 0;
+    for (const part of [scan.text.inView, scan.text.outside]) {
+      if (used >= SNAPSHOT_BUDGET.maxText) break;
+      const take = part.slice(0, SNAPSHOT_BUDGET.maxText - used);
+      textParts.push(take);
+      used += take.length;
+    }
+    const text = textParts.join(" ").replace(/\s+/g, " ").trim();
+
+    return {
+      tabId: input.tabId,
+      revision: input.revision,
+      title: this.contents.getTitle().slice(0, 500),
+      url: this.contents.getURL(),
+      loading: this.contents.isLoading(),
+      // 视口用页面自身的 CSS 视口尺寸（由页面内 collect 阶段得知），host 层
+      // 没有 WebContents→window 的同步查询 API，窗口尺寸由 host 补充
+      viewport: { width: 1280, height: 800 },
+      text,
+      elements,
+      truncated: scan.hitLimit || text.length >= SNAPSHOT_BUDGET.maxText || elements.length >= SNAPSHOT_BUDGET.maxElements,
+      hasVisualSurface: scan.hasVisualSurface,
+    };
+  }
+
+  /* ─────────── 动作 ─────────── */
+
+  async click(target: BrowserTarget): Promise<{ ok: boolean; error?: string }> {
+    return this.runActionExpression({ type: "click", target });
+  }
+
+  async type(target: BrowserTarget, text: string): Promise<{ ok: boolean; error?: string }> {
+    if (text.length > BROWSER_INPUT_LIMITS.actionText) throw new Error("text too long");
+    return this.runActionExpression({ type: "type", target, text });
+  }
+
+  async selectOption(target: BrowserTarget, value: string): Promise<{ ok: boolean; error?: string }> {
+    return this.runActionExpression({ type: "select_option", target, value });
+  }
+
+  private async runActionExpression(action:
+    | { type: "click"; target: BrowserTarget }
+    | { type: "type"; target: BrowserTarget; text: string }
+    | { type: "select_option"; target: BrowserTarget; value: string }): Promise<{ ok: boolean; error?: string }> {
+    const result = await this.send<{ result: { value: { ok: boolean; error?: string } }; exceptionDetails?: unknown }>(
+      "Runtime.evaluate",
+      { expression: buildActionExpression(action), returnByValue: true, awaitPromise: true },
+    );
+    if (result.exceptionDetails) {
+      return { ok: false, error: `page exception: ${JSON.stringify(result.exceptionDetails).slice(0, 300)}` };
+    }
+    return result.result.value;
+  }
+
+  /** 按键：单字符走 insertText，控制键走 Input 域 keyDown/keyUp 对。 */
+  async press(key: string, modifiers: string[] = []): Promise<void> {
+    if (key.length === 1 && !modifiers.length) {
+      await this.send("Input.insertText", { text: key });
+      return;
+    }
+    const vk = namedKeyCode(key);
+    const mods = modifierBits(modifiers);
+    await this.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key, windowsVirtualKeyCode: vk, modifiers: mods });
+    await this.send("Input.dispatchKeyEvent", { type: "keyUp", key, windowsVirtualKeyCode: vk, modifiers: mods });
+  }
+
+  async scroll(deltaY: number): Promise<void> {
+    await this.send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: 640, y: 400,
+      deltaX: 0, deltaY,
+    });
+  }
+
+  /** 只读脚本执行。调用方负责标记"该 origin 已被 agent 脚本触碰"。 */
+  async evaluate(expression: string): Promise<{ value: unknown; truncated: boolean }> {
+    if (expression.length > BROWSER_INPUT_LIMITS.expression) throw new Error("expression too long");
+    const result = await this.send<{ result: { value?: unknown }; exceptionDetails?: unknown }>("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (result.exceptionDetails) {
+      throw new Error(`Page script failed: ${JSON.stringify(result.exceptionDetails).slice(0, 500)}`);
+    }
+    const json = JSON.stringify(result.result.value ?? null) ?? "null";
+    return { value: result.result.value ?? null, truncated: json.length > BROWSER_INPUT_LIMITS_SAFE.jsValueBytes };
+  }
+
+  /** 截屏（JPEG）。canvas/video 场景的兜底。 */
+  async screenshot(): Promise<Buffer> {
+    const result = await this.send<{ data: string }>("Page.captureScreenshot", { format: "jpeg", quality: 80 });
+    return Buffer.from(result.data, "base64");
+  }
+
+  /** 等待条件。text 轮询页内文本；url/state 查 WebContents 自身状态。 */
+  async waitFor(cond: { text?: string; url?: string; state?: "load" | "domcontentloaded" | "dom-quiet" }, timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + Math.min(Math.max(timeoutMs, 0), 30_000);
+    for (;;) {
+      if (cond.state) {
+        if (!this.contents.isLoading()) return;
+      } else if (cond.url) {
+        if (this.contents.getURL().includes(cond.url)) return;
+      } else if (cond.text) {
+        const needle = JSON.stringify(cond.text.slice(0, 2000));
+        const found = await this.send<{ result: { value: boolean } }>("Runtime.evaluate", {
+          expression: `!!(document.body && document.body.innerText && document.body.innerText.includes(${needle}))`,
+          returnByValue: true,
+        });
+        if (found.result.value) return;
+      } else {
+        return; // 无条件 = 只等 settle
+      }
+      if (Date.now() > deadline) throw new Error("wait_for timed out");
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  }
+}
