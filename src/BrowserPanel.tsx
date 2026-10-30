@@ -104,19 +104,34 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
     }
   }, [rt, threadId, addressDraft, refresh]);
 
+  /** 地址栏回车：有 active tab 时在当前 tab 导航（host.navigate），否则开新 tab。 */
   const navigateActive = useCallback(async () => {
-    if (!activeId || !addressDraft.trim()) return;
+    if (!addressDraft.trim()) return;
     setBusy(true);
     try {
-      // navigate 是 agent 工具；用户在地址栏导航用 open 语义（同 URL 会复用 tab 吗——
-      // 一期 open 每次新 tab，地址栏导航对 active tab 用 close+open 之外的正确路径：
-      // 这里经 browserOpen 打开新地址（主进程后续可加 navigate-by-tab 通道，见 ADR 备注）
-      await rt.browserOpen({ threadId, url: addressDraft.trim() });
+      if (activeId) {
+        const res = await rt.browserNavigate({ threadId, tabId: activeId, url: addressDraft.trim() });
+        if (!res.ok) await rt.browserOpen({ threadId, url: addressDraft.trim() }); // tab 已关等场景兜底
+      } else {
+        await rt.browserOpen({ threadId, url: addressDraft.trim() });
+      }
       await refresh();
     } finally {
       setBusy(false);
     }
   }, [rt, threadId, activeId, addressDraft, refresh]);
+
+  /** 前进/后退/刷新（当前 tab）。 */
+  const navDirection = useCallback(async (direction: "back" | "forward" | "reload") => {
+    if (!activeId) return;
+    setBusy(true);
+    try {
+      await rt.browserNavigate({ threadId, tabId: activeId, direction });
+      await refresh();
+    } finally {
+      setBusy(false);
+    }
+  }, [rt, threadId, activeId, refresh]);
 
   const closeTab = useCallback(async (tabId: string) => {
     await rt.browserClose({ threadId, tabId });
@@ -217,6 +232,13 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
           }}
           style={{ flex: 1, fontSize: 12, padding: "4px 8px", borderRadius: 6, border: "1px solid rgba(0,0,0,0.12)" }}
         />
+        {activeId ? (
+          <>
+            <button type="button" title="后退" disabled={busy} onClick={() => void navDirection("back")} style={{ fontSize: 12, padding: "2px 8px" }}>‹</button>
+            <button type="button" title="前进" disabled={busy} onClick={() => void navDirection("forward")} style={{ fontSize: 12, padding: "2px 8px" }}>›</button>
+            <button type="button" title="刷新" disabled={busy} onClick={() => void navDirection("reload")} style={{ fontSize: 12, padding: "2px 8px" }}>⟳</button>
+          </>
+        ) : null}
         <button type="button" disabled={busy} onClick={() => void (activeId ? navigateActive() : openUrl())} style={{ fontSize: 12, padding: "2px 10px" }}>
           {tabs.length ? "前往" : "打开"}
         </button>

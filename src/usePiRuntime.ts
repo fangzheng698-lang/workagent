@@ -1414,6 +1414,11 @@ export function usePiRuntime() {
     if (!b) return { ok: false, error: "no bridge" };
     return b.browserClose(payload);
   }, []);
+  const browserNavigate = useCallback(async (payload: { threadId: string; tabId: string; url?: string; direction?: "back" | "forward" | "reload" }) => {
+    const b = bridge();
+    if (!b) return { ok: false, error: "no bridge" };
+    return b.browserNavigate(payload);
+  }, []);
   const browserTakeover = useCallback(async (payload: { tabId: string; held: boolean }) => {
     const b = bridge();
     if (!b) return { ok: false };
@@ -2058,7 +2063,7 @@ export function usePiRuntime() {
     installSkill, uninstallSkill, scanSkillRepo,
     memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
     memoryCuration, memoryConfirm, memoryDelete, contextBudget, contextPayoff,
-    browserState, browserOpen, browserClose, browserTakeover, browserRect,
+    browserState, browserOpen, browserClose, browserNavigate, browserTakeover, browserRect,
     setContextPrune, contextPruneInfo, contextPruneSettings,
     skillCreate, diary, deleteConversation, renameConversation, moveConversation, openConversationWindow, contextBreakdown, compactRecall,
     workspaceStats, workspaceClean, historyCount,

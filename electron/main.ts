@@ -1927,6 +1927,21 @@ app.whenReady().then(() => {
     }
   });
 
+  /** 用户地址栏在当前 tab 导航（与 agent navigate 工具同一条 host 路径）。 */
+  ipcMain.handle("cerebro:browser:navigate", async (_e, payload: { threadId: string; tabId: string; url?: string; direction?: "back" | "forward" | "reload" }) => {
+    const host = sharedBrowser();
+    if (!host) return { ok: false as const, error: "browser unavailable" };
+    try {
+      const snapshot = await host.navigate(String(payload.tabId), { threadId: String(payload.threadId ?? ""), agentId: null }, {
+        ...(payload.url !== undefined ? { url: String(payload.url) } : {}),
+        ...(payload.direction !== undefined ? { direction: payload.direction } : {}),
+      });
+      return { ok: true as const, snapshot };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
   /** 用户接管/释放：held=true 时 agent 的 tab 工具全部被拒。 */
   ipcMain.handle("cerebro:browser:takeover", (_e, payload: { tabId: string; held: boolean }) => {
     const host = sharedBrowser();

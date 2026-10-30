@@ -114,6 +114,8 @@ contextBridge.exposeInMainWorld("cerebro", {
     ipcRenderer.invoke("cerebro:browser:open", payload),
   browserClose: (payload: { threadId: string; tabId: string }) =>
     ipcRenderer.invoke("cerebro:browser:close", payload),
+  browserNavigate: (payload: { threadId: string; tabId: string; url?: string; direction?: "back" | "forward" | "reload" }) =>
+    ipcRenderer.invoke("cerebro:browser:navigate", payload),
   browserTakeover: (payload: { tabId: string; held: boolean }) =>
     ipcRenderer.invoke("cerebro:browser:takeover", payload),
   /** 面板区域变化时对位 WebContentsView；null = 面板收起。 */

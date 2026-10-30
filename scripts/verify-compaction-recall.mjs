@@ -227,10 +227,19 @@ try {
     dumpText.includes("RECALL-SMALL-OK"),
     "只注入了路径或元数据，模型拿不到实际内容",
   );
+  /*
+   * 只检查**注入块内部**没有大文件内容。
+   *
+   * 不能拿整个 dumpText 判断：模型第一轮真的 read 过 huge 文件（门禁让它读的），
+   * 那条 tool result 就带着 BIG 内容留在历史里 —— 那是用户指令的正当产物，
+   * 不是"注入块把大文件塞进去"。实测 JSON 转义后恰好在全 dump 上误判。
+   */
+  const blockMatch = /<post-compaction-file-state>[\s\S]*?<\/post-compaction-file-state>/.exec(dumpText);
+  const blockText = blockMatch ? blockMatch[0] : "";
   check(
     "注入块没有把大文件塞进去（预算与单文件上限都生效）",
-    !dumpText.includes("BIG\\nBIG\\nBIG\\nBIG\\nBIG\\nBIG\\nBIG\\nBIG\\nBIG\\nBIG\\nBIG"),
-    "大文件被注入，预算失效",
+    blockText !== "" && !blockText.includes("BIG\nBIG\nBIG") && !blockText.includes("huge-target"),
+    blockText === "" ? "注入块未找到" : "大文件被注入，预算失效",
   );
 } finally {
   try {
