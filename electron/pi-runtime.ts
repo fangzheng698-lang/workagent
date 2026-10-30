@@ -211,6 +211,7 @@ import type { BrowserWindow } from "electron";
 import { BrowserHost } from "./cerebro/browser/browser-host.js";
 import { buildBrowserTools } from "./cerebro/browser/browser-tool-bridge.js";
 import { buildDelegateTaskTool } from "./cerebro/subagent/delegate-tool.js";
+import { captureWorkspaceChanges } from "./cerebro/workspace-changes.js";
 import {
   mergeProviderFacts,
   recallViaProvider,
@@ -467,6 +468,8 @@ export type RuntimeEvent =
   | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
   /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
+  /** 轮次级工作区改动快照（git status/diff，fail-open 可能不出现）。 */
+  | { type: "workspace-changes"; snapshot: { files: Array<{ path: string; status: string; added: number; removed: number }>; totalAdded: number; totalRemoved: number; hasUntracked: boolean } }
   /** 自动记忆萃取结论（本轮沉淀进 MEMORY.md / USER.md 多少条；仅真写入时发出）。 */
   | { type: "memory-updated"; applied: number; skipped: number }
   /** 技能草案。只通知，不表示已安装。preview 是步骤摘要，不是已写入的技能。 */
@@ -2319,6 +2322,12 @@ export class PiRuntime {
          * 异步执行、不 await —— 复核再慢也不能拖住"本轮已结束"的判定。
          */
         void this.runSelfReview();
+        /**
+         * 轮次级工作区改动快照（deliverables 思路）：异步、不 await、
+         * fail-open（非 git 目录直接 null）。emit 给渲染层画
+         * "本轮改了这些文件"折叠卡。
+         */
+        void this.captureTurnWorkspaceChanges();
         /**
          * 自动记忆萃取：与自评同模式 —— 异步、不 await、fail-open。
          * 萃取再慢也不能拖住"本轮已结束"的判定。
@@ -5735,6 +5744,16 @@ export class PiRuntime {
   /** delegate_task 的轨迹根目录（CEREBRO_USER_DATA 或默认 userData）。 */
   delegateUserDataDir(): string {
     return process.env.CEREBRO_USER_DATA || path.join(app.getPath("appData"), "cortex");
+  }
+
+  /** 轮次级工作区快照：git status/diff → workspace-changes 事件。 */
+  private async captureTurnWorkspaceChanges(): Promise<void> {
+    try {
+      const snapshot = await captureWorkspaceChanges(this.workspace);
+      if (snapshot) this.emit({ type: "workspace-changes", snapshot });
+    } catch {
+      /* fail-open */
+    }
   }
 
   private pendingSecretInputs = new Map<string, (v: string | null) => void>();

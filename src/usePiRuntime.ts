@@ -232,6 +232,13 @@ export function usePiRuntime() {
   const [selfReview, setSelfReview] = useState<{
     confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[];
   } | null>(null);
+  /** 本轮工作区改动快照（git status/diff；turn-end 时覆盖）。 */
+  const [workspaceChanges, setWorkspaceChanges] = useState<{
+    files: Array<{ path: string; status: string; added: number; removed: number }>;
+    totalAdded: number;
+    totalRemoved: number;
+    hasUntracked: boolean;
+  } | null>(null);
   /** 完成门禁结论：证据是否充分（与自评是两个维度）。 */
   const [gate, setGate] = useState<{
     decision: "pass" | "fail" | "skip"; failures: string[]; reason: string;
@@ -450,6 +457,11 @@ export function usePiRuntime() {
         case "self-review":
           // 新的自评覆盖上一次；pass 也存，前端自行决定是否折叠显示
           setSelfReview(e.result);
+          return;
+
+        case "workspace-changes":
+          // 本轮工作区改动快照：覆盖式（一轮一份），渲染层画折叠卡
+          setWorkspaceChanges(e.snapshot);
           return;
 
         case "completion-gate":
@@ -2068,6 +2080,7 @@ export function usePiRuntime() {
     projectMemory, saveProjectMemory,
     filetree, skills, chooseFiles, savePastedImage, runShell, pushShellResult,
     approvals, approvalBusy, decideApproval, retry,
+    workspaceChanges,
     secretInput, setSecretInput,
     skillDraft, skillDraftBusy, confirmSkillDraft,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,

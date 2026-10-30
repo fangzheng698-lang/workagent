@@ -2208,6 +2208,10 @@ export default function ChatPage({
         )}
         {/* 绕过审计：只在隔离真的可能被绕时出现，不与其他提示重复 */}
         {rt.bypass.length > 0 && <BypassNote findings={rt.bypass} />}
+        {/* 轮次级工作区改动（deliverables 思路）：本轮改了哪些文件，+N −M */}
+        {rt.workspaceChanges && rt.workspaceChanges.files.length > 0 && (
+          <WorkspaceChangesCard snapshot={rt.workspaceChanges} />
+        )}
       </div>
       {/*
         「回到最新」只在跟随被解除时出现。
@@ -2328,6 +2332,56 @@ function SelfReviewNote({ review }: {
  * 用琥珀色而非红色：桌面版是诊断式门禁，不阻断 —— 答复已经给用户了，
  * 这条只是"你可能还想追问一下"的提示。
  */
+/** 本轮工作区改动折叠卡（对齐 deepseek-harness deliverables 的展示语义）。 */
+function WorkspaceChangesCard({
+  snapshot,
+}: {
+  snapshot: {
+    files: Array<{ path: string; status: string; added: number; removed: number }>;
+    totalAdded: number;
+    totalRemoved: number;
+    hasUntracked: boolean;
+  };
+}) {
+  const [open, setOpen] = useState(false);
+  const statusLabel: Record<string, string> = { M: "改", A: "增", D: "删", R: "移", "?": "新" };
+  return (
+    <div className="workspace-changes" style={{ margin: "4px 0" }}>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        style={{
+          display: "inline-flex", alignItems: "center", gap: 6,
+          border: 0, background: "transparent", cursor: "pointer",
+          fontSize: 11.5, color: "#5c6b85", padding: "2px 0",
+        }}
+      >
+        <span style={{ fontWeight: 500 }}>本轮改动 {snapshot.files.length} 个文件</span>
+        <em style={{ color: "#2e9e5b", fontStyle: "normal" }}>+{snapshot.totalAdded}</em>
+        <em style={{ color: "#d95c4a", fontStyle: "normal" }}>−{snapshot.totalRemoved}</em>
+        {snapshot.hasUntracked ? <span style={{ color: "#b58900" }}>(含未跟踪文件)</span> : null}
+        <span style={{ color: "#9aa6bc" }}>{open ? "▾" : "▸"}</span>
+      </button>
+      {open ? (
+        <div style={{ margin: "4px 0 0 14px", display: "flex", flexDirection: "column", gap: 2 }}>
+          {snapshot.files.map((f) => (
+            <div key={`${f.status}:${f.path}`} style={{ display: "flex", gap: 8, fontSize: 11.5, alignItems: "baseline" }}>
+              <span style={{ color: "#8b98ac", width: 14, textAlign: "center", flexShrink: 0 }}>{statusLabel[f.status?.[0]] ?? "改"}</span>
+              <span style={{ color: "#37424f", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{f.path}</span>
+              {f.added > 0 || f.removed > 0 ? (
+                <span style={{ flexShrink: 0 }}>
+                  {f.added > 0 && <em style={{ color: "#2e9e5b", fontStyle: "normal" }}>+{f.added}</em>}
+                  {f.removed > 0 && <em style={{ color: "#d95c4a", fontStyle: "normal", marginLeft: 4 }}>−{f.removed}</em>}
+                </span>
+              ) : null}
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function GateNote({ gate, review }: {
   gate: { decision: string; failures: string[]; reason: string };
   review: { confidence: number; verdict: string; issues: string[] } | null;
