@@ -635,9 +635,18 @@ export class BrowserHost {
   }
 
   private layoutAttachedView(): void {
-    if (!this.attachedViewId || !this.browserRect) return;
+    if (!this.attachedViewId) return;
     const tab = this.tabs.get(this.attachedViewId);
     if (!tab) return;
+    if (!this.browserRect || this.browserRect.width <= 0 || this.browserRect.height <= 0) {
+      // 面板收起：把 view 从窗口移除——native 层在 renderer 之上，
+      // 留在窗口里（哪怕移到角落）也可能压住其他 UI
+      this.mainWindow.contentView.removeChildView(tab.view);
+      return;
+    }
+    if (!this.mainWindow.contentView.children.includes(tab.view)) {
+      this.mainWindow.contentView.addChildView(tab.view);
+    }
     tab.view.setBounds({ ...this.browserRect });
   }
 
