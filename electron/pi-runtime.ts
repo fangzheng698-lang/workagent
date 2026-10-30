@@ -210,6 +210,7 @@ import { buildMemorySearchTool } from "./cerebro/memory-search-tool.js";
 import type { BrowserWindow } from "electron";
 import { BrowserHost } from "./cerebro/browser/browser-host.js";
 import { buildBrowserTools } from "./cerebro/browser/browser-tool-bridge.js";
+import { buildDelegateTaskTool } from "./cerebro/subagent/delegate-tool.js";
 import {
   mergeProviderFacts,
   recallViaProvider,
@@ -5731,6 +5732,11 @@ export class PiRuntime {
     return this.opts.conversationId ?? "";
   }
 
+  /** delegate_task 的轨迹根目录（CEREBRO_USER_DATA 或默认 userData）。 */
+  delegateUserDataDir(): string {
+    return process.env.CEREBRO_USER_DATA || path.join(app.getPath("appData"), "cortex");
+  }
+
   private pendingSecretInputs = new Map<string, (v: string | null) => void>();
 
   /**
@@ -10591,7 +10597,24 @@ function sessionToolsFor(rt: PiRuntime, cwd: string): ToolDefinition[] {
     taskToolFor(rt),
     memorySearchToolFor(rt),
     ...browserToolsFor(rt),
+    ...delegateToolsFor(rt),
     ...capabilityToolsFor(rt),
+  ];
+}
+
+/**
+ * delegate_task：把自包含子任务委派给外部 agent CLI（claude-code/codex）。
+ * CEREBRO_DELEGATE_TOOLS=0 一键关闭（外部 agent 的破坏面不在 Cortex
+ * 审批体系内，保守默认只在显式开启时暴露……不，反过来：默认开，
+ * 出问题可关——与浏览器同模式）。
+ */
+function delegateToolsFor(rt: PiRuntime): ToolDefinition[] {
+  if (process.env.CEREBRO_DELEGATE_TOOLS === "0") return [];
+  return [
+    buildDelegateTaskTool({
+      userDataDir: () => rt.delegateUserDataDir(),
+      cwd: () => rt.workspace,
+    }),
   ];
 }
 
