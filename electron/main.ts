@@ -249,7 +249,21 @@ function applyPreset(
   const overrideTrust = opts?.overrideTrust !== false;
   const trust = overrideTrust ? preset.trust : (runtime.currentTrust ?? preset.trust);
   if (overrideTrust) runtime.setTrust(preset.trust);
-  runtime.setPersona(preset.persona);
+  /**
+   * 底座语义：Cortex 编码（coding 预设）是所有专家的底层能力。
+   *
+   * 非 coding 专家的 persona 头部注入一段"底座声明"——让模型明确
+   * 自己的编码/工具/检查点能力继承自 Cortex 编码底座，领域知识只是
+   * 在其上叠加的方法论。没有这段声明，切换到方案专家后模型可能表现
+   * 得"只会写方案"，连读文件都犹豫——那不是能力丢失，是身份认知丢失。
+   * coding 预设本身不加（它就是底座）。
+   */
+  const BASE_IDENTITY = preset.id === "coding"
+    ? ""
+    : "你是 Cortex 编码底座上的领域专家：文件读写、代码编写、命令执行、" +
+      "检查点回退等工程能力继承自 Cortex 编码智能体，请像编码智能体一样" +
+      "主动使用工具完成任务；领域方法论只决定你『怎么把活干好』。\n\n";
+  runtime.setPersona(preset.id === "coding" ? preset.persona : BASE_IDENTITY + preset.persona);
   const activeTools = runtime.setActiveTools(preset.tools);
   /**
    * 技能域跟着预设切换。

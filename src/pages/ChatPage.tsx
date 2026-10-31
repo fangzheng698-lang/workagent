@@ -303,9 +303,28 @@ export default function ChatPage({
     textareaRef: taRef,
     skills,
     files,
+    experts: (rt.settings?.agents ?? []).map((a) => ({
+      id: a.id, name: a.name, desc: a.desc || "", tone: a.tone, isBase: a.id === "coding",
+    })),
+    onPickExpert: (id) => {
+      const hit = (rt.settings?.agents ?? []).find((a) => a.id === id);
+      if (!hit) { notify(`专家 ${id} 不存在`); return; }
+      void (async () => {
+        const r = await rt.applyPreset(hit);
+        notify(r.ok
+          ? `已切换到「${hit.name}」${hit.id === "coding" ? "（底座）" : ""}：工具 ${r.activeTools.length} 个`
+          : `切换失败：${r.error}`);
+      })();
+    },
     onRunShell: (c, o) => void runShell(c, o),
     onCommand: (name) => {
-      const action = classifyOutgoing(`/${name}`, false);
+      const action = classifyOutgoing(`/${name}`, false, {
+        expertNames: (rt.settings?.agents ?? []).map((a) => ({ id: a.id, name: a.name })),
+      });
+      if (action.kind === "expert") {
+        notify(resolveExpertSwitch(action.target));
+        return;
+      }
       if (action.kind === "compact" || action.kind === "undo") {
         void (async () => {
           const r = action.kind === "compact" ? await rt.compact() : await rt.undo();
@@ -911,6 +930,7 @@ export default function ChatPage({
     if (clean.startsWith("/") && attachments.length === 0) {
       const action = classifyOutgoing(clean, rt.streaming, {
         skillNames: skills.map((s) => s.name),
+        expertNames: (rt.settings?.agents ?? []).map((a) => ({ id: a.id, name: a.name })),
       });
       if (action.kind === "reject") {
         notify(action.message);
@@ -926,6 +946,12 @@ export default function ChatPage({
         setPrompt("");
         saveDraft(activeConvId, "");
         openRewind(action.scope);
+        return;
+      }
+      if (action.kind === "expert") {
+        setPrompt("");
+        saveDraft(activeConvId, "");
+        notify(resolveExpertSwitch(action.target));
         return;
       }
       if (action.kind === "compact" || action.kind === "undo" || action.kind === "thinking") {
@@ -1312,6 +1338,40 @@ export default function ChatPage({
   const ctxPercent = rt.snapshot?.context?.percent ?? rt.ctx?.percent ?? null;
   const trustLabel = rt.trust === "partial" ? "部分信任" : "完全信任";
   const activePreset = rt.settings?.agents.find((a) => a.id === rt.activePresetId);
+
+  /**
+   * `/expert` 的解析与执行。三态：
+   *   · 无参   → 列出全部专家（附当前标记），提示可用 @ 或 /expert <名字>
+   *   · 名字/id → 前缀匹配，唯一命中即切换（applyPreset），0 或多命中给提示
+   *   · coding → 回到底座（所有专家的编码与工具能力都继承它）
+   */
+  const resolveExpertSwitch = (target: string | null): string => {
+    const agents = rt.settings?.agents ?? [];
+    if (!target) {
+      const lines = agents.map((a) => `${a.id === rt.activePresetId ? "▸" : " "} ${a.name}${a.id === "coding" ? "（底座）" : ""}：${a.desc || "（无说明）"}`);
+      return `可用专家：\n${lines.join("\n")}\n\n用 /expert <名字> 切换，或在输入框 @ 后选择。`;
+    }
+    const lower = target.toLowerCase();
+    const hits = agents.filter((a) => a.id === lower || a.name === target || a.name.toLowerCase().startsWith(lower));
+    if (hits.length === 0) {
+      return `没有叫「${target}」的专家。可用：${agents.map((a) => a.name).join("、")}`;
+    }
+    if (hits.length > 1) {
+      return `「${target}」命中多个专家：${hits.map((a) => a.name).join("、")}。请用更完整的名字。`;
+    }
+    const hit = hits[0];
+    if (hit.id === rt.activePresetId) return `已在「${hit.name}」上。`;
+    void (async () => {
+      const r = await rt.applyPreset(hit);
+      notify(r.ok
+        ? r.trust === "full"
+          ? `已切换到「${hit.name}」${hit.id === "coding" ? "（底座）" : ""}：${r.activeTools.length} 个工具 · 完全信任`
+          : `已切换到「${hit.name}」：${r.activeTools.length} 个工具 · 部分信任`
+        : `切换失败：${r.error}`);
+    })();
+    return `正在切换到「${hit.name}」…`;
+  };
+
   /**
    * 工具数显示**以 runtime 快照为准**，预设定义只作回落。
    *
@@ -1944,7 +2004,7 @@ export default function ChatPage({
         {activePreset && (
           <div className="preset-hint">
             <Bot size={14} />
-            当前配置「{activePreset.name}」：{activeToolCount} 个工具 · {trustLabel}
+            当前配置「{activePreset.name}」{activePreset.id !== "coding" ? "（基于 Cortex 编码底座）" : "（底座）"}：{activeToolCount} 个工具 · {trustLabel} · @ 或 /expert 可切换
           </div>
         )}
         {/* 首页也要挂：空会话时按 /rewind 是最常见的场景 */}

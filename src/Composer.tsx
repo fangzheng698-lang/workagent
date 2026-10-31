@@ -16,7 +16,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { rankFileCandidates } from "./file-candidates";
 import { isPreviewableImage } from "./paste-image";
-import { FileText, FolderOpen, Sparkles, SquareTerminal, X } from "lucide-react";
+import { Bot, FileText, FolderOpen, Sparkles, SquareTerminal, X } from "lucide-react";
 import type { SkillInfo } from "./bridge";
 import { detectBackgroundShell } from "./modes";
 import { THINKING_LEVELS } from "./slash-commands";
@@ -36,6 +36,7 @@ export const BUILTIN_COMMANDS: Array<{ name: string; hint: string }> = [
   { name: "compact", hint: "压缩上下文，腾出窗口空间" },
   { name: "undo", hint: "撤销最近一次成功的文件改动" },
   { name: "rewind", hint: "回退到某个检查点（文件 / 对话 / 两者）" },
+  { name: "expert", hint: "切换专家：/expert 列出，/expert <名字> 切换，/expert coding 回底座" },
   ...THINKING_LEVELS.map((level) => ({
     name: `thinking ${level}`,
     hint: `本会话思考档位切到 ${level}`,
@@ -50,6 +51,8 @@ export interface Suggestion {
   kind: Prefix;
   /** 内置命令：选中即执行，不插入文本。 */
   builtin?: boolean;
+  /** 专家候选：选中即切换（onPickExpert），不插入文本。 */
+  expert?: boolean;
 }
 
 /**
@@ -105,7 +108,8 @@ export function SuggestionPop({
           <span className="suggest-ic">
             {s.kind === "!" ? <SquareTerminal size={14} />
               : s.kind === "/" ? <Sparkles size={14} />
-                : s.value.endsWith("/") ? <FolderOpen size={14} /> : <FileText size={14} />}
+                : s.expert ? <Bot size={14} />
+                  : s.value.endsWith("/") ? <FolderOpen size={14} /> : <FileText size={14} />}
           </span>
           <b>{s.label}</b>
           {s.hint ? <small>{s.hint}</small> : null}
@@ -130,11 +134,17 @@ export function usePrefixComposer(opts: {
   textareaRef: React.RefObject<HTMLTextAreaElement>;
   skills: SkillInfo[];
   files: string[];
+  /**
+   * 专家列表（@ 前缀第二候选组）。空数组 = 设置未加载，@ 只出文件。
+   * 选中专家走 onPickExpert 即执行（切换专家），不插入文本。
+   */
+  experts?: Array<{ id: string; name: string; desc: string; tone?: string; isBase?: boolean }>;
+  onPickExpert?: (id: string) => void;
   onRunShell: (cmd: string, opts?: { background?: boolean }) => void;
   /** 内置命令：选中即执行（不插入文本）。 */
   onCommand: (name: string) => void;
 }) {
-  const { value, setValue, textareaRef, skills, files, onRunShell, onCommand } = opts;
+  const { value, setValue, textareaRef, skills, files, experts = [], onPickExpert, onRunShell, onCommand } = opts;
   const [state, setState] = useState<{ prefix: Prefix; query: string; caret: number } | null>(null);
   const [active, setActive] = useState(0);
 
@@ -159,26 +169,39 @@ export function usePrefixComposer(opts: {
     }
     if (state.prefix === "@") {
       /**
-       * 文件候选要**排序**，不能只过滤。
+       * @ 现在有两类候选：**专家**（选中即切换）与文件（选中即引用）。
        *
-       * 原来 `filter(...).slice(0, 60)` 保留文件树的遍历顺序，于是
-       * 输入 `app` 时 `src/components/AppShell/index.tsx` 排在
-       * `src/app.ts` 前面，用户想要的 `ChatPage.tsx` 可能落到第 40 位。
-       * 排序判据（文件名命中 > 路径命中、前缀 > 中间、短路径优先）
-       * 在 `file-candidates.ts`，门禁可直接 import 验证。
+       * 为什么把专家挂进 @ 而不是新造前缀：@ 的语义本来就是"把某个
+       * 东西带进这轮对话"—— 引文件是把内容带进来，切专家是把能力
+       * 带进来。用户心智一致（@ 之后选目标），不用记第二个符号。
+       * 专家排文件之前：它是会话级决策，比单次文件引用更高频。
        */
-      return rankFileCandidates(files, q, 60).map((r) => ({
-        value: r.path,
-        label: r.path,
-        /**
-         * hint 只在"命中文件名"时补上目录，帮用户确认是哪个同名文件；
-         * 命中路径时 label 已经包含目录，再补就重复了。
-         */
-        ...(r.hitIn === "base" && r.base !== r.path
-          ? { hint: r.path.slice(0, r.path.length - r.base.length - 1) }
-          : {}),
-        kind: "@" as Prefix,
-      }));
+      const q = state.query;
+      const expertItems = experts
+        .filter((e) => !q || e.name.toLowerCase().includes(q) || e.desc.toLowerCase().includes(q))
+        .slice(0, 8)
+        .map((e) => ({
+          value: e.id,
+          label: e.name,
+          hint: (e.isBase ? "[底座] " : "") + e.desc.slice(0, 52),
+          kind: "@" as Prefix,
+          expert: true,
+        }));
+      return [
+        ...expertItems,
+        ...rankFileCandidates(files, q, 60).map((r) => ({
+          value: r.path,
+          label: r.path,
+          /**
+           * hint 只在"命中文件名"时补上目录，帮用户确认是哪个同名文件；
+           * 命中路径时 label 已经包含目录，再补就重复了。
+           */
+          ...(r.hitIn === "base" && r.base !== r.path
+            ? { hint: r.path.slice(0, r.path.length - r.base.length - 1) }
+            : {}),
+          kind: "@" as Prefix,
+        })),
+      ];
     }
     return [];
   }, [state, skills, files]);
@@ -201,6 +224,14 @@ export function usePrefixComposer(opts: {
       const line = value.slice(lineStart).trim();
       const bg = detectBackgroundShell(line);
       onRunShell(bg.command || line.replace(/^!\s*/, "").trim(), { background: bg.isBackground });
+      setValue("");
+      setState(null);
+      return;
+    }
+
+    /** 专家候选：选中即切换（不插入文本），与内置命令同一执行语义。 */
+    if (s.expert) {
+      onPickExpert?.(s.value);
       setValue("");
       setState(null);
       return;
