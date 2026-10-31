@@ -131,6 +131,7 @@
     "verify:skill-draft-loop": "node scripts/verify-skill-draft-loop.mjs",
     "verify:session-recall": "node scripts/verify-session-recall.mjs",
     "verify:install-outcome": "node scripts/verify-install-outcome.mjs",
+    "verify:worktree": "node scripts/verify-worktree.mjs",
     "verify:command-semantics:e2e": "node scripts/verify-command-semantics-e2e.mjs"
   },
   "dependencies": {
