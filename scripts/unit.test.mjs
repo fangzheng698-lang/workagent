@@ -984,15 +984,27 @@ test("域过滤 + 出厂索引：编码域只留自家技能，绝大多数被�
  */
 const { normalizeSettingsForTest } = await import("../dist-electron/cerebro/settings-store.js");
 
-test("老配置：内置预设补上 coding 域（默认值才对升级用户生效）", () => {
+test("老配置：内置预设补上各自的默认域（默认值才对升级用户生效）", () => {
   const s = normalizeSettingsForTest({
     agents: [
       { id: "coding", name: "C", desc: "", tools: [], trust: "full", persona: "", builtIn: true, tone: "blue" },
       { id: "review", name: "R", desc: "", tools: [], trust: "partial", persona: "", builtIn: true, tone: "violet" },
     ],
   });
+  /**
+   * 断言按预设逐个对齐：coding/review 补 coding 域；
+   * qclaw 移植的 solution-expert/bid-expert（迁移自动补进老配置）
+   * 补 [bid, office]。全部内置预设都必须有 domains —— 缺了就是
+   * "域过滤静默失效"（2026-10-25 的真实事故）。
+   */
+  const expected = {
+    coding: ["coding"],
+    review: ["coding"],
+    "solution-expert": ["bid", "office"],
+    "bid-expert": ["bid", "office"],
+  };
   for (const a of s.agents) {
-    assert.deepEqual(a.domains, ["coding"], `${a.id} 未补默认域`);
+    assert.deepEqual(a.domains, expected[a.id], `${a.id} 未补默认域`);
   }
 });
 

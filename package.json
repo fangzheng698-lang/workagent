@@ -133,6 +133,7 @@
     "verify:install-outcome": "node scripts/verify-install-outcome.mjs",
     "verify:worktree": "node scripts/verify-worktree.mjs",
     "verify:office-skills": "node scripts/verify-office-skills.mjs",
+    "verify:expert-presets": "node scripts/verify-expert-presets.mjs",
     "verify:command-semantics:e2e": "node scripts/verify-command-semantics-e2e.mjs"
   },
   "dependencies": {
