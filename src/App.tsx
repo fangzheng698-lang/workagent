@@ -405,6 +405,19 @@ export default function App() {
   };
 
   /** 点项目内的会话：必须带上 projectId，否则会切到租户级同名目录。 */
+  /**
+   * 轨迹视图（dsh 的"对话/轨迹"切换）：记下要看的会话 → 切换过去 →
+   * ChatPage 渲染 TraceFullscreen（复用 InspectorPanels 的 conv-timeline
+   * 合并链逻辑）。再点一次同会话菜单或视图内关闭按钮退出。
+   */
+  const [traceViewConvId, setTraceViewConvId] = useState<string | null>(null);
+  const viewTraceOf = async (convId: string, projectId: string) => {
+    setTraceViewConvId(convId);
+    if (!convId.startsWith(projectId || "")) {
+      await openProjectConversation(convId, projectId);
+    }
+  };
+
   const openProjectConversation = async (convId: string, projectId: string) => {
     setBusy(convId);
     const ok = await rt.switchConversation(convId, projectId);
@@ -632,6 +645,7 @@ export default function App() {
                                     onOpenWindow={() => void openConversationWindow(c.id)}
                                     onMove={(projectId) => void moveConversation(c.id, projectId)}
                                     onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
+                                    onViewTrace={() => { void viewTraceOf(c.id, p.id); }}
                                   />
                                 )}
                               </ConversationRow>
@@ -747,6 +761,7 @@ export default function App() {
                           onOpenWindow={() => void openConversationWindow(c.id)}
                           onMove={(projectId) => void moveConversation(c.id, projectId)}
                           onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
+                          onViewTrace={() => { void viewTraceOf(c.id, ""); }}
                         />
                       )}
                     </ConversationRow>
@@ -875,6 +890,8 @@ export default function App() {
           <ChatPage
             rt={rt}
             notify={notify}
+            traceViewConvId={traceViewConvId}
+            onExitTraceView={() => setTraceViewConvId(null)}
             isHome={isHome}
             onLeaveHome={() => { setIsHome(false); setHomeByUser(false); }}
             onOpenSettings={() => setPage("设置")}
@@ -1033,7 +1050,7 @@ export default function App() {
  */
 function ConversationMenu({
   id, path, label, active, pinned, archived, movable, projects,
-  onPin, onArchive, onUnarchive, onDelete, onRename, onShare, onOpenWindow, onMove, onBatch,
+  onPin, onArchive, onUnarchive, onDelete, onRename, onShare, onOpenWindow, onMove, onBatch, onViewTrace,
 }: {
   id: string;
   path: string;
@@ -1052,6 +1069,7 @@ function ConversationMenu({
   onOpenWindow: () => void;
   onMove: (projectId: string) => void;
   onBatch: () => void;
+  onViewTrace: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ x: 0, y: 0 });
@@ -1155,6 +1173,9 @@ function ConversationMenu({
             )}
             <button type="button" onClick={() => { void window.cerebro?.openPath(path); close(); }}>
               <FolderOpen size={15} /> 打开文件夹
+            </button>
+            <button type="button" onClick={() => { onViewTrace(); close(); }}>
+              <ListChecks size={15} /> 查看轨迹
             </button>
             <button type="button" onClick={() => { onBatch(); close(); }}>
               <ListChecks size={15} /> 批量操作

@@ -14,6 +14,7 @@ import { RewindMenu, type RewindItem } from "../RewindMenu";
 import { SkillDraftCard } from "../SkillDraftCard";
 import { ContextPopover } from "../ContextPopover";
 import { ModelPicker } from "../ModelPicker";
+import { TraceFullscreen } from "../InspectorPanels";
 import { PlusMenu } from "../PlusMenu";
 import { BackgroundTasks } from "../BackgroundTasks";
 import { groupTurns } from "../turn-group";
@@ -111,8 +112,12 @@ const SUGGESTIONS = [
 export default function ChatPage({
   rt, notify, isHome, onLeaveHome, onOpenSettings, children,
   onOpenConversation, onCreateProject,
+  traceViewConvId, onExitTraceView,
 }: {
   rt: Runtime; notify: (m: string) => void; isHome: boolean; onLeaveHome: () => void;
+  /** 轨迹视图：非 null 时主区渲染轨迹回放而非对话（dsh"对话/轨迹"切换）。 */
+  traceViewConvId: string | null;
+  onExitTraceView: () => void;
   /** 打开设置页（模型菜单里的"更多设置"用）。 */
   onOpenSettings: () => void;
   /**
@@ -2092,6 +2097,13 @@ export default function ChatPage({
           </div>
         </div>
       )}
+      {/*
+        轨迹全屏回放（dsh"对话/轨迹"切换）：从会话菜单"查看轨迹"进入。
+        只在非 home 时生效（home 没有会话可看）。
+      */}
+      {!isHome && traceViewConvId ? (
+        <TraceFullscreen rt={rt} title={traceViewConvId} onExit={onExitTraceView} />
+      ) : null}
       <div
         className="conversation"
         ref={follower.bindScrollRef}

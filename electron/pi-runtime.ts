@@ -5741,6 +5741,11 @@ export class PiRuntime {
     return this.opts.conversationId ?? "";
   }
 
+  /** 当前会话身份（定时任务触发判断是否需要重建 runtime）。 */
+  get sessionIdentity(): { tenantId: string; conversationId: string } {
+    return { tenantId: this.opts.tenantId, conversationId: this.opts.conversationId };
+  }
+
   /** delegate_task 的轨迹根目录（CEREBRO_USER_DATA 或默认 userData）。 */
   delegateUserDataDir(): string {
     return process.env.CEREBRO_USER_DATA || path.join(app.getPath("appData"), "cortex");

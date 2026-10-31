@@ -110,6 +110,7 @@ import {
   type TraceRecord,
 } from "./pi-runtime.js";
 import { initSharedBrowserHost, sharedBrowser } from "./pi-runtime.js";
+import { ScheduleStore, type ScheduleEntry } from "./cerebro/schedule-store.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
 import { canReuseRuntime } from "./cerebro/session-reuse.js";
 import {
@@ -460,6 +461,52 @@ app.whenReady().then(() => {
 
   /* ─────────── 设置持久化 ─────────── */
   settings = loadSettings(app.getPath("userData"));
+
+  /* ─────────── 定时任务 ───────────
+   * 触发 = 确保目标会话的 runtime 在跑（同 pi:start 的重建语义）→
+   * runtime.prompt(条目 prompt)。渲染层换会话靠事件流跟随，无需专门通知。
+   */
+  const scheduleStore = new ScheduleStore(
+    path.join(app.getPath("userData"), "schedules.json"),
+    async (entry: ScheduleEntry) => {
+      // 目标会话 ≠ 当前会话时，走与 pi:start 相同的重建路径
+      const identityOk = runtime?.sessionIdentity.tenantId === entry.tenantId && runtime?.sessionIdentity.conversationId === entry.conversationId;
+      if (!runtime || !identityOk) {
+        const r = await handlePiStart(null, { tenantId: entry.tenantId, conversationId: entry.conversationId });
+        if (!r.ok) throw new Error(r.error ?? "start failed");
+      }
+      await runtime!.prompt(entry.prompt);
+      return "已发送";
+    },
+  );
+  scheduleStore.start();
+
+  ipcMain.handle("schedules:list", () => scheduleStore.list());
+  ipcMain.handle(
+    "schedules:add",
+    (_e, input: { name: string; prompt: string; tenantId: string; conversationId: string; trigger: ScheduleEntry["trigger"] }) => {
+      try {
+        const entry = scheduleStore.add({
+          name: String(input.name ?? "").slice(0, 100) || "未命名任务",
+          prompt: String(input.prompt ?? "").slice(0, 32_000),
+          tenantId: String(input.tenantId ?? ""),
+          conversationId: String(input.conversationId ?? ""),
+          trigger: input.trigger,
+        });
+        return { ok: true as const, entry };
+      } catch (e) {
+        return { ok: false as const, error: (e as Error).message };
+      }
+    },
+  );
+  ipcMain.handle("schedules:remove", (_e, id: string) => ({ ok: scheduleStore.remove(String(id)) }));
+  ipcMain.handle("schedules:set-enabled", (_e, payload: { id: string; enabled: boolean }) => ({
+    ok: scheduleStore.setEnabled(String(payload.id), Boolean(payload.enabled)),
+  }));
+  ipcMain.handle("schedules:next-run", (_e, id: string) => {
+    const e = scheduleStore.list().find((x) => x.id === id);
+    return e ? scheduleStore.nextRunAt(e) : null;
+  });
   // 环境身份仍可覆盖，但界面上的选择优先（用户改过就以用户为准）
   if (settings.tenantId) identity.tenantId = settings.tenantId;
   if (settings.conversationId) identity.conversationId = settings.conversationId;
@@ -558,9 +605,7 @@ app.whenReady().then(() => {
    * 启动失败必须把**原始错误**回给 Renderer —— 静默降级成"演示模式"
    * 是本项目明确拒绝的失败形态。
    */
-  ipcMain.handle(
-    "pi:start",
-    async (_e, opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }) => {
+  const handlePiStart = async (_e: unknown, opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }) => {
       try {
         const tenantId = opts.tenantId || identity.tenantId;
         const conversationId = opts.conversationId || identity.conversationId;
@@ -738,8 +783,8 @@ app.whenReady().then(() => {
         runtime = null;
         return { ok: false as const, error: (e as Error).message };
       }
-    },
-  );
+  };
+  ipcMain.handle("pi:start", handlePiStart);
 
   ipcMain.handle("pi:prompt", async (_e, text: string) => {
     if (!runtime) return { ok: false, error: "Pi Runtime 未启动" };
