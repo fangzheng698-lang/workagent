@@ -191,7 +191,7 @@ export function usePiRuntime(opts: {
    * 下一次 send() 先切到新会话再发。切走（switchConversation）或
    * 再次点「新建任务」都会把它清掉。
    */
-  const pendingNew = useRef<{ projectId?: string } | null>(null);
+  const pendingNew = useRef<{ projectId?: string; /** 子对话继承的专家：新会话创建后立即应用并绑定。 */ agentId?: string } | null>(null);
   /**
    * 当前会话 id（镜像 snapshot.conversationId）。
    * applyPreset 写"会话绑定专家"时读它——不依赖 React 状态的更新时序。
@@ -987,6 +987,16 @@ export function usePiRuntime(opts: {
         }]);
         return;
       }
+      /**
+       * 子对话继承专家：intent.agentId 有值（从专家会话发起"新对话"）
+       * 就把该专家应用并绑定到刚建的会话——比 switchConversation 里的
+       * onAgentResolved 早一步（此时 SessionMeta 还没有这个新会话的记录，
+       * onAgentResolved 会回落底座）。切完 onAgentChanged 会把绑定补写上。
+       */
+      if (intent.agentId) {
+        const preset = (await bridge()?.settings?.())?.agents.find((a) => a.id === intent.agentId);
+        if (preset) await applyPreset(preset);
+      }
     }
     const clean = text.trim();
     setBlocks((prev) => [...prev, { id: nextId(), kind: "user", text: clean, at: Date.now() }]);
@@ -1404,8 +1414,8 @@ export function usePiRuntime(opts: {
    *
    * projectId 有值 = 这个新任务归到该项目下，发出时走项目会话。
    */
-  const newConversation = useCallback((projectId?: string) => {
-    pendingNew.current = { projectId: projectId || undefined };
+  const newConversation = useCallback((projectId?: string, /** 子对话继承的专家 id（可选，空 = 底座）。 */ agentId?: string) => {
+    pendingNew.current = { projectId: projectId || undefined, agentId: agentId || undefined };
     setBlocks([]);
     setTurnEndedAt(null);
     return true;

@@ -157,6 +157,24 @@ check("★ 分组标题渲染：组界变化时画组头（系统命令/技能/�
     assert.deepEqual(m.agents, {});
     assert.equal(M.agentOfConversation(m, "x"), "coding");
   });
+  check("★ 会话卡头像位按专家选择（专家→兔子，底座→Cortex）", () => {
+    const app = strip(fs.readFileSync("src/App.tsx", "utf-8"));
+    const avatarBranch = app.indexOf("recent-agent-avatar");
+    assert.ok(avatarBranch > 0, "头像位分支缺失");
+    const branch = app.slice(Math.max(0, avatarBranch - 600), avatarBranch + 600);
+    assert.ok(branch.includes('aid !== "coding"'), "头像分支未按专家判定");
+    assert.ok(branch.includes("<CortexAvatar"), "底座分支不是 Cortex 头像");
+    assert.ok(branch.includes("expertBadgeUrl"), "专家分支不是兔子图");
+  });
+  check("★ 子对话继承专家（ConversationMenu onNewChild + newConversation agentId）", () => {
+    const app = strip(fs.readFileSync("src/App.tsx", "utf-8"));
+    assert.ok(app.includes("onNewChild"), "菜单缺子对话入口");
+    assert.ok(app.includes("新对话（继承本专家）"), "菜单文案缺失");
+    assert.ok((app.match(/rt\.newConversation\(undefined, aid\)/g) ?? []).length >= 2, "两处菜单都要接 newConversation(agentId)");
+    const rt = strip(fs.readFileSync("src/usePiRuntime.ts", "utf-8"));
+    assert.ok(rt.includes("agentId: agentId || undefined"), "pendingNew 未带 agentId");
+    assert.ok(rt.includes("intent.agentId"), "send 时未应用继承专家");
+  });
 }
 
 fs.rmSync(tmp, { recursive: true, force: true });
