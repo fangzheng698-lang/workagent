@@ -245,6 +245,145 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
  *   think（紫）  —— 推理段，非成败，只是解释耗时
  *   info（灰）   —— 中性记录（用户消息、压缩、改写）
  */
+/**
+ * TraceFullscreen —— 轨迹全屏回放（dsh 的"对话/轨迹"切换语义）。
+ *
+ * 从会话"⋯"菜单的"查看轨迹"进入：主区替换成整条事件链（落盘轨迹 +
+ * 实时 blocks 合并，与 ConvInfoPanel 的 conv-timeline 同一套合并逻辑），
+ * 事件色带在顶部做总览，下面是逐条列表。右上角退出回对话视图。
+ */
+export function TraceFullscreen({
+  rt, title, onExit,
+}: {
+  rt: Runtime;
+  title: string;
+  onExit: () => void;
+}) {
+  const liveChain = useConvChain(rt);
+  const [openDetail, setOpenDetail] = useState<string | null>(null);
+
+  // 顶部色带：按 40 条一桶聚合 tone，形成 dsh 式的"轨迹条"
+  const tones = liveChain.map((e) => eventTone(e.type, e.status));
+  const buckets: string[][] = [];
+  for (let i = 0; i < tones.length; i += Math.max(1, Math.ceil(tones.length / 40))) {
+    buckets.push(tones.slice(i, i + Math.max(1, Math.ceil(tones.length / 40))));
+  }
+
+  return (
+    <div className="trace-fullscreen" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+      {/* 头：标题 + 概况 + 退出 */}
+      <div style={{ display: "flex", alignItems: "baseline", gap: 10, padding: "14px 18px 6px" }}>
+        <h2 style={{ fontSize: 15, margin: 0, color: "#1f2937" }}>轨迹 · {title}</h2>
+        <span style={{ fontSize: 11.5, color: "#8b98ac" }}>
+          {liveChain.length} 步 · {rt.snapshot?.trace.count ?? 0} 条证据
+        </span>
+        <span style={{ flex: 1 }} />
+        <button
+          type="button"
+          onClick={onExit}
+          style={{ fontSize: 12, padding: "4px 12px", borderRadius: 8, border: "1px solid rgba(15,23,42,0.1)", background: "#fff", cursor: "pointer" }}
+        >
+          返回对话
+        </button>
+      </div>
+
+      {/* 色带总览（dsh 式） */}
+      {liveChain.length > 0 ? (
+        <div style={{ display: "flex", gap: 2, padding: "2px 18px 10px", alignItems: "center" }}>
+          {buckets.map((bucket, i) => {
+            const tone = bucket.includes("bad") ? "bad" : bucket.includes("warn") ? "warn" : bucket.includes("user") ? "user" : bucket.includes("run") ? "run" : bucket[0] ?? "info";
+            return (
+              <span
+                key={i}
+                className={`tl-dot ${tone}`}
+                style={{ flex: 1, height: 8, borderRadius: 3 }}
+                title={`第 ${i + 1} 段`}
+              />
+            );
+          })}
+        </div>
+      ) : null}
+
+      {/* 逐条列表：同 conv-timeline 行形制，加可展开详情 */}
+      <div style={{ flex: 1, overflow: "auto", padding: "0 18px 12px", minHeight: 0 }}>
+        {liveChain.length === 0 ? (
+          <p className="muted-text" style={{ padding: 20 }}>这个会话还没有轨迹。</p>
+        ) : (
+          <div className="conv-timeline" style={{ borderTop: "1px solid rgba(15,23,42,0.06)", paddingTop: 8 }}>
+            {liveChain.map((e) => {
+              const tone = eventTone(e.type, e.status);
+              const key = `t-${e.key}`;
+              const isOpen = openDetail === key;
+              return (
+                <div key={key} style={{ marginBottom: 2 }}>
+                  <button
+                    type="button"
+                    className={`tl-row tl-${tone}`}
+                    onClick={() => setOpenDetail(isOpen ? null : key)}
+                    style={{ width: "100%", textAlign: "left", border: 0, background: "transparent", cursor: e.detail ? "pointer" : "default", padding: "3px 4px", borderRadius: 6 }}
+                  >
+                    <span className={`tl-dot ${tone}`} />
+                    <span className="tl-seq">{e.seq}</span>
+                    <span className="tl-text" style={{ display: "inline" }}>
+                      <b className="tl-kind">{eventLabel(e.type)}</b>
+                      {e.tool && <code>{e.tool}</code>}
+                      <span className="tl-sum">{e.summary ?? ""}</span>
+                      {typeof e.durationMs === "number" && e.durationMs > 0 && <em className="tl-dur">{fmtDuration(e.durationMs)}</em>}
+                      {e.live && <em className="tl-live">进行中</em>}
+                    </span>
+                  </button>
+                  {isOpen && e.detail ? (
+                    <pre style={{ margin: "2px 0 6px 34px", padding: "8px 10px", background: "#f6f8fb", borderRadius: 8, fontSize: 11, whiteSpace: "pre-wrap", wordBreak: "break-all", maxHeight: 240, overflow: "auto" }}>
+                      {e.detail}
+                    </pre>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** liveChain 合并逻辑抽出（ConvInfoPanel 与 TraceFullscreen 共用）。 */
+function useConvChain(rt: Runtime) {
+  const stored = rt.trajectory.events;
+  const lastStoredAt = stored.length > 0 ? new Date(stored[stored.length - 1].at).getTime() : 0;
+  const out: Array<{
+    key: string; seq: number; type: string; status?: string;
+    tool?: string; summary?: string; detail?: string; durationMs?: number; live?: boolean;
+  }> = stored.map((e) => ({
+    key: `s${e.seq}-${e.at}`, seq: e.seq, type: e.type, status: e.status,
+    tool: e.tool, summary: e.summary, detail: e.detail, durationMs: e.durationMs,
+  }));
+  let seq = out.length;
+  for (const b of rt.blocks) {
+    if (b.at <= lastStoredAt + 1000) continue;
+    if (b.kind === "user") {
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "user_message", summary: (b.text ?? "").slice(0, 80), detail: b.text });
+    } else if (b.kind === "assistant" && b.text) {
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "agent_decision", summary: (b.text ?? "").slice(0, 80), detail: b.text, live: rt.streaming && b === rt.blocks[rt.blocks.length - 1] });
+    } else if (b.kind === "thinking") {
+      const chars = (b.text ?? "").length;
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "thinking", summary: `${Math.max(1, Math.ceil(chars / 70))} 段 / ${chars} 字`, live: !b.done });
+    } else if (b.kind === "tool" && b.call) {
+      const c = b.call;
+      if (c.blocked) {
+        out.push({ key: `b${b.id}`, seq: ++seq, type: "blocked", tool: c.tool, status: "blocked", summary: c.blocked.requested || c.arg, detail: c.blocked.reason, live: c.phase === "running" });
+      } else {
+        out.push({ key: `b${b.id}`, seq: ++seq, type: "tool_call", tool: c.tool, status: c.phase === "running" ? "pending" : c.phase === "error" ? "fail" : "ok", summary: c.arg, detail: c.result ?? c.error, durationMs: c.durationMs, live: c.phase === "running" });
+      }
+    } else if (b.kind === "error") {
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "error", status: "fail", summary: (b.text ?? "").slice(0, 80), detail: b.text });
+    } else if (b.kind === "compaction") {
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "compaction", summary: (b.text ?? "").slice(0, 80) });
+    }
+  }
+  return out;
+}
+
 function eventTone(type: string, status?: string): "ok" | "bad" | "warn" | "info" | "think" | "user" | "run" {
   if (type === "blocked") return "warn";
   if (type === "error") return "bad";

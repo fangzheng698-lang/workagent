@@ -42,11 +42,17 @@ const DUMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-browser-e2e-"));
 const bin = path.resolve("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
+/**
+ * 宿主（WorkBuddy）shell 的 NODE_OPTIONS 注入了 node-language-shim——
+ * Electron 主进程 require 它后会以 inspect 模式退出（"Waiting for the
+ * debugger to disconnect"），firstWindow 永远等不到。门禁必须剥离。
+ */
+delete env.NODE_OPTIONS;
 env.CEREBRO_DISABLE_CHROMIUM_SANDBOX = "1";
 env.CEREBRO_ALLOW_MULTI_INSTANCE = "1";
 env.CEREBRO_USER_DATA = DUMP_ROOT;
 
-const app = await electron.launch({ executablePath: bin, args: [path.resolve(".")], env, timeout: 90_000 });
+const app = await electron.launch({ executablePath: bin, args: [path.resolve("."), "--no-sandbox", "--disable-gpu"], env, timeout: 90_000 });
 const win = await app.firstWindow({ timeout: 60_000 });
 
 try {

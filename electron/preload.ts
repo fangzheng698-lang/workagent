@@ -124,6 +124,14 @@ contextBridge.exposeInMainWorld("cerebro", {
   browserSecretInput: (payload: { id: string; value: string | null }) =>
     ipcRenderer.invoke("cerebro:browser:secret-input", payload),
 
+  /* ── 定时任务 ── */
+  schedulesList: () => ipcRenderer.invoke("schedules:list"),
+  schedulesAdd: (input: { name: string; prompt: string; tenantId: string; conversationId: string; trigger: { kind: "once"; at: string } | { kind: "daily"; hour: number; minute: number } | { kind: "interval"; minutes: number } }) =>
+    ipcRenderer.invoke("schedules:add", input),
+  schedulesRemove: (id: string) => ipcRenderer.invoke("schedules:remove", id),
+  schedulesSetEnabled: (payload: { id: string; enabled: boolean }) =>
+    ipcRenderer.invoke("schedules:set-enabled", payload),
+
   /** 确认一条记忆仍然成立（只刷新人工确认时间，不改文本）。 */
   memoryConfirm: (payload: { text: string }) =>
     ipcRenderer.invoke("cerebro:memory:confirm", payload),
