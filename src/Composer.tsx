@@ -53,6 +53,8 @@ export interface Suggestion {
   builtin?: boolean;
   /** 专家候选：选中即切换（onPickExpert），不插入文本。 */
   expert?: boolean;
+  /** 分组标题（只用于渲染，不可选中——useMemo 里不产这种项，组头由 SuggestionPop 按组界绘制）。 */
+  group?: "cmd" | "skill" | "expert";
 }
 
 /**
@@ -82,6 +84,13 @@ export function detectPrefix(text: string, caret: number): { prefix: Prefix; que
 }
 
 /** 把候选列表画在输入框上方。 */
+/** 分组标题：让用户一眼知道候选的类别（命令能执行 / 技能交给模型 / 专家是切换身份）。 */
+const GROUP_LABEL: Record<string, string> = {
+  cmd: "系统命令",
+  skill: "技能",
+  expert: "专家",
+};
+
 export function SuggestionPop({
   items, active, onPick, onHover, emptyHint,
 }: {
@@ -96,25 +105,36 @@ export function SuggestionPop({
   }
   return (
     <div className="suggest-pop" role="listbox">
-      {items.map((s, i) => (
-        <button
-          key={`${s.kind}-${s.builtin ? "cmd" : "item"}-${s.value}`}
-          role="option"
-          aria-selected={i === active}
-          className={`suggest-row ${i === active ? "active" : ""}`}
-          onMouseEnter={() => onHover(i)}
-          onMouseDown={(e) => { e.preventDefault(); onPick(s); }}
-        >
-          <span className="suggest-ic">
-            {s.kind === "!" ? <SquareTerminal size={14} />
-              : s.kind === "/" ? <Sparkles size={14} />
-                : s.expert ? <Bot size={14} />
-                  : s.value.endsWith("/") ? <FolderOpen size={14} /> : <FileText size={14} />}
-          </span>
-          <b>{s.label}</b>
-          {s.hint ? <small>{s.hint}</small> : null}
-        </button>
-      ))}
+      {items.map((s, i) => {
+        /**
+         * 组头绘制：本项带 group 且与上一项不同 → 先画一行组标题。
+         * 只对"确定有组"的候选生效；文件候选（无 group）不画头，
+         * 避免单文件命中时弹层里孤零零挂个「文件」标题。
+         */
+        const groupChanged = s.group != null && (i === 0 || items[i - 1].group !== s.group);
+        const groupLabel = s.group ? GROUP_LABEL[s.group] || s.group : "";
+        return (
+          <div key={`${s.kind}-${s.builtin ? "cmd" : s.expert ? "expert" : "item"}-${s.value}`}>
+            {groupChanged && groupLabel && <div className="suggest-group">{groupLabel}</div>}
+            <button
+              role="option"
+              aria-selected={i === active}
+              className={`suggest-row ${i === active ? "active" : ""}`}
+              onMouseEnter={() => onHover(i)}
+              onMouseDown={(e) => { e.preventDefault(); onPick(s); }}
+            >
+              <span className="suggest-ic">
+                {s.kind === "!" ? <SquareTerminal size={14} />
+                  : s.kind === "/" ? <Sparkles size={14} />
+                    : s.expert ? <Bot size={14} />
+                      : s.value.endsWith("/") ? <FolderOpen size={14} /> : <FileText size={14} />}
+              </span>
+              <b>{s.label}</b>
+              {s.hint ? <small>{s.hint}</small> : null}
+            </button>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -155,16 +175,18 @@ export function usePrefixComposer(opts: {
       /**
        * 内置命令排在技能之前：它们是"确定能执行"的，
        * 用户敲 `/com` 期望的是压缩，不该被同名技能挤下去。
+       * 每项带 group 标记 —— SuggestionPop 按组界画「系统命令 / 技能」
+       * 分组标题，用户一眼知道这条候选是能直接执行的命令还是交给模型的技能。
        */
       const builtins = BUILTIN_COMMANDS
         .filter((c) => !q || c.name.toLowerCase().includes(q))
         .map((c: { name: string; hint: string }) => ({
-          value: c.name, label: c.name, hint: c.hint, kind: "/" as Prefix, builtin: true,
+          value: c.name, label: c.name, hint: c.hint, kind: "/" as Prefix, builtin: true, group: "cmd" as const,
         }));
       const skillItems = skills
         .filter((s) => !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q))
         .slice(0, 40)
-        .map((s) => ({ value: s.name, label: s.name, hint: s.description.slice(0, 60), kind: "/" as Prefix }));
+        .map((s) => ({ value: s.name, label: s.name, hint: s.description.slice(0, 60), kind: "/" as Prefix, group: "skill" as const }));
       return [...builtins, ...skillItems];
     }
     if (state.prefix === "@") {
@@ -186,6 +208,7 @@ export function usePrefixComposer(opts: {
           hint: (e.isBase ? "[底座] " : "") + e.desc.slice(0, 52),
           kind: "@" as Prefix,
           expert: true,
+          group: "expert" as const,
         }));
       return [
         ...expertItems,
