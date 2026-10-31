@@ -15,6 +15,7 @@ import { FileViewer } from "./FileViewer";
 import { extractPreviewUrl } from "./live-preview";
 import { shortenPath } from "./components";
 import { CortexAvatar } from "./CortexAvatar";
+import expertBadgeUrl from "./assets/expert-rabbit.png";
 import {
   EMPTY_META, agentOfConversation, archiveSession, archivedCount, isArchived, isPinned, loadMeta,
   orderConversations, saveMeta, sessionMetaKey, setConversationAgent, togglePin, unarchiveSession,
@@ -659,13 +660,13 @@ export default function App() {
                                 updatedAt={c.updatedAt}
                                 onClick={() => batchMode ? toggleBatch(c.id) : void openProjectConversation(c.id, p.id)}>
                                 {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
-                                <MessageSquare size={13} />
+                                <CortexAvatar size={13} />
                                 <SidebarTitle text={conversationListLabel(c.id, c.title)} />
                                 {(() => {
                                   /* 会话绑定专家徽标：普通对话（coding 底座）不显示，非底座才显 */
                                   const aid = agentOfConversation(sessionMetaRef.current, c.id);
                                   const ap = (rt.settings?.agents ?? []).find((a) => a.id === aid);
-                                  return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}><Bot size={10} />{ap.name}</span> : null;
+                                  return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}><img src={expertBadgeUrl} alt="" draggable={false} />{ap.name}</span> : null;
                                 })()}
                                 {tone === "confirming"
                                   ? <span className="recent-run confirm" title="需要确认" />
@@ -779,13 +780,13 @@ export default function App() {
                       updatedAt={c.updatedAt}
                       onClick={() => batchMode ? toggleBatch(c.id) : void switchConversation(c.id)}>
                       {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
-                      <MessageSquare size={15} />
+                      <CortexAvatar size={15} />
                       <SidebarTitle text={conversationListLabel(c.id, c.title)} />
                       {(() => {
                         /* 会话绑定专家徽标：普通对话（coding 底座）不显示，非底座才显 */
                         const aid = agentOfConversation(sessionMetaRef.current, c.id);
                         const ap = (rt.settings?.agents ?? []).find((a) => a.id === aid);
-                        return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}><Bot size={10} />{ap.name}</span> : null;
+                        return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}><img src={expertBadgeUrl} alt="" draggable={false} />{ap.name}</span> : null;
                       })()}
                       {pinned && <Pin size={11} className="recent-pin-ic" />}
                       {archived && <span className="recent-tag">已归档</span>}

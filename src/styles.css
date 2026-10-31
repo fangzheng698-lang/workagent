@@ -2761,14 +2761,22 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   border-radius: 4px; padding: 1px 5px; flex-shrink: 0;
 }
 /*
- * 会话绑定专家徽标：与 recent-tag 同构但着色不同（紫 = 专家身份），
- * 图标 + 名字，让"这个会话是哪个专家"一眼可辨——对齐 qclaw 的会话卡身份。
+ * 会话绑定专家徽标：兔子头像 + 专家名（对齐 qclaw 会话卡的专家头像）。
+ * 底座（普通对话）不用徽标 —— 那些会话在打开时才显示 Cortex 头像。
  */
 .recent-agent-tag {
   display: inline-flex; align-items: center; gap: 3px;
-  font-size: 9.5px; color: #6d4fc4; background: #efeafd;
-  border-radius: 4px; padding: 1px 5px; flex-shrink: 0;
-  max-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 9.5px; color: #4a3d63; background: #efeafd;
+  border-radius: 4px; padding: 1px 5px 1px 3px; flex-shrink: 0;
+  max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.recent-agent-tag img {
+  width: 12px; height: 12px; border-radius: 3px; object-fit: cover;
+  flex-shrink: 0;
+}
+/* 普通会话（底座）卡：Cortex 头像替代原来的方形图标，与文字行对齐 */
+.recent-item .cortex-avatar {
+  border-radius: 3px; flex-shrink: 0; align-self: center;
 }
 /* 归档项整体降权——但保留可选中的底色（selected 规则在后，覆盖它） */
 .recent-item.archived { opacity: .62; }
