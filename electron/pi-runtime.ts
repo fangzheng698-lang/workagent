@@ -8890,7 +8890,7 @@ export class PiRuntime {
     const changed = next !== this.memoryBudgetBytes;
     this.memoryBudgetBytes = next;
     /* 只有真的变了才作废 —— 重复设置同一个值不该让注入块反复重算 */
-    /* 变异：不作废快照 */
+    if (changed) this.invalidateMemorySnapshot("budget");
     this.pushSnapshot();
   }
 
