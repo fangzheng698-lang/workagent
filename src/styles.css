@@ -2760,6 +2760,16 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   font-size: 9.5px; color: #8a94a6; background: #eef1f6;
   border-radius: 4px; padding: 1px 5px; flex-shrink: 0;
 }
+/*
+ * 会话绑定专家徽标：与 recent-tag 同构但着色不同（紫 = 专家身份），
+ * 图标 + 名字，让"这个会话是哪个专家"一眼可辨——对齐 qclaw 的会话卡身份。
+ */
+.recent-agent-tag {
+  display: inline-flex; align-items: center; gap: 3px;
+  font-size: 9.5px; color: #6d4fc4; background: #efeafd;
+  border-radius: 4px; padding: 1px 5px; flex-shrink: 0;
+  max-width: 88px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 /* 归档项整体降权——但保留可选中的底色（selected 规则在后，覆盖它） */
 .recent-item.archived { opacity: .62; }
 .recent-item.archived.selected { opacity: 1; }

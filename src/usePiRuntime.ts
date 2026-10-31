@@ -158,7 +158,24 @@ const bridge = (): CerebroBridge | undefined =>
 /** 页面组件统一用这个类型接收运行时状态，避免各页各自定义一遍。 */
 export type Runtime = ReturnType<typeof usePiRuntime>;
 
-export function usePiRuntime() {
+export function usePiRuntime(opts: {
+  /**
+   * 会话绑定专家：applyPreset 成功时回调（presetId, 当前会话 id）。
+   * 由 App 层写进 SessionMeta——runtime 层不碰 localStorage。
+   * 用 ref 存回调，避免把它放进 applyPreset 依赖导致回调重建。
+   */
+  onAgentChanged?: (presetId: string, conversationId: string) => void;
+  /**
+   * 切换会话时解析该会话应使用的专家（App 层读 SessionMeta + 专家表）。
+   * 返回 preset 就地应用；返回 null/undefined 表示保持当前专家不变
+   * （例如目标会话与当前会话同属一个专家，避免无谓的 runtime 重配）。
+   */
+  onAgentResolved?: (conversationId: string) => Promise<AgentPreset | null> | AgentPreset | null;
+} = {}) {
+  const onAgentChangedRef = useRef(opts.onAgentChanged);
+  onAgentChangedRef.current = opts.onAgentChanged;
+  const onAgentResolvedRef = useRef(opts.onAgentResolved);
+  onAgentResolvedRef.current = opts.onAgentResolved;
   const [conn, setConn] = useState<ConnState>("idle");
   /** 给 start() 读，避免把 conn 放进依赖导致每次切会话重建回调。 */
   const connRef = useRef<ConnState>("idle");
@@ -175,6 +192,11 @@ export function usePiRuntime() {
    * 再次点「新建任务」都会把它清掉。
    */
   const pendingNew = useRef<{ projectId?: string } | null>(null);
+  /**
+   * 当前会话 id（镜像 snapshot.conversationId）。
+   * applyPreset 写"会话绑定专家"时读它——不依赖 React 状态的更新时序。
+   */
+  const activeConvIdRef = useRef("");
   /**
    * send() 定义在 switchConversation / newProjectConversation 之前，
    * 闭包里直接调会拿到暂时性死区里的 const。用 ref 转发：
@@ -349,6 +371,8 @@ export function usePiRuntime() {
       b.trajectory(),
     ]);
     setSnapshot(snap);
+    /* 镜像会话 id 给 ref：applyPreset 写"会话绑定专家"时不依赖状态时序 */
+    activeConvIdRef.current = snap?.conversationId ?? "";
     setConversations(conv);
     setTrace(tr);
     setGuard(gp);
@@ -595,6 +619,7 @@ export function usePiRuntime() {
 
         case "snapshot":
           setSnapshot(e.snapshot);
+          activeConvIdRef.current = e.snapshot.conversationId ?? activeConvIdRef.current;
           if (e.snapshot.workspace) setWorkspace(e.snapshot.workspace);
           setTrustState(e.snapshot.trust);
           trustRef.current = e.snapshot.trust;
@@ -1291,6 +1316,14 @@ export function usePiRuntime() {
       setActivePresetId(preset.id);
       setTrustState(r.trust);
       trustRef.current = r.trust;
+      /**
+       * 会话绑定专家：applyPreset 生效时把 preset.id 记到**当前会话**名下。
+       * 普通对话不记（回落 coding 底座）；记录后侧栏卡片显示专家徽标，
+       * 且下次打开这个会话自动切回它的专家——与 qclaw 一致：会话卡有
+       * 自己的身份，不是全局一刀切。会话 id 取 activeConvIdRef（镜像
+       * snapshot.conversationId，主进程视角的真实值）。
+       */
+      onAgentChangedRef.current?.(preset.id, activeConvIdRef.current);
     }
     await refresh();
     return r ?? { ok: false as const, error: "无桥接" };
@@ -1325,6 +1358,17 @@ export function usePiRuntime() {
       await refresh();
       // 切会话必须 force：界面刚被清空，历史是唯一内容来源
       await hydrateHistory({ force: true });
+      /**
+       * ★ 会话绑定专家：切进会话后自动应用它名下的专家。
+       *
+       * 普通对话 → coding 底座；记过专家的 → 切回那个专家。
+       * 这是"每个会话卡有自己的身份"（对齐 qclaw）的另一半——
+       * applyPreset 只负责"记"，这里负责"回"。
+       * onAgentResolved 由 App 层注入（读 SessionMeta + 当前专家表，
+       * 返回要应用的 preset 或 null 表示保持现状）。
+       */
+      const target = await onAgentResolvedRef.current?.(conversationId);
+      if (target) await applyPreset(target);
       const pending = await b?.pendingApprovals().catch(() => []) ?? [];
       if (pending.length) {
         setApprovals(pending.map((a) => ({
