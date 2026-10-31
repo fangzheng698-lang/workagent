@@ -149,6 +149,9 @@ export default function App() {
 
   useEffect(() => {
     if (!previewUrl || previewUrl === previewDismissed) return;
+    // 浏览器面板开着时不抢 tab——用户正在用浏览器，dev server 预览
+    // 需要时手动点"预览"tab（tab 按钮只在有 previewUrl 时出现）。
+    if (browserPanelOpen) return;
     setInspectorOpen(true);
     setInspectorTab("preview");
   }, [previewUrl, previewDismissed]);
