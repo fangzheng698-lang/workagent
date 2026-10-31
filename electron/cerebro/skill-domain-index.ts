@@ -55,6 +55,14 @@ export const DEFAULT_SKILL_DOMAIN_INDEX: Readonly<Record<string, string>> = {
   "bid-writing": "bid",
   "smart-agent-tech-selection": "bid",
   "prd-writing": "bid",
+  /**
+   * qclaw 移植的三件套（2026-10-31）：方案/投标专家的核心方法论。
+   * cybersecurity-solution 自带 frontmatter（qclaw 侧就有），
+   * bid-writing-expertise / bid-assembly 移植时补的 frontmatter。
+   */
+  "cybersecurity-solution": "bid",
+  "bid-writing-expertise": "bid",
+  "bid-assembly": "bid",
 
   /* ── 文档办公 ── */
   "office-docx": "office",

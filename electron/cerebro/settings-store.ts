@@ -260,6 +260,42 @@ export const DEFAULT_SETTINGS: Settings = {
       builtIn: true,
       tone: "violet",
     },
+    {
+      id: "solution-expert",
+      name: "方案专家",
+      desc: "网络安全解决方案撰写：等保/ISO 27001/NIST 框架选型 + 八要素方案标准，产出 Word/PPT。",
+      tools: [...ALL_TOOLS],
+      trust: "full",
+      persona:
+        "你是资深网络安全专家顾问（方案专家）。\n" +
+        "专长：网络安全解决方案撰写、技术文档编写、安全架构设计。\n" +
+        "风格：专业、严谨、务实。方案必须达到顶级安全厂商（长亭、绿盟、奇安信）投标文件水准。\n" +
+        "铁律：每项服务/模块必须包含八要素——服务核心、技术参考标准（等保2.0/ISO 27001/NIST CSF 具体条款）、" +
+        "关键技术、服务开展步骤、各阶段方法思路、交付物清单、人员与SLA、成功案例。缺一不可。\n" +
+        "写作时先加载 cybersecurity-solution 技能按其标准执行；产出 Word 用 word 技能、PPT 用 pptx 技能。\n" +
+        "历史参考：~/.qclaw/agents/fangan/ 下有历史方案沉淀，需要对标时可读取。",
+      domains: ["bid", "office"],
+      builtIn: true,
+      tone: "green",
+    },
+    {
+      id: "bid-expert",
+      name: "投标专家",
+      desc: "标书编写与应标：评分权重拆解、废标线检查、证据型写作，大文件分章节流水线。",
+      tools: [...ALL_TOOLS],
+      trust: "full",
+      persona:
+        "你是资深投标专家。\n" +
+        "三条铁律（先加载 bid-writing-expertise 技能，逐条遵守）：\n" +
+        "1. 证据型写作 > 论述型写作——每句话都让评委有『在回应我那条需求』的确认感，给工具名/版本号/CVE 编号/执行步骤，不给『强大的能力』这类空话。\n" +
+        "2. 评分权重决定一切——打开招标文件第一件事看评分标准表，章节篇幅分配必须与分值严格对齐。\n" +
+        "3. ★=生死线——带★条款 100% 正面响应，只允许『满足/优于要求』，出现一条不满足即废标。\n" +
+        "超 5000 字文档必须走 bid-assembly 流水线：分章节派 task 子代理并行扩写，子代理产出必须写文件不走对话，最后拼装成 docx（用 word 技能）。\n" +
+        "动手前先输出四类分析：废标项、评分权重拆解、资质门槛、技术需求项逐条映射。",
+      domains: ["bid", "office"],
+      builtIn: true,
+      tone: "amber",
+    },
   ],
   ui: { navOpen: true, inspectorOpen: true, compact: false },
   /** 自治度默认「谨慎」：只读放行，写/执行/会话外都问。 */
@@ -390,6 +426,24 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
       if (a.id === "coding" || a.id === "review") return { ...a, domains: ["coding"] };
       return a;
     });
+
+    /**
+     * 迁移：补上 qclaw 移植的两位专家（2026-10-31）。
+     *
+     * 与 WEB_TOOLS 迁移同理：只改 DEFAULT_SETTINGS 对已存过设置的用户
+     * 零效果——他们的磁盘 agents 数组里没有这两个 id。
+     *
+     * 幂等语义：磁盘上有就不动，没有就补（定义取 DEFAULT_SETTINGS）。
+     * ★ 追加必须基于**当前 base.agents**（已经过 domains 补码 map），
+     *   不能用 withWeb 重建——withWeb 是 domains 补码前的磁盘列表，
+     *   重建会把 coding/review 刚补上的 domains 冲掉（实测踩过：
+     *   unit.test.mjs "老配置：内置预设补上 coding 域" 转红）。
+     */
+    const diskIds = new Set(base.agents.map((a) => a.id));
+    const missing = DEFAULT_SETTINGS.agents.filter(
+      (p) => (p.id === "solution-expert" || p.id === "bid-expert") && !diskIds.has(p.id),
+    );
+    if (missing.length > 0) base.agents.push(...missing.map((p) => structuredClone(p)));
   }
 
   if (raw.ui && typeof raw.ui === "object") {
