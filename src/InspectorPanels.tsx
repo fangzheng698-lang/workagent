@@ -247,7 +247,15 @@ export function TraceFullscreen({
   }
 
   return (
-    <div className="trace-fullscreen" style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+    <div
+      className="trace-fullscreen"
+      style={{
+        display: "flex", flexDirection: "column",
+        /* 占满 .chat-page（flex column）的剩余高度：height:100% 在
+           overflow:auto 的父级里拿不到视口高，flex:1 + minHeight:0 才对 */
+        flex: 1, minHeight: 0, height: "auto",
+      }}
+    >
       {/* 头：标题 + 概况 + 退出 */}
       <div style={{ display: "flex", alignItems: "baseline", gap: 10, padding: "14px 18px 6px" }}>
         <h2 style={{ fontSize: 15, margin: 0, color: "#1f2937" }}>轨迹 · {title}</h2>
@@ -286,7 +294,9 @@ export function TraceFullscreen({
         {liveChain.length === 0 ? (
           <p className="muted-text" style={{ padding: 20 }}>这个会话还没有轨迹。</p>
         ) : (
-          <div className="conv-timeline" style={{ borderTop: "1px solid rgba(15,23,42,0.06)", paddingTop: 8 }}>
+          /* 面板版 .conv-timeline 有 max-height:260px——全屏视图外层
+             已自带滚动且要占满对话区，必须覆盖掉这个限制 */
+          <div className="conv-timeline" style={{ borderTop: "1px solid rgba(15,23,42,0.06)", paddingTop: 8, maxHeight: "none", overflow: "visible" }}>
             {liveChain.map((e) => {
               const tone = eventTone(e.type, e.status);
               const key = `t-${e.key}`;
@@ -297,20 +307,27 @@ export function TraceFullscreen({
                     type="button"
                     className={`tl-row tl-${tone}`}
                     onClick={() => setOpenDetail(isOpen ? null : key)}
-                    style={{ width: "100%", textAlign: "left", border: 0, background: "transparent", cursor: e.detail ? "pointer" : "default", padding: "3px 4px", borderRadius: 6 }}
+                    style={{
+                      width: "100%", textAlign: "left", border: 0,
+                      background: isOpen ? "#f4f7fd" : "transparent",
+                      cursor: e.detail ? "pointer" : "default",
+                      padding: "6px 8px", borderRadius: 8,
+                      fontSize: 12, lineHeight: 1.6,
+                      alignItems: "baseline",
+                    }}
                   >
-                    <span className={`tl-dot ${tone}`} />
-                    <span className="tl-seq">{e.seq}</span>
-                    <span className="tl-text" style={{ display: "inline" }}>
+                    <span className={`tl-dot ${tone}`} style={{ marginTop: 0 }} />
+                    <span className="tl-seq" style={{ fontSize: 11 }}>{e.seq}</span>
+                    <span className="tl-text" style={{ display: "inline", WebkitLineClamp: "unset", fontSize: 12 }}>
                       <b className="tl-kind">{eventLabel(e.type)}</b>
-                      {e.tool && <code>{e.tool}</code>}
+                      {e.tool && <code style={{ fontSize: 10.5 }}>{e.tool}</code>}
                       <span className="tl-sum">{e.summary ?? ""}</span>
                       {typeof e.durationMs === "number" && e.durationMs > 0 && <em className="tl-dur">{fmtDuration(e.durationMs)}</em>}
                       {e.live && <em className="tl-live">进行中</em>}
                     </span>
                   </button>
                   {isOpen && e.detail ? (
-                    <pre style={{ margin: "2px 0 6px 34px", padding: "8px 10px", background: "#f6f8fb", borderRadius: 8, fontSize: 11, whiteSpace: "pre-wrap", wordBreak: "break-all", maxHeight: 240, overflow: "auto" }}>
+                    <pre style={{ margin: "2px 0 8px 40px", padding: "10px 12px", background: "#f6f8fb", borderRadius: 8, fontSize: 12, lineHeight: 1.6, whiteSpace: "pre-wrap", wordBreak: "break-all", maxHeight: 320, overflow: "auto" }}>
                       {e.detail}
                     </pre>
                   ) : null}

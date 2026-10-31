@@ -1954,7 +1954,7 @@ export default function ChatPage({
   }
 
   return (
-    <div className={`chat-page conversation-page${dragging ? " dragging" : ""}`} {...pageDnd}>
+    <div className={`chat-page conversation-page${dragging ? " dragging" : ""}${traceViewConvId ? " trace-mode" : ""}`} {...pageDnd}>
       {/*
         P1-6 拖拽把手：放在对话区右缘，拖拽调整阅读列宽度（双击恢复撑满）。
         绝对定位于对话页右缘，不随消息滚动；与右上角的搜索开关（right:14px）

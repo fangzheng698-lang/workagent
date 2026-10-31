@@ -3618,3 +3618,12 @@ body { min-width: 0; min-height: 560px; }
 .rewind-btn.primary { background: var(--blue); color: #fff; }
 .rewind-btn.primary:hover { filter: brightness(1.05); }
 .rewind-btn:disabled { opacity: .55; cursor: not-allowed; }
+
+/* ── 轨迹全屏模式：轨迹独占对话区（隐藏消息流/输入区/附件条） ── */
+.chat-page.conversation-page.trace-mode .conversation,
+.chat-page.conversation-page.trace-mode .composer,
+.chat-page.conversation-page.trace-mode .attach-bar { display: none; }
+.chat-page.conversation-page.trace-mode .trace-fullscreen {
+  flex: 1;
+  min-height: 0;
+}
