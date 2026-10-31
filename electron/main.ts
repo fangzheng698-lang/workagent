@@ -548,6 +548,33 @@ app.whenReady().then(() => {
     await shell.openPath(target);
   });
 
+  /**
+   * 读文件文本（右侧文件查看器用）。
+   * 绝对路径必须在某条允许的工作区内（与 runtime.workspace 同源校验），
+   * 大小上限 512KB —— 超限拒绝并提示用编辑器打开。
+   */
+  ipcMain.handle("cerebro:file-read", async (_e, target: string) => {
+    try {
+      const workspace = runtime?.workspace;
+      if (!workspace) return { ok: false as const, error: "no workspace" };
+      // 相对路径（diff 里的 b/src/x.ts）按 workspace 解析；绝对路径原样
+      const raw = String(target ?? "");
+      const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(workspace, raw);
+      if (!abs.startsWith(path.resolve(workspace) + path.sep)) {
+        return { ok: false as const, error: "path outside workspace" };
+      }
+      const stat = await fs.promises.stat(abs);
+      if (!stat.isFile()) return { ok: false as const, error: "not a file" };
+      if (stat.size > 512 * 1024) {
+        return { ok: false as const, error: `file too large (${Math.round(stat.size / 1024)}KB > 512KB)` };
+      }
+      const text = await fs.promises.readFile(abs, "utf8");
+      return { ok: true as const, text, lines: text.split("\n").length, path: abs };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
   /* ─────────── Cerebro / Pi Runtime ─────────── */
 
   ipcMain.handle("cerebro:identity", () => identity);
