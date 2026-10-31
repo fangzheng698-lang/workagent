@@ -11,8 +11,8 @@ import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, Refresh
 import { CortexAvatar } from "./CortexAvatar";
 import { fmtDuration } from "./components";
 import type { Runtime } from "./usePiRuntime";
+import type { WorkspaceStats, MemoryInfo, CurationItem } from "./bridge";
 import { SessionFiles } from "./SessionFiles";
-import type { WorkspaceStats, TraceRecord, MemoryInfo, CurationItem } from "./bridge";
 
 /* ══════════════ 对话信息 ══════════════ */
 
@@ -196,29 +196,6 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
                     )}
                     {e.live && <em className="tl-live">进行中</em>}
                   </span>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div className="inspector-section">
-        <div className="section-title">
-          <span>证据链</span>
-          <b className="sec-count">{rt.snapshot ? `${rt.snapshot.trace.count} 条` : "—"}</b>
-        </div>
-        {rt.trace.length === 0 ? (
-          <p className="muted-text">还没有工具调用记录。</p>
-        ) : (
-          <div className="conv-evidence">
-            {rt.trace.slice().reverse().map((r, i) => {
-              const info = evidenceLine(r);
-              return (
-                <div className={`ev-row ev-${info.tone}`} key={`${r.ts}-${i}`}>
-                  <span className={`ev-dot ${info.tone}`} />
-                  <span className="ev-time">{fmtTime(r.ts)}</span>
-                  <span className="ev-text" title={info.summary}>{info.summary}</span>
                 </div>
               );
             })}
@@ -419,47 +396,6 @@ function eventLabel(type: string): string {
     case "bypass_audit": return "审计";
     default: return type;
   }
-}
-
-/** 把一条 trace 记录压缩成面板里的一行可读摘要。 */
-function evidenceLine(r: TraceRecord): { summary: string; tone: "ok" | "bad" | "warn" | "info" } {
-  const short = (s: string) => (s.length > 46 ? `${s.slice(0, 46)}…` : s);
-  switch (r.type) {
-    case "tool":
-      return {
-        summary: `${r.tool ?? "?"} · ${r.ok ? "成功" : "失败"}${r.resolved ? ` → ${short(r.resolved)}` : ""}`,
-        tone: r.ok ? "ok" : "bad",
-      };
-    case "blocked":
-      return { summary: `${r.tool ?? "?"} 被拦截 · ${short(r.reason ?? "")}`, tone: "warn" };
-    case "error":
-      return { summary: `错误 · ${short(r.message ?? "")}`, tone: "bad" };
-    case "compaction":
-      return { summary: `上下文压缩 · ${short(r.message ?? "")}`, tone: "info" };
-    case "thinking":
-      /**
-       * 思考行只有元数据（"17 段 / 69 字" + 耗时），没有原文 ——
-       * 原文只在对话正文里可展开查看，见 ProcessBlock。
-       *
-       * 摘要不再带"思考"二字：类型标签已经是「思考」，
-       * 再拼一次会显示成"思考 思考 17 段 / 69 字"（实测就是这个效果）。
-       */
-      return {
-        summary: `${r.message ?? ""}${r.durationMs ? ` · ${fmtDuration(r.durationMs)}` : ""}`.trim(),
-        tone: "info",
-      };
-    case "prompt":
-      return { summary: short(r.message ?? r.requested ?? "提示"), tone: "info" };
-    default:
-      return { summary: short(r.message ?? r.type), tone: "info" };
-  }
-}
-
-function fmtTime(ts: string): string {
-  const d = new Date(ts);
-  if (isNaN(d.getTime())) return "";
-  const p = (n: number) => `${n}`.padStart(2, "0");
-  return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
 /* ══════════════ 空间管理（真实递归统计 + 白名单清理） ══════════════ */
