@@ -494,6 +494,8 @@ export type RuntimeEvent =
       ok: boolean;
       result?: string;
       error?: string;
+      /** 被操作文件的路径（edit/write/read 等带 path 参数的工具都有）。 */
+      file?: string;
       diffStat?: { added: number; removed: number };
       /**
        * 展示用 diff 文本（已按行数上限裁剪）。
@@ -2221,6 +2223,21 @@ export class PiRuntime {
            * —— 之前这里把它整个丢掉了，UI 想显示 `+N -M` 也无米下锅。
            */
           diffStat: extractDiffStat(raw),
+          /**
+           * 被改文件的路径（文件查看器点击入口）。
+           * SDK 的 EditToolDetails 不带 path，从工具参数抽：
+           * edit/write 的参数是 { path } 或 { file_path }（JSON 串）。
+           * read 等只读工具也带 path —— 用户点"已读取"也能看文件。
+           */
+          file: (() => {
+            const argsRaw = callId ? this.callArgs.get(callId) ?? "" : "";
+            try {
+              const parsed = JSON.parse(argsRaw) as Record<string, unknown>;
+              const cand = parsed.path ?? parsed.file_path ?? parsed.filePath;
+              if (typeof cand === "string" && cand) return cand;
+            } catch { /* 非结构化参数（老格式）走 diff 抽取兜底 */ }
+            return undefined;
+          })(),
           /**
            * 展示用 diff 文本。
            *

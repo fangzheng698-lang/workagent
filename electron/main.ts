@@ -568,7 +568,10 @@ app.whenReady().then(() => {
       if (stat.size > 512 * 1024) {
         return { ok: false as const, error: `file too large (${Math.round(stat.size / 1024)}KB > 512KB)` };
       }
-      const text = await fs.promises.readFile(abs, "utf8");
+      const buf = await fs.promises.readFile(abs);
+      // 二进制检测：出现 NUL 字节基本可断定非文本（png/so/lock 等一律拒绝）
+      if (buf.includes(0)) return { ok: false as const, error: "binary file (cannot preview)" };
+      const text = buf.toString("utf8");
       return { ok: true as const, text, lines: text.split("\n").length, path: abs };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };

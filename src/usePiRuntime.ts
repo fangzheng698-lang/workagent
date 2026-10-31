@@ -37,6 +37,8 @@ export interface ToolInvocation {
   phase: "running" | "ok" | "error";
   result?: string;
   error?: string;
+  /** 被操作文件的路径（edit/write/read 等；文件查看器点击入口）。 */
+  file?: string;
   rewrite?: { from: string; to: string };
   blocked?: { requested: string; reason: string };
   durationMs?: number;
@@ -625,6 +627,7 @@ export function usePiRuntime() {
                       result: e.result,
                       error: e.error,
                       durationMs: Date.now() - b2.at,
+                      file: e.file,
                       diffStat: e.diffStat,
                       diff: e.diff,
                       diffTruncated: e.diffTruncated,

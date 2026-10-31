@@ -32,6 +32,8 @@ export type RuntimeEvent =
       callId: string;
       tool: string;
       ok: boolean;
+      /** 被操作文件的路径（edit/write/read 等带 path 参数的工具都有）。 */
+      file?: string;
       result?: string;
       error?: string;
       diffStat?: { added: number; removed: number };
