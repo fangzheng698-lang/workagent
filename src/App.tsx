@@ -660,13 +660,22 @@ export default function App() {
                                 updatedAt={c.updatedAt}
                                 onClick={() => batchMode ? toggleBatch(c.id) : void openProjectConversation(c.id, p.id)}>
                                 {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
-                                <CortexAvatar size={13} />
+                                {(() => {
+                                  /**
+                                   * 头像位 = 会话身份：绑了专家显示兔子头像
+                                   * （对齐 qclaw 会话卡），普通对话显示 Cortex 底座。
+                                   */
+                                  const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                                  return aid !== "coding"
+                                    ? <img className="recent-agent-avatar" src={expertBadgeUrl} alt="" draggable={false} title={(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? ""} />
+                                    : <CortexAvatar size={13} />;
+                                })()}
                                 <SidebarTitle text={conversationListLabel(c.id, c.title)} />
                                 {(() => {
-                                  /* 会话绑定专家徽标：普通对话（coding 底座）不显示，非底座才显 */
+                                  /* 名字徽标仍保留：头像小，名字徽标给出可读的专家名 */
                                   const aid = agentOfConversation(sessionMetaRef.current, c.id);
                                   const ap = (rt.settings?.agents ?? []).find((a) => a.id === aid);
-                                  return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}><img src={expertBadgeUrl} alt="" draggable={false} />{ap.name}</span> : null;
+                                  return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}>{ap.name}</span> : null;
                                 })()}
                                 {tone === "confirming"
                                   ? <span className="recent-run confirm" title="需要确认" />
@@ -693,6 +702,16 @@ export default function App() {
                                     onMove={(projectId) => void moveConversation(c.id, projectId)}
                                     onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
                                     onViewTrace={() => { void viewTraceOf(c.id, p.id); }}
+                                    onNewChild={(() => {
+                                      const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                                      return aid !== "coding" ? () => {
+                                        rt.newConversation(undefined, aid);
+                                        setIsHome(true);
+                                        setHomeByUser(true);
+                                        setPage("新建任务");
+                                        notify(`新对话已就绪：沿用「${(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? aid}」专家`);
+                                      } : undefined;
+                                    })()}
                                   />
                                 )}
                               </ConversationRow>
@@ -780,13 +799,18 @@ export default function App() {
                       updatedAt={c.updatedAt}
                       onClick={() => batchMode ? toggleBatch(c.id) : void switchConversation(c.id)}>
                       {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
-                      <CortexAvatar size={15} />
+                      {(() => {
+                        /** 头像位 = 会话身份（同项目块）：专家→兔子，底座→Cortex。 */
+                        const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                        return aid !== "coding"
+                          ? <img className="recent-agent-avatar" src={expertBadgeUrl} alt="" draggable={false} title={(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? ""} />
+                          : <CortexAvatar size={15} />;
+                      })()}
                       <SidebarTitle text={conversationListLabel(c.id, c.title)} />
                       {(() => {
-                        /* 会话绑定专家徽标：普通对话（coding 底座）不显示，非底座才显 */
                         const aid = agentOfConversation(sessionMetaRef.current, c.id);
                         const ap = (rt.settings?.agents ?? []).find((a) => a.id === aid);
-                        return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}><img src={expertBadgeUrl} alt="" draggable={false} />{ap.name}</span> : null;
+                        return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}>{ap.name}</span> : null;
                       })()}
                       {pinned && <Pin size={11} className="recent-pin-ic" />}
                       {archived && <span className="recent-tag">已归档</span>}
@@ -815,6 +839,16 @@ export default function App() {
                           onMove={(projectId) => void moveConversation(c.id, projectId)}
                           onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
                           onViewTrace={() => { void viewTraceOf(c.id, ""); }}
+                          onNewChild={(() => {
+                            const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                            return aid !== "coding" ? () => {
+                              rt.newConversation(undefined, aid);
+                              setIsHome(true);
+                              setHomeByUser(true);
+                              setPage("新建任务");
+                              notify(`新对话已就绪：沿用「${(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? aid}」专家`);
+                            } : undefined;
+                          })()}
                         />
                       )}
                     </ConversationRow>
@@ -1107,6 +1141,7 @@ export default function App() {
 function ConversationMenu({
   id, path, label, active, pinned, archived, movable, projects,
   onPin, onArchive, onUnarchive, onDelete, onRename, onShare, onOpenWindow, onMove, onBatch, onViewTrace,
+  onNewChild,
 }: {
   id: string;
   path: string;
@@ -1126,6 +1161,8 @@ function ConversationMenu({
   onMove: (projectId: string) => void;
   onBatch: () => void;
   onViewTrace: () => void;
+  /** 该会话绑定了非底座专家时的"新建子对话"入口（继承该专家）。 */
+  onNewChild?: () => void;
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ x: 0, y: 0 });
@@ -1188,6 +1225,11 @@ function ConversationMenu({
         <>
           <div className="menu-backdrop conv-menu-backdrop" onClick={(e) => { e.stopPropagation(); close(); }} />
           <div className="conv-more-menu" style={{ left: pos.x, top: pos.y }} role="menu" onClick={(e) => e.stopPropagation()}>
+            {onNewChild && (
+              <button type="button" title="新建一个使用同一专家的对话" onClick={() => { onNewChild(); close(); }}>
+                <Plus size={15} /> 新对话（继承本专家）
+              </button>
+            )}
             <button type="button" onClick={() => { onPin(); close(); }}>
               <Pin size={15} /> {pinned ? "取消置顶" : "置顶"}
             </button>
