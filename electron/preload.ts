@@ -125,6 +125,8 @@ contextBridge.exposeInMainWorld("cerebro", {
     ipcRenderer.invoke("cerebro:browser:secret-input", payload),
 
   /* ── 定时任务 ── */
+  fileRead: (p: string): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }> =>
+    ipcRenderer.invoke("cerebro:file-read", p),
   schedulesList: () => ipcRenderer.invoke("schedules:list"),
   schedulesAdd: (input: { name: string; prompt: string; tenantId: string; conversationId: string; trigger: { kind: "once"; at: string } | { kind: "daily"; hour: number; minute: number } | { kind: "interval"; minutes: number } }) =>
     ipcRenderer.invoke("schedules:add", input),

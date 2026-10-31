@@ -67,7 +67,34 @@ export function EmptyState({ title, hint }: { title: string; hint?: string }) {
  * `read`/`write` 是 API 名字，`已读取`/`已修改` 是人话。信息量一样，
  * 但前者让每一行都像日志，后者才像"它在做事"。
  */
-export function ToolCallCard({ call }: { call: ToolInvocation }) {
+export function ToolCallCard({
+  call,
+  onOpenFile,
+}: {
+  call: ToolInvocation;
+  onOpenFile?: (path: string, changedLines?: Set<number>) => void;
+}) {
+  /**
+   * 从 diff 抽主文件路径与改动行号（WorkBuddy 式可点 +N −M）。
+   * diff 首个 "+++ b/xxx" 是目标文件；+/- 行号按 hunk 头 @@ -a,b +c,d @@ 推算。
+   */
+  const diffFile = (() => {
+    if (!call.diff) return null;
+    const plus = /^\+\+\+ b\/(.+)$/m.exec(call.diff);
+    if (!plus) return null;
+    const changed = new Set<number>();
+    let cur = 0;
+    for (const line of call.diff.split("\n")) {
+      const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (hunk) { cur = Number(hunk[1]); continue; }
+      if (cur === 0) continue;
+      if (line.startsWith("+")) { changed.add(cur); cur += 1; }
+      else if (line.startsWith("-")) { /* 旧行不计新行号 */ }
+      else cur += 1;
+    }
+    return { path: plus[1], changed };
+  })();
+  const clickable = Boolean(onOpenFile && diffFile && (call.diffStat?.added || call.diffStat?.removed));
   const phase = call.blocked ? "blocked" : call.phase;
   /**
    * 有输出可看才给展开箭头，否则那一行不该有"点了没反应"的交互。
@@ -95,12 +122,26 @@ export function ToolCallCard({ call }: { call: ToolInvocation }) {
         </span>
         <span className="tool-line-verb">{toolVerb(call, phase)}</span>
         <CommandPeek tool={call.tool} arg={call.arg || "—"} />
-        {call.diffStat && (
+        {call.diffStat && clickable ? (
+          <button
+            type="button"
+            className="tool-line-diff"
+            title={`在右侧打开 ${diffFile!.path}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenFile?.(diffFile!.path, diffFile!.changed);
+            }}
+            style={{ border: 0, background: "transparent", cursor: "pointer", padding: "0 2px" }}
+          >
+            {call.diffStat.added > 0 && <em className="add">+{call.diffStat.added}</em>}
+            {call.diffStat.removed > 0 && <em className="del">−{call.diffStat.removed}</em>}
+          </button>
+        ) : call.diffStat ? (
           <span className="tool-line-diff">
             {call.diffStat.added > 0 && <em className="add">+{call.diffStat.added}</em>}
             {call.diffStat.removed > 0 && <em className="del">−{call.diffStat.removed}</em>}
           </span>
-        )}
+        ) : null}
         {call.durationMs != null && call.durationMs > 0 && (
           <em className="tool-line-dur">{fmtDuration(call.durationMs)}</em>
         )}
@@ -464,11 +505,14 @@ export function BlockView({
   showThinking = true,
   disclosure,
   onDisclosureChange,
+  onOpenFile,
 }: {
   b: ChatBlock;
   showThinking?: boolean;
   disclosure?: DisclosureState;
   onDisclosureChange?: (updater: (prev: DisclosureState) => DisclosureState) => void;
+  /** 点工具行 +N −M 在右侧打开文件查看器。 */
+  onOpenFile?: (path: string, changedLines?: Set<number>) => void;
 }) {
   switch (b.kind) {
     case "user":
@@ -498,7 +542,7 @@ export function BlockView({
         </div>
       );
     case "tool":
-      return b.call ? <ToolCallCard call={b.call} /> : null;
+      return b.call ? <ToolCallCard call={b.call} onOpenFile={onOpenFile} /> : null;
     case "compaction":
       return <CompactionDivider text={b.text ?? ""} />;
     case "error":

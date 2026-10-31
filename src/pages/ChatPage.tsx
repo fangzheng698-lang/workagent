@@ -112,9 +112,11 @@ const SUGGESTIONS = [
 export default function ChatPage({
   rt, notify, isHome, onLeaveHome, onOpenSettings, children,
   onOpenConversation, onCreateProject,
-  traceViewConvId, onExitTraceView,
+  traceViewConvId, onExitTraceView, onOpenFile,
 }: {
   rt: Runtime; notify: (m: string) => void; isHome: boolean; onLeaveHome: () => void;
+  /** 点工具行 +N −M 在右侧打开文件查看器。 */
+  onOpenFile?: (path: string, changedLines?: Set<number>) => void;
   /** 轨迹视图：非 null 时主区渲染轨迹回放而非对话（dsh"对话/轨迹"切换）。 */
   traceViewConvId: string | null;
   onExitTraceView: () => void;
@@ -2158,6 +2160,7 @@ export default function ChatPage({
                         b={g.block}
                         disclosure={disclosure}
                         onDisclosureChange={setDisclosure}
+                        onOpenFile={onOpenFile}
                       />
                     </div>
                   );

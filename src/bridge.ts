@@ -753,6 +753,8 @@ export interface CerebroBridge {
   browserRect(rect: { x: number; y: number; width: number; height: number } | null): Promise<{ ok: boolean }>;
   browserSecretInput(payload: { id: string; value: string | null }): Promise<{ ok: boolean }>;
 
+  fileRead(p: string): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }>;
+
   /* ── 定时任务 ── */
   schedulesList(): Promise<Array<{ id: string; name: string; prompt: string; tenantId: string; conversationId: string; trigger: { kind: string; at?: string; hour?: number; minute?: number; minutes?: number }; enabled: boolean; lastRunAt?: string; lastResult?: string; createdAt: string }>>;
   schedulesAdd(input: { name: string; prompt: string; tenantId: string; conversationId: string; trigger: Record<string, unknown> }): Promise<{ ok: boolean; entry?: unknown; error?: string }>;

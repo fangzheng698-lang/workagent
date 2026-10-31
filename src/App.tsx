@@ -11,6 +11,7 @@ import { usePiRuntime } from "./usePiRuntime";
 import { ConvInfoPanel, ExpertInfoPanel, SpaceSection } from "./InspectorPanels";
 import { BrowserPanel } from "./BrowserPanel";
 import { LivePreview } from "./LivePreview";
+import { FileViewer } from "./FileViewer";
 import { extractPreviewUrl } from "./live-preview";
 import { shortenPath } from "./components";
 import { CortexAvatar } from "./CortexAvatar";
@@ -97,7 +98,7 @@ export default function App() {
   /** 内嵌浏览器面板（ADR-0011）：右缘与 inspector 并列，收起时 native view 让位。 */
   const [browserPanelOpen, setBrowserPanelOpen] = useState(false);
   const [localSecretDone, setLocalSecretDone] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<"conv" | "expert" | "preview">("conv");
+  const [inspectorTab, setInspectorTab] = useState<"conv" | "expert" | "preview" | "file">("conv");
   const [previewDismissed, setPreviewDismissed] = useState("");
   const [toast, setToast] = useState("");
   const [isHome, setIsHome] = useState(true);
@@ -411,11 +412,23 @@ export default function App() {
    * 合并链逻辑）。再点一次同会话菜单或视图内关闭按钮退出。
    */
   const [traceViewConvId, setTraceViewConvId] = useState<string | null>(null);
+  /** 右侧文件查看器（点工具行的 +N −M 打开）。null = 无文件 tab。 */
+  const [openFile, setOpenFile] = useState<{ path: string; changedLines?: Set<number> } | null>(null);
   const viewTraceOf = async (convId: string, projectId: string) => {
     setTraceViewConvId(convId);
     if (!convId.startsWith(projectId || "")) {
       await openProjectConversation(convId, projectId);
     }
+  };
+
+  /**
+   * 在右侧打开文件查看器（工具行 +N −M 点击入口）。
+   * changedLines 由调用方从 diff 解析传入（+/- 行号）。
+   */
+  const openFileInPanel = (path: string, changedLines?: Set<number>) => {
+    setOpenFile({ path, changedLines });
+    setInspectorTab("file");
+    setInspectorOpen(true);
   };
 
   const openProjectConversation = async (convId: string, projectId: string) => {
@@ -892,6 +905,7 @@ export default function App() {
             notify={notify}
             traceViewConvId={traceViewConvId}
             onExitTraceView={() => setTraceViewConvId(null)}
+            onOpenFile={openFileInPanel}
             isHome={isHome}
             onLeaveHome={() => { setIsHome(false); setHomeByUser(false); }}
             onOpenSettings={() => setPage("设置")}
@@ -960,7 +974,9 @@ export default function App() {
             <button className="icon-button" onClick={() => setInspectorOpen(false)}><X size={17} /></button>
           </div>
 
-          {inspectorTab === "preview" && previewUrl ? (
+          {inspectorTab === "file" && openFile ? (
+            <FileViewer file={openFile} onClose={() => { setOpenFile(null); setInspectorTab("conv"); }} />
+          ) : inspectorTab === "preview" && previewUrl ? (
             <LivePreview url={previewUrl} onClose={() => { setPreviewDismissed(previewUrl); setInspectorTab("conv"); }} />
           ) : inspectorTab === "conv" ? (
             <ConvInfoPanel rt={rt} />
