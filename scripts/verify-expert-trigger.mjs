@@ -113,6 +113,18 @@ check("resolveExpertSwitch：无参列出/唯一命中切换/多命中提示", (
 check("会话徽标常驻可见（@ 或 /expert 可切换 提示）", () => {
   assert.ok(chat.includes("@ 或 /expert 可切换"), "徽标缺切换提示");
 });
+check("★ / 候选分组：系统命令与技能带 group 标记", () => {
+  assert.ok(composer.includes('group: "cmd" as const'), "内置命令未标 cmd 组");
+  assert.ok(composer.includes('group: "skill" as const'), "技能未标 skill 组");
+  assert.ok(composer.includes('group: "expert" as const'), "专家未标 expert 组");
+});
+check("★ 分组标题渲染：组界变化时画组头（系统命令/技能/专家）", () => {
+  assert.ok(composer.includes("GROUP_LABEL"), "缺 GROUP_LABEL 映射");
+  assert.ok(composer.includes("系统命令") && composer.includes('"技能"') || composer.includes('skill: "技能"'), "组名缺失");
+  const pop = composer.slice(composer.indexOf("const groupChanged"));
+  assert.ok(pop.includes("items[i - 1].group !== s.group"), "组界判定缺失");
+  assert.ok(pop.includes("suggest-group"), "组头未渲染");
+});
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${fails === 0 ? "✅ 专家触发门禁全部通过" : `❌ ${fails} 项失败`}`);

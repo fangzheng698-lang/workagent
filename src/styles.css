@@ -2335,6 +2335,16 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .suggest-row.active, .suggest-row:hover { background: #eef3fb; }
 .suggest-ic { color: #7b899f; display: inline-flex; }
 .suggest-empty { padding: 10px; font-size: 11px; color: #8d99ab; text-align: center; }
+/*
+ * 分组标题（系统命令 / 技能 / 专家）：
+ * 贴着弹层左边距，小号大写灰字 —— 视觉上是一行"类目标签"而不是一条候选，
+ * 不可点（无 cursor:pointer、无 hover 背景）。
+ */
+.suggest-group {
+  padding: 7px 8px 3px; font-size: 10px; color: #8d99ab;
+  letter-spacing: .08em; user-select: none;
+}
+.suggest-group + .suggest-row { padding-top: 4px; }
 
 .attach-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 6px; }
 .attach-chip {
