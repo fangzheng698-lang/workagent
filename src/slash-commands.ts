@@ -18,6 +18,11 @@ export type SlashAction =
   | { kind: "undo" }
   | { kind: "thinking"; level: ThinkingLevelName }
   /**
+   * 切换专家。`/expert` 无参 = 列出全部；`/expert <名字或id>` = 切换；
+   * `/expert coding` 回到底座。渲染层按当前专家表解析名字。
+   */
+  | { kind: "expert"; target: string | null }
+  /**
    * 打开回退菜单（对齐 Claude Code 的 `/rewind`）。
    *
    * 带参数时直接执行而不弹菜单 —— `code` / `conversation` / `both`
@@ -38,6 +43,8 @@ export interface SlashClassifyOpts {
    * 只认第一个词，且必须整词相等：`/foo bar` 不是技能插入。
    */
   skillNames?: readonly string[];
+  /** 已注册专家（id + name），`/expert <名字>` 的解析表。 */
+  expertNames?: ReadonlyArray<{ id: string; name: string }>;
 }
 
 /**
@@ -88,6 +95,14 @@ export function classifySlash(text: string, opts: SlashClassifyOpts = {}): Slash
       kind: "reject",
       message: `不认识的回退范围「${arg}」。可用 /rewind、/rewind code、/rewind conversation、/rewind both`,
     };
+  }
+  if (name === "expert") {
+    /**
+     * /expert        → 列出全部专家（渲染层渲染选择）
+     * /expert coding → 回到底座
+     * /expert 投标    → 按名字（含前缀）匹配，唯一命中才切
+     */
+    return { kind: "expert", target: arg || null };
   }
   if (!arg && opts.skillNames?.includes(name)) return { kind: "send" };
   return {
