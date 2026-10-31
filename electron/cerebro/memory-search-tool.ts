@@ -32,6 +32,10 @@ export type MemorySearchHooks = {
   searchDiary: (query: string, limit: number) => Array<{
     text: string; file: string; line: number; day: string;
   }>;
+  /** 检索会话轨迹（本会话的命令/拦截/出错证据行）。 */
+  searchSessions?: (query: string, limit: number) => Array<{
+    text: string; session: string; kind: string; at: string;
+  }>;
   /** 命中回写（衰减引用计分的数据源）。失败不抛 —— 回写是增益。 */
   recordHits: (texts: string[], query: string) => void;
 };
@@ -58,8 +62,8 @@ export function buildMemorySearchTool(hooks: MemorySearchHooks): ToolDefinition 
         query: { type: "string", description: "检索词，如 'auth bug 续租' 或 'pandoc 纸张'" },
         scope: {
           type: "string",
-          enum: ["all", "facts", "diary"],
-          description: "检索范围：all=记忆+日记（默认），facts=只记忆，diary=只日记",
+          enum: ["all", "facts", "diary", "sessions"],
+          description: "检索范围：all=记忆+日记（默认），facts=只记忆，diary=只日记，sessions=本会话轨迹（执行过的命令/拦截/出错）",
         },
         limit: { type: "number", description: "每类最多返回几条（默认 8，上限 20）" },
       },
@@ -75,12 +79,13 @@ export function buildMemorySearchTool(hooks: MemorySearchHooks): ToolDefinition 
         };
       }
       const limit = Math.min(Math.max(Number(p.limit) || 8, 1), 20);
-      const scope = p.scope === "facts" || p.scope === "diary" ? p.scope : "all";
+      const scope = ["facts", "diary", "sessions"].includes(String(p.scope)) ? String(p.scope) : "all";
 
       const sections: string[] = [];
       let factHits: Array<{ text: string; domain: string; source: string }> = [];
       let diaryHits: Array<{ text: string; file: string; line: number; day: string }> = [];
-      if (scope !== "diary") {
+      let sessionHits: Array<{ text: string; session: string; kind: string; at: string }> = [];
+      if (scope !== "diary" && scope !== "sessions") {
         try {
           factHits = await hooks.searchFacts(query, limit);
         } catch {
@@ -92,7 +97,7 @@ export function buildMemorySearchTool(hooks: MemorySearchHooks): ToolDefinition 
           );
         }
       }
-      if (scope !== "facts") {
+      if (scope !== "facts" && scope !== "sessions") {
         try {
           diaryHits = hooks.searchDiary(query, limit);
         } catch {
@@ -102,6 +107,20 @@ export function buildMemorySearchTool(hooks: MemorySearchHooks): ToolDefinition 
           sections.push(
             `【历史日记】\n${diaryHits
               .map((h) => `- [${h.day}] ${h.text}`)
+              .join("\n")}`,
+          );
+        }
+      }
+      if ((scope === "sessions" || scope === "all") && hooks.searchSessions) {
+        try {
+          sessionHits = hooks.searchSessions(query, limit);
+        } catch {
+          sessionHits = [];
+        }
+        if (sessionHits.length) {
+          sections.push(
+            `【本会话轨迹】\n${sessionHits
+              .map((h) => `- [${h.kind}] ${h.text.slice(0, 180)}`)
               .join("\n")}`,
           );
         }
@@ -117,10 +136,10 @@ export function buildMemorySearchTool(hooks: MemorySearchHooks): ToolDefinition 
 
       const text = sections.length
         ? sections.join("\n\n")
-        : "没有检索到相关记忆或日记。可以换一组关键词再试，或直接查看记忆文件原文。";
+        : "没有检索到相关记忆、日记或轨迹。可以换一组关键词再试，或直接查看记忆文件原文。";
       return {
         content: [{ type: "text" as const, text }],
-        details: { facts: factHits.length, diary: diaryHits.length },
+        details: { facts: factHits.length, diary: diaryHits.length, sessions: sessionHits.length },
       };
     },
   } as ToolDefinition;

@@ -183,6 +183,262 @@ export function resolveProgram(seg: string): { prog: string; args: string[] } {
 /** 危险程序：出现即要么 deny 要么 ask，不给 pass。 */
 const PRIV_ESCALATION = new Set(["sudo", "doas", "su", "runas"]);
 
+/* ══════════════ 命令级只读判定（借鉴 Claude Code） ══════════════ */
+
+/**
+ * 只读程序表 —— 出现在这里且参数不触发写语义，整条命令免审批。
+ *
+ * ## 为什么借鉴 Claude Code 的"命令级只读"
+ *
+ * Claude Code 内置 `isSearch`/`isRead`/`isReadonly` 三张只读命令表，
+ * 命中即整条命令免审批。实测它游刃有余的原因不是工具多，而是
+ * `Bash(git status)` 不弹卡、`Bash(rm)` 才问。Cortex 之前 bash 一律
+ * ask（destructive + openWorld，decideGate/策略都拦），结果模型查个
+ * 版本号也要等人点卡 —— 编码环的第一慢点。
+ *
+ * ## 为什么必须按段判，不能按整条判
+ *
+ * `ls && rm x` 的前半只读、后半写。全链只读才免审批 —— 有一段
+ * 触发写语义，整条回落到正常裁决（ask）。宁多问，不误放。
+ */
+const READ_ONLY_PROGRAMS = new Set([
+  // 文件查看
+  "cat", "head", "tail", "less", "more", "wc", "file", "stat", "readlink", "realpath",
+  // 列目录 / 查找
+  "ls", "pwd", "find", "tree", "which", "whereis", "type", "command",
+  // 文本搜索
+  "grep", "egrep", "fgrep", "rg", "ag", "ack", "awk", "sed",
+  // 版本与包信息（只读子命令另行限定）
+  "git", "node", "npm", "npx", "pnpm", "yarn", "python3", "python", "pip", "pip3",
+  "cargo", "go", "rustc", "tsc", "java", "javac", "mvn", "gradle",
+  // 系统信息
+  "uname", "whoami", "id", "hostname", "date", "uptime", "df", "du", "free",
+  "env", "printenv", "locale", "arch", "sw_vers", "system_profiler",
+  "ps", "lsof", "netstat", "ifconfig", "ip", "route", "dig", "nslookup", "host",
+  "nproc", "sysctl", "vm_stat", "kextstat", "lsbom", "osascript",
+  // 校验与编码（stdout 变换，不落盘）
+  "md5", "md5sum", "shasum", "sha256sum", "sha1sum", "base64", "openssl",
+  "xxd", "hexdump", "od", "cut", "sort", "uniq", "diff", "comm", "cmp", "jq",
+  "tr", "column", "fold", "fmt", "strings", "codesign", "spctl", "hdiutil", "otool",
+  // 常用开发工具的信息子命令
+  "docker", "kubectl", "brew", "curl", "ping", "sqlite3",
+]);
+
+/**
+ * git 只读子命令。git 本体既能提交又能清理，只读判定必须限定子命令。
+ * 双词子命令用空格形式（"stash list"），判定时与 `sub args[1]` 拼接比对。
+ */
+const GIT_READONLY_SUBCOMMANDS = new Set([
+  "status", "log", "diff", "show", "branch", "tag", "remote", "config",
+  "ls-files", "ls-remote", "ls-tree", "rev-parse", "cat-file", "blame",
+  "shortlog", "describe", "grep", "stash list", "worktree list", "check-ignore",
+  "check-attr", "verify-commit", "verify-tag", "version", "help",
+]);
+
+/**
+ * npm/pnpm/yarn 只读子命令。`npm test` 会跑任意脚本，不能免审批。
+ * 双词子命令用空格形式，判定同 git。
+ */
+const PKG_READONLY_SUBCOMMANDS: Record<string, Set<string>> = {
+  npm: new Set(["ls", "list", "view", "info", "search", "outdated", "ping", "config", "doctor", "help", "version", "root", "prefix", "bin"]),
+  pnpm: new Set(["ls", "list", "view", "info", "outdated", "store status", "why"]),
+  yarn: new Set(["list", "info", "outdated", "why", "config", "versions"]),
+  pip: new Set(["list", "show", "index", "cache list"]),
+  pip3: new Set(["list", "show", "index", "cache list"]),
+  cargo: new Set(["metadata", "search", "tree", "verify-project", "version"]),
+  go: new Set(["version", "env", "list", "doc", "mod graph"]),
+  docker: new Set(["ps", "images", "info", "version", "inspect", "logs", "stats", "top", "port", "config"]),
+  kubectl: new Set(["get", "describe", "logs", "top", "version", "config view", "explain", "api-resources", "cluster-info"]),
+  brew: new Set(["list", "info", "search", "outdated", "deps", "uses", "config", "doctor", "services list"]),
+  sqlite3: new Set([]), // sqlite3 只在显式 SELECT 时只读，见 SQL 判定
+};
+
+/** 包裹器：剥掉后看内层（与上方 WRAPPERS 语义一致，只读判定用）。 */
+const READONLY_TRANSPARENT = new Set(["env", "nohup", "nice", "time", "command", "builtin", "exec"]);
+
+/**
+ * 判断一段是否"只读"。
+ *
+ * 判定顺序：程序在只读表 → 看子命令限定 → 看写语义参数。
+ * 任何一步证明"会写"，返回 false。
+ */
+/**
+ * 引号感知的词元切分。
+ *
+ * `split(/\s+/)` 会把 `db.sqlite 'SELECT count(*) FROM users'` 切成 6 个
+ * 词元，SQL 参数被拆碎 —— 子命令判定与 sqlite3 的 SQL 判定全废。
+ * 这里把 '...' / "..." 当一个词元（内容保留，含引号），unquote 在
+ * 判定层再做。
+ */
+function splitWords(seg: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  for (const ch of seg) {
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (cur) out.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+export function isReadOnlySegment(seg: string, depth = 0): boolean {
+  const words = splitWords(seg).map(unquote).filter(Boolean);
+  if (!words.length) return false;
+
+  // 剥透传包裹器（env FOO=1 git status → git status）
+  let i = 0;
+  for (let n = 0; n < 3 && i < words.length; n++) {
+    const p = basename(words[i]).toLowerCase();
+    if (!READONLY_TRANSPARENT.has(p)) break;
+    i++;
+    while (i < words.length && (words[i].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))) i++;
+  }
+  if (i >= words.length) {
+    // 剥完没有内层：裸 env/printenv 只打印变量，只读；其他包裹器裸跑无意义
+    const head = basename(words[0]).toLowerCase();
+    return head === "env" || head === "printenv";
+  }
+
+  const prog = basename(words[i]).toLowerCase();
+  const args = words.slice(i + 1).map(unquote);
+
+  // shell 套壳（bash -c '...'）：内层命令单独判定
+  if (SHELLS.has(prog)) {
+    if (depth >= 4) return false;
+    const ci = words.findIndex((w) => w === "-c");
+    if (ci < 0 || ci + 1 >= words.length) return false; // 交互式 shell 保守 ask
+    return isReadOnlyCommand(words.slice(ci + 1).map(unquote).join(" "), depth + 1);
+  }
+
+  if (!READ_ONLY_PROGRAMS.has(prog)) return false;
+
+  /* ── 写语义参数（对任何只读程序都生效） ── */
+
+  // 重定向写文件：出现重定向就不算只读，交给正常裁决。
+  // `> /dev/null` 是丢弃输出不是写文件，豁免。
+  if (/>>?\s*[^\s;&|<>]+/.test(seg) && !/>\s*\/dev\/null/.test(seg)) {
+    return false;
+  }
+
+  // 写类选项：find -delete / -exec；sed -i；curl -o/-T
+  if (/\s(-delete|-exec|-execdir)\b/.test(seg)) return false;
+  if (prog === "sed" && /(^|\s)-[a-zA-Z]*i/.test(seg)) return false;
+  if (prog === "curl" && /(^|\s)(-o\b|-O\b|--output|--upload-file|-T\b)/.test(seg)) return false;
+
+  /* ── 子命令限定（双词子命令与 args[0]+args[1] 拼接比对） ── */
+
+  const sub = (args[0] ?? "").toLowerCase();
+  const two = `${sub} ${(args[1] ?? "").toLowerCase()}`.trim();
+
+  if (prog === "git") {
+    if (!sub) return false; // 裸 git 无意义，保守 ask
+    if (!GIT_READONLY_SUBCOMMANDS.has(sub) && !GIT_READONLY_SUBCOMMANDS.has(two)) return false;
+    // git diff 的写出口：--output
+    if (/(^|\s)--output\b/.test(seg)) return false;
+    return true;
+  }
+
+  const pkgSet = PKG_READONLY_SUBCOMMANDS[prog];
+  if (pkgSet) {
+    if (prog === "sqlite3") {
+      // sqlite3 db "SELECT ..."：只有查询类点命令与 SELECT/PRAGMA 免审批
+      const sql = args.filter((a) => !a.startsWith("-")).slice(1).join(" ");
+      return /^[\s;]*(select|pragma|\.schema|\.tables|\.headers|\.mode)/i.test(sql)
+        && !/\b(insert|update|delete|drop|create|alter|attach)\b/i.test(sql);
+    }
+    if (!sub) return false;
+    if (!pkgSet.has(sub) && !pkgSet.has(two)) return false;
+    // npm view/search 的 --registry 换源不算写；但 npm config set 是写
+    if (sub === "config" && /\b(set|delete|edit)\b/.test(seg)) return false;
+    return true;
+  }
+
+  // 其余只读程序：直接放行（参数写语义已在上面排除）
+  return true;
+}
+
+/**
+ * 顶层拆段 —— **感知引号**。
+ *
+ * expandCommand 的拆分不感知引号（保守多拆，安全侧正确），但只读判定
+ * 需要完整段：`sqlite3 db 'SELECT count(*) FROM x'` 被 `(*)` 和空格
+ * 拆碎后，任何一段都不是完整命令。这里按 && ; || | 拆，引号内的
+ * 分隔符一律当数据。
+ */
+function splitTopLevel(cmd: string): string[] {
+  const out: string[] = [];
+  let cur = "";
+  let quote: string | null = null;
+  for (let k = 0; k < cmd.length; k++) {
+    const ch = cmd[k];
+    if (quote) {
+      cur += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if ((ch === "&" && cmd[k + 1] === "&") || (ch === "|" && cmd[k + 1] === "|") || ch === ";" || ch === "|" || ch === "\n") {
+      out.push(cur.trim());
+      cur = "";
+      if (ch === "&" || ch === "|") k++; // 跳过双字符运算符的第二位
+      continue;
+    }
+    cur += ch;
+  }
+  out.push(cur.trim());
+  return out.filter(Boolean);
+}
+
+/**
+ * 整条命令是否只读 —— 引号感知拆段后全链只读才成立。
+ *
+ * ## 与 expandCommand 的分工
+ *
+ * expandCommand 保守多拆（安全语义闸用），这里感知引号（只读快道用）：
+ * 多拆会把带引号参数的完整命令拆碎，逐段判定必然 false，快道失效。
+ * `$()` / 反引号命令替换单独抽出判定（引号感知版不拆它们）。
+ *
+ * ## 为什么不直接复用 expandCommand
+ *
+ * 安全闸"宁可多拆"与只读快道"必须拆对"方向相反。两套拆分并存是
+ * 刻意的：语义闸多拆只会多查，快道拆错会把写命令误放。
+ */
+export function isReadOnlyCommand(cmd: string, depth = 0): boolean {
+  const trimmed = String(cmd ?? "").trim();
+  if (!trimmed) return false;
+  if (depth > 4) return false;
+
+  // $() 与反引号命令替换：整体抽出判定（替换结果拼进外层属于数据流，无法静态判定）
+  for (const inner of [
+    ...String(trimmed).matchAll(/\$\(([^()]*)\)/g),
+    ...String(trimmed).matchAll(/`([^`]*)`/g),
+  ]) {
+    if (!isReadOnlyCommand(inner[1], depth + 1)) return false;
+  }
+
+  const stripped = trimmed.replace(/\$\([^()]*\)/g, " '' ").replace(/`[^`]*`/g, " '' ");
+  return splitTopLevel(stripped).every((s) => isReadOnlySegment(s, depth));
+}
+
 /** 磁盘破坏类。 */
 const DISK_DESTRUCTIVE = new Set(["mkfs", "mkfs.ext4", "mkfs.apfs", "dd", "diskutil", "fdisk", "parted"]);
 
@@ -466,5 +722,22 @@ export function decideCommandSemantics(
   if (softAsk && opts.relaxed) {
     return { verdict: "pass", rule: softAsk.rule, reason: `少问档：${softAsk.reason}（已放行）` };
   }
+
+  /**
+   * ★ 命令级只读快道（借鉴 Claude Code 的 isRead/isSearch）。
+   *
+   * 位置在**所有写语义扫描之后**：只读判定不能豁免凭据读取（cat ~/.ssh）
+   * 和主目录扫描（grep ~）—— 那两类 ask 是硬要求，快道若在前面
+   * 就把它们静默放掉了（实测踩过：快道放最前时三个既有用例转绿）。
+   *
+   * 现在的语义：全链只读 **且** 没有触发任何 ask → pass 免审批。
+   * deny 类程序（sudo/dd/shutdown）不在只读表里，对它们快道不可达；
+   * 写语义（重定向/-delete/git push）让 isReadOnlyCommand 返回 false，
+   * 回落正常裁决。
+   */
+  if (!softAsk && isReadOnlyCommand(cmd)) {
+    return { verdict: "pass", rule: "readonly-command", reason: "全链只读命令，免审批" };
+  }
+
   return softAsk ?? { verdict: "pass", rule: null, reason: "" };
 }

@@ -235,6 +235,8 @@ import {
 } from "./cerebro/security-center.js";
 import { appendSecurityAudit } from "./cerebro/security-audit.js";
 import { decideCommandSemantics } from "./cerebro/command-semantics.js";
+import { planToolSurface } from "./cerebro/plan-tools.js";
+import { composeInstallOutcome, verifyWrittenFile } from "./cerebro/install-outcome.js";
 import { backupFileBeforeModify, backupRoot } from "./cerebro/auto-backup.js";
 /**
  * 检查点 / 回退。
@@ -1325,6 +1327,23 @@ export class PiRuntime {
     this.policy = sanitizePolicy(raw);
     // 策略变了，上一档的静默放行账不再是"当前策略下的事实"——清掉，避免误读
     this.policyAllowed.clear();
+    /**
+     * 计划模式工具面同步 —— 策略热更必须立刻改写激活集合。
+     *
+     * 只改 this.policy 的话，已建 session 的激活工具还是切换前的集合：
+     * 用户从"工作区自主"切到"仅规划"，模型手里仍握着 write/bash，
+     * 要等到下一次模型切换/热重载才被摘掉。当场重算激活面，切档即生效。
+     * 失败只告警 —— 策略层的 deny 仍会拦住写调用，摘面失败不产生洞。
+     */
+    try {
+      const s = this.session;
+      if (s) {
+        const active = planToolSurface(residentToolNames(s.getAllTools().map((t) => t.name)), this.policy);
+        if (active.length > 0) s.setActiveToolsByName(active);
+      }
+    } catch (e) {
+      console.warn(`[cerebro] 切档后工具面同步失败（策略 deny 仍生效）：${(e as Error).message}`);
+    }
     this.pushSnapshot();
     return this.policy;
   }
@@ -1911,7 +1930,8 @@ export class PiRuntime {
        */
       try {
         // 只激活常驻工具。MCP 保持 deferred，由 tool_search 按需声明。
-        session.setActiveToolsByName(residentToolNames(all));
+        // plan-like 策略下写/执行工具从激活面摘掉（模型看不见才不试）。
+        session.setActiveToolsByName(planToolSurface(residentToolNames(all), this.policy));
       } catch (e) {
         try {
           fs.appendFileSync("/tmp/cerebro-tools.log",
@@ -2074,7 +2094,7 @@ export class PiRuntime {
       console.warn(`[cerebro] 切换后 bindExtensions 失败：${(e as Error).message}`);
     }
     try {
-      session.setActiveToolsByName(residentToolNames(session.getAllTools().map((t) => t.name)));
+      session.setActiveToolsByName(planToolSurface(residentToolNames(session.getAllTools().map((t) => t.name)), this.policy));
     } catch (e) {
       console.warn(`[cerebro] 切换后激活工具失败：${(e as Error).message}`);
     }
@@ -5462,6 +5482,10 @@ export class PiRuntime {
     meta?: { name: string; description: string };
     /** git 仓库里找到多个技能时返回候选，供用户选 */
     candidates?: string[];
+    /** 双状态：changed=落盘，application=生效（applied / restart-required / failed） */
+    changed?: boolean;
+    application?: "applied" | "restart-required" | "failed";
+    applicationDetail?: string;
   }> {
     let markdown = req.markdown ?? "";
     let audit: AuditResult | undefined;
@@ -5545,6 +5569,17 @@ export class PiRuntime {
       return { ok: false, stage: r.stage === "parse" ? "parse" : r.stage === "audit" ? "audit" : "write", error: r.error, audit: mergedAudit };
     }
 
+    /**
+     * 写后回读（DSH 契约）：不信自己的写操作。落盘后重新读盘比对，
+     * 读不回来按 write 失败处理 —— rename 竞态/磁盘满可能留下半个文件，
+     * 只查"存在"发现不了截断损坏。
+     */
+    if (r.file && !verifyWrittenFile(r.file, markdown, (p) => {
+      try { return fs.readFileSync(p, "utf-8"); } catch { return null; }
+    })) {
+      return { ok: false, stage: "write", error: "写入后回读不一致（可能磁盘故障），技能未生效", audit: mergedAudit, changed: false, application: "failed" };
+    }
+
     this.appendTrace({
       type: "tool", tool: `install:skill:${req.name}`,
       requested: req.source, ok: true, reason: r.file ?? "",
@@ -5559,10 +5594,14 @@ export class PiRuntime {
     const needsRestart = !hot.ok;
     this.pushSnapshot();
 
+    const outcome = composeInstallOutcome({ ok: true }, hot);
     return {
       ok: true, audit: mergedAudit, file: r.file,
       meta: r.meta ? { name: r.meta.name, description: r.meta.description } : undefined,
       ...(needsRestart ? { needsRestart: true } : {}),
+      changed: outcome.changed,
+      application: outcome.application,
+      applicationDetail: outcome.detail,
     };
   }
 
@@ -5578,7 +5617,7 @@ export class PiRuntime {
     if (!session) return { ok: false, error: "运行时未启动" };
     try {
       await session.reload();
-      const active = residentToolNames(session.getAllTools().map((t) => t.name));
+      const active = planToolSurface(residentToolNames(session.getAllTools().map((t) => t.name)), this.policy);
       if (active.length > 0) session.setActiveToolsByName(active);
       return { ok: true };
     } catch (e) {
@@ -5644,7 +5683,7 @@ export class PiRuntime {
   }
 
   /** 卸载应用自己安装的技能（整目录删除）。 */
-  async uninstallSkill(name: string): Promise<{ ok: boolean; error?: string }> {
+  async uninstallSkill(name: string): Promise<{ ok: boolean; error?: string; changed?: boolean; application?: "applied" | "restart-required" | "failed"; applicationDetail?: string }> {
     const safeName = path.basename(String(name ?? "").trim());
     if (!safeName || safeName !== String(name ?? "").trim() || safeName === "." || safeName === "..") {
       return { ok: false, error: "技能名不合法" };
@@ -5655,10 +5694,11 @@ export class PiRuntime {
     if (!fs.existsSync(dir)) return { ok: false, error: "技能不存在" };
     try {
       fs.rmSync(dir, { recursive: true, force: true });
-      await this.resourceLoader?.reload?.().catch(() => undefined);
+      const reload = await this.resourceLoader?.reload?.().then(() => ({ ok: true as const })).catch((e: Error) => ({ ok: false as const, error: e.message })) ?? { ok: true as const };
       this.rebuildSystemPromptAfterSkillChange();
       this.pushSnapshot();
-      return { ok: true };
+      const outcome = composeInstallOutcome({ ok: true }, reload);
+      return { ok: true, changed: outcome.changed, application: outcome.application, applicationDetail: outcome.detail };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
@@ -7084,7 +7124,7 @@ export class PiRuntime {
       let recallScores: Map<string, number> | undefined;
       try {
         const files = this.recallFactFiles();
-        this.recallIndex.ensureFresh(files, this.recallDiaryFiles(), (p) => this.readFileSafe(p));
+        this.recallIndex.ensureFresh(files, this.recallDiaryFiles(), (p) => this.readFileSafe(p), this.recallSessionFiles());
         const cands = this.recallIndex.evictionCandidates({
           graceDays: 0, // 清理列表本来就只列 aging/stale，宽限期会漏掉最旧的
           limit: 500,
@@ -8126,6 +8166,7 @@ export class PiRuntime {
         [],
         files.map((f) => ({ file: f.file, day: f.day })),
         (p) => files.find((f) => f.file === p)?.text ?? "",
+        this.recallSessionFiles(),
       );
       const hits = this.recallIndex.searchDiary(query, limit);
       return hits.map((h) => ({ file: h.file, line: h.line, text: h.text.slice(0, 180) }));
@@ -8175,11 +8216,41 @@ export class PiRuntime {
       .map((name) => ({ file: path.join(dir, name), day: name.replace(/\.md$/, "") }));
   }
 
+  /**
+   * 会话轨迹源文件（当前会话的 .cerebro/trace.jsonl）。
+   *
+   * 只索引当前会话：跨会话的历史轨迹分散在各会话目录里，全部扫描的
+   * IO 成本随会话数线性涨，而"翻过去的会话里我干了什么"主要由
+   * UI 桥（searchPastSessions 的日记入口）承担。轨迹检索先服务
+   * 当前会话 —— "刚才那条命令是什么来着" 是最高频的真实需求。
+   */
+  private recallSessionFiles(): Array<{ file: string; session: string }> {
+    const file = this.traceFile();
+    if (!file || !fs.existsSync(file)) return [];
+    return [{ file, session: this.opts.conversationId || path.basename(path.dirname(path.dirname(file))) }];
+  }
+
+  /** 工具检索会话轨迹。失败返回空（fail-open）。 */
+  recallSearchSessions(query: string, limit: number): Array<{ text: string; session: string; kind: string; at: string }> {
+    try {
+      this.recallIndex.ensureFresh(
+        this.recallFactFiles(),
+        this.recallDiaryFiles(),
+        (p) => this.readFileSafe(p),
+        this.recallSessionFiles(),
+      );
+      return this.recallIndex.searchSessions(query, limit);
+    } catch (e) {
+      console.warn(`[recall] sessions 检索失败：${(e as Error).message}`);
+      return [];
+    }
+  }
+
   /** 工具检索事实。失败返回空（fail-open），不让检索弄挂对话。 */
   async recallSearchFacts(query: string, limit: number): Promise<Array<{ text: string; domain: string; source: string; origin?: "local" | "provider"; provider?: string }>> {
     try {
       const files = this.recallFactFiles();
-      this.recallIndex.ensureFresh(files, this.recallDiaryFiles(), (p) => this.readFileSafe(p));
+      this.recallIndex.ensureFresh(files, this.recallDiaryFiles(), (p) => this.readFileSafe(p), this.recallSessionFiles());
       const local = this.recallIndex.searchFacts(query, limit).map((h) => ({
         text: h.text,
         domain: h.domain,
@@ -8227,7 +8298,7 @@ export class PiRuntime {
   recallSearchDiary(query: string, limit: number): Array<{ text: string; file: string; line: number; day: string }> {
     try {
       const files = this.recallFactFiles();
-      this.recallIndex.ensureFresh(files, this.recallDiaryFiles(), (p) => this.readFileSafe(p));
+      this.recallIndex.ensureFresh(files, this.recallDiaryFiles(), (p) => this.readFileSafe(p), this.recallSessionFiles());
       return this.recallIndex.searchDiary(query, limit);
     } catch (e) {
       console.warn(`[recall] diary 检索失败：${(e as Error).message}`);
@@ -10746,6 +10817,7 @@ function memorySearchToolFor(rt: PiRuntime): ToolDefinition {
         r.map(({ text, domain, source }) => ({ text, domain, source })),
       ),
     searchDiary: (query, limit) => rt.recallSearchDiary(query, limit),
+    searchSessions: (query, limit) => rt.recallSearchSessions(query, limit),
     recordHits: (texts, query) => rt.recallRecordHits(texts, query),
   });
 }

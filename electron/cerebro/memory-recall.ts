@@ -91,6 +91,23 @@ CREATE TABLE IF NOT EXISTS usage (
   source TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS usage_fp_idx ON usage(fingerprint, hit_at);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id INTEGER PRIMARY KEY,
+  session TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  text TEXT NOT NULL,
+  at TEXT NOT NULL
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
+  text, content='sessions', content_rowid='id', tokenize='trigram'
+);
+CREATE TRIGGER IF NOT EXISTS sessions_ai AFTER INSERT ON sessions BEGIN
+  INSERT INTO sessions_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS sessions_ad AFTER DELETE ON sessions BEGIN
+  INSERT INTO sessions_fts(sessions_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
 `;
 
 /* ─────────── 查询改写（规则版，P4a） ─────────── */
@@ -283,6 +300,41 @@ export interface IndexStats {
   rebuilt: boolean;
 }
 
+/** trace.jsonl 一行的形状（与 pi-runtime 的 TraceRow 一致，解析用）。 */
+export interface TraceSourceRow {
+  ts?: string;
+  type?: string;
+  tool?: string;
+  requested?: string;
+  resolved?: string;
+  message?: string;
+  reason?: string;
+  ok?: boolean;
+  blocked?: boolean;
+}
+
+/** 轨迹行 → 一句可检索文本（工具/命令/拦截理由是回溯最有信息量的部分）。 */
+export function traceRowToText(r: TraceSourceRow): string {
+  const ts = String(r.ts ?? "");
+  if (r.type === "tool") {
+    const cmd = String(r.resolved ?? r.requested ?? "").slice(0, 200);
+    return `${ts} ${r.tool ?? "tool"} ${r.ok === false ? "失败" : "执行"} ${cmd}`.trim();
+  }
+  if (r.type === "blocked") {
+    return `${ts} ${r.tool ?? "tool"} 被拦截 ${String(r.requested ?? "")} ${String(r.reason ?? "")}`.trim();
+  }
+  if (r.type === "prompt") {
+    return `${ts} 用户提问 ${String(r.message ?? r.requested ?? "")}`.trim();
+  }
+  if (r.type === "error") {
+    return `${ts} 出错 ${String(r.message ?? "")}`.trim();
+  }
+  if (r.type === "compaction") {
+    return `${ts} 上下文压缩`.trim();
+  }
+  return "";
+}
+
 const MD_HEADING_RE = /^#{1,6}\s+/;
 
 /** 记忆 markdown 拆 bullet（与 memory-ops.splitBullets 同规则，另记行号）。 */
@@ -367,10 +419,11 @@ export class RecallIndex {
     factFiles: Array<{ file: string; domain: string }>,
     diaryFiles: Array<{ file: string; day: string }>,
     readFile: (p: string) => string,
+    sessionFiles: Array<{ file: string; session: string }> = [],
   ): IndexStats {
     const now = Date.now();
     const sources = new Map<string, number>();
-    for (const { file } of [...factFiles, ...diaryFiles]) {
+    for (const { file } of [...factFiles, ...diaryFiles, ...sessionFiles]) {
       try {
         sources.set(file, fs.statSync(file).mtimeMs);
       } catch {
@@ -389,7 +442,7 @@ export class RecallIndex {
     }
 
     const db = this.open();
-    db.exec("DELETE FROM facts; DELETE FROM diary;");
+    db.exec("DELETE FROM facts; DELETE FROM diary; DELETE FROM sessions;");
     const insFact = db.prepare(
       "INSERT INTO facts (fingerprint, text, source, domain, first_seen_at) VALUES (?, ?, ?, ?, ?)",
     );
@@ -408,6 +461,24 @@ export class RecallIndex {
       for (const { text, line } of parseDiaryLines(md)) {
         if (text.length < 4) continue;
         insDiary.run(file, line, text, day);
+      }
+    }
+    const insSession = db.prepare(
+      "INSERT INTO sessions (session, kind, text, at) VALUES (?, ?, ?, ?)",
+    );
+    for (const { file, session } of sessionFiles) {
+      const raw = readFile(file);
+      for (const line of raw.split("\n")) {
+        if (!line.trim()) continue;
+        let row: TraceSourceRow;
+        try {
+          row = JSON.parse(line) as TraceSourceRow;
+        } catch {
+          continue; // 坏行跳过 —— 轨迹里有畸形行是常态，不能让索引挂掉
+        }
+        const text = traceRowToText(row);
+        if (text.length < 4) continue;
+        insSession.run(session, String(row.type ?? "tool"), text, String(row.ts ?? ""));
       }
     }
     this.lastSources = sources;
@@ -528,6 +599,62 @@ export class RecallIndex {
         })),
       match,
     );
+  }
+
+  /**
+   * 检索会话轨迹（工具调用 / 拦截 / 出错 / 提问）。
+   *
+   * ## 为什么单独一张表而不是塞进 diary
+   *
+   * 轨迹是机器写的证据行（命令原文、拦截理由），日记是人读的叙事。
+   * 混表后"哪来的"要靠文件名前缀猜，domain 过滤也做不了。
+   * 分表后 `scope=sessions` 是独立入口，模型能明确表达"搜我干过的事"。
+   */
+  searchSessions(query: string, limit = 8): Array<{ text: string; session: string; kind: string; at: string }> {
+    const parsed = parseRecallQuery(query);
+    if (!parsed.match) return [];
+    const db = this.open();
+    const match = toMatch(parsed.match);
+    const bigrams = cjkBigrams(parsed.match);
+    const mapHit = (o: Record<string, unknown>) => ({
+      text: String(o.text),
+      session: String(o.session),
+      kind: String(o.kind),
+      at: String(o.at),
+    });
+    let hits = safeSearch(
+      (m) =>
+        mapRows(
+          db
+            .prepare(
+              `SELECT s.session, s.kind, s.text, s.at
+               FROM sessions_fts JOIN sessions s ON s.id = sessions_fts.rowid
+               WHERE sessions_fts MATCH ?
+               ORDER BY bm25(sessions_fts) LIMIT ?`,
+            )
+            .all(m, limit),
+          mapHit,
+        ),
+      match,
+    );
+    // LIKE 回退：2 字 CJK 片段（与 facts/diary 同一套补召回逻辑）
+    if (hits.length < limit && bigrams.length) {
+      const seen = new Set(hits.map((h) => h.text));
+      const conditions = bigrams.slice(0, 4).map(() => "text LIKE ?").join(" OR ");
+      const extra = mapRows(
+        db.prepare(`SELECT session, kind, text, at FROM sessions WHERE ${conditions} LIMIT ?`)
+          .all(...bigrams.slice(0, 4).map((b) => `%${b}%`), (limit - hits.length) * 2),
+        mapHit,
+      );
+      for (const e of extra) {
+        if (!seen.has(e.text)) {
+          hits.push(e);
+          seen.add(e.text);
+        }
+        if (hits.length >= limit) break;
+      }
+    }
+    return hits.slice(0, limit);
   }
 
   /* ─────────── usage 回写（P4b 衰减淘汰的数据源） ─────────── */
