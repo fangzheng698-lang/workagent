@@ -94,7 +94,14 @@ export function ToolCallCard({
     }
     return { path: plus[1], changed };
   })();
-  const clickable = Boolean(onOpenFile && diffFile && (call.diffStat?.added || call.diffStat?.removed));
+  /**
+   * 点击目标优先级：事件带的 file 字段（edit/write/read 等一切带 path
+   * 参数的工具都有——不止 .ts，任何文本文件都能看）> diff 抽取兜底。
+   * 无 file 且无 diff（如 bash）不可点。
+   */
+  const targetFile = call.file ?? diffFile?.path ?? null;
+  const changed = call.file ? diffFile?.changed : diffFile?.changed;
+  const clickable = Boolean(onOpenFile && targetFile);
   const phase = call.blocked ? "blocked" : call.phase;
   /**
    * 有输出可看才给展开箭头，否则那一行不该有"点了没反应"的交互。
@@ -126,15 +133,29 @@ export function ToolCallCard({
           <button
             type="button"
             className="tool-line-diff"
-            title={`在右侧打开 ${diffFile!.path}`}
+            title={`在右侧打开 ${targetFile}`}
             onClick={(e) => {
               e.stopPropagation();
-              onOpenFile?.(diffFile!.path, diffFile!.changed);
+              onOpenFile?.(targetFile!, changed);
             }}
             style={{ border: 0, background: "transparent", cursor: "pointer", padding: "0 2px" }}
           >
             {call.diffStat.added > 0 && <em className="add">+{call.diffStat.added}</em>}
             {call.diffStat.removed > 0 && <em className="del">−{call.diffStat.removed}</em>}
+          </button>
+        ) : clickable && !call.diffStat ? (
+          /* read 等无 diff 但带 path 的工具：给"查看"入口（用户点开看文件内容） */
+          <button
+            type="button"
+            className="tool-line-diff"
+            title={`在右侧打开 ${targetFile}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenFile?.(targetFile!);
+            }}
+            style={{ border: 0, background: "transparent", cursor: "pointer", padding: "0 2px", color: "#8b98ac", fontSize: 10.5 }}
+          >
+            查看
           </button>
         ) : call.diffStat ? (
           <span className="tool-line-diff">
