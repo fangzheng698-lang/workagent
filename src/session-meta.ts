@@ -27,9 +27,18 @@ export interface SessionMeta {
   pinned: string[];
   /** 归档的会话 id。 */
   archived: string[];
+  /**
+   * 会话 → 专家 id。普通对话不记（回落 coding 底座）；用户在会话里
+   * 切过专家才记。切会话时据此自动应用该会话的专家——与 qclaw 一致：
+   * 每个会话卡有自己的专家身份，不是全局一刀切。
+   */
+  agents: Record<string, string>;
 }
 
-export const EMPTY_META: SessionMeta = { pinned: [], archived: [] };
+export const EMPTY_META: SessionMeta = { pinned: [], archived: [], agents: {} };
+
+/** 会话专家的缺省：普通对话走 Cortex 编码底座。 */
+export const BASE_AGENT_ID = "coding";
 
 export function isPinned(meta: SessionMeta, id: string): boolean {
   return meta.pinned.includes(id);
@@ -60,14 +69,32 @@ export function archiveSession(
   }
   if (meta.archived.includes(id)) return { meta, ok: true };
   return {
-    meta: { pinned: meta.pinned.filter((x) => x !== id), archived: [...meta.archived, id] },
+    meta: {
+      pinned: meta.pinned.filter((x) => x !== id),
+      archived: [...meta.archived, id],
+      agents: meta.agents ?? {},
+    },
     ok: true,
   };
 }
 
 /** 取消归档。固定状态不恢复——归档时清掉 pin 是有意的（回来时按最近活动排，而不是钉在顶部）。 */
 export function unarchiveSession(meta: SessionMeta, id: string): SessionMeta {
-  return { ...meta, archived: meta.archived.filter((x) => x !== id) };
+  return { ...meta, archived: meta.archived.filter((x) => x !== id), agents: meta.agents ?? {} };
+}
+
+/**
+ * 读会话绑定的专家。未记录 → 底座（coding）。
+ * agents 里存的 id 可能已失效（预设被删），调用方要按当前专家表校验。
+ */
+export function agentOfConversation(meta: SessionMeta, id: string): string {
+  return meta.agents[id] || BASE_AGENT_ID;
+}
+
+/** 记住会话的专家。切专家即写——这个会话从此就用这个专家打开。 */
+export function setConversationAgent(meta: SessionMeta, id: string, agentId: string): SessionMeta {
+  if (agentOfConversation(meta, id) === agentId) return meta;
+  return { ...meta, agents: { ...meta.agents, [id]: agentId } };
 }
 
 export interface OrderableConv {
@@ -115,7 +142,13 @@ function sanitize(v: unknown): SessionMeta {
     Array.isArray(x) ? [...new Set(x.filter((s): s is string => typeof s === "string" && s.length > 0))] : [];
   if (!v || typeof v !== "object") return EMPTY_META;
   const o = v as Record<string, unknown>;
-  return { pinned: arr(o.pinned), archived: arr(o.archived) };
+  const agents: Record<string, string> = {};
+  if (o.agents && typeof o.agents === "object") {
+    for (const [k, val] of Object.entries(o.agents as Record<string, unknown>)) {
+      if (typeof k === "string" && k && typeof val === "string" && val) agents[k] = val;
+    }
+  }
+  return { pinned: arr(o.pinned), archived: arr(o.archived), agents };
 }
 
 export function saveMeta(store: Store, key: string, meta: SessionMeta): void {

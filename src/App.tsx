@@ -16,8 +16,8 @@ import { extractPreviewUrl } from "./live-preview";
 import { shortenPath } from "./components";
 import { CortexAvatar } from "./CortexAvatar";
 import {
-  EMPTY_META, archiveSession, archivedCount, isArchived, isPinned, loadMeta,
-  orderConversations, saveMeta, sessionMetaKey, togglePin, unarchiveSession,
+  EMPTY_META, agentOfConversation, archiveSession, archivedCount, isArchived, isPinned, loadMeta,
+  orderConversations, saveMeta, sessionMetaKey, setConversationAgent, togglePin, unarchiveSession,
   type SessionMeta,
 } from "./session-meta";
 import { groupByProjectPath } from "./project-group";
@@ -113,7 +113,28 @@ export default function App() {
   const [homeByUser, setHomeByUser] = useState(false);
   const [busy, setBusy] = useState("");
 
-  const rt = usePiRuntime();
+  const rt = usePiRuntime({
+    /**
+     * 会话绑定专家（对齐 qclaw 的会话卡身份）：
+     *   · onAgentChanged —— 用户切专家时记到当前会话名下
+     *   · onAgentResolved —— 切会话时解析该会话的专家；与当前不同才切，
+     *     相同返回 null 避免 runtime 无谓重配。
+     * 普通对话回落 coding 底座（agentOfConversation 的缺省）。
+     */
+    onAgentChanged: (presetId, conversationId) => {
+      if (!conversationId) return;
+      updateMeta(setConversationAgent(sessionMetaRef.current, conversationId, presetId));
+    },
+    onAgentResolved: (conversationId) => {
+      const agents = rt.settings?.agents ?? [];
+      if (agents.length === 0) return null;
+      const wanted = agentOfConversation(sessionMetaRef.current, conversationId);
+      const preset = agents.find((a) => a.id === wanted);
+      if (!preset) return null; // 记录的专家已被删，保持现状
+      if (preset.id === rt.activePresetId) return null; // 已是这个专家，免重配
+      return preset;
+    },
+  });
   /** 别的窗口写入的状态点，这边靠轮询看见。当前窗口自己的点不靠这一拍。 */
   useEffect(() => {
     const timer = window.setInterval(() => { void rt.refreshList(); }, 1000);
@@ -238,6 +259,9 @@ export default function App() {
    * settings 未就绪时 tenantId 为空 → 落 default 键，就绪后重载一次。
    */
   const [sessionMeta, setSessionMeta] = useState<SessionMeta>(EMPTY_META);
+  /** 回调里读最新 meta 用——usePiRuntime 的回调经 ref 保存，闭包会过期。 */
+  const sessionMetaRef = useRef<SessionMeta>(EMPTY_META);
+  sessionMetaRef.current = sessionMeta;
   const [showArchived, setShowArchived] = useState(false);
   /** 批量操作：勾选后才能归档或删除，当前会话不进可选集。 */
   const [batchMode, setBatchMode] = useState(false);
@@ -637,6 +661,12 @@ export default function App() {
                                 {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
                                 <MessageSquare size={13} />
                                 <SidebarTitle text={conversationListLabel(c.id, c.title)} />
+                                {(() => {
+                                  /* 会话绑定专家徽标：普通对话（coding 底座）不显示，非底座才显 */
+                                  const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                                  const ap = (rt.settings?.agents ?? []).find((a) => a.id === aid);
+                                  return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}><Bot size={10} />{ap.name}</span> : null;
+                                })()}
                                 {tone === "confirming"
                                   ? <span className="recent-run confirm" title="需要确认" />
                                   : tone === "running"
@@ -751,6 +781,12 @@ export default function App() {
                       {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
                       <MessageSquare size={15} />
                       <SidebarTitle text={conversationListLabel(c.id, c.title)} />
+                      {(() => {
+                        /* 会话绑定专家徽标：普通对话（coding 底座）不显示，非底座才显 */
+                        const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                        const ap = (rt.settings?.agents ?? []).find((a) => a.id === aid);
+                        return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}><Bot size={10} />{ap.name}</span> : null;
+                      })()}
                       {pinned && <Pin size={11} className="recent-pin-ic" />}
                       {archived && <span className="recent-tag">已归档</span>}
                       {tone === "confirming"

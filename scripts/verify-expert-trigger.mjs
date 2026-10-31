@@ -126,6 +126,39 @@ check("★ 分组标题渲染：组界变化时画组头（系统命令/技能/�
   assert.ok(pop.includes("suggest-group"), "组头未渲染");
 });
 
+/* ══════ 5. 会话绑定专家（qclaw 会话卡身份） ══════ */
+{
+  const metaMod = await import(pathToFileURL(path.resolve("dist-electron/../src/session-meta.ts")).href).catch(() => null);
+  // session-meta 是 renderer 模块（无构建产物），用 esbuild 现打包
+  const mb = path.join(tmp, "session-meta.mjs");
+  execFileSync(
+    path.resolve("node_modules/.bin/esbuild"),
+    [path.resolve("src/session-meta.ts"), "--bundle", "--format=esm", "--platform=node",
+     `--outfile=${mb}`, "--log-level=error"],
+    { stdio: "ignore" },
+  );
+  const M = await import(pathToFileURL(mb).href);
+  check("★ 普通对话回落 coding 底座", () => {
+    assert.equal(M.agentOfConversation(M.EMPTY_META, "conv-1"), "coding");
+  });
+  check("★ setConversationAgent 记录 / agentOfConversation 读回", () => {
+    const m = M.setConversationAgent(M.EMPTY_META, "conv-1", "bid-expert");
+    assert.equal(M.agentOfConversation(m, "conv-1"), "bid-expert");
+    assert.equal(M.agentOfConversation(m, "conv-2"), "coding", "未绑定的会话仍是底座");
+  });
+  check("★ 同值幂等（不产生新对象）", () => {
+    const m = M.setConversationAgent(M.EMPTY_META, "conv-1", "coding");
+    assert.equal(M.setConversationAgent(m, "conv-1", "coding"), m);
+  });
+  check("★ sanitize 兼容旧 meta（无 agents 字段）", () => {
+    // 旧版本 localStorage 里只有 pinned/archived
+    const raw = JSON.stringify({ pinned: ["a"], archived: ["b"] });
+    const m = M.loadMeta({ getItem: () => raw, setItem: () => {} }, "k");
+    assert.deepEqual(m.agents, {});
+    assert.equal(M.agentOfConversation(m, "x"), "coding");
+  });
+}
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n${fails === 0 ? "✅ 专家触发门禁全部通过" : `❌ ${fails} 项失败`}`);
 process.exit(fails === 0 ? 0 : 1);

@@ -451,6 +451,8 @@ export interface RuntimeSnapshot {
   trace: { file: string; count: number };
   /** 当前生效的智能体画像（注入系统提示，可为空）。 */
   persona: string;
+  /** 当前会话 id（会话绑定专家、徽标等 UI 状态的权威来源）。 */
+  conversationId: string;
   /** bash 的实际处置：部分信任下真阻断，完全信任下不隔离。 */
   bash: "blocked" | "unrestricted";
   /**
@@ -4037,6 +4039,8 @@ export class PiRuntime {
 
     return {
       workspace: this.workspace,
+      /** 当前会话 id（会话绑定专家、徽标等 UI 状态的权威来源）。 */
+      conversationId: this.opts.conversationId,
       trust: this.opts.trust,
       /**
        * 是否**真的能跑**（不只是目录建好了）。
