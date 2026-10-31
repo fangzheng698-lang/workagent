@@ -237,6 +237,7 @@ import { appendSecurityAudit } from "./cerebro/security-audit.js";
 import { decideCommandSemantics } from "./cerebro/command-semantics.js";
 import { planToolSurface } from "./cerebro/plan-tools.js";
 import { composeInstallOutcome, verifyWrittenFile } from "./cerebro/install-outcome.js";
+import { planWorktrees, createWorktree, branchDiffStat, cleanupWorktree } from "./cerebro/worktree.js";
 import { backupFileBeforeModify, backupRoot } from "./cerebro/auto-backup.js";
 /**
  * 检查点 / 回退。
@@ -9609,6 +9610,15 @@ export class PiRuntime {
       basis?: string;
       rejected?: Array<{ shape: string; why: string }>;
     };
+    /** git worktree 隔离结果（启用状态 + 各 worker 分支的改动统计）。 */
+    worktree?: {
+      enabled: boolean;
+      notice?: string;
+      stats?: Array<{
+        worker: string; branch: string; commits: number; filesChanged: number;
+        insertions: number; deletions: number; files: string[]; kept: boolean;
+      }>;
+    };
   }> {
     const ws = this.workspace;
     if (!ws) throw new Error("会话工作区未就绪，无法执行多 Agent 任务");
@@ -9756,9 +9766,21 @@ export class PiRuntime {
     const makeSession = async (
       spec: { systemPrompt: string; tools: string[] },
       report?: (ev: import("./agents/pi-runner.js").WorkerProgress) => void,
+      /** worker 序号（1 起）。有值且 worktree 计划生效时，session cwd 指向该 worker 的 worktree。 */
+      workerIndex?: number,
     ) => {      const persona = spec.systemPrompt.trim();
+      /**
+       * ★ worktree 隔离：worker 的 cwd 换成它自己的 worktree。
+       *
+       * 没有这一步，"建了 worktree"只是姿态 —— git 目录是独立的，
+       * worker 的 read/write/edit 仍落在共享 ws。判定靠 workerIndex：
+       * 主管（无序号）永远用共享 ws（它只出计划不干活）；worker 用
+       * 各自的 worktree；未启用 worktree 时全部回落共享 ws（原行为）。
+       */
+      const wtPlan = workerIndex != null ? wtAssigned.get(workerIndex) : undefined;
+      const workerCwd = wtPlan?.path ?? ws;
       const loader = new DefaultResourceLoader({
-        cwd: ws,
+        cwd: workerCwd,
         agentDir,
         extensionFactories: [
           {
@@ -9821,7 +9843,7 @@ export class PiRuntime {
       });
       await loader.reload();
       const { session } = await createAgentSession({
-        cwd: ws,
+        cwd: workerCwd,
         agentDir,
         modelRuntime,
         model: pinnedModel,
@@ -9950,6 +9972,62 @@ export class PiRuntime {
       };
     };
 
+    /**
+     * ★ git worktree 任务隔离 —— 并行 worker 的物理工作区。
+     *
+     * ## 为什么必须有（不是功能对齐，是真实缺陷）
+     *
+     * 此前所有 worker 都 `cwd: ws`：4 个 worker 并行改代码写的是**同一批
+     * 文件**。两个 worker 同时改 `config.ts`，后写覆盖先写，且两边都报
+     * 成功 —— decideShape 只判"该不该拆"，从不判"拆出来的会不会碰同一
+     * 个文件"。Claude 的 EnterWorktree 解的正是这个。
+     *
+     * ## 触发条件（全部满足才建，只读任务零开销）
+     *
+     *   · worker ≥ 2（单 worker 无并行写冲突）
+     *   · 会话工作区是 git 仓库
+     *   · 工作区干净（未提交改动不进 worktree，见 worktree.ts 的注释）
+     *   · 本任务是写类（worker 授权含 write/edit —— 纯调研不需要）
+     *
+     * 不满足时**显式记录原因**后回落共享工作区 —— 降级必须留痕，
+     * 不留痕的降级就是下一次"为什么 worker 改互相覆盖"的排查起点。
+     */
+    const wtAssigned = new Map<number, { name: string; branch: string; path: string }>();
+    let wtRepoRoot: string | null = null;
+    let wtNotice: string | null = null;
+    /**
+     * worktree 的触发面：写类任务（worker 授权含 write/edit）且 ≥2 worker。
+     * `every(t => t !== "bash")` 恒真（worker 本就不授 bash），写成显式
+     * 条件是为了将来 worker 授权扩到 shell 时这里必须重新审视 ——
+     * bash 能 `git checkout` 绕过 worktree 边界，启用时要另加闸。
+     */
+    const workerTools = ["read", "write", "edit", "ls", "grep", "find"];
+    const isWriteTask = workerTools.includes("write");
+    const workerCountForWt = Math.max(1, Math.min(req.workerCount ?? 3, 8));
+    if (isWriteTask && workerCountForWt >= 2 && workerTools.every((t) => t !== "bash")) {
+      const plan = planWorktrees(ws, traceId, workerCountForWt);
+      if (plan.ok) {
+        let created = 0;
+        for (let i = 1; i <= plan.worktrees.length; i++) {
+          const r = createWorktree(plan.worktrees[i - 1], plan.repoRoot);
+          if (r.ok && r.path) {
+            wtAssigned.set(i, { name: r.name, branch: r.branch!, path: r.path });
+            created++;
+          } else {
+            console.warn(`[cerebro] worktree ${r.name} 创建失败：${r.error}`);
+          }
+        }
+        if (created > 0) {
+          wtRepoRoot = plan.repoRoot;
+          wtNotice = `已为 ${created}/${workerCountForWt} 个 worker 建立独立 git worktree（分支 cortex/<traceId>-wN），互不覆盖彼此的文件改动。任务完成后各分支的改动统计会附在结果里，合并方式由你决定。`;
+        } else {
+          wtNotice = "worktree 计划成立但全部创建失败，worker 回落共享工作区（并行写可能互相覆盖）。";
+        }
+      } else if (!plan.notApplicable) {
+        /* 真实受阻（脏工作区/git 失败）要告诉用户；不适用（非 git/单 worker）不打扰 */
+        wtNotice = `未启用 worktree 隔离：${plan.reason}`;
+      }
+    }
     const factory = { create: makeSession };
 
     /**
@@ -10024,7 +10102,7 @@ export class PiRuntime {
             /* systemPrompt 在 runner 内部按拓扑提示补；这里给基础人设。 */
             systemPrompt: "你是 Cortex 的子任务执行者。只完成交给你的这一件事。",
             tools: ["read", "write", "edit", "ls", "grep", "find"],
-          }, factory, (ev) => {
+          }, { create: (spec, onProgress) => makeSession(spec, onProgress, i + 1) }, (ev) => {
             /* 把 worker 内部固定的 "worker" 换成真实编号，UI 才能分栏显示。 */
             pushProgress({ ...ev, workerId: `worker-${i + 1}` });
           }),
@@ -10086,6 +10164,36 @@ export class PiRuntime {
     const budgets = pickBudgets(
       result.details.map((d) => ({ ok: d.ok, output: d.output })),
     );
+
+    /**
+     * ★ worktree 收尾：diff 统计回传 + 清理。
+     *
+     * 顺序刻意是"先统计后清理"：统计要从 worktree 目录里读分支差异，
+     * 删早了就拿不到了。未合并的分支自动保留 worktree（cleanupWorktree
+     * 的契约），保留的写进 notice —— 用户能看到"哪里有没合并的工作"。
+     * 全部合并的删干净，不留"目录没了分支还在"的半态。
+     */
+    const wtStats: Array<{ worker: string; branch: string; commits: number; filesChanged: number; insertions: number; deletions: number; files: string[]; kept: boolean }> = [];
+    if (wtRepoRoot && wtAssigned.size > 0) {
+      for (const [idx, plan] of [...wtAssigned.entries()].sort((a, b) => a[0] - b[0])) {
+        const stat = branchDiffStat(plan.branch, wtRepoRoot);
+        const cleanup = cleanupWorktree(plan, wtRepoRoot);
+        wtStats.push({
+          worker: `worker-${idx}`,
+          branch: plan.branch,
+          commits: stat?.commits ?? 0,
+          filesChanged: stat?.filesChanged ?? 0,
+          insertions: stat?.insertions ?? 0,
+          deletions: stat?.deletions ?? 0,
+          files: stat?.files ?? [],
+          kept: cleanup.kept === true,
+        });
+        if (cleanup.kept && cleanup.reason) {
+          wtNotice = cleanup.reason; // 未合并工作的下落必须盖过启动时的例行通知
+        }
+      }
+    }
+
     const detailText = result.details
       .map((d, i) =>
         buildSummaryText(
@@ -10101,10 +10209,16 @@ export class PiRuntime {
       )
       .join("\n\n");
 
-    this.emit({
-      type: "notice",
-      text: [`【多 Agent · ${result.topology ?? "未执行"}】`, result.summary, detailText].join("\n\n"),
-    });
+    const noticeParts = [`【多 Agent · ${result.topology ?? "未执行"}】`, result.summary, detailText];
+    if (wtNotice) noticeParts.push(`〔worktree〕${wtNotice}`);
+    if (wtStats.length > 0) {
+      noticeParts.push(
+        `〔分支改动〕${wtStats
+          .map((s) => `${s.worker}: ${s.branch} ${s.commits} 提交 / ${s.filesChanged} 文件（+${s.insertions} −${s.deletions}）${s.kept ? " 【未合并，worktree 已保留】" : " 已清理"}`)
+          .join("；")}`,
+      );
+    }
+    this.emit({ type: "notice", text: noticeParts.join("\n\n") });
 
     /**
      * 返回值只带摘要 —— 它会被渲染层存进会话记录。
@@ -10136,6 +10250,14 @@ export class PiRuntime {
        * 是对不上的。
        */
       traceId,
+      /** worktree 隔离结果：启用了哪些 worker、各分支改动统计、是否有保留。 */
+      worktree: wtAssigned.size > 0
+        ? {
+            enabled: true,
+            stats: wtStats,
+            ...(wtNotice ? { notice: wtNotice } : {}),
+          }
+        : { enabled: false, ...(wtNotice ? { notice: wtNotice } : {}) },
     };
   }
 
