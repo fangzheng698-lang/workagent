@@ -1,6 +1,9 @@
 /**
  * BrowserPanel —— 右侧内嵌浏览器面板（豆包风格视觉重构）。
  *
+ * 这是 cortex_browser_* 的画面，不是外部 Chrome。外部窗口由
+ * cortex_chrome_* 单独拉起，不画在这个面板里，登录态也不共享。
+ *
  * ## 布局（对齐豆包浏览器截图的要点）
  *
  *   · tab 行：胶囊 tab（favicon 点 + 标题 + hover 才出现的 ×）、

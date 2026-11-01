@@ -62,7 +62,7 @@ export const BROWSER_TOOL_DEFINITIONS = [
   browserTool({
     name: "open",
     description:
-      "Open an HTTP(S) URL in a new browser tab of your persistent profile. Sign-in state is kept across turns and restarts.",
+      "In-app browser panel only (cortex_browser, not cortex_chrome). Open an HTTP(S) URL in a new tab of the panel's persistent profile. The user sees this tab in the side panel. Sign-in state is kept across turns and restarts. To drive an external Chrome window, use cortex_chrome_launch instead.",
     shape: z.object({ url: requiredString(BROWSER_INPUT_LIMITS.url) }),
   }),
   browserTool({

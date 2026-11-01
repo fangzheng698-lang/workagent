@@ -158,7 +158,7 @@ async function dispatch(hooks: BrowserToolHooks, ctx: BrowserToolContext, call: 
 export function buildBrowserTools(hooks: BrowserToolHooks): ToolDefinition[] {
   return BROWSER_TOOL_DEFINITIONS.map((definition) => ({
     name: `cortex_browser_${definition.name}`,
-    label: `浏览器 · ${definition.name}`,
+    label: `内置浏览器 · ${definition.name}`,
     description: definition.description,
     exposure: "direct" as const,
     defaultActive: true,

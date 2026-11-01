@@ -1152,7 +1152,7 @@ export default function App() {
             </div>
             <button
               className="icon-button"
-              title="内置浏览器"
+              title="内置浏览器（应用内面板，不是外部 Chrome）"
               onClick={() => {
                 setBrowserPanelOpen((v) => {
                   const next = !v;
@@ -1240,6 +1240,7 @@ export default function App() {
           />
         </aside>
       )}
+
 
       {toast && <div className="toast"><CircleHelp size={16} />{toast}</div>}
     </div>

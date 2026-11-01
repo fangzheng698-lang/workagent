@@ -139,7 +139,7 @@ import {
 import { filterSkillsByDomain } from "./cerebro/skill-domains.js";
 import { resolveBundledOfficeSkillsDir, seedOfficeSkills } from "./cerebro/office-skills.js";
 import { renderCapabilityNotice, type CatalogMcpServer, type CatalogSkill } from "./cerebro/capability-catalog.js";
-import { residentToolNames } from "./cerebro/capability-install.js";
+import { residentToolNames, withBrowserTools } from "./cerebro/capability-install.js";
 import { buildCapabilitySearchTool, buildInstallCapabilityTool } from "./cerebro/capability-tools.js";
 import { mergeSkillDomainIndex } from "./cerebro/skill-domain-index.js";
 import { memoryFileForDomain, normalizeFact, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./cerebro/memory-domains.js";
@@ -215,6 +215,8 @@ import { buildMemorySearchTool } from "./cerebro/memory-search-tool.js";
 import type { BrowserWindow } from "electron";
 import { BrowserHost } from "./cerebro/browser/browser-host.js";
 import { buildBrowserTools } from "./cerebro/browser/browser-tool-bridge.js";
+import { ExternalBrowser } from "./cerebro/browser/external-browser.js";
+import { buildExternalBrowserTools } from "./cerebro/browser/external-browser-tools.js";
 import { buildDelegateTaskTool } from "./cerebro/subagent/delegate-tool.js";
 import { captureWorkspaceChanges } from "./cerebro/workspace-changes.js";
 import {
@@ -8853,9 +8855,10 @@ export class PiRuntime {
   setActiveTools(toolNames: string[]): string[] {
     const s = this.session;
     if (!s) throw new Error("Pi Runtime 未启动");
-    const known = new Set(s.getAllTools().map((t) => t.name));
-    const requested = toolNames.filter((n) => known.has(n));
-    const unknown = toolNames.filter((n) => !known.has(n));
+    const known = s.getAllTools().map((t) => t.name);
+    const knownSet = new Set(known);
+    const requested = withBrowserTools(toolNames, known);
+    const unknown = toolNames.filter((n) => !knownSet.has(n));
     if (unknown.length) {
       console.warn(`[cerebro] 忽略未注册工具：${unknown.join(", ")}`);
     }
@@ -10908,6 +10911,7 @@ function sessionToolsFor(rt: PiRuntime, cwd: string): ToolDefinition[] {
     taskToolFor(rt),
     memorySearchToolFor(rt),
     ...browserToolsFor(rt),
+    ...externalBrowserToolsFor(rt),
     ...delegateToolsFor(rt),
     ...capabilityToolsFor(rt),
   ];
@@ -10980,6 +10984,48 @@ function browserToolsFor(rt: PiRuntime): ToolDefinition[] {
       }
     },
   });
+}
+
+/**
+ * 外部浏览器工具（cortex_chrome_*）。
+ *
+ * 和 cortex_browser_* 不是同一套：
+ *   · 内嵌：应用内侧栏 WebContentsView，登录态在 persist:cortex-browser。
+ *   · 外部：独立 Chrome/Edge 窗口 + 本机 CDP。专用 profile，或附着用户
+ *     已开调试端口的实例。看不到侧栏 tab，也不共享 cookie。
+ * CEREBRO_CHROME_TOOLS=0 时不注册。写操作（launch/attach/navigate/click/type）
+ * 走审批卡，只读观察不打断。
+ */
+function externalBrowserToolsFor(rt: PiRuntime): ToolDefinition[] {
+  if (process.env.CEREBRO_CHROME_TOOLS === "0") return [];
+  const browser = getSharedExternalBrowser();
+  return buildExternalBrowserTools({
+    browser,
+    approve: async (action) => {
+      const decision = await rt.requestApproval({
+        id: `chrome-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        tool: "cortex_chrome",
+        command: `外部浏览器（不是应用内面板）：${action}`,
+      });
+      return decision === "allow" || decision === "always";
+    },
+  });
+}
+
+let sharedExternalBrowser: ExternalBrowser | null = null;
+
+function getSharedExternalBrowser(): ExternalBrowser {
+  if (!sharedExternalBrowser) {
+    const root = path.join(app.getPath("userData"), "external-browser");
+    sharedExternalBrowser = new ExternalBrowser(root);
+  }
+  return sharedExternalBrowser;
+}
+
+/** 退出时关掉 Cortex 自己拉起的外部窗口；附着的用户浏览器不动。 */
+export function shutdownExternalBrowser(): void {
+  sharedExternalBrowser?.shutdown();
+  sharedExternalBrowser = null;
 }
 
 /** 主进程级单例：window 由 main.ts 注入（避免 PiRuntime 依赖 BrowserWindow）。 */

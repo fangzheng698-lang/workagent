@@ -58,6 +58,7 @@
 | 连续对话 / 改名 / 布局 | — | `verify-continuity` / `verify-rename` / `verify-layout` |
 | 后台任务 | — | `verify-background-tasks` / `verify-bg-ui` |
 | 路径审批 / 外部路径 | — | `verify-path-approval` / `verify-external-path` |
+| 外部浏览器（独立窗口 + 本机 CDP，与内置浏览器分开） | — | `verify-external-browser` |
 
 ## 进行中 / 待办
 
