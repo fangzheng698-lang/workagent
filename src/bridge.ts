@@ -325,6 +325,8 @@ export interface Settings {
   proofExport?: { enabled: boolean; dir: string };
   /** 本地脱敏代理（ADR-0013 P0）。默认关；开启后请求出网关前替换敏感面。 */
   redactProxy?: { enabled: boolean; exemptPatterns?: string[] };
+  /** 技能飞轮（ADR-0013 P1）。默认关；开启后库满自动归档低价值技能。 */
+  skillFlywheel?: { enabled: boolean; budget?: number };
   /** 模型网关覆盖（设置页写入；优先级高于 .env.local / 环境变量）。 */
   gateway?: {
     baseUrl: string;
@@ -794,6 +796,9 @@ export interface CerebroBridge {
   /* ── 专家巡检 ── */
   pickDirectory(): Promise<string>;
   proofExport(conversationId?: string): Promise<{ ok: boolean; reportPath?: string; headHash?: string; tailHash?: string; events?: number; error?: string }>;
+  skillFlywheel(): Promise<{ ok: boolean; total?: number; budget?: number; domainCounts?: Record<string, number>; archived?: Array<{ name: string; dirPath: string; archivedAt: string | null }>; candidates?: Array<{ name: string; action: string; reason: string; daysSinceHit?: number | null }>; summary?: string; error?: string }>;
+  skillArchive(name: string): Promise<{ ok: boolean; dest?: string; error?: string }>;
+  skillRevive(dirPath: string): Promise<{ ok: boolean; name?: string; error?: string }>;
   expertsScan(): Promise<{ scannedAt: string; root: string; experts: Array<{ dir: string; name: string; desc: string; emoji: string; absPath: string; imported: boolean; matchedPresetId?: string }> }>;
   expertsImport(dir: string): Promise<{ ok: boolean; preset?: unknown; error?: string }>;
 

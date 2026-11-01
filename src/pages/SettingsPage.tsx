@@ -864,6 +864,47 @@ export default function SettingsPage({
               </div>
               <div className="setting-row">
                 <div>
+                  <b>技能飞轮（库容预算）</b>
+                  <small>
+                    技能库达到预算上限时，新建技能自动归档一条同域优先的低价值技能（腾笼换鸟，
+                    归档可复活、永不删除）。候选只来自真实使用信号。关闭时只统计不干预。
+                    {rt.settings?.skillFlywheel?.enabled
+                      ? ` 当前开启，预算 ${rt.settings.skillFlywheel.budget ?? 40} 个。`
+                      : " 当前关闭。"}
+                  </small>
+                  {rt.settings?.skillFlywheel?.enabled && (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
+                      <span style={{ fontSize: 11.5, color: "#5c6b85" }}>预算</span>
+                      <input
+                        type="number"
+                        min={10}
+                        max={200}
+                        defaultValue={rt.settings.skillFlywheel.budget ?? 40}
+                        style={{ width: 72, padding: "3px 8px", borderRadius: 7, border: "1px solid #d7e1f0", fontSize: 12 }}
+                        onBlur={async (e) => {
+                          const n = Math.min(200, Math.max(10, Math.floor(Number(e.target.value) || 40)));
+                          e.target.value = String(n);
+                          await rt.saveSettings({ skillFlywheel: { enabled: true, budget: n } });
+                          notify(`技能库预算已调整为 ${n} 个`);
+                        }}
+                      />
+                      <span style={{ fontSize: 11, color: "#8b98ac" }}>个（10–200）</span>
+                    </div>
+                  )}
+                </div>
+                <button
+                  className={`switch ${rt.settings?.skillFlywheel?.enabled ? "on" : ""}`}
+                  onClick={async () => {
+                    const on = !rt.settings?.skillFlywheel?.enabled;
+                    await rt.saveSettings({ skillFlywheel: { enabled: on, budget: rt.settings?.skillFlywheel?.budget ?? 40 } });
+                    notify(on ? `技能飞轮已开启（预算 ${rt.settings?.skillFlywheel?.budget ?? 40} 个，库满自动归档低价值技能）` : "技能飞轮已关闭（仅统计，不干预新建）");
+                  }}
+                >
+                  {rt.settings?.skillFlywheel?.enabled ? <><Check size={12} /> 开</> : "关"}
+                </button>
+              </div>
+              <div className="setting-row">
+                <div>
                   <b>本地脱敏代理</b>
                   <small>
                     发送内容出网关前在本地替换敏感面（密钥 / 手机号 / 身份证 / 邮箱），

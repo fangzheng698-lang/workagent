@@ -825,6 +825,11 @@ app.whenReady().then(() => {
             memoryEnabled: settings.memoryEnabled !== false,
             memoryAutoExtract: settings.memoryAutoExtract !== false,
             skillWriteApproval: settings.skillWriteApproval !== false,
+            // 技能飞轮（ADR-0013 P1）：默认关，用户在设置里显式开启
+            skillFlywheel: {
+              enabled: settings.skillFlywheel?.enabled === true,
+              budget: settings.skillFlywheel?.budget ?? 40,
+            },
             /**
              * L1 轻量清理开关。从 settings 读回，**不接收渲染层在
              * pi:start 里传的值** —— 理由同 memoryBudget / policy：

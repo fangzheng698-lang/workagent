@@ -163,6 +163,12 @@ export interface Settings {
     exemptPatterns?: string[];
   };
   /**
+   * 技能飞轮（ADR-0013 P1）。默认关——它会在库满时**自动归档**
+   * 低价值技能，这是替用户做决定的动作，必须显式开启。
+   * budget 可调（10~200）；off 时只统计、不干预新建。
+   */
+  skillFlywheel?: { enabled: boolean; budget?: number };
+  /**
    * 记忆注入的字节预算（默认 24KB；0 或负数 = 不限）。
    *
    * 为什么必须持久化：这个值是用户的偏好（"我的记忆多，别裁"），
@@ -270,6 +276,7 @@ export const DEFAULT_SETTINGS: Settings = {
   /* ADR-0013 两个 P0 默认关：启用即用户主动选择，含本地目录/豁免配置 */
   proofExport: { enabled: false, dir: "" },
   redactProxy: { enabled: false, exemptPatterns: [] },
+  skillFlywheel: { enabled: false, budget: 40 },
   // 24KB：足以容纳 120+ 条事实，作用是兜住异常增长，不是压榨正常用量
   memoryBudgetBytes: 24 * 1024,
   /* 缺省即开。显式 false 才关。缓存账不再当门。 */
@@ -533,6 +540,13 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
     base.proofExport = {
       enabled: raw.proofExport.enabled === true,
       dir: typeof raw.proofExport.dir === "string" ? raw.proofExport.dir : "",
+    };
+  }
+  if (raw.skillFlywheel && typeof raw.skillFlywheel === "object") {
+    const budget = Number(raw.skillFlywheel.budget);
+    base.skillFlywheel = {
+      enabled: raw.skillFlywheel.enabled === true,
+      budget: Number.isFinite(budget) ? Math.min(200, Math.max(10, Math.floor(budget))) : 40,
     };
   }
   if (raw.redactProxy && typeof raw.redactProxy === "object") {
