@@ -97,6 +97,21 @@ export function isOneShotDelivery(task: string): boolean {
   return ONE_SHOT_DELIVERY.test(text);
 }
 
+/**
+ * 不值得沉淀的任务。
+ *
+ * 门禁探针（「只回两个字：收到」）和「打开某个文件夹」这种一次性动作，
+ * 重复跑几次也会被当成做法。中文又没有合法目录名，于是落成 proc- 哈希技能，
+ * 技能库里出现用户没要过的卡片。明确说「每次 / 以后」的不在此列。
+ */
+export function isNotReusableTask(task: string): boolean {
+  const text = String(task ?? "").trim();
+  if (!text || STANDING_REQUEST.test(text)) return false;
+  if (/只回.{0,8}字|^收到[.。!！]?$/.test(text)) return true;
+  if (/^打开.+(文件夹|目录|桌面|下载)/.test(text)) return true;
+  return false;
+}
+
 /** 去掉只有工具名的步骤。`bash` 不是做法，`bash npm test` 才是。 */
 export function concreteSteps(steps: string[]): string[] {
   return cleanSteps(steps).filter((step) => !TOOL_ONLY.test(step));
@@ -181,6 +196,7 @@ export function decideSkillDraft(input: SkillDraftInput): SkillDraftDecision {
   const steps = concreteSteps(input.steps);
   if (!task) return { ok: false, reason: "no-task" };
   if (isOneShotDelivery(task)) return { ok: false, reason: "one-shot-delivery" };
+  if (isNotReusableTask(task)) return { ok: false, reason: "not-reusable" };
   if (steps.length < MIN_STEPS) return { ok: false, reason: "not-a-procedure" };
 
   const repeat = input.priorSuccesses >= 1;

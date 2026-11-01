@@ -471,7 +471,7 @@ function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void })
   const removeSkill = async (skill: SkillInfo) => {
     if (!skill.removable) return;
     if (!window.confirm(`删除技能「${skill.name}」？此操作不可恢复。`)) return;
-    const r = await rt.uninstallSkill(skill.name);
+    const r = await rt.uninstallSkill(skill.name, skill.file);
     if (r?.ok) {
       notify(`已删除 ${skill.name}`);
       await reload();

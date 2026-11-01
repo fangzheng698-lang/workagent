@@ -126,7 +126,11 @@ import {
   auditSkillContent,
   cloneSkillRepo,
   findSkillDirs,
+  isInstallLeftover,
   parseSkillMarkdown,
+  skillDirFromFile,
+  skillDirsForUninstall,
+  sweepInstallLeftovers,
   skillCapabilities,
   renderSkillSkeleton,
   skillStandardCompact,
@@ -1576,6 +1580,18 @@ export class PiRuntime {
 
     const agentDir = this.gateway ? path.join(app.getPath("userData"), "agent") : getAgentDir();
     fs.mkdirSync(agentDir, { recursive: true });
+    /**
+     * 清掉装到一半被杀掉的临时目录。Pi 见到 SKILL.md 就加载，
+     * 这些目录会变成删不掉的卡片（名字对不上目录）。
+     */
+    try {
+      const gone = sweepInstallLeftovers(path.join(agentDir, "skills"));
+      if (gone.length > 0) {
+        console.log(`[cerebro] 清掉未完成的技能安装：${gone.join(", ")}`);
+      }
+    } catch (e) {
+      console.warn(`[cerebro] 清理技能安装残留失败：${(e as Error).message}`);
+    }
     /**
      * 办公四件套补种。Pi 只扫 agentDir/skills，而那是本机目录 ——
      * 重装、换机器、或第一次启动都不会自带 pptx/docx/xlsx/pdf。
@@ -4752,6 +4768,7 @@ export class PiRuntime {
     const ownedRoot = path.resolve(this.skillsRoot());
     return skills
       .filter((s) => Boolean(s?.name))
+      .filter((s) => !isInstallLeftover(path.basename(path.dirname(s.filePath ?? ""))))
       .map((s) => {
         const file = s.filePath ?? "";
         const dir = file ? path.resolve(path.dirname(file)) : "";
@@ -5719,18 +5736,27 @@ export class PiRuntime {
     });
   }
 
-  /** 卸载应用自己安装的技能（整目录删除）。 */
-  async uninstallSkill(name: string): Promise<{ ok: boolean; error?: string; changed?: boolean; application?: "applied" | "restart-required" | "failed"; applicationDetail?: string }> {
+  /**
+   * 卸载技能。
+   *
+   * 不能只拼 `skillsRoot/name`：卡片名字来自 frontmatter，
+   * 装到一半的目录是 `name.installing-<pid>`。对不上就报「技能不存在」，
+   * 重新扫描又把它扫回来。名字命中的目录和卡片带来的文件路径都删。
+   */
+  async uninstallSkill(name: string, file?: string): Promise<{ ok: boolean; error?: string; changed?: boolean; application?: "applied" | "restart-required" | "failed"; applicationDetail?: string }> {
     const safeName = path.basename(String(name ?? "").trim());
     if (!safeName || safeName !== String(name ?? "").trim() || safeName === "." || safeName === "..") {
       return { ok: false, error: "技能名不合法" };
     }
     const root = path.resolve(this.skillsRoot());
-    const dir = path.resolve(root, safeName);
-    if (dir !== path.join(root, safeName)) return { ok: false, error: "路径越界" };
-    if (!fs.existsSync(dir)) return { ok: false, error: "技能不存在" };
+    const fromFile = skillDirFromFile(root, file);
+    const dirs = [...new Set([
+      ...(fromFile ? [fromFile] : []),
+      ...skillDirsForUninstall(root, safeName),
+    ])];
+    if (dirs.length === 0) return { ok: false, error: "技能不存在" };
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
       const reload = await this.resourceLoader?.reload?.().then(() => ({ ok: true as const })).catch((e: Error) => ({ ok: false as const, error: e.message })) ?? { ok: true as const };
       this.rebuildSystemPromptAfterSkillChange();
       this.pushSnapshot();
@@ -7605,7 +7631,7 @@ export class PiRuntime {
       const root = this.skillsRoot();
       if (!fs.existsSync(root)) return [];
       return fs.readdirSync(root, { withFileTypes: true })
-        .filter((d) => d.isDirectory())
+        .filter((d) => d.isDirectory() && !isInstallLeftover(d.name))
         .map((d) => {
           const file = path.join(root, d.name, "SKILL.md");
           const raw = fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "";

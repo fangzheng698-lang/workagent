@@ -289,6 +289,76 @@ export function installSkill(opts: InstallSkillOptions): {
 }
 
 /**
+ * 原子安装的临时目录名：`<name>.installing-<pid>`。
+ *
+ * 进程在 rename 之前被杀掉时，catch 跑不到，临时目录会留在技能根里。
+ * Pi 见到 SKILL.md 就当技能加载，于是卡片上的名字是 frontmatter，
+ * 目录名却对不上，删除按名字找就报「技能不存在」。
+ */
+const INSTALL_LEFTOVER = /\.installing-\d+$/;
+
+export function isInstallLeftover(dirName: string): boolean {
+  return INSTALL_LEFTOVER.test(path.basename(dirName));
+}
+
+/** 清掉没装完的临时目录。删不掉不抛，缺一次清理不该挡住启动。 */
+export function sweepInstallLeftovers(skillsRoot: string): string[] {
+  const removed: string[] = [];
+  if (!skillsRoot || !fs.existsSync(skillsRoot)) return removed;
+  for (const ent of fs.readdirSync(skillsRoot, { withFileTypes: true })) {
+    if (!ent.isDirectory() || !isInstallLeftover(ent.name)) continue;
+    try {
+      fs.rmSync(path.join(skillsRoot, ent.name), { recursive: true, force: true });
+      removed.push(ent.name);
+    } catch {
+      /* 下次启动再试 */
+    }
+  }
+  return removed;
+}
+
+/**
+ * 按卡片上的技能名找出要删的目录。
+ *
+ * 正式目录名等于 name；装到一半的是 `name.installing-<pid>`，
+ * frontmatter 里的 name 仍是原来的。两边都要删，否则卡片还在。
+ */
+export function skillDirsForUninstall(skillsRoot: string, name: string): string[] {
+  if (!skillsRoot || !name || !fs.existsSync(skillsRoot)) return [];
+  const root = path.resolve(skillsRoot);
+  const hits: string[] = [];
+  for (const ent of fs.readdirSync(root, { withFileTypes: true })) {
+    if (!ent.isDirectory()) continue;
+    const dir = path.resolve(root, ent.name);
+    if (path.dirname(dir) !== root) continue;
+    if (ent.name === name || ent.name.startsWith(`${name}.installing-`)) {
+      hits.push(dir);
+      continue;
+    }
+    if (!isInstallLeftover(ent.name)) continue;
+    const file = path.join(dir, "SKILL.md");
+    if (!fs.existsSync(file)) continue;
+    try {
+      const meta = parseSkillMarkdown(fs.readFileSync(file, "utf-8"));
+      if (meta.name === name) hits.push(dir);
+    } catch {
+      /* 读不了就不当它是这个技能 */
+    }
+  }
+  return hits;
+}
+
+/** 卡片带来的文件路径。必须落在技能根下，否则当没给。 */
+export function skillDirFromFile(skillsRoot: string, file: string | undefined): string | null {
+  if (!file || !skillsRoot) return null;
+  const root = path.resolve(skillsRoot);
+  const dir = path.resolve(path.dirname(file));
+  if (dir !== root && !dir.startsWith(`${root}${path.sep}`)) return null;
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return null;
+  return dir;
+}
+
+/**
  * 从本地目录导入技能。
  *
  * 会读取目录下的 SKILL.md，并对**附属脚本**逐个审查 ——

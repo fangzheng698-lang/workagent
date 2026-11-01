@@ -1170,7 +1170,7 @@ export interface CerebroBridge {
       urls: string[];
     }>;
   }>;
-  uninstallSkill(name: string): Promise<{ ok: boolean; error?: string }>;
+  uninstallSkill(name: string, file?: string): Promise<{ ok: boolean; error?: string }>;
   previewShot(url: string): Promise<{ ok: boolean; error?: string; dataUrl?: string }>;
   models(): Promise<ModelSnapshot[]>;
   conversations(): Promise<ConversationSnapshot[]>;
