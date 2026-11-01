@@ -782,8 +782,14 @@ app.whenReady().then(() => {
           runtime = null;
           linkPeers();
         } else if (current && canReuseRuntime(
-          { ready: current.isReady, trust: current.currentTrust },
-          opts,
+          {
+            ready: current.isReady,
+            trust: current.currentTrust,
+            gatewaySignature: current.gatewaySignature(),
+          },
+          { ...opts, gatewaySignature: settings.gateway
+            ? `${settings.gateway.providerId}|${settings.gateway.model}|${settings.gateway.baseUrl}`
+            : "" },
         )) {
           const adopted = await current.adoptConversation({
             tenantId,
