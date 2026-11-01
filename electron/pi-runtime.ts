@@ -8536,6 +8536,13 @@ export class PiRuntime {
   }
 
   /** 飞轮 IPC 用：技能根目录（只读暴露，调用方在主进程内）。 */
+  /** 会话复用判定用：gateway 指纹（providerId/model/baseUrl），变了就必须重建。 */
+  gatewaySignature(): string {
+    return this.gateway
+      ? `${this.gateway.providerId}|${this.gateway.model}|${this.gateway.baseUrl}`
+      : "";
+  }
+
   skillsRootPublic(): string {
     return this.skillsRoot();
   }
