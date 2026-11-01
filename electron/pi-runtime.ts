@@ -7760,6 +7760,11 @@ export class PiRuntime {
     this.opts = { ...this.opts, skillWriteApproval: enabled };
   }
 
+  /** 切换技能飞轮（即时生效）：enabled/budget 任一变化都更新准入判定。 */
+  setSkillFlywheel(cfg: { enabled: boolean; budget?: number } | undefined): void {
+    this.opts = { ...this.opts, skillFlywheel: cfg };
+  }
+
   /**
    * 只记录本轮用户文字，不发给主模型。
    *

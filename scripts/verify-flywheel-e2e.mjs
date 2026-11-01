@@ -82,6 +82,37 @@ await runE2E("技能飞轮：库容治理", async (c) => {
     await page.evaluate(async () => {
       await window.cerebro.saveSettings({ skillFlywheel: { enabled: false, budget: 40 } });
     });
+
+    /* ── 满库准入的真实行为：填到预算线，越线新建必须腾笼换鸟 ── */
+    await page.evaluate(async () => {
+      await window.cerebro.saveSettings({ skillFlywheel: { enabled: true, budget: 10 } });
+    });
+    const fill = await page.evaluate(async () => {
+      const out = [];
+      for (let i = 1; i <= 6; i++) {
+        const r = await window.cerebro.skillCreate({ name: `fill-${i}`, description: "满库填充" });
+        out.push(r.ok === true);
+      }
+      return out;
+    });
+    c.ok("填充 6 个至预算线", fill.every(Boolean), `${fill.filter(Boolean).length}/6`);
+    const atLimit = await page.evaluate(async () => window.cerebro.skillFlywheel());
+    c.ok("库正好到达预算", atLimit.total === 10, `total=${atLimit.total}/10`);
+    const overflow = await page.evaluate(async () => window.cerebro.skillCreate({ name: "flywheel-overflow", description: "越线测试" }));
+    const stAfter = await page.evaluate(async () => window.cerebro.skillFlywheel());
+    const archivedNames = (stAfter.archived ?? []).map((a2) => a2.name);
+    const okFlow = (overflow.ok === false) || (overflow.ok === true && archivedNames.length > 0 && stAfter.total <= 10);
+    c.ok("越线新建触发腾笼换鸟或被拒", okFlow,
+      overflow.ok ? `归档=${JSON.stringify(archivedNames)} total=${stAfter.total}` : `被拒：${overflow.error}`);
+    if (overflow.ok) {
+      c.ok("被归档的是 fill-* 低价值技能", archivedNames.some((n) => n.startsWith("fill-")), JSON.stringify(archivedNames));
+    }
+    /* 清理测试技能（归档不删） */
+    await page.evaluate(async () => {
+      for (let i = 1; i <= 6; i++) await window.cerebro.skillArchive(`fill-${i}`);
+      await window.cerebro.skillArchive("flywheel-overflow");
+      await window.cerebro.saveSettings({ skillFlywheel: { enabled: false, budget: 40 } });
+    });
   } finally {
     await close();
   }
