@@ -271,6 +271,7 @@ function ToolsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) 
     setDraft({ name: "", kind: "stdio", command: "", args: "", url: "" });
   };
 
+
   const toggle = async (name: string, on: boolean) => {
     const next = live.filter((t) => t.name !== name).map((t) => t.name);
     const wanted = on ? [...next, name] : next;
@@ -540,47 +541,19 @@ function skillIconOf(name: string): { bg: string; fg: string; char: string } {
 }
 
 function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
-  const [servers, setServers] = useState<McpServerInfo[]>([]);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
-  const [mcpPath, setMcpPath] = useState("");
   const [busy, setBusy] = useState(false);
-  const [adding, setAdding] = useState(false);
-  const [draft, setDraft] = useState({ name: "", kind: "stdio" as "stdio" | "http", command: "", args: "", url: "" });
   const [skillAdding, setSkillAdding] = useState(false);
   const [skillDraft, setSkillDraft] = useState({ name: "", description: "" });
 
   const reload = async () => {
     setBusy(true);
-    const [s, sk, p] = await Promise.all([rt.mcpServers(), rt.skills(), rt.mcpConfigPath()]);
-    setServers(s);
-    setSkills(sk);
-    setMcpPath(p);
+    setSkills(await rt.skills());
     setBusy(false);
   };
 
   // 初次加载；技能/连接器都是低频配置，不需要轮询
   useEffect(() => { void reload(); /* eslint-disable-line react-hooks/exhaustive-deps */ }, []);
-
-  const save = async (name: string, cfg: unknown | null) => {
-    const r = await rt.saveMcpServer(name, cfg);
-    if (r.ok) {
-      notify(cfg === null ? `已删除 ${name}` : `已保存 ${name}`);
-      await reload();
-    } else {
-      notify(`保存失败：${r.error}`);
-    }
-  };
-
-  const submitDraft = async () => {
-    const name = draft.name.trim();
-    if (!name) { notify("先填个名字"); return; }
-    const cfg = draft.kind === "http"
-      ? { url: draft.url.trim() }
-      : { command: draft.command.trim(), args: draft.args.trim() ? draft.args.trim().split(/\s+/) : [] };
-    await save(name, cfg);
-    setAdding(false);
-    setDraft({ name: "", kind: "stdio", command: "", args: "", url: "" });
-  };
 
   const removeSkill = async (skill: SkillInfo) => {
     if (!skill.removable) return;
@@ -681,81 +654,6 @@ function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void })
         )}
       </div>
 
-      {/* ── 连接器（MCP） ── */}
-      <div className="panel">
-        <div className="panel-head">
-          <div><b><Plug size={14} /> 连接器（MCP）</b><span>{mcpPath || "agentDir/mcp.json"}</span></div>
-          <div className="panel-actions">
-            <button className="secondary-button" onClick={() => setAdding(!adding)}>
-              <Plus size={13} /> 添加服务器
-            </button>
-          </div>
-        </div>
-
-        {adding && (
-          <div className="mcp-form">
-            <div className="mcp-row">
-              <label>名称</label>
-              <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
-            </div>
-            <div className="mcp-row">
-              <label>类型</label>
-              <select value={draft.kind} onChange={(e) => setDraft({ ...draft, kind: e.target.value as "stdio" | "http" })}>
-                <option value="stdio">stdio（本地进程）</option>
-                <option value="http">http（远程）</option>
-              </select>
-            </div>
-            {draft.kind === "stdio" ? (
-              <>
-                <div className="mcp-row">
-                  <label>命令</label>
-                  <input value={draft.command} placeholder="npx" onChange={(e) => setDraft({ ...draft, command: e.target.value })} />
-                </div>
-                <div className="mcp-row">
-                  <label>参数</label>
-                  <input value={draft.args} placeholder="@modelcontextprotocol/server-filesystem ~/docs"
-                    onChange={(e) => setDraft({ ...draft, args: e.target.value })} />
-                </div>
-              </>
-            ) : (
-              <div className="mcp-row">
-                <label>URL</label>
-                <input value={draft.url} placeholder="https://mcp.example.com/sse"
-                  onChange={(e) => setDraft({ ...draft, url: e.target.value })} />
-              </div>
-            )}
-            <div className="mcp-form-actions">
-              <button className="secondary-button" onClick={() => setAdding(false)}>取消</button>
-              <button className="primary-button" onClick={() => void submitDraft()}>保存</button>
-            </div>
-          </div>
-        )}
-
-        {servers.length === 0 ? (
-          <EmptyState title="没有 MCP 服务器" hint="添加后cortex会在下次会话启动时真实连接它。" />
-        ) : (
-          <div className="mcp-list">
-            {servers.map((s) => (
-              <div className={`mcp-item ${s.error ? "bad" : ""}`} key={s.name}>
-                <div className="mcp-main">
-                  <b>{s.name}</b>
-                  <code>{s.target}</code>
-                  {s.error && <code className="bad-text">{s.error}</code>}
-                </div>
-                <div className="mcp-meta">
-                  <span className="tag">{s.kind}</span>
-                  {s.error
-                    ? <span className="tag danger"><AlertDot /> 配置有误</span>
-                    : <span className="tag ok"><Check size={11} /> 已配置</span>}
-                </div>
-                <button className="icon-button danger" title="删除" onClick={() => void save(s.name, null)}>
-                  <Trash2 size={14} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
     </>
   );
 }

@@ -2555,6 +2555,48 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .skill-card-actions .icon-button { opacity: .55; }
 .skill-card:hover .skill-card-actions .icon-button { opacity: 1; }
 
+/*
+ * 技能卡片网格（对齐 WorkBuddy 技能市场卡片）：
+ * 两列圆角卡，彩色图标块 + 名称 + 描述 + 元信息行，hover 浮起。
+ */
+.skill-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 1180px) { .skill-grid { grid-template-columns: 1fr; } }
+.skill-card {
+  display: flex; align-items: flex-start; gap: 11px;
+  border: 1px solid var(--line); border-radius: 11px; padding: 12px;
+  background: #fff; min-width: 0;
+  transition: box-shadow 140ms ease, transform 140ms ease, border-color 140ms ease;
+}
+.skill-card:hover {
+  border-color: #c9d8f2; box-shadow: 0 4px 14px rgba(24, 40, 72, .08);
+  transform: translateY(-1px);
+}
+.skill-card-icon {
+  width: 38px; height: 38px; border-radius: 10px; flex-shrink: 0;
+  display: flex; align-items: center; justify-content: center;
+  font-size: 17px; font-weight: 600; user-select: none;
+}
+.skill-card-main { min-width: 0; flex: 1; }
+.skill-card-main b {
+  display: block; font-size: 12px; font-weight: 600; color: #1b2837;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.skill-card-main span {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; font-size: 10.5px; color: #7b899f; margin-top: 3px; line-height: 1.5;
+}
+.skill-card-meta { display: flex; gap: 8px; margin-top: 7px; }
+.skill-card-meta em { font-style: normal; font-size: 9.5px; color: #9aa7ba; }
+.skill-card-flag {
+  background: #fdf3e4; color: #b45309; border-radius: 4px; padding: 1px 5px;
+}
+.skill-card-actions { display: flex; gap: 4px; flex-shrink: 0; }
+.skill-card-actions .icon-button { opacity: .55; }
+.skill-card:hover .skill-card-actions .icon-button { opacity: 1; }
+
 .mcp-form { border: 1px dashed var(--line); border-radius: 9px; padding: 11px; margin-bottom: 11px; background: #fafbfd; }
 .mcp-row { display: flex; align-items: center; gap: 9px; margin-bottom: 7px; }
 .mcp-row label { width: 42px; font-size: 11px; color: #7b899f; flex-shrink: 0; }
@@ -3738,4 +3780,137 @@ body { min-width: 0; min-height: 560px; }
 .chat-page.conversation-page.trace-mode .trace-fullscreen {
   flex: 1;
   min-height: 0;
+}
+
+/* ══════════════ 定时任务页（对齐 WorkBuddy automation 布局） ══════════════ */
+.sched-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 14px;
+}
+.sched-tabs { display: flex; align-items: baseline; gap: 16px; }
+.sched-tabs button {
+  border: 0; background: transparent; padding: 0; cursor: pointer;
+  font-size: 20px; font-weight: 700; color: #b6c0d4;
+}
+.sched-tabs button.active { color: #1c2b45; }
+.sched-actions { display: flex; align-items: center; gap: 8px; }
+.sched-search {
+  width: 200px; height: 30px; border: 1px solid #d7e1f0; border-radius: 8px;
+  padding: 0 10px; font-size: 12.5px; color: #243047;
+}
+.sched-secondary {
+  height: 30px; border: 1px solid #dde5f1; background: #fff; border-radius: 8px;
+  padding: 0 12px; font-size: 12.5px; color: #31415f; cursor: pointer;
+}
+.sched-secondary.on { border-color: #315fcb; color: #315fcb; background: #eef3ff; }
+.sched-primary {
+  height: 30px; border: 0; background: #1c2b45; color: #fff; border-radius: 8px;
+  padding: 0 14px; font-size: 12.5px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.sched-primary:disabled { opacity: .5; cursor: not-allowed; }
+.sched-filters { display: flex; gap: 8px; margin-bottom: 14px; }
+.sched-filter {
+  height: 28px; border: 0; background: transparent; border-radius: 8px;
+  padding: 0 10px; font-size: 12.5px; color: #5c6b85; cursor: pointer;
+}
+.sched-filter.active { background: #eceff5; color: #1c2b45; font-weight: 600; }
+.sched-batch-bar {
+  display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+  padding: 6px 10px; border: 1px solid #e6edf6; border-radius: 10px; background: #fff;
+}
+.sched-batch-bar span { flex: 1; display: flex; align-items: center; gap: 6px; font-size: 12px; color: #6b7a92; }
+.sched-batch-bar button {
+  height: 26px; border: 0; border-radius: 7px; padding: 0 10px;
+  background: #eef3fb; color: #315fcb; font-size: 12px; cursor: pointer;
+}
+.sched-batch-bar button.danger { background: #fdeaea; color: #d15f66; }
+.sched-batch-bar button:disabled { color: #b0b8c6; background: #f4f6fa; cursor: not-allowed; }
+.sched-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+}
+.sched-card {
+  position: relative; border: 1px solid #e9eef6; border-radius: 14px;
+  background: #fff; padding: 14px 16px 12px; display: flex; flex-direction: column; gap: 8px;
+  box-shadow: 0 1px 3px #17284d0a;
+}
+.sched-card.paused { background: #f7f9fc; }
+.sched-card.paused .sched-card-title { color: #8a94a6; }
+.sched-card.picked { border-color: #315fcb; box-shadow: 0 0 0 1px #315fcb inset; }
+.sched-card-head { display: flex; align-items: center; gap: 8px; }
+.sched-card-title {
+  flex: 1; min-width: 0; font-size: 14.5px; color: #1c2b45;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sched-card-body {
+  margin: 0; min-height: 38px; font-size: 12.5px; line-height: 1.55; color: #5c6b85;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.sched-card-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  border-top: 1px solid #f0f3f9; padding-top: 9px;
+}
+.sched-trigger { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: #31415f; }
+.sched-when { font-size: 11.5px; color: #9aa6bc; }
+/* 启停开关（WorkBuddy 同款绿） */
+.sched-switch {
+  position: relative; width: 34px; height: 20px; border: 0; border-radius: 10px;
+  background: #d4dae5; cursor: pointer; transition: background 140ms ease; flex-shrink: 0;
+}
+.sched-switch span {
+  position: absolute; left: 2px; top: 2px; width: 16px; height: 16px;
+  border-radius: 50%; background: #fff; transition: transform 140ms ease;
+  box-shadow: 0 1px 2px #17284d2e;
+}
+.sched-switch.on { background: #17b26a; }
+.sched-switch.on span { transform: translateX(14px); }
+.sched-card-ops { display: flex; gap: 6px; }
+.sched-card-ops button {
+  height: 24px; border: 1px solid #e3e9f3; background: #fff; border-radius: 7px;
+  padding: 0 8px; font-size: 11.5px; color: #4d5c74; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.sched-card-ops button:hover { background: #f3f6fb; }
+.sched-card-ops button.danger { color: #d15f66; border-color: #f2d8da; }
+.sched-card-last {
+  font-size: 11px; color: #8a94a6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.sched-empty {
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  padding: 60px 0; color: #8a94a6;
+}
+.sched-empty b { font-size: 14px; color: #31415f; }
+.sched-empty small { font-size: 12px; }
+/* 运行记录 */
+.sched-history { display: flex; flex-direction: column; gap: 0; border: 1px solid #e9eef6; border-radius: 14px; background: #fff; padding: 6px 0; }
+.sched-history-row { display: flex; align-items: center; gap: 10px; padding: 9px 16px; }
+.sched-history-row + .sched-history-row { border-top: 1px solid #f2f5fa; }
+.sched-history-dot { width: 7px; height: 7px; border-radius: 50%; background: #d4dae5; flex-shrink: 0; }
+.sched-history-row.done .sched-history-dot { background: #17b26a; }
+.sched-history-main { flex: 1; min-width: 0; }
+.sched-history-main b { display: block; font-size: 12.5px; color: #1c2b45; }
+.sched-history-main small { font-size: 11px; color: #8a94a6; }
+.sched-history-state { font-size: 11px; color: #9aa6bc; }
+.sched-history-state.ok { color: #17b26a; }
+/* 新建弹层 */
+.sched-dialog {
+  position: fixed; z-index: 90; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: min(480px, calc(100vw - 48px)); background: #fff; border-radius: 16px;
+  box-shadow: 0 24px 64px #17284d2e; padding: 18px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.sched-dialog-head { display: flex; align-items: center; justify-content: space-between; }
+.sched-dialog-head b { font-size: 15px; color: #1c2b45; }
+.sched-dialog input, .sched-dialog textarea, .sched-dialog select {
+  border: 1px solid #d7e1f0; border-radius: 8px; padding: 7px 10px;
+  font-size: 12.5px; color: #243047; font-family: inherit;
+}
+.sched-dialog textarea { resize: vertical; }
+.sched-dialog-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #5c6b85; }
+.sched-dialog-row input[type="number"] { width: 60px; }
+.sched-dialog-hint { font-size: 11px; color: #8b98ac; }
+.sched-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.sched-dialog-foot > button:first-child {
+  height: 30px; border: 1px solid #dde5f1; background: #fff; border-radius: 8px;
+  padding: 0 14px; font-size: 12.5px; color: #31415f; cursor: pointer;
 }
