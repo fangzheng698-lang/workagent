@@ -139,6 +139,10 @@ contextBridge.exposeInMainWorld("cerebro", {
   schedulesRunNow: (id: string) => ipcRenderer.invoke("schedules:run-now", id),
   schedulesHistory: (limit?: number) => ipcRenderer.invoke("schedules:history", limit),
   schedulesNextRun: (id: string) => ipcRenderer.invoke("schedules:next-run", id),
+  /** 专家巡检：扫本机未导入的专家。 */
+  expertsScan: () => ipcRenderer.invoke("cerebro:experts:scan"),
+  /** 导入一个巡检发现的专家（复制画像成 Cortex 预设，不动源目录）。 */
+  expertsImport: (dir: string) => ipcRenderer.invoke("cerebro:experts:import", dir),
 
   /** 确认一条记忆仍然成立（只刷新人工确认时间，不改文本）。 */
   memoryConfirm: (payload: { text: string }) =>
