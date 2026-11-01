@@ -13,6 +13,8 @@ export type RuntimeEvent =
   | { type: "ready"; workspace: string; cwd: string; model?: string }
   | { type: "text"; delta: string }
   | { type: "thinking"; delta: string }
+  /** 脱敏代理命中（ADR-0013 P0）：本次请求在本地替换了 N 处敏感面。 */
+  | { type: "redacted"; conversationId: string; count: number }
   /** 完成自评结论（同一模型复核本轮答复；fail-open 可能永远不出现）。 */
   | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
   /**
@@ -319,6 +321,10 @@ export interface Settings {
   userSkillDomainIndex: Record<string, string>;
   /** 专家团（多个专家接力）。渲染层创建，与专家同文件持久化。 */
   expertTeams?: Array<{ id: string; name: string; desc: string; members: string[]; createdAt: string }>;
+  /** 可交出的审计报告（ADR-0013 P0）。默认关；开启必须带用户选的本地目录。 */
+  proofExport?: { enabled: boolean; dir: string };
+  /** 本地脱敏代理（ADR-0013 P0）。默认关；开启后请求出网关前替换敏感面。 */
+  redactProxy?: { enabled: boolean; exemptPatterns?: string[] };
   /** 模型网关覆盖（设置页写入；优先级高于 .env.local / 环境变量）。 */
   gateway?: {
     baseUrl: string;
@@ -786,6 +792,8 @@ export interface CerebroBridge {
   schedulesHistory(limit?: number): Promise<Array<{ at: string; id: string; name: string; phase: string; result?: string; manual?: boolean }>>;
   schedulesNextRun(id: string): Promise<string | null>;
   /* ── 专家巡检 ── */
+  pickDirectory(): Promise<string>;
+  proofExport(conversationId?: string): Promise<{ ok: boolean; reportPath?: string; headHash?: string; tailHash?: string; events?: number; error?: string }>;
   expertsScan(): Promise<{ scannedAt: string; root: string; experts: Array<{ dir: string; name: string; desc: string; emoji: string; absPath: string; imported: boolean; matchedPresetId?: string }> }>;
   expertsImport(dir: string): Promise<{ ok: boolean; preset?: unknown; error?: string }>;
 

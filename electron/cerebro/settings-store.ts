@@ -147,6 +147,22 @@ export interface Settings {
    */
   skillWriteApproval?: boolean;
   /**
+   * 可交出的审计报告（ADR-0013 P0）。
+   * 默认关。开启时用户必须指定一个本地输出目录——报告写那里，
+   * 不进 userData（这是要交给别人的东西，位置让用户说了算）。
+   */
+  proofExport?: { enabled: boolean; dir: string };
+  /**
+   * 本地脱敏代理（ADR-0013 P0）。
+   * 默认关。开启后请求出网关前替换敏感面（密钥/身份证/手机号），
+   * 响应回来还原；trace/记忆只落脱敏文本。
+   */
+  redactProxy?: {
+    enabled: boolean;
+    /** 豁免清单：这些路径的会话不脱敏（用户确认过安全的高频路径）。 */
+    exemptPatterns?: string[];
+  };
+  /**
    * 记忆注入的字节预算（默认 24KB；0 或负数 = 不限）。
    *
    * 为什么必须持久化：这个值是用户的偏好（"我的记忆多，别裁"），
@@ -251,6 +267,9 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryAutoExtract: true,
   // 默认开。旧设置文件没写这个键时也按开处理，避免静默安装。
   skillWriteApproval: true,
+  /* ADR-0013 两个 P0 默认关：启用即用户主动选择，含本地目录/豁免配置 */
+  proofExport: { enabled: false, dir: "" },
+  redactProxy: { enabled: false, exemptPatterns: [] },
   // 24KB：足以容纳 120+ 条事实，作用是兜住异常增长，不是压榨正常用量
   memoryBudgetBytes: 24 * 1024,
   /* 缺省即开。显式 false 才关。缓存账不再当门。 */
@@ -510,6 +529,20 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   if (typeof raw.memoryEnabled === "boolean") base.memoryEnabled = raw.memoryEnabled;
   if (typeof raw.memoryAutoExtract === "boolean") base.memoryAutoExtract = raw.memoryAutoExtract;
   if (typeof raw.skillWriteApproval === "boolean") base.skillWriteApproval = raw.skillWriteApproval;
+  if (raw.proofExport && typeof raw.proofExport === "object") {
+    base.proofExport = {
+      enabled: raw.proofExport.enabled === true,
+      dir: typeof raw.proofExport.dir === "string" ? raw.proofExport.dir : "",
+    };
+  }
+  if (raw.redactProxy && typeof raw.redactProxy === "object") {
+    base.redactProxy = {
+      enabled: raw.redactProxy.enabled === true,
+      exemptPatterns: Array.isArray(raw.redactProxy.exemptPatterns)
+        ? raw.redactProxy.exemptPatterns.map(String).slice(0, 50)
+        : [],
+    };
+  }
   /**
    * 预算只接受有限数字。脏值（字符串 / NaN / Infinity）一律回落到默认，
    * 否则 `applyMemoryBudget` 会把 NaN 当"不限"，静默变成无预算保护 ——
