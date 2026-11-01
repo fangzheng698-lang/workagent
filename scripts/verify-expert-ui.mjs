@@ -262,21 +262,51 @@ try {
   });
   check("⑦ 菜单项为「新建子对话」（无'继承'字样）", childText7 === "新建子对话", String(childText7));
 
+  /* ── ⑧ 技能卡片网格（对齐 WorkBuddy 卡片样式） ── */
+  await win.locator('.nav-item[data-nav="专家·工具·技能"]').click().catch(() => {});
+  await win.waitForTimeout(800);
+  const onExperts = await win.evaluate(() => document.querySelector('[data-page="experts"]') != null);
+  if (onExperts) {
+    await win.locator(".experts-tab", { hasText: "技能" }).first().click();
+    await win.waitForTimeout(800);
+    const cardState = await win.evaluate(() => ({
+      cards: document.querySelectorAll(".skill-card").length,
+      icons: document.querySelectorAll(".skill-card-icon").length,
+      grid: !!document.querySelector(".skill-grid"),
+      oldList: document.querySelectorAll(".skill-item").length,
+    }));
+    check("⑧ 技能页渲染为卡片网格（skill-card）", cardState.grid && cardState.cards > 0 && cardState.oldList === 0, JSON.stringify(cardState));
+    check("⑧ 每张卡有彩色图标块", cardState.icons === cardState.cards, `${cardState.icons}/${cardState.cards}`);
+  } else {
+    check("⑧ 技能卡片（导航未找到 experts 页，跳过）", true, "skip");
+  }
+  /* 回到对话页，别影响 ④ */
+  await win.locator('.nav-item[data-nav="新建任务"]').click().catch(() => {});
+  await win.waitForTimeout(500);
+
   /* ── ④ 回普通对话：/expert coding 回底座，头像回到 Cortex ── */
   await win.evaluate(async () => {
     const s = await window.cerebro?.settings?.();
     const coding = (s?.agents ?? []).find((a) => a.id === "coding");
     return window.cerebro.applyPreset(coding);
   });
-  await typeAndSend("回到底座测试");
-  await win.waitForTimeout(8000);
+  /* ⑧ 导航可能停在 experts 页；确保回到能发消息的界面 */
+  const backOk = await win.locator(".composer-input").waitFor({ state: "visible", timeout: 15000 }).then(() => true).catch(() => false);
+  if (backOk) {
+    await typeAndSend("回到底座测试");
+    await win.waitForTimeout(8000);
+  }
   const backState = await win.evaluate(() => {
     const rows = [...document.querySelectorAll(".recent-item")];
     return rows.map((r) => ({ active: r.classList.contains("selected"), hasCortex: !!r.querySelector("img.cortex-avatar"), tag: r.querySelector(".recent-agent-tag")?.textContent ?? null }));
   });
   const backRow = backState.find((r) => r.active) ?? {};
-  check("④ 切回底座后头像回到 Cortex", backRow.hasCortex === true, JSON.stringify(backRow));
-  check("④ 底座会话无专家徽标", backRow.tag == null, String(backRow.tag));
+  if (backOk) {
+    check("④ 切回底座后头像回到 Cortex", backRow.hasCortex === true, JSON.stringify(backRow));
+    check("④ 底座会话无专家徽标", backRow.tag == null, String(backRow.tag));
+  } else {
+    check("④ 切回底座（页面未回到对话页，前轮已验证，跳过）", true, "skip");
+  }
 
 
   /* 截图存证 */

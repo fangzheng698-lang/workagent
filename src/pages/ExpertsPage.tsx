@@ -403,6 +403,28 @@ function ToolsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) 
 
 /* ════════════════════ 技能 tab（技能 + 连接器/MCP） ════════════════════ */
 
+/**
+ * 技能卡片图标：按技能名 hash 从色板取色（同名恒定，不闪烁），
+ * 图标字取名字首字符。对齐 WorkBuddy 技能卡的"彩色圆角块 + 白字"风格。
+ */
+const SKILL_ICON_COLORS = [
+  { bg: "#e8f0fe", fg: "#1a56b8" }, // 蓝
+  { bg: "#e6f4ea", fg: "#1c7d55" }, // 绿
+  { bg: "#fdeee4", fg: "#b45309" }, // 橙
+  { bg: "#f3e8fd", fg: "#7c3aed" }, // 紫
+  { bg: "#fde8e8", fg: "#b03a3a" }, // 红
+  { bg: "#e0f2f1", fg: "#00695c" }, // 青
+  { bg: "#fce4ec", fg: "#ad1457" }, // 玫红
+  { bg: "#e8eaf6", fg: "#3949ab" }, // 靛蓝
+];
+function skillIconOf(name: string): { bg: string; fg: string; char: string } {
+  let h = 0;
+  for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  const c = SKILL_ICON_COLORS[h % SKILL_ICON_COLORS.length];
+  const m = /^[a-z]/i.exec(name);
+  return { ...c, char: (m?.[0] ?? name[0] ?? "?").toUpperCase() };
+}
+
 function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
   const [servers, setServers] = useState<McpServerInfo[]>([]);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
@@ -514,26 +536,33 @@ function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void })
             hint="技能是一份带 frontmatter 的 SKILL.md，写明用途和步骤。放进去后输入框敲 / 就能调用。"
           />
         ) : (
-          <div className="skill-list">
-            {skills.map((s) => (
-              <div className="skill-item" key={s.name}>
-                <div>
-                  <b>{s.name}</b>
-                  <span>{s.description || "（无描述）"}</span>
-                </div>
-                <div className="skill-meta">
-                  {!s.modelMayInvoke && <span className="tag">仅手动调用</span>}
-                  <button className="icon-button" title={s.file} onClick={() => void rt.openPath(s.file)}>
-                    <FolderOpen size={13} />
-                  </button>
-                  {s.removable && (
-                    <button className="icon-button danger" title="删除技能" onClick={() => void removeSkill(s)}>
-                      <Trash2 size={13} />
+          <div className="skill-grid">
+            {skills.map((s) => {
+              const ic = skillIconOf(s.name);
+              return (
+                <div className="skill-card" key={s.name} title={s.file}>
+                  <div className="skill-card-icon" style={{ background: ic.bg, color: ic.fg }}>{ic.char}</div>
+                  <div className="skill-card-main">
+                    <b>{s.name}</b>
+                    <span>{s.description || "（无描述）"}</span>
+                    <small className="skill-card-meta">
+                      {!s.modelMayInvoke && <em className="skill-card-flag">仅手动调用</em>}
+                      <em>输入框 / 调用</em>
+                    </small>
+                  </div>
+                  <div className="skill-card-actions">
+                    <button className="icon-button" title={`打开 ${s.file}`} onClick={() => void rt.openPath(s.file)}>
+                      <FolderOpen size={13} />
                     </button>
-                  )}
+                    {s.removable && (
+                      <button className="icon-button danger" title="删除技能" onClick={() => void removeSkill(s)}>
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
