@@ -300,15 +300,26 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
               );
             })}
             {domainAdding ? (
+              /*
+               * 内联新建业务域：整条做成与分类标签同规格的胶囊，
+               * 输入框无边框只有浅底，确定用主色小胶囊，取消是纯文字 ——
+               * 不再出现原生黑边框控件（用户反馈：跟页面不搭）。
+               */
               <span className="mkt-cat-add">
-                <input autoFocus value={domainDraft} placeholder="业务域名称" maxLength={12}
+                <input
+                  autoFocus
+                  className="mkt-cat-input"
+                  value={domainDraft}
+                  placeholder="业务域名称"
+                  maxLength={12}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") { void addCustomDomain(domainDraft); setDomainAdding(false); setDomainDraft(""); }
                     if (e.key === "Escape") { setDomainAdding(false); setDomainDraft(""); }
                   }}
-                  onChange={(e) => setDomainDraft(e.target.value)} />
-                <button onClick={() => { void addCustomDomain(domainDraft); setDomainAdding(false); setDomainDraft(""); }}>确定</button>
-                <button onClick={() => { setDomainAdding(false); setDomainDraft(""); }}>取消</button>
+                  onChange={(e) => setDomainDraft(e.target.value)}
+                />
+                <button className="mkt-cat-ok" onClick={() => { void addCustomDomain(domainDraft); setDomainAdding(false); setDomainDraft(""); }}>确定</button>
+                <button className="mkt-cat-cancel" onClick={() => { setDomainAdding(false); setDomainDraft(""); }}>取消</button>
               </span>
             ) : (
               <button className="mkt-cat mkt-cat-new" title="新建自定义业务域（专家与技能都可归入）" onClick={() => setDomainAdding(true)}>
