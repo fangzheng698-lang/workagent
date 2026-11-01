@@ -580,6 +580,14 @@ export function usePiRuntime(opts: {
          * 用独立块而不是拼进 assistant 文本：它在结构上不是模型说的话，
          * 混进去会让"这句到底是谁说的"变得含糊（也会被算进 assistant 字数统计）。
          */
+        case "redacted":
+          /* 脱敏代理命中（ADR-0013 P0）：一条轻量 notice，不打断对话。 */
+          setBlocks((prev) => [
+            ...prev,
+            { id: nextId(), kind: "notice", text: `已脱敏 ${e.count} 处敏感信息（本地替换，回答中已还原）`, at: Date.now() },
+          ]);
+          return;
+
         case "notice":
           setBlocks((prev) => [
             ...prev,

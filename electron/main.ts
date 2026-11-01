@@ -113,6 +113,8 @@ import {
 import { initSharedBrowserHost, sharedBrowser } from "./pi-runtime.js";
 import { ScheduleStore, type ScheduleEntry } from "./cerebro/schedule-store.js";
 import { scanLocalExperts, expertPersonaMaterial } from "./cerebro/expert-scanner.js";
+import { compileProofReport } from "./cerebro/proof-export.js";
+import { redactText } from "./cerebro/redact-proxy.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
 import { canReuseRuntime } from "./cerebro/session-reuse.js";
 import {
@@ -521,6 +523,42 @@ app.whenReady().then(() => {
   ipcMain.handle("schedules:set-enabled", (_e, payload: { id: string; enabled: boolean }) => ({
     ok: scheduleStore.setEnabled(String(payload.id), Boolean(payload.enabled)),
   }));
+  /* ─────────── 审计报告导出（ADR-0013 P0，开关默认关） ─────────── */
+  ipcMain.handle("cerebro:pick-dir", async () => {
+    const r = await dialog.showOpenDialog(win!, { properties: ["openDirectory", "createDirectory"] });
+    return r.canceled ? "" : r.filePaths[0] ?? "";
+  });
+  ipcMain.handle("cerebro:proof:export", async (_e, conversationId?: string) => {
+    try {
+      const cfg = settings.proofExport;
+      if (!cfg?.enabled || !cfg.dir.trim()) {
+        return { ok: false as const, error: "审计报告未开启（设置 → 安全中心）" };
+      }
+      /**
+       * 导出**当前 runtime 会话**的审计报告。
+       * 注意 conversationId 与 snapshot.session.id 不同源（SDK session id
+       * 是另一套），按 id 匹配会永远 miss —— 这里只认 runtime 的当前会话。
+       */
+      const conv = runtime?.currentConversationId() ?? "";
+      const ws = runtime?.workspace;
+      if (!runtime || !conv || !ws) {
+        return { ok: false as const, error: "会话不存在或未就绪" };
+      }
+      const r = compileProofReport({
+        tenantId: settings.tenantId,
+        conversationId: conv,
+        workspace: ws,
+        outDir: cfg.dir,
+      });
+      if (r.ok) {
+        shell.showItemInFolder(r.reportPath!);
+      }
+      return r;
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
   /* ─────────── 专家巡检（发现本机未导入的专家） ─────────── */
   ipcMain.handle("cerebro:experts:scan", () => {
     const known = new Set((settings.agents ?? []).map((a) => a.name));
@@ -879,8 +917,27 @@ app.whenReady().then(() => {
   ipcMain.handle("pi:prompt", async (_e, text: string) => {
     if (!runtime) return { ok: false, error: "Pi Runtime 未启动" };
     try {
-      await runtime.prompt(text);
-      return { ok: true as const };
+      /**
+       * 脱敏代理（ADR-0013 P0）：开关默认关，关=零开销早退。
+       * 替换发生在 prompt 进入 runtime 之前——模型、trace、记忆
+       * 全链路只见占位符；还原表只在本次调用内存里，不落盘。
+       */
+      let outgoing = text;
+      let redactCount = 0;
+      if (settings.redactProxy?.enabled) {
+        const r = redactText(text, settings.redactProxy.exemptPatterns ?? []);
+        outgoing = r.outbound;
+        redactCount = r.count;
+        if (redactCount > 0) {
+          win?.webContents.send("cerebro:event", {
+            type: "redacted",
+            conversationId: runtime.currentConversationId(),
+            count: redactCount,
+          });
+        }
+      }
+      await runtime.prompt(outgoing);
+      return { ok: true as const, redacted: redactCount };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }

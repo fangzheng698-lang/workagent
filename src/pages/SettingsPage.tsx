@@ -815,6 +815,74 @@ export default function SettingsPage({
             <>
               <h3>AI 安全防护</h3>
               <p className="muted-text">AI 智能分析、审批处理风险行为。</p>
+
+              {/*
+                ADR-0013 两个 P0：可交出的审计报告 + 本地脱敏代理。
+                都默认关；审计报告开启时必须选一个本地输出目录才生效。
+              */}
+              <div className="setting-row">
+                <div>
+                  <b>审计报告（可交出）</b>
+                  <small>
+                    把本会话的 AI 行为编译成可独立验证的 HTML 报告（哈希链防篡改）。
+                    输出到你指定的文件夹，接收方无需安装 Cortex。
+                  </small>
+                  {rt.settings?.proofExport?.enabled && (
+                    <small style={{ display: "block", color: "#315fcb" }}>
+                      输出目录：{rt.settings.proofExport.dir || "（未选择——请先选择）"}
+                    </small>
+                  )}
+                </div>
+                <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                  <button
+                    type="button"
+                    className="secondary-button small"
+                    onClick={async () => {
+                      const dir = await window.cerebro?.pickDirectory?.();
+                      if (!dir) return;
+                      await rt.saveSettings({ proofExport: { enabled: true, dir } });
+                      notify(`审计报告输出目录：${dir}`);
+                    }}
+                  >
+                    选择目录
+                  </button>
+                  <button
+                    className={`switch ${rt.settings?.proofExport?.enabled ? "on" : ""}`}
+                    onClick={async () => {
+                      const cur = rt.settings?.proofExport;
+                      if (!cur?.enabled && !cur?.dir) {
+                        notify("先点「选择目录」指定报告存放位置，再开启");
+                        return;
+                      }
+                      await rt.saveSettings({ proofExport: { enabled: !cur?.enabled, dir: cur?.dir ?? "" } });
+                      notify(cur?.enabled ? "审计报告已关闭" : "审计报告已开启");
+                    }}
+                  >
+                    {rt.settings?.proofExport?.enabled ? <><Check size={12} /> 开</> : "关"}
+                  </button>
+                </span>
+              </div>
+              <div className="setting-row">
+                <div>
+                  <b>本地脱敏代理</b>
+                  <small>
+                    发送内容出网关前在本地替换敏感面（密钥 / 手机号 / 身份证 / 邮箱），
+                    回答中的占位符本地还原；记录只落脱敏文本。
+                    高置信规则、零弹窗：命中时对话区显示「已脱敏 N 处」徽标。
+                  </small>
+                </div>
+                <button
+                  className={`switch ${rt.settings?.redactProxy?.enabled ? "on" : ""}`}
+                  onClick={async () => {
+                    const on = !rt.settings?.redactProxy?.enabled;
+                    await rt.saveSettings({ redactProxy: { enabled: on, exemptPatterns: rt.settings?.redactProxy?.exemptPatterns ?? [] } });
+                    notify(on ? "脱敏代理已开启（密钥/手机号/身份证/邮箱自动替换）" : "脱敏代理已关闭");
+                  }}
+                >
+                  {rt.settings?.redactProxy?.enabled ? <><Check size={12} /> 开</> : "关"}
+                </button>
+              </div>
+
               {!sec ? (
                 <EmptyState title="安全配置不可用" hint="需要cortex就绪后才能读写安全中心配置。" />
               ) : (
