@@ -53,6 +53,14 @@ check("审批开 → 发卡；审批关 → 直接装（两条路都在）", () 
   assert.ok(/emit\(\{ type: "skill-draft"/.test(rt), "未发 skill-draft 事件");
   assert.ok(/confirmSkillDraft\(true\)/.test(rt), "审批关时未直接确认安装");
 });
+check("列表不展示 .installing- 残留，删除把卡片文件路径传下去", () => {
+  assert.ok(/isInstallLeftover\(path\.basename\(path\.dirname\(s\.filePath/.test(rt),
+    "listSkills 未滤掉安装残留");
+  assert.ok(/uninstallSkill\(name: string, file\?: string\)/.test(rt), "卸载未接收文件路径");
+  assert.ok(/rt\.uninstallSkill\(skill\.name, skill\.file\)/.test(
+    strip(fs.readFileSync(path.join(ROOT, "src/pages/ExpertsPage.tsx"), "utf-8")),
+  ), "技能页删除没把文件路径传下去");
+});
 check("update 草案必须再过安装审查（不能直接覆盖）", () => {
   assert.ok(/pendingInstall: \{ name: draft\.name, markdown: draft\.markdown \}/.test(rt),
     "update 未返回 pendingInstall");
@@ -92,6 +100,54 @@ execFileSync(
 );
 const SD = await import(pathToFileURL(bundle).href);
 
+const installerBundle = path.join(tmp, "skill-installer.mjs");
+execFileSync(
+  path.join(ROOT, "node_modules/.bin/esbuild"),
+  [path.join(ROOT, "electron/cerebro/skill-installer.ts"), "--bundle", "--format=esm", "--platform=node",
+   `--outfile=${installerBundle}`, "--log-level=error"],
+  { cwd: ROOT },
+);
+const SI = await import(pathToFileURL(installerBundle).href);
+
+check("装到一半的目录按 frontmatter 名字也能删掉", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "skill-uninstall-"));
+  const leftover = path.join(root, "proc-d25eae53.installing-36296");
+  fs.mkdirSync(leftover);
+  fs.writeFileSync(path.join(leftover, "SKILL.md"), "---\nname: proc-d25eae53\ndescription: 只回两个字：收到\n---\n");
+  const dirs = SI.skillDirsForUninstall(root, "proc-d25eae53");
+  assert.deepEqual(dirs, [path.resolve(leftover)]);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+check("启动清扫只删 .installing- 残留，不动正式技能", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "skill-sweep-"));
+  fs.mkdirSync(path.join(root, "docx"));
+  fs.writeFileSync(path.join(root, "docx", "SKILL.md"), "---\nname: docx\n---\n");
+  fs.mkdirSync(path.join(root, "proc-abc.installing-9"));
+  const gone = SI.sweepInstallLeftovers(root);
+  assert.deepEqual(gone, ["proc-abc.installing-9"]);
+  assert.equal(fs.existsSync(path.join(root, "docx", "SKILL.md")), true);
+  fs.rmSync(root, { recursive: true, force: true });
+});
+
+check("探针回复和打开文件夹不产草案（不会落成 proc- 卡片）", () => {
+  for (const task of ["只回两个字：收到", "打开下载文件夹"]) {
+    const r = SD.decideSkillDraft({
+      task,
+      steps: ["bash echo hi", "bash ls"],
+      priorSuccesses: 3, corrected: false, existing: [],
+    });
+    assert.equal(r.ok, false, task);
+    assert.equal(r.reason, "not-reusable");
+  }
+});
+check("明确说每次打开的，仍可沉淀", () => {
+  const r = SD.decideSkillDraft({
+    task: "每次打开下载文件夹",
+    steps: ["bash open ~/Downloads", "bash ls ~/Downloads"],
+    priorSuccesses: 1, corrected: false, existing: [],
+  });
+  assert.equal(r.ok, true);
+});
 check("一次性交付不产草案（confirm 不会把散装活变技能）", () => {
   const r = SD.decideSkillDraft({
     task: "输出一份周报到我桌面",

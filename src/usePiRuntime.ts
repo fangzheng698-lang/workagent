@@ -2014,8 +2014,8 @@ export function usePiRuntime(opts: {
     return b.scanSkillRepo(repoUrl);
   }, []);
 
-  const uninstallSkill = useCallback(async (name: string) => {
-    const r = await bridge()?.uninstallSkill(name);
+  const uninstallSkill = useCallback(async (name: string, file?: string) => {
+    const r = await bridge()?.uninstallSkill(name, file);
     await refresh();
     return r ?? { ok: false, error: "无桥接" };
   }, [refresh]);

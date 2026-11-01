@@ -1840,9 +1840,9 @@ app.whenReady().then(() => {
   });
 
   /** 卸载技能。 */
-  ipcMain.handle("cerebro:skill:uninstall", async (_e, name: string) => {
+  ipcMain.handle("cerebro:skill:uninstall", async (_e, name: string, file?: string) => {
     try {
-      return await runtime?.uninstallSkill(name) ?? { ok: false, error: "运行时未启动" };
+      return await runtime?.uninstallSkill(name, file) ?? { ok: false, error: "运行时未启动" };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }

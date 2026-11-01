@@ -328,7 +328,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 扫描技能仓库（不安装，只列出与审查）。 */
   scanSkillRepo: (repoUrl: string) => ipcRenderer.invoke("cerebro:skill:scan", repoUrl),
   /** 卸载技能。 */
-  uninstallSkill: (name: string) => ipcRenderer.invoke("cerebro:skill:uninstall", name),
+  uninstallSkill: (name: string, file?: string) => ipcRenderer.invoke("cerebro:skill:uninstall", name, file),
   previewShot: (url: string) => ipcRenderer.invoke("cerebro:preview:shot", url),
 
   /** 可用模型 + 凭据状态。 */
