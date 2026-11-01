@@ -322,6 +322,8 @@ export interface Settings {
   memoryEnabled?: boolean;
   /** 自动记忆萃取开关（默认关；开启后每轮结束异步萃取一次）。 */
   memoryAutoExtract?: boolean;
+  /** 技能沉淀审批（默认开；关掉后重复做法直接安装）。 */
+  skillWriteApproval?: boolean;
   /** 用户自定义模型库（可多端点，一键切换）。 */
   models?: CustomModel[];
   /** 安全中心配置（与 electron/cerebro/security-center.ts 的 SecurityConfig 镜像）。 */
@@ -885,6 +887,8 @@ export interface CerebroBridge {
   memoryExtract(): Promise<{ applied: number; skipped: number }>;
   /** 自动萃取开关。 */
   memoryAuto(payload: { enabled: boolean }): Promise<{ ok: boolean; enabled: boolean }>;
+  /** 技能沉淀审批。 */
+  skillWriteApproval(payload: { enabled: boolean }): Promise<{ ok: boolean; enabled: boolean }>;
   /** 记忆注入预算（字节；0 或负数 = 不限）。 */
   setMemoryBudget(bytes: number): Promise<{ ok: boolean; bytes?: number; error?: string }>;
 

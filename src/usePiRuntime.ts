@@ -1612,6 +1612,17 @@ export function usePiRuntime(opts: {
     return b.memoryAuto(payload);
   }, []);
 
+  /** 技能沉淀审批（落盘 + 即时生效）。 */
+  const setSkillWriteApproval = useCallback(async (payload: { enabled: boolean }) => {
+    const b = bridge();
+    if (!b) return { ok: false as const, enabled: payload.enabled };
+    const r = await b.skillWriteApproval(payload);
+    if (r.ok) {
+      setSettings((prev) => prev ? { ...prev, skillWriteApproval: r.enabled } : prev);
+    }
+    return r;
+  }, []);
+
   /** 日记（agent_end 自动落盘的轮次记录，最近 2 天）。 */
   const diary = useCallback(async () => {
     const b = bridge();
@@ -2162,7 +2173,7 @@ export function usePiRuntime(opts: {
     auditInstall, installMcp, uninstallMcp, probeMcp, dryRunMcp,
     toolSecrets, setToolSecret, credentialStoreSecure,
     installSkill, uninstallSkill, scanSkillRepo,
-    memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto,
+    memory, memorySave, memorySaveProfile, memoryExtract, memoryAuto, setSkillWriteApproval,
     memoryCuration, memoryConfirm, memoryDelete, contextBudget, contextPayoff,
     browserState, browserOpen, browserClose, browserNavigate, browserTakeover, browserRect, browserSecretInput,
     setContextPrune, contextPruneInfo, contextPruneSettings,

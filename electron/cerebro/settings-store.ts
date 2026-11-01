@@ -122,10 +122,10 @@ export interface Settings {
    */
   memoryAutoExtract?: boolean;
   /**
-   * 技能写入审批（默认关）。
+   * 技能写入审批（默认开）。
    *
-   * 关 = 重复做法可直接安装，但仍走审查。
-   * 开 = 先出确认卡，未确认不写。
+   * 开 = 先出确认卡，未确认不写。用户才能看见即将装上的技能。
+   * 关 = 重复做法可直接安装，但仍走审查。必须显式关掉才走这条路。
    */
   skillWriteApproval?: boolean;
   /**
@@ -229,7 +229,8 @@ export const DEFAULT_SETTINGS: Settings = {
   memoryEnabled: true,
   // 默认开。用户关掉后会落盘，下次启动仍尊重那个选择。没网关时萃取自己跳过。
   memoryAutoExtract: true,
-  skillWriteApproval: false,
+  // 默认开。旧设置文件没写这个键时也按开处理，避免静默安装。
+  skillWriteApproval: true,
   // 24KB：足以容纳 120+ 条事实，作用是兜住异常增长，不是压榨正常用量
   memoryBudgetBytes: 24 * 1024,
   /* 缺省即开。显式 false 才关。缓存账不再当门。 */

@@ -97,6 +97,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 自动萃取开关（落盘 + 即时生效）。 */
   memoryAuto: (payload: { enabled: boolean }) =>
     ipcRenderer.invoke("cerebro:memory:auto", payload),
+  /** 技能沉淀审批（落盘 + 即时生效）。默认开。 */
+  skillWriteApproval: (payload: { enabled: boolean }) =>
+    ipcRenderer.invoke("cerebro:skill:approval", payload),
   /** 记忆注入预算（字节；0 或负数 = 不限）。 */
   setMemoryBudget: (bytes: number) =>
     ipcRenderer.invoke("cerebro:memory:budget", { bytes }),

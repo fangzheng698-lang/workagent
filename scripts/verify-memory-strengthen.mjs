@@ -258,10 +258,10 @@ test("写满后再问一次，只收新的删除，不收新的新增", () => {
   assert.equal(roomOpsFromModelReply(reply, "user")[0].op, "UPDATE");
 });
 
-test("技能审批默认关；开着才出确认卡", () => {
-  assert.equal(skillDraftNeedsCard(undefined), false);
-  assert.equal(skillDraftNeedsCard(false), false);
+test("技能审批默认开；只有显式关才跳过确认卡", () => {
+  assert.equal(skillDraftNeedsCard(undefined), true);
   assert.equal(skillDraftNeedsCard(true), true);
+  assert.equal(skillDraftNeedsCard(false), false);
 });
 
 test("长期不用才归档，新技能和固定技能不动", () => {

@@ -256,11 +256,11 @@ export function skillDraftNotice(draft: SkillDraft | null | undefined): SkillDra
 }
 
 /**
- * 审批关着时，草案可以直接安装。
- * 审批开着时，必须先让用户看卡。两种都不能跳过审查。
+ * 缺省和开着时，必须先让用户看卡。
+ * 只有显式关掉审批，草案才可以直接安装。两种都不能跳过审查。
  */
 export function skillDraftNeedsCard(approval: boolean | undefined): boolean {
-  return approval === true;
+  return approval !== false;
 }
 
 export type SkillDraftConfirmResult =
