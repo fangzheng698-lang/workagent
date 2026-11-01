@@ -1,26 +1,28 @@
 /**
- * Cortex 头像 —— 直接用用户给的机器人图（2026-10-26）。
+ * Cortex 头像 —— 应用图标本身（build/icon.png），不是另一张吉祥物。
  *
- * ## 为什么不再画 SVG
+ * 界面里所有「Cortex 自己」的位置都走这个组件：欢迎页、左下角账号、
+ * 收起态入口、头像菜单、会话列表底座卡、执行面板专家卡。换图只改这一处。
  *
- * 前三版都是手绘矢量（泡芙头、笑眼、白壳…），越画越走形 —— 用户的原话是
- * "非要再设计，越设计越难看"。手绘矢量适合**抽象符号**（图标系统里那些
- * 几何形），不适合还原一张有材质、有反光、有玻璃透光的渲染图。
- *
- * 所以这里就用那张图本身：把机器人从浅蓝白背景里抠出来（按颜色距离做软
- * 透明，保留玻璃高光与青眼），缩到 320×320 透明 PNG，圆形遮罩放哪都成立。
- *
- * ## 为什么固定 320px
- *
- * 最大显示 92px（首页底座），3 倍屏需要 276px；取 320 留够余量。
+ * 资源是从图标裁掉四周透明边后的 320×320 PNG。直接引用 build/icon.png
+ * 会把 Vite 资源链绑到打包目录，而且 1024 原图四边各有约 10% 透明，
+ * 缩到 13px 的会话列表里机器人会缩成一个点。
  */
 import robotUrl from "./assets/cortex-robot.png";
+import welcomeUrl from "./assets/cortex-welcome.png";
 
-export function CortexAvatar({ size = 32 }: { size?: number }) {
+export function CortexAvatar({
+  size = 32,
+  variant = "icon",
+}: {
+  size?: number;
+  /** icon = 应用图标（侧栏等小尺寸）；welcome = 新建对话，只要机器人、不要方框。 */
+  variant?: "icon" | "welcome";
+}) {
   return (
     <img
       className="cortex-avatar"
-      src={robotUrl}
+      src={variant === "welcome" ? welcomeUrl : robotUrl}
       width={size}
       height={size}
       alt=""

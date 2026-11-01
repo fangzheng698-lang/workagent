@@ -230,6 +230,9 @@ code { font-family: var(--mono); }
   display: grid; place-items: center;
 }
 .profile-mini:hover { background: #f0f4fd; }
+.profile .cortex-avatar,
+.profile-mini .cortex-avatar,
+.avatar-menu-head .cortex-avatar { border-radius: 0; }
 
 /* ══════════════ 头像弹出菜单（对齐 WorkBuddy） ══════════════ */
 .menu-backdrop { position: fixed; inset: 0; z-index: 30; -webkit-app-region: no-drag; }
@@ -331,7 +334,7 @@ code { font-family: var(--mono); }
  * "圆外面还有一个圆" —— 头像套一个淡蓝浅圈，正是用户要去掉的那种脏感。
  */
 .orb {
-  width: 92px; height: 92px; margin: 0 auto 14px; display: grid; place-items: center;
+  width: 108px; height: 108px; margin: 0 auto 14px; display: grid; place-items: center;
 }
 /*
  * 底座里的头像铺满底座（尺寸由 `.orb` 决定）。
@@ -340,7 +343,7 @@ code { font-family: var(--mono); }
  * 而 prop 是写死的 —— 两个来源各说一套，窄屏上头像就会顶出底座。
  * 这里让容器做唯一真源，缩放时头像自然跟着走。
  */
-.orb .cortex-avatar { width: 100%; height: 100%; }
+.orb .cortex-avatar { width: 100%; height: 100%; border-radius: 0; }
 .welcome h2 { font-size: 25px; margin: 0 0 8px; letter-spacing: -.8px; }
 .welcome p { margin: 0; color: var(--ink-4); font-size: 13px; }
 .capability-row { display: flex; justify-content: center; gap: 8px; margin-top: 17px; flex-wrap: wrap; }
@@ -3188,7 +3191,7 @@ body { min-width: 0; min-height: 560px; }
 
 @media (max-height: 720px) {
   .welcome { padding: 2px 0 10px; }
-  .orb { width: 68px; height: 68px; border-radius: 50%; margin-bottom: 9px; }
+  .orb { width: 68px; height: 68px; margin-bottom: 9px; }
   .welcome h2 { font-size: 20px; }
   .suggestion-grid { gap: 8px; }
   .suggestion-card { padding: 10px 9px; }
