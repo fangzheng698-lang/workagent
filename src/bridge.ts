@@ -15,6 +15,12 @@ export type RuntimeEvent =
   | { type: "thinking"; delta: string }
   /** 完成自评结论（同一模型复核本轮答复；fail-open 可能永远不出现）。 */
   | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
+  /**
+   * 设置已变更（主进程写盘后推给渲染层刷新本地镜像）。
+   * 目前用于 pi:preset:apply 写"会话绑定专家"后——绑定发生在主进程，
+   * 渲染层的 settings 镜像不重拉就会慢一拍（徽标不出）。
+   */
+  | { type: "settings-changed"; conversationId: string; conversationAgents: Record<string, string>; activeAgentId: string }
   | { type: "workspace-changes"; snapshot: { files: Array<{ path: string; status: string; added: number; removed: number }>; totalAdded: number; totalRemoved: number; hasUntracked: boolean } }
   /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
@@ -303,6 +309,8 @@ export interface Settings {
   trust: TrustLevel;
   activeAgentId: string;
   agents: AgentPreset[];
+  /** 会话绑定专家（会话 id → 预设 id）。与主进程 Settings 镜像；普通对话缺省 coding 底座。 */
+  conversationAgents: Record<string, string>;
   /** 模型网关覆盖（设置页写入；优先级高于 .env.local / 环境变量）。 */
   gateway?: {
     baseUrl: string;

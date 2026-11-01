@@ -17,8 +17,8 @@ import { shortenPath } from "./components";
 import { CortexAvatar } from "./CortexAvatar";
 import expertBadgeUrl from "./assets/expert-rabbit.png";
 import {
-  EMPTY_META, agentOfConversation, archiveSession, archivedCount, isArchived, isPinned, loadMeta,
-  orderConversations, saveMeta, sessionMetaKey, setConversationAgent, togglePin, unarchiveSession,
+  EMPTY_META, archiveSession, archivedCount, isArchived, isPinned, loadMeta,
+  orderConversations, saveMeta, sessionMetaKey, togglePin, unarchiveSession,
   type SessionMeta,
 } from "./session-meta";
 import { groupByProjectPath } from "./project-group";
@@ -122,14 +122,18 @@ export default function App() {
      *     相同返回 null 避免 runtime 无谓重配。
      * 普通对话回落 coding 底座（agentOfConversation 的缺省）。
      */
-    onAgentChanged: (presetId, conversationId) => {
-      if (!conversationId) return;
-      updateMeta(setConversationAgent(sessionMetaRef.current, conversationId, presetId));
+    /**
+     * 会话绑定已下沉到主进程 settings.conversationAgents（pi:preset:apply
+     * 是全部触发通道的必经点）。这里保留回调只做 UI 侧通知——不需要
+     * 再写 localStorage（弱持久化会与主进程权威记录漂移）。
+     */
+    onAgentChanged: (_presetId, _conversationId) => {
+      /* 主进程已落盘；徽标渲染读 rt.settings.conversationAgents */
     },
     onAgentResolved: (conversationId) => {
       const agents = rt.settings?.agents ?? [];
       if (agents.length === 0) return null;
-      const wanted = agentOfConversation(sessionMetaRef.current, conversationId);
+      const wanted = rt.settings?.conversationAgents?.[conversationId] ?? "coding";
       const preset = agents.find((a) => a.id === wanted);
       if (!preset) return null; // 记录的专家已被删，保持现状
       if (preset.id === rt.activePresetId) return null; // 已是这个专家，免重配
@@ -665,7 +669,7 @@ export default function App() {
                                    * 头像位 = 会话身份：绑了专家显示兔子头像
                                    * （对齐 qclaw 会话卡），普通对话显示 Cortex 底座。
                                    */
-                                  const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                                  const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
                                   return aid !== "coding"
                                     ? <img className="recent-agent-avatar" src={expertBadgeUrl} alt="" draggable={false} title={(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? ""} />
                                     : <CortexAvatar size={13} />;
@@ -673,7 +677,7 @@ export default function App() {
                                 <SidebarTitle text={conversationListLabel(c.id, c.title)} />
                                 {(() => {
                                   /* 名字徽标仍保留：头像小，名字徽标给出可读的专家名 */
-                                  const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                                  const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
                                   const ap = (rt.settings?.agents ?? []).find((a) => a.id === aid);
                                   return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}>{ap.name}</span> : null;
                                 })()}
@@ -703,7 +707,7 @@ export default function App() {
                                     onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
                                     onViewTrace={() => { void viewTraceOf(c.id, p.id); }}
                                     onNewChild={(() => {
-                                      const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                                      const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
                                       return aid !== "coding" ? () => {
                                         rt.newConversation(undefined, aid);
                                         setIsHome(true);
@@ -801,14 +805,14 @@ export default function App() {
                       {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
                       {(() => {
                         /** 头像位 = 会话身份（同项目块）：专家→兔子，底座→Cortex。 */
-                        const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                        const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
                         return aid !== "coding"
                           ? <img className="recent-agent-avatar" src={expertBadgeUrl} alt="" draggable={false} title={(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? ""} />
                           : <CortexAvatar size={15} />;
                       })()}
                       <SidebarTitle text={conversationListLabel(c.id, c.title)} />
                       {(() => {
-                        const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                        const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
                         const ap = (rt.settings?.agents ?? []).find((a) => a.id === aid);
                         return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}>{ap.name}</span> : null;
                       })()}
@@ -840,7 +844,7 @@ export default function App() {
                           onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
                           onViewTrace={() => { void viewTraceOf(c.id, ""); }}
                           onNewChild={(() => {
-                            const aid = agentOfConversation(sessionMetaRef.current, c.id);
+                            const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
                             return aid !== "coding" ? () => {
                               rt.newConversation(undefined, aid);
                               setIsHome(true);

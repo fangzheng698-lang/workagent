@@ -135,6 +135,7 @@
     "verify:office-skills": "node scripts/verify-office-skills.mjs",
     "verify:expert-presets": "node scripts/verify-expert-presets.mjs",
     "verify:expert-trigger": "node scripts/verify-expert-trigger.mjs",
+    "verify:expert-ui": "node scripts/verify-expert-ui.mjs",
     "verify:command-semantics:e2e": "node scripts/verify-command-semantics-e2e.mjs"
   },
   "dependencies": {

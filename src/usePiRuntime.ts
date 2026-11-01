@@ -625,6 +625,20 @@ export function usePiRuntime(opts: {
           trustRef.current = e.snapshot.trust;
           return;
 
+        case "settings-changed":
+          /**
+           * 主进程写盘后的设置广播（目前是"会话绑定专家"）。
+           * 就地合并 settings 镜像——徽标/头像位读它，慢一拍都不行。
+           */
+          setSettings((prev) => prev ? {
+            ...prev,
+            conversationAgents: e.conversationAgents,
+            activeAgentId: e.activeAgentId,
+          } : prev);
+          if (e.conversationId) activeConvIdRef.current = e.conversationId;
+          setActivePresetId(e.activeAgentId);
+          return;
+
         case "tool-start": {
           if (e.callId) lastCall.current.set(e.tool, e.callId);
           setBlocks((prev) => [
@@ -1327,12 +1341,16 @@ export function usePiRuntime(opts: {
       setTrustState(r.trust);
       trustRef.current = r.trust;
       /**
-       * 会话绑定专家：applyPreset 生效时把 preset.id 记到**当前会话**名下。
-       * 普通对话不记（回落 coding 底座）；记录后侧栏卡片显示专家徽标，
-       * 且下次打开这个会话自动切回它的专家——与 qclaw 一致：会话卡有
-       * 自己的身份，不是全局一刀切。会话 id 取 activeConvIdRef（镜像
-       * snapshot.conversationId，主进程视角的真实值）。
+       * 会话绑定专家：主进程 pi:preset:apply 是权威记录点（写
+       * settings.conversationAgents）。必须**重拉 settings**——绑定是
+       * 刚刚在主进程落盘的，本地的旧 settings 里没有它，UI 徽标会
+       * 慢一拍（真实 UI 走查抓到：applyPreset ok 但徽标不出）。
+       * 会话 id 取 activeConvIdRef（镜像 snapshot.conversationId）。
        */
+      try {
+        const fresh = await bridge()?.settings();
+        if (fresh) setSettings(fresh);
+      } catch { /* 重拉失败不影响切换本身 */ }
       onAgentChangedRef.current?.(preset.id, activeConvIdRef.current);
     }
     await refresh();

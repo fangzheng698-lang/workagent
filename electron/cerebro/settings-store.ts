@@ -78,6 +78,14 @@ export interface Settings {
   activeAgentId: string;
   agents: AgentPreset[];
   /**
+   * 会话绑定专家（会话 id → 预设 id）。普通对话不记录（回落 coding 底座）。
+   *
+   * 为什么在主进程设置里而不在渲染层 localStorage：切专家的三条通道
+   * （@补全 / /expert / PlusMenu）加门禁直调 IPC，只有主进程
+   * `pi:preset:apply` 是全部通道的必经点——绑在这里不会漏。
+   */
+  conversationAgents: Record<string, string>;
+  /**
    * 模型网关覆盖（界面"模型与凭据"写入）。
    *
    * 优先级：这份设置 > 环境变量 > .env.local。为什么要能覆盖：
@@ -217,6 +225,7 @@ export const DEFAULT_SETTINGS: Settings = {
   conversationId: "",
   trust: "partial",
   activeAgentId: "coding",
+  conversationAgents: {},
   memoryEnabled: true,
   // 默认开。用户关掉后会落盘，下次启动仍尊重那个选择。没网关时萃取自己跳过。
   memoryAutoExtract: true,
@@ -528,6 +537,17 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   } else if (!ids.has(base.activeAgentId) && base.agents.length > 0) {
     // 活跃预设被删了：回落到第一个，而不是留一个悬空 id
     base.activeAgentId = base.agents[0].id;
+  }
+
+  // 会话绑定专家：逐条清洗（键非空串、值是现存预设 id；预设被删的绑定作废回落底座）
+  if (raw.conversationAgents && typeof raw.conversationAgents === "object") {
+    const cleaned: Record<string, string> = {};
+    for (const [conv, aid] of Object.entries(raw.conversationAgents as Record<string, unknown>)) {
+      if (typeof conv === "string" && conv && typeof aid === "string" && ids.has(aid)) {
+        cleaned[conv] = aid;
+      }
+    }
+    base.conversationAgents = cleaned;
   }
   return base;
 }

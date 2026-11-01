@@ -471,6 +471,12 @@ export type RuntimeEvent =
   | { type: "thinking"; delta: string }
   /** 完成自评结论（同一模型复核本轮答复，fail-open 可能永远不出现）。 */
   | { type: "self-review"; result: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } }
+  /**
+   * 设置已变更（主进程写盘后推给渲染层刷新本地镜像）。
+   * 目前用于 pi:preset:apply 写"会话绑定专家"后——绑定发生在主进程，
+   * 渲染层的 settings 镜像不重拉就会慢一拍（徽标不出）。
+   */
+  | { type: "settings-changed"; conversationId: string; conversationAgents: Record<string, string>; activeAgentId: string }
   /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
   /** 轮次级工作区改动快照（git status/diff，fail-open 可能不出现）。 */
@@ -8806,6 +8812,16 @@ export class PiRuntime {
   setPersona(text: string): void {
     this.persona = String(text || "");
     this.pushSnapshot();
+  }
+
+  /**
+   * 当前会话 id（主进程绑定"会话→专家"时的权威来源）。
+   *
+   * 为什么不读 settings.conversationId：同工作区切会话复用 runtime 时
+   * 设置里的值不刷新（实测为空串/旧值）——runtime 的 opts 才是真实值。
+   */
+  currentConversationId(): string {
+    return String(this.opts.conversationId || "");
   }
 
   /**

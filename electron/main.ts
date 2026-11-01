@@ -1926,6 +1926,37 @@ app.whenReady().then(() => {
   ipcMain.handle("pi:preset:apply", async (_e, preset: AgentPreset) => {
     try {
       settings = saveSettings(app.getPath("userData"), { ...settings, activeAgentId: preset.id });
+      /**
+       * ★ 会话绑定专家（权威记录点）：把本次切换绑定到**当前会话**名下。
+       *
+       * 为什么放主进程而不是渲染层 localStorage：切专家有三条触发通道
+       * （@补全 / /expert 命令 / PlusMenu），外加门禁与集成脚本直走 IPC——
+       * 渲染层回调只在其中一条链路上，绕过任何一条绑定就丢。
+       * settings 是唯一所有通道共经的点，绑在这里不会漏。
+       *
+       * 会话 id 必须从 **runtime** 读（this.opts.conversationId），
+       * 不能读 settings.conversationId——那是"上次保存的偏好"，同工作区
+       * 切会话复用 runtime 时不刷新，实测为空串/旧值（UI 走查抓到）。
+       * coding = 底座，绑定无意义（缺省就是它），但显式写上更一致。
+       */
+      const boundConv = runtime?.currentConversationId() ?? "";
+      if (boundConv) {
+        settings = saveSettings(app.getPath("userData"), {
+          ...settings,
+          conversationAgents: { ...(settings.conversationAgents ?? {}), [boundConv]: preset.id },
+        });
+        /**
+         * 绑定写盘后**广播给渲染层**：applyPreset 可能被门禁/集成脚本直调
+         * IPC 触发（不经 React 的 rt.applyPreset），渲染层 settings 镜像
+         * 不重拉就慢一拍——真实 UI 走查抓到的"绑定了但徽标不出"。
+         */
+        win?.webContents.send("pi:event", {
+          type: "settings-changed",
+          conversationId: boundConv,
+          conversationAgents: settings.conversationAgents,
+          activeAgentId: settings.activeAgentId,
+        });
+      }
       const applied = applyPreset(preset);
       /**
        * 等技能重扫完成再返回。
