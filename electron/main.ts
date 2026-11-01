@@ -114,6 +114,7 @@ import { initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from ".
 import { ScheduleStore, type ScheduleEntry } from "./cerebro/schedule-store.js";
 import { scanLocalExperts, expertPersonaMaterial } from "./cerebro/expert-scanner.js";
 import { compileProofReport } from "./cerebro/proof-export.js";
+import { flywheelState, listArchived, archiveSkillDir, reviveSkill } from "./cerebro/skill-flywheel.js";
 import { redactText } from "./cerebro/redact-proxy.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
 import { canReuseRuntime } from "./cerebro/session-reuse.js";
@@ -1623,6 +1624,50 @@ app.whenReady().then(() => {
 
 
   /* ─────────── 技能沉淀（对话里的做法 → 可复用的 /技能） ─────────── */
+
+  /* ─────────── 技能飞轮（ADR-0013 P1）：库容治理 + 归档/复活 ─────────── */
+  ipcMain.handle("cerebro:skill:flywheel", (_e, payload: { skillsRoot?: string }) => {
+    try {
+      const root = payload?.skillsRoot || runtime?.skillsRootPublic() || "";
+      if (!root) return { ok: false as const, error: "运行时未启动" };
+      const st = flywheelState(root);
+      const usage = (runtime?.skillUsageInfo() ?? { candidates: [], usages: [], summary: "" });
+      return {
+        ok: true as const,
+        total: st.total,
+        budget: st.budget,
+        domainCounts: st.domainCounts,
+        archived: listArchived(root).map((x) => ({ name: x.name, dirPath: x.dirPath, archivedAt: x.archivedAt })),
+        candidates: usage.candidates,
+        summary: usage.summary,
+      };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+  ipcMain.handle("cerebro:skill:archive", (_e, payload: { name: string }) => {
+    try {
+      const root = runtime?.skillsRootPublic();
+      if (!root) return { ok: false as const, error: "运行时未启动" };
+      const dest = archiveSkillDir(root, String(payload.name));
+      if (!dest) return { ok: false as const, error: "技能不存在或已归档" };
+      void runtime?.reloadSkills();
+      return { ok: true as const, dest };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+  ipcMain.handle("cerebro:skill:revive", (_e, payload: { dirPath: string }) => {
+    try {
+      const root = runtime?.skillsRootPublic();
+      if (!root) return { ok: false as const, error: "运行时未启动" };
+      const r = reviveSkill(root, String(payload.dirPath));
+      if (r.ok) void runtime?.reloadSkills();
+      return r;
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
 
   ipcMain.handle("cerebro:skill:create", (_e, payload: { name: string; description: string }) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };

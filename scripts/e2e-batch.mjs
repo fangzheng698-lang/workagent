@@ -98,6 +98,7 @@ const DEFAULT_BATCH = [
 { name: "verify-expert-scan-e2e",       est: 60,  what: "专家巡检：扫描本机画像/防重复/导入成预设/源目录只读" },
 { name: "verify-expert-delete-guard-e2e", est: 55, what: "业务域删除回落 coding + coding 专家不可删保护" },
 { name: "verify-p0-adr13-e2e",          est: 70,  what: "ADR-0013 P0：审计报告开关/目录/导出哈希链 + 脱敏开关" },
+{ name: "verify-flywheel-e2e",          est: 60,  what: "技能飞轮：库容预算/归档不删/复活回库" },
   /**
    * 思考块展示（历史回填 / 折叠可辨识 / 展开看全文 / 面板只元数据）。
    *

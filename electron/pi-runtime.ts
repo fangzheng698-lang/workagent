@@ -149,6 +149,7 @@ import {
   type MemoryFact,
 } from "./cerebro/memory-budget.js";
 import { skillNameFromPath, findPruneCandidates, summarizeUsage } from "./cerebro/skill-usage.js";
+import { flywheelState, decideAdmission, archiveSkillDir, type FlywheelCandidate } from "./cerebro/skill-flywheel.js";
 import { buildCompactionInstructions } from "./cerebro/compaction-instructions.js";
 import {
   planFileRecall,
@@ -8475,12 +8476,71 @@ export class PiRuntime {
     return { ok: true, file };
   }
 
+  /**
+   * 飞轮准入判定：库满时要求归档一条低价值技能（同域优先），
+   * 并**立即执行归档**——否则"要求归档"只是一个没人执行的愿望。
+   * 归档永不删除（_archive/ 可复活），技能属于用户。
+   */
+  private flywheelAdmission(newName: string): { allowed: boolean; reason?: string } {
+    try {
+      const root = this.skillsRoot();
+      const st = flywheelState(root);
+      if (st.total < st.budget) return { allowed: true };
+      const candidates = this.flywheelCandidates();
+      const decision = decideAdmission(st, [], candidates);
+      if (!decision.allowed) return { allowed: false, reason: decision.reason };
+      if (decision.requireArchive) {
+        const archived = archiveSkillDir(root, decision.requireArchive.name);
+        if (archived) {
+          this.emit({ type: "notice", text: `技能库已满（预算 ${st.budget}）：低价值技能「${decision.requireArchive.name}」已归档（可复活），为新技能「${newName}」腾出空间。原因：${decision.requireArchive.reason}` });
+        }
+      }
+      return { allowed: true };
+    } catch {
+      return { allowed: true }; /* 飞轮故障不阻断正常使用 */
+    }
+  }
+
+  /** 归档候选：直接复用 skillUsageInfo 的淘汰判定（同一套信号，不另造标准）。 */
+  private flywheelCandidates(): FlywheelCandidate[] {
+    try {
+      const info = this.skillUsageInfo();
+      const root = this.skillsRoot();
+      return info.candidates
+        .map((c) => ({
+          ...c,
+          dirPath: path.join(root, c.name),
+          domains: (() => {
+            try {
+              const raw = fs.readFileSync(path.join(root, c.name, "SKILL.md"), "utf-8").slice(0, 2000);
+              const m = /^x-cortex-domains:\s*(.+)$/m.exec(raw);
+              return m ? m[1].split(",").map((s) => s.trim()).filter(Boolean) : [];
+            } catch { return []; }
+          })(),
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  /** 飞轮 IPC 用：技能根目录（只读暴露，调用方在主进程内）。 */
+  skillsRootPublic(): string {
+    return this.skillsRoot();
+  }
+
   createSkill(name: string, description: string): { ok: true; file: string } | { ok: false; error: string } {
     const safe = name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
     if (!safe) return { ok: false, error: "技能名只能包含小写字母、数字与连字符" };
     const dir = path.join(this.agentDirPath(), "skills", safe);
     const file = path.join(dir, "SKILL.md");
     if (fs.existsSync(file)) return { ok: false, error: `技能 "${safe}" 已存在：${file}` };
+    /**
+     * 飞轮准入（ADR-0013 P1）：库满时新技能必须"腾笼换鸟"。
+     * 候选只来自真实使用信号（findPruneCandidates），拍脑袋不算数；
+     * 没有候选则拒绝——这是防技能库无限膨胀的硬约束。
+     */
+    const admission = this.flywheelAdmission(safe);
+    if (!admission.allowed) return { ok: false, error: admission.reason ?? "技能库已达预算" };
     try {
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(file, renderSkillSkeleton(safe, description));
