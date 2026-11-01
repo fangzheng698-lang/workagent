@@ -28,8 +28,8 @@ await runE2E("专家市场对齐 WorkBuddy", async (c) => {
       return Math.abs((a.top + a.height / 2) - (b.top + b.height / 2)) < 24;
     });
     c.ok("页签与按钮同一行", oneRow);
-    const sorts = await page.evaluate(() => [...document.querySelectorAll(".mkt-sort-item")].map((b) => b.textContent.trim()));
-    c.ok("排序三项", sorts.join("/") === "综合/最热/最新", sorts.join("/"));
+    const sorts = await page.evaluate(() => document.querySelectorAll(".mkt-sort-item").length);
+    c.ok("热度排序已移除", sorts === 0, `items=${sorts}`);
 
     /* 卡片网格：双列、数量与预设数一致 */
     await page.waitForFunction(() => document.querySelectorAll(".mkt-card").length >= 1, { timeout: 8000 }).catch(() => null);
