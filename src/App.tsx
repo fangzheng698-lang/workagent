@@ -23,6 +23,8 @@ import {
 } from "./session-meta";
 import { groupByProjectPath } from "./project-group";
 import { collapseEmptySidebarConvs, conversationDateLabel, conversationHoverSnippet, conversationListLabel, conversationUpdatedLabel } from "./conversation-label";
+import { HistoryNav } from "./HistoryNav";
+import { buildHistoryNav, historyNavVisible } from "./history-nav";
 import WorkspacePicker from "./WorkspacePicker";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
@@ -287,6 +289,7 @@ export default function App() {
   };
   const activeConv = rt.conversations.find((c) => c.active);
   const activeConvId = activeConv?.id ?? "";
+  const historyItems = buildHistoryNav(rt.conversations, sessionMeta, { activeId: activeConvId });
   /**
    * 只有还没结束才占右侧：弹窗审批是黄，正在跑是蓝。
    * 结束后回到日期，不留绿点。
@@ -467,7 +470,7 @@ export default function App() {
     setInspectorOpen(true);
   };
 
-  const openProjectConversation = async (convId: string, projectId: string) => {
+  const openProjectConversation = async (convId: string, projectId?: string) => {
     setBusy(convId);
     const ok = await rt.switchConversation(convId, projectId);
     notify(ok ? `已切换到会话 ${convId}` : "切换失败");
@@ -1119,6 +1122,12 @@ export default function App() {
               onOpenConversation={(cid, pid) => void openProjectConversation(cid, pid)}
             />
           </ChatPage>
+        )}
+        {page === "新建任务" && !isHome && historyNavVisible(historyItems.length) && (
+          <HistoryNav
+            items={historyItems}
+            onOpen={(id, projectId) => void openProjectConversation(id, projectId || undefined)}
+          />
         )}
         {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} />}
         {page === "定时任务" && <SchedulesPage rt={rt} notify={notify} />}

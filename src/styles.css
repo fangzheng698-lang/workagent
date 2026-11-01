@@ -273,6 +273,11 @@ code { font-family: var(--mono); }
   /* 对话页的滚动层和助手正文都是透明的，不铺这层会透出外壳的 #f7f9fd。 */
   background: #ffffff;
 }
+/*
+ * 历史横线的定位上下文。它是主区的直接子元素，停在对话框右缘，
+ * 不跟消息滚走，也不进右侧「对话信息」面板。
+ */
+.main-area > .history-nav { position: absolute; }
 /* 原顶栏只剩这一个开关。浮在内容上，不占对话区高度。 */
 .inspector-toggle {
   position: absolute; top: 8px; right: 12px; z-index: 7;
@@ -518,6 +523,162 @@ code { font-family: var(--mono); }
  * 会话树那排浮在这个空档里，不再压住那个按钮，也不压消息。
  */
 .chat-page.conversation-page { padding: 48px 14px 0; position: relative; }
+
+
+/*
+ * 历史会话横线锚在对话区右缘，不贴窗口。
+ * 贴窗口会盖到右侧「对话信息」面板（用户截图：横线压在清理按钮上）。
+ * 收起横线再短一档：8px，当前项 12px；展开当前项 20px。
+ */
+.history-nav {
+  --hn-collapsed: 28px;
+  --hn-max-w: 280px;
+  --hn-max-h: 400px;
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  z-index: 8;
+  width: var(--hn-collapsed);
+  height: min(var(--hn-max-h), 70%);
+  transform: translateY(-50%);
+  pointer-events: auto;
+}
+.history-nav-panel {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  height: var(--hn-max-h);
+  width: max-content;
+  min-width: 96px;
+  max-width: var(--hn-max-w);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.history-nav-surface {
+  position: absolute;
+  inset: 0;
+  border-radius: 16px;
+  border: 0.5px solid #e6e6e6;
+  background: color-mix(in srgb, #fff 92%, transparent);
+  box-shadow: 0 8px 24px #0000000a, 0 2px 6px #0000000f;
+  backdrop-filter: blur(12px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .34s cubic-bezier(.45, 0, .3, 1);
+}
+.history-nav-list {
+  position: relative;
+  height: 100%;
+  overflow: hidden;
+  scrollbar-width: none;
+  pointer-events: none;
+}
+.history-nav-list::-webkit-scrollbar { display: none; }
+.history-nav-item {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 26px;
+  margin: 0;
+  padding: 0 12px 0 24px;
+  border: 0;
+  background: transparent;
+  color: #00000066;
+  font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  text-align: right;
+  cursor: default;
+  pointer-events: none;
+  transform: translateY(calc(-50% + var(--hn-y, 0px)));
+}
+.history-nav-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-right: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateX(16px);
+  transition: opacity .34s cubic-bezier(.45, 0, .3, 1), transform .34s cubic-bezier(.45, 0, .3, 1);
+}
+.history-nav-mark {
+  flex: 0 0 8px;
+  width: 8px;
+  height: 2px;
+  border: 0;
+  border-radius: 1px;
+  background: #c5ccd6;
+  transition: width .34s cubic-bezier(.45, 0, .3, 1), background .34s, flex-basis .34s;
+}
+.history-nav-item.active .history-nav-mark {
+  background: #1c2430;
+  width: 12px;
+  flex-basis: 12px;
+}
+.history-nav.open {
+  width: var(--hn-max-w);
+  transition: width .54s cubic-bezier(.16, 1, .3, 1);
+}
+.history-nav.open .history-nav-panel { pointer-events: auto; }
+.history-nav.open .history-nav-surface {
+  opacity: 1;
+  transition-duration: .54s;
+  transition-timing-function: cubic-bezier(.16, 1, .3, 1);
+}
+.history-nav.open .history-nav-list {
+  overflow: hidden auto;
+  pointer-events: auto;
+  padding: 10px 0;
+  scrollbar-width: thin;
+  scrollbar-color: #00000022 transparent;
+}
+.history-nav.open .history-nav-item {
+  position: relative;
+  top: auto;
+  height: auto;
+  min-height: 26px;
+  padding: 6px 12px 6px 24px;
+  transform: none;
+  cursor: pointer;
+  pointer-events: auto;
+  color: #00000080;
+}
+.history-nav.open .history-nav-text {
+  opacity: 1;
+  transform: none;
+  transition-duration: .54s;
+  transition-timing-function: cubic-bezier(.16, 1, .3, 1);
+}
+.history-nav.open .history-nav-item.hovered { color: #1c1c1c; }
+.history-nav.open .history-nav-item.hovered .history-nav-text { transform: translateX(-8px); }
+.history-nav.open .history-nav-item.hovered .history-nav-mark {
+  flex-basis: 12px;
+  width: 12px;
+  background: currentColor;
+}
+.history-nav.open .history-nav-item.active {
+  color: #1c1c1c;
+  font-weight: 500;
+}
+.history-nav.open .history-nav-item.active .history-nav-text { transform: none; }
+.history-nav.open .history-nav-item.active .history-nav-mark {
+  flex-basis: 20px;
+  width: 20px;
+  background: currentColor;
+}
+@media (prefers-reduced-motion: reduce) {
+  .history-nav,
+  .history-nav-surface,
+  .history-nav-text,
+  .history-nav-mark { transition: none; }
+}
 
 /* ── 一轮对话：用户消息 + 过程折叠体 + 答案 ── */
 .turn { display: flex; flex-direction: column; gap: 10px; }
