@@ -96,6 +96,7 @@ const DEFAULT_BATCH = [
 { name: "verify-experts-market-e2e",    est: 75,  what: "专家市场：卡片/筛选/排序/详情弹层/专家团创建与任务弹层" },
 { name: "verify-expert-team-relay-e2e", est: 60,  what: "专家团接力隔离：会话不变/工具按棒切换/记忆域跟随" },
 { name: "verify-expert-scan-e2e",       est: 60,  what: "专家巡检：扫描本机画像/防重复/导入成预设/源目录只读" },
+{ name: "verify-expert-delete-guard-e2e", est: 55, what: "业务域删除回落 coding + coding 专家不可删保护" },
   /**
    * 思考块展示（历史回填 / 折叠可辨识 / 展开看全文 / 面板只元数据）。
    *

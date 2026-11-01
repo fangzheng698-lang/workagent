@@ -158,15 +158,25 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
     await rt.saveSettings({ customDomains: [...(rt.settings.customDomains ?? []), d] });
     notify(`已新增业务域「${d}」`);
   };
-  /** 删除自定义业务域（引用它的 preset.domains 同步移除该标签）。 */
+  /**
+   * 删除自定义业务域。
+   *
+   * 专家**跟着回落**而不是跟着消失：domain 只是被裁掉的分类标签，
+   * 专家本体（工具/画像/信任）不动。一个专家若因此一个域都不剩，
+   * 回落到默认域 coding —— 任何专家都必须挂在某个分类下可被找到，
+   * "悬空专家"在筛选里会凭空蒸发。
+   */
   const removeCustomDomain = async (d: string) => {
     if (!rt.settings) return;
     await rt.saveSettings({
       customDomains: (rt.settings.customDomains ?? []).filter((x) => x !== d),
-      agents: rt.settings.agents.map((a) => ({ ...a, domains: (a.domains ?? []).filter((x) => x !== d) })),
+      agents: rt.settings.agents.map((a) => {
+        const rest = (a.domains ?? []).filter((x) => x !== d);
+        return { ...a, domains: rest.length > 0 ? rest : ["coding"] };
+      }),
     } as never);
     if (category === d) setCategory("all");
-    notify(`已删除业务域「${d}」`);
+    notify(`已删除业务域「${d}」，其中专家已回落到「编码工程」`);
   };
   /** [新建域] 输入态。 */
   const [domainAdding, setDomainAdding] = useState(false);
@@ -208,8 +218,14 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
     setDraft(null);
   };
 
+  /**
+   * 删除专家。唯一的例外是 Cortex 编码（id=coding）：它是所有专家的
+   * 底座（applyPreset 的 BASE_IDENTITY、启动缺省、绑定回落都指向它），
+   * 删掉它整条专家链路失去锚点 —— 永不可删，UI 上也不给入口。
+   */
   const removePreset = async (p: AgentPreset) => {
     if (!rt.settings) return;
+    if (p.id === "coding") { notify("Cortex 编码是底座专家，不可删除"); return; }
     const next = rt.settings.agents.filter((a) => a.id !== p.id);
     await rt.saveSettings({ agents: next });
     notify(`已删除：${p.name}`);
@@ -350,7 +366,7 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
                       </span>
                       <span className="mkt-card-ops">
                         <button className="icon-button" title="编辑" onClick={(e) => { e.stopPropagation(); startEdit(p); }}><Pencil size={13} /></button>
-                        {!p.builtIn && (
+                        {p.id !== "coding" && (
                           <button className="icon-button danger" title="删除" onClick={(e) => { e.stopPropagation(); void removePreset(p); }}><Trash2 size={13} /></button>
                         )}
                       </span>
