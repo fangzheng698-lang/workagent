@@ -3974,14 +3974,6 @@ body { min-width: 0; min-height: 560px; }
 }
 .mkt-tabs button.active { color: #1c2b45; font-weight: 600; }
 .mkt-actions { display: flex; align-items: center; gap: 8px; }
-.mkt-sort {
-  display: flex; background: #eceff5; border-radius: 8px; padding: 2px; gap: 2px;
-}
-.mkt-sort-item {
-  height: 24px; border: 0; background: transparent; border-radius: 6px;
-  padding: 0 10px; font-size: 12px; color: #5c6b85; cursor: pointer;
-}
-.mkt-sort-item.active { background: #fff; color: #1c2b45; font-weight: 600; box-shadow: 0 1px 2px #17284d14; }
 .mkt-cats { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
 .mkt-cat {
   height: 26px; border: 0; background: transparent; border-radius: 7px;

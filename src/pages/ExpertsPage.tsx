@@ -79,13 +79,11 @@ const DOMAIN_LABEL: Record<string, string> = {
 /** 分类顺序与 WorkBuddy 对齐：全部在最前，其余按枚举序。 */
 const CATEGORY_ORDER = ["coding", "bid", "office", "content", "data", "pentest", "ctf", "growth", "im", "general"];
 
-type SortKey = "default" | "hot" | "new";
 type View = "experts" | "team";
 
 function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
   const presets = rt.settings?.agents ?? [];
   const [view, setView] = useState<View>("experts");
-  const [sort, setSort] = useState<SortKey>("default");
   const [category, setCategory] = useState<string>("all");
   const [detail, setDetail] = useState<AgentPreset | null>(null);
   const [creating, setCreating] = useState(false);
@@ -177,10 +175,8 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
   const shown = useMemo(() => {
     let list = presets;
     if (category !== "all") list = list.filter((p) => (p.domains ?? []).includes(category));
-    if (sort === "hot") list = [...list].sort((a, b) => (usage[b.id] ?? 0) - (usage[a.id] ?? 0));
-    if (sort === "new") list = [...list].sort((a, b) => b.id.localeCompare(a.id));
     return list;
-  }, [presets, category, sort, usage]);
+  }, [presets, category]);
 
   const startEdit = (p: AgentPreset) => {
     setDraft({ ...p, tools: [...p.tools] } as AgentPreset & { domains?: string[] });
@@ -261,11 +257,6 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
         <div className="mkt-actions">
           {view === "experts" ? (
             <>
-              <div className="mkt-sort">
-                {([["default", "综合"], ["hot", "最热"], ["new", "最新"]] as Array<[SortKey, string]>).map(([k, label]) => (
-                  <button key={k} className={`mkt-sort-item ${sort === k ? "active" : ""}`} onClick={() => setSort(k)}>{label}</button>
-                ))}
-              </div>
               <button className="secondary-button" onClick={() => void runScan()} title="扫描本机目录，发现还没导入的专家">
                 <Search size={13} /> 巡检
               </button>
