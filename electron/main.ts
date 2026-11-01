@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell, screen } from "electron";
 import { spawn } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -111,6 +112,7 @@ import {
 } from "./pi-runtime.js";
 import { initSharedBrowserHost, sharedBrowser } from "./pi-runtime.js";
 import { ScheduleStore, type ScheduleEntry } from "./cerebro/schedule-store.js";
+import { scanLocalExperts, expertPersonaMaterial } from "./cerebro/expert-scanner.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
 import { canReuseRuntime } from "./cerebro/session-reuse.js";
 import {
@@ -276,7 +278,9 @@ function applyPreset(
    * 失败不影响预设其余部分 —— 工具与信任已经生效，技能域是增强，
    * 不是安全边界（安全边界只有工具集 + trust）。
    */
-  runtime.setSkillDomains(preset.domains);
+  // 传用户覆盖索引：技能页"移到域"写的 settings.userSkillDomainIndex 要真实参与过滤，
+  // 否则用户的归属调整只是存了数字（merge 顺序：frontmatter > 用户覆盖 > 出厂索引 > general）。
+  runtime.setSkillDomains(preset.domains, settings.userSkillDomainIndex);
   return { activeTools, trust, persona: preset.persona, skillDomains: preset.domains ?? [] };
 }
 
@@ -517,6 +521,40 @@ app.whenReady().then(() => {
   ipcMain.handle("schedules:set-enabled", (_e, payload: { id: string; enabled: boolean }) => ({
     ok: scheduleStore.setEnabled(String(payload.id), Boolean(payload.enabled)),
   }));
+  /* ─────────── 专家巡检（发现本机未导入的专家） ─────────── */
+  ipcMain.handle("cerebro:experts:scan", () => {
+    const known = new Set((settings.agents ?? []).map((a) => a.name));
+    return scanLocalExperts(known);
+  });
+  ipcMain.handle("cerebro:experts:import", (_e, dir: string) => {
+    try {
+      const root = path.join(os.homedir(), ".qclaw", "agents");
+      const abs = path.join(root, path.basename(String(dir)));
+      /* basename 拼接后必须还在 root 下（防 ../ 逃逸） */
+      if (!abs.startsWith(root)) return { ok: false as const, error: "非法目录" };
+      if (!fs.existsSync(abs)) return { ok: false as const, error: "目录不存在" };
+      const material = expertPersonaMaterial(abs);
+      if (!material.name) return { ok: false as const, error: "没有可用画像" };
+      const id = `ext-${path.basename(abs).toLowerCase().replace(/[^a-z0-9_-]/g, "")}-${Date.now().toString(36)}`;
+      const preset = {
+        id,
+        name: material.name,
+        desc: material.desc || "由本机既有专家导入",
+        tools: [...(settings.agents.find((a) => a.id === "coding")?.tools ?? ["read", "write", "edit", "ls", "grep", "find"])],
+        trust: "partial" as const,
+        persona: material.persona,
+        builtIn: false,
+        tone: "violet" as const,
+        domains: [] as string[],
+      };
+      settings = saveSettings(app.getPath("userData"), { ...settings, agents: [...settings.agents, preset] });
+      if (runtime) runtime.setMemoryBudget(settings.memoryBudgetBytes ?? 24 * 1024);
+      return { ok: true as const, preset };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
   ipcMain.handle("schedules:run-now", async (_e, id: string) => {
     try {
       return await scheduleStore.runNow(String(id));
