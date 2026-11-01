@@ -11,10 +11,10 @@
  *   · 工具   —— setActiveToolsByName 真实增删模型视野
  *   · 技能   —— 真实 SKILL.md 文件 + MCP 真实配置（Pi 会连的那份）
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  Check, ChevronRight, FolderOpen, Pencil, Plus, RefreshCw, Save, ShieldAlert,
-  Sparkles, Trash2, Wrench, X, Bot, Plug,
+  Check, ChevronRight, FolderOpen, Pencil, Play, Plus, RefreshCw, Save, ShieldAlert,
+  Sparkles, Trash2, Wrench, X, Bot, Plug, Users, Zap, MessageSquarePlus,
 } from "lucide-react";
 import type { AgentPreset, McpServerInfo, SkillInfo } from "../bridge";
 import { TOOLS } from "../data";
@@ -54,28 +54,82 @@ export default function ExpertsPage({ rt, notify }: { rt: Runtime; notify: (m: s
 
 /* ════════════════════ 专家 tab ════════════════════ */
 
+/*
+ * 专家 tab —— 布局对齐 WorkBuddy 专家市场：
+ *   顶行「专家 / 专家团」页签 + 右侧排序；分类筛选行；双列卡片。
+ *   点卡片开详情弹层（描述、技能标签、统计、示例问题）。
+ *
+ * 数据真实性：卡片与详情全部来自 settings.agents（真实生效的预设）；
+ * 技能标签 = 预设 domains 的展示名；使用量 = conversationAgents 里
+ * 绑定过该专家的会话数（本机真实统计），不编造下载量。
+ */
+const DOMAIN_LABEL: Record<string, string> = {
+  general: "通用",
+  coding: "编码工程",
+  pentest: "渗透测试",
+  ctf: "CTF 竞赛",
+  bid: "投标方案",
+  office: "文档办公",
+  content: "内容创作",
+  growth: "增长营销",
+  data: "数据分析",
+  im: "IM 协作",
+};
+
+/** 分类顺序与 WorkBuddy 对齐：全部在最前，其余按枚举序。 */
+const CATEGORY_ORDER = ["coding", "bid", "office", "content", "data", "pentest", "ctf", "growth", "im", "general"];
+
+type SortKey = "default" | "hot" | "new";
+type View = "experts" | "team";
+
 function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
   const presets = rt.settings?.agents ?? [];
-  const [editing, setEditing] = useState<AgentPreset | null>(null);
+  const [view, setView] = useState<View>("experts");
+  const [sort, setSort] = useState<SortKey>("default");
+  const [category, setCategory] = useState<string>("all");
+  const [detail, setDetail] = useState<AgentPreset | null>(null);
+  const [creating, setCreating] = useState(false);
+  /* 编辑态沿用旧的表单（专家团与单个专家共用同一份编辑器） */
   const [draft, setDraft] = useState<AgentPreset | null>(null);
 
+  /** 每个专家被多少会话绑定过（本机真实使用量）。 */
+  const usage = useMemo(() => {
+    const bind = rt.settings?.conversationAgents ?? {};
+    const n: Record<string, number> = {};
+    for (const id of Object.values(bind)) n[id] = (n[id] ?? 0) + 1;
+    return n;
+  }, [rt.settings]);
+
+  const categories = useMemo(() => {
+    const seen = new Set<string>();
+    for (const p of presets) for (const d of p.domains ?? []) seen.add(d);
+    return [...seen].sort((a, b) => CATEGORY_ORDER.indexOf(a) - CATEGORY_ORDER.indexOf(b));
+  }, [presets]);
+
+  const shown = useMemo(() => {
+    let list = presets;
+    if (category !== "all") list = list.filter((p) => (p.domains ?? []).includes(category));
+    if (sort === "hot") list = [...list].sort((a, b) => (usage[b.id] ?? 0) - (usage[a.id] ?? 0));
+    if (sort === "new") list = [...list].sort((a, b) => b.id.localeCompare(a.id));
+    return list;
+  }, [presets, category, sort, usage]);
+
   const startEdit = (p: AgentPreset) => {
-    setEditing(p);
-    setDraft({ ...p, tools: [...p.tools] });
+    setDraft({ ...p, tools: [...p.tools] } as AgentPreset & { domains?: string[] });
   };
 
   const startCreate = () => {
-    const p: AgentPreset = {
+    const p = {
       id: `custom-${Date.now()}`,
       name: "新专家",
       desc: "",
       tools: ["read", "write", "edit", "ls", "grep", "find"],
-      trust: "partial",
+      trust: "partial" as const,
       persona: "",
       builtIn: false,
-      tone: "amber",
+      tone: "blue" as const,
+      domains: ["coding"],
     };
-    setEditing(p);
     setDraft(p);
   };
 
@@ -87,7 +141,6 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
       : [...rt.settings.agents, draft];
     await rt.saveSettings({ agents: next });
     notify(exists ? `已保存：${draft.name}` : `已新建：${draft.name}`);
-    setEditing(null);
     setDraft(null);
   };
 
@@ -101,60 +154,165 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
   const apply = async (p: AgentPreset) => {
     const r = await rt.applyPreset(p);
     if (r.ok) {
-      notify(`已应用「${p.name}」：工具 ${r.activeTools.length} 个 · ${r.trust === "full" ? "完全信任" : "部分信任"}`);
+      notify(`已召唤「${p.name}」：工具 ${r.activeTools.length} 个 · ${r.trust === "full" ? "完全信任" : "部分信任"}`);
+      setDetail(null);
     } else {
       notify(`应用失败：${r.error}`);
     }
   };
 
+  /* 示例问题：从 persona 提炼「做什么」。没有就给通用引导。 */
+  const examplesOf = (p: AgentPreset): string[] => {
+    const first = (p.persona || p.desc || "").split(/[。；;\n]/).map((s) => s.trim()).filter(Boolean);
+    const picks = first
+      .filter((s) => s.length >= 6 && !/^(你是|你处于|三条铁律|铁律|风格|专长)/.test(s))
+      .slice(0, 3)
+      .map((s) => `帮我${s.slice(0, 40)}`);
+    if (picks.length) return picks;
+    return [
+      `介绍一下你能帮我做什么（你是：${p.name}）`,
+      p.desc ? `围绕「${p.desc.slice(0, 24)}」给我一个可执行的方案` : "列出你擅长处理的三类任务并给示例",
+    ];
+  };
+
+  const sendExample = async (p: AgentPreset, text: string) => {
+    /* 召唤 + 直接发这句：详情弹层里的对话图标走真实链路 */
+    await apply(p);
+    await rt.send(text);
+    notify(`已把示例问题发给「${p.name}」`);
+  };
+
   return (
     <>
-      <div className="editor-actions" style={{ justifyContent: "flex-end" }}>
-        <button className="primary-button" onClick={startCreate} disabled={!rt.settings}>
-          <Plus size={15} /> 新建专家
-        </button>
+      {/* ── 顶行：专家 / 专家团 + 排序 ── */}
+      <div className="mkt-head">
+        <div className="mkt-tabs">
+          <button className={view === "experts" ? "active" : ""} onClick={() => setView("experts")}>专家</button>
+          <button className={view === "team" ? "active" : ""} onClick={() => setView("team")}>专家团</button>
+        </div>
+        <div className="mkt-actions">
+          {view === "experts" ? (
+            <>
+              <div className="mkt-sort">
+                {([["default", "综合"], ["hot", "最热"], ["new", "最新"]] as Array<[SortKey, string]>).map(([k, label]) => (
+                  <button key={k} className={`mkt-sort-item ${sort === k ? "active" : ""}`} onClick={() => setSort(k)}>{label}</button>
+                ))}
+              </div>
+              <button className="secondary-button" onClick={startCreate} disabled={!rt.settings}>
+                <Plus size={13} /> 新建专家
+              </button>
+            </>
+          ) : (
+            <button className="secondary-button" onClick={() => setCreating(!creating)}>
+              <Plus size={13} /> {creating ? "收起表单" : "组建专家团"}
+            </button>
+          )}
+        </div>
       </div>
 
-      {!rt.settings ? (
-        <EmptyState title="设置未加载" hint="专家配置需要主进程持久化，当前不在 Electron 窗口中。" />
+      {view === "experts" ? (
+        <>
+          {/* ── 分类筛选 ── */}
+          <div className="mkt-cats">
+            <button className={`mkt-cat ${category === "all" ? "active" : ""}`} onClick={() => setCategory("all")}>全部</button>
+            {categories.map((d) => (
+              <button key={d} className={`mkt-cat ${category === d ? "active" : ""}`} onClick={() => setCategory(d)}>
+                {DOMAIN_LABEL[d] ?? d}
+              </button>
+            ))}
+          </div>
+
+          {!rt.settings ? (
+            <EmptyState title="设置未加载" hint="专家配置需要主进程持久化，当前不在 Electron 窗口中。" />
+          ) : shown.length === 0 ? (
+            <EmptyState title="这个分类还没有专家" hint="点右上「新建专家」，或换一个分类看看。" />
+          ) : (
+            <div className="mkt-grid">
+              {shown.map((p) => {
+                const isActive = rt.activePresetId === p.id;
+                const tags = (p.domains ?? []).map((d) => DOMAIN_LABEL[d] ?? d).slice(0, 3);
+                const used = usage[p.id] ?? 0;
+                return (
+                  <article className={`mkt-card ${isActive ? "selected" : ""}`} key={p.id} onClick={() => setDetail(p)}>
+                    <div className="mkt-card-head">
+                      <div className={`agent-icon ${p.tone}`}><Bot size={19} /></div>
+                      <div className="mkt-card-id">
+                        <h3>
+                          {p.name}
+                          {isActive && <span className="mkt-inuse">使用中</span>}
+                        </h3>
+                        <p>{p.desc || "（还没有简介）"}</p>
+                      </div>
+                    </div>
+                    <div className="mkt-card-tags">
+                      {tags.length ? tags.map((t) => <span key={t}>{t}</span>) : <span className="muted">未标技能域</span>}
+                    </div>
+                    <div className="mkt-card-foot">
+                      <span title="本机绑定过该专家的会话数">
+                        <Zap size={11} /> {used > 0 ? `${used} 次使用` : "暂未使用"}
+                      </span>
+                      <span className="mkt-card-ops">
+                        <button className="icon-button" title="编辑" onClick={(e) => { e.stopPropagation(); startEdit(p); }}><Pencil size={13} /></button>
+                        {!p.builtIn && (
+                          <button className="icon-button danger" title="删除" onClick={(e) => { e.stopPropagation(); void removePreset(p); }}><Trash2 size={13} /></button>
+                        )}
+                      </span>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </>
       ) : (
-        <div className="agent-grid">
-          {presets.map((p) => {
-            const isActive = rt.activePresetId === p.id;
-            return (
-              <article className={`agent-card ${isActive ? "selected" : ""}`} key={p.id}>
-                <div className={`agent-icon ${p.tone}`}><Bot size={20} /></div>
-                <span className={`tag ${isActive ? "" : "muted"}`}>{isActive ? "使用中" : p.builtIn ? "内置" : "自定义"}</span>
-                <h3>{p.name}</h3>
-                <p>{p.desc || "（无说明）"}</p>
-                <div className="preset-meta">
-                  <span>工具 {p.tools.length}</span>
-                  <span>{p.trust === "full" ? "完全信任" : "部分信任"}</span>
-                  <span>{p.persona ? "有画像" : "无画像"}</span>
-                </div>
-                <div className="preset-tools">
-                  {p.tools.map((t) => <code key={t}>{t}</code>)}
-                </div>
-                <div className="card-bottom">
-                  <button onClick={() => void apply(p)}>
-                    {isActive ? "重新应用" : "应用"} <ChevronRight size={14} />
-                  </button>
-                  <div className="preset-actions">
-                    <button className="icon-button" title="编辑" onClick={() => startEdit(p)}><Pencil size={14} /></button>
-                    <button className="icon-button danger" title="删除" onClick={() => void removePreset(p)}><Trash2 size={14} /></button>
-                  </div>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+        <ExpertTeams rt={rt} notify={notify} onPickExpert={setDetail} creating={creating} setCreating={setCreating} />
       )}
 
+      {/* ── 详情弹层（WorkBuddy 同款结构） ── */}
+      {detail && (
+        <>
+          <div className="menu-backdrop conv-menu-backdrop" onClick={() => setDetail(null)} />
+          <div className="mkt-detail" role="dialog" aria-label={`${detail.name} 详情`}>
+            <button className="icon-button mkt-detail-close" onClick={() => setDetail(null)}><X size={16} /></button>
+            <div className="mkt-detail-head">
+              <div className={`agent-icon big ${detail.tone}`}><Bot size={26} /></div>
+              <div>
+                <h3>{detail.name}<span className="mkt-detail-sub">{detail.builtIn ? "内置" : "自定义"}</span></h3>
+                <button className="mkt-summon" onClick={() => void apply(detail)}>
+                  <Zap size={13} /> {rt.activePresetId === detail.id ? "已在对话中" : "召唤"}
+                </button>
+              </div>
+            </div>
+            <p className="mkt-detail-desc">{detail.desc || detail.persona.slice(0, 80) || "（还没有描述）"}</p>
+            <div className="mkt-card-tags">
+              {(detail.domains ?? []).map((d) => <span key={d}>{DOMAIN_LABEL[d] ?? d}</span>)}
+              <span>{detail.trust === "full" ? "完全信任" : "部分信任"}</span>
+              <span>{detail.tools.length} 个工具</span>
+            </div>
+            <div className="mkt-detail-stats">
+              <div><b>{usage[detail.id] ?? 0}</b><small>本机使用</small></div>
+              <div><b>{detail.tools.length}</b><small>工具</small></div>
+              <div><b>{(detail.domains ?? []).length}</b><small>技能域</small></div>
+            </div>
+            <div className="mkt-detail-section">
+              <b><Sparkles size={13} /> 专家帮你做</b>
+              {examplesOf(detail).map((ex) => (
+                <button key={ex} className="mkt-example" onClick={() => void sendExample(detail, ex)}>
+                  <span>“{ex}”</span>
+                  <MessageSquarePlus size={14} />
+                </button>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* 编辑表单（沿用原字段：名称/简介/信任/工具/画像/技能域） */}
       {draft && (
         <div className="preset-editor">
           <div className="phead">
             编辑专家
-            <button className="icon-button" onClick={() => { setEditing(null); setDraft(null); }}><X size={15} /></button>
+            <button className="icon-button" onClick={() => setDraft(null)}><X size={15} /></button>
           </div>
           <div className="field-row">
             <label>名称</label>
@@ -169,6 +327,23 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
             <div className="seg">
               <button className={draft.trust === "partial" ? "selected" : ""} onClick={() => setDraft({ ...draft, trust: "partial" })}>部分信任</button>
               <button className={draft.trust === "full" ? "selected" : ""} onClick={() => setDraft({ ...draft, trust: "full" })}>完全信任</button>
+            </div>
+          </div>
+          <div className="field-row">
+            <label>技能域（卡片标签与技能过滤都来自这里）</label>
+            <div className="tool-picker">
+              {CATEGORY_ORDER.map((d) => {
+                const on = (draft.domains ?? []).includes(d);
+                return (
+                  <button key={d} className={`tool-pick ${on ? "on" : ""}`}
+                    onClick={() => setDraft({
+                      ...draft,
+                      domains: on ? (draft.domains ?? []).filter((x) => x !== d) : [...(draft.domains ?? []), d],
+                    })}>
+                    {on ? <Check size={12} /> : null}{DOMAIN_LABEL[d] ?? d}
+                  </button>
+                );
+              })}
             </div>
           </div>
           <div className="field-row">
@@ -196,11 +371,8 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
           <div className="editor-actions">
             <button className="primary-button" onClick={() => void saveDraft()}><Save size={15} /> 保存</button>
             <button className="secondary-button" onClick={async () => { await saveDraft(); if (draft) void apply(draft); }}>
-              保存并应用
+              保存并召唤
             </button>
-            <span className="muted-text">
-              {editing && !editing.builtIn ? "自定义专家可删除；内置专家只能改名改内容。" : "内置专家：可改名、改工具集与画像，不可删除。"}
-            </span>
           </div>
         </div>
       )}
@@ -208,8 +380,212 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
   );
 }
 
-/* ════════════════════ 工具 tab ════════════════════ */
+/* ════════════════════ 专家团 ════════════════════ */
+/*
+ * 专家团 = 多个专家按顺序接力。触发时依次给团内每个专家
+ * applyPreset + 把任务 prompt 发进去，上一棒的输出留在会话里，
+ * 下一棒看得见 —— 真实的多专家接力，不是并行的假象。
+ *
+ * 数据存 settings.expertTeams（渲染层经 saveSettings 持久化）。
+ * 成员引用 preset.id；预设被删时成员显示「已移除」。
+ */
+interface ExpertTeamDef {
+  id: string;
+  name: string;
+  desc: string;
+  members: string[];
+  createdAt: string;
+}
 
+function ExpertTeams({ rt, notify, onPickExpert, creating, setCreating }: {
+  rt: Runtime;
+  notify: (m: string) => void;
+  onPickExpert: (p: AgentPreset) => void;
+  creating: boolean;
+  setCreating: (v: boolean) => void;
+}) {
+  const presets = rt.settings?.agents ?? [];
+  const byId = useMemo(() => new Map(presets.map((p) => [p.id, p])), [presets]);
+  const teams = useMemo<ExpertTeamDef[]>(
+    () => (Array.isArray(rt.settings?.expertTeams) ? rt.settings!.expertTeams : []),
+    [rt.settings],
+  );
+  const [name, setName] = useState("");
+  const [desc, setDesc] = useState("");
+  const [members, setMembers] = useState<string[]>([]);
+  const [taskOpen, setTaskOpen] = useState<ExpertTeamDef | null>(null);
+  const [task, setTask] = useState("");
+  const [running, setRunning] = useState<string | null>(null);
+
+  const saveTeams = async (next: ExpertTeamDef[]) => {
+    await rt.saveSettings({ expertTeams: next } as never);
+  };
+
+  const create = async () => {
+    if (!name.trim()) { notify("先给专家团起个名字"); return; }
+    if (members.length < 2) { notify("专家团至少要 2 名成员"); return; }
+    const team: ExpertTeamDef = {
+      id: `team-${Date.now()}`,
+      name: name.trim(),
+      desc: desc.trim(),
+      members: [...members],
+      createdAt: new Date().toISOString(),
+    };
+    await saveTeams([...teams, team]);
+    notify(`专家团已创建：${team.name}（${team.members.length} 名成员）`);
+    setCreating(false);
+    setName("");
+    setDesc("");
+    setMembers([]);
+  };
+
+  const removeTeam = async (t: ExpertTeamDef) => {
+    await saveTeams(teams.filter((x) => x.id !== t.id));
+    notify(`已解散：${t.name}`);
+  };
+
+  /**
+   * 跑一个团：依次召唤每个成员并发同一份任务。
+   * 上一棒回答已经在会话里，下一棒天然看得到 —— 接力而不是各说各话。
+   * 每棒之间等本轮对话结束（send 的 Promise 在 blocks 收敛后返回），
+   * 避免两棒并发抢同一个会话。
+   */
+  const runTeam = async (t: ExpertTeamDef) => {
+    if (!task.trim()) { notify("先写要交给专家团的任务"); return; }
+    setRunning(t.id);
+    try {
+      for (let i = 0; i < t.members.length; i += 1) {
+        const p = byId.get(t.members[i]);
+        if (!p) continue;
+        const r = await rt.applyPreset(p);
+        if (!r.ok) { notify(`第 ${i + 1} 棒「${p.name}」召唤失败：${r.error}`); return; }
+        const text = i === 0
+          ? `【专家团任务 · 你是第 1 棒（共 ${t.members.length} 棒）】${task.trim()}`
+          : `【专家团接力 · 你是第 ${i + 1} 棒（共 ${t.members.length} 棒），请在前一位的基础上继续完善】（原任务：${task.trim()}）`;
+        await rt.send(text);
+      }
+      notify(`专家团「${t.name}」已跑完 ${t.members.length} 棒`);
+      setTaskOpen(null);
+      setTask("");
+    } finally {
+      setRunning(null);
+    }
+  };
+
+  return (
+    <>
+      {creating && (
+        <div className="mkt-team-form">
+          <div className="field-row">
+            <label>团名</label>
+            <input value={name} placeholder="如：标书梦之队（方案 + 投标 + 文档）" onChange={(e) => setName(e.target.value)} />
+          </div>
+          <div className="field-row">
+            <label>一句话介绍</label>
+            <input value={desc} placeholder="这个团适合干什么" onChange={(e) => setDesc(e.target.value)} />
+          </div>
+          <div className="field-row">
+            <label>成员（按接力顺序点击，≥2 名）</label>
+            <div className="tool-picker">
+              {presets.map((p) => {
+                const on = members.includes(p.id);
+                return (
+                  <button key={p.id} className={`tool-pick ${on ? "on" : ""}`}
+                    onClick={() => setMembers((prev) => on ? prev.filter((x) => x !== p.id) : [...prev, p.id])}>
+                    {on ? <Check size={12} /> : null}{p.name}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="editor-actions">
+            <button className="primary-button" onClick={() => void create()}>创建专家团</button>
+          </div>
+        </div>
+      )}
+
+      {teams.length === 0 && !creating ? (
+        <EmptyState title="还没有专家团" hint="把两三个专家按接力顺序组成一团，一个任务多人协作完成。" />
+      ) : (
+        <div className="mkt-grid">
+          {teams.map((t) => (
+            <article className="mkt-card" key={t.id}>
+              <div className="mkt-card-head">
+                <div className="agent-icon violet"><Users size={19} /></div>
+                <div className="mkt-card-id">
+                  <h3>{t.name}</h3>
+                  <p>{t.desc || `${t.members.length} 名专家接力`}</p>
+                </div>
+              </div>
+              <div className="mkt-card-tags">
+                {t.members.map((m, i) => {
+                  const p = byId.get(m);
+                  return (
+                    <span key={`${m}-${i}`} title={p?.desc}>
+                      {i + 1}. {p ? p.name : "已移除"}
+                    </span>
+                  );
+                })}
+              </div>
+              <div className="mkt-card-foot">
+                <span>{t.members.length} 名成员</span>
+                <span className="mkt-card-ops">
+                  <button className="mkt-run" disabled={running === t.id || t.members.length === 0}
+                    onClick={() => setTaskOpen(t)}>
+                    <Play size={11} /> {running === t.id ? "执行中…" : "交给专家团"}
+                  </button>
+                  <button className="icon-button danger" title="解散" onClick={() => void removeTeam(t)}>
+                    <Trash2 size={13} />
+                  </button>
+                </span>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+
+      {/* 任务弹层 */}
+      {taskOpen && (
+        <>
+          <div className="menu-backdrop conv-menu-backdrop" onClick={() => setTaskOpen(null)} />
+          <div className="mkt-detail" role="dialog" aria-label="交给专家团">
+            <button className="icon-button mkt-detail-close" onClick={() => setTaskOpen(null)}><X size={16} /></button>
+            <div className="mkt-detail-head">
+              <div className="agent-icon big violet"><Users size={24} /></div>
+              <div><h3>{taskOpen.name}</h3></div>
+            </div>
+            <div className="mkt-card-tags">
+              {taskOpen.members.map((m, i) => {
+                const p = byId.get(m);
+                return (
+                  <button key={`${m}-t-${i}`} className="mkt-member-chip"
+                    onClick={() => { const hit = p; if (hit) { setTaskOpen(null); onPickExpert(hit); } }}>
+                    {i + 1}. {p ? p.name : "已移除"}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="mkt-detail-section">
+              <b><Sparkles size={13} /> 任务（每个成员都会接力处理）</b>
+              <textarea
+                rows={4}
+                value={task}
+                placeholder="描述任务：目标、约束、验收。写清楚一点，接力效果更好。"
+                onChange={(e) => setTask(e.target.value)}
+              />
+            </div>
+            <div className="mkt-detail-section" style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+              <button className="secondary-button" onClick={() => setTaskOpen(null)}>取消</button>
+              <button className="mkt-summon" disabled={running === taskOpen.id} onClick={() => void runTeam(taskOpen)}>
+                <Play size={13} /> {running === taskOpen.id ? "执行中…" : "开始接力"}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+    </>
+  );
+}
 /** 能力标签的展示文案与语气。破坏性用警示色，只读用中性色。 */
 const CAP_LABEL: Record<string, { text: string; tone: string }> = {
   readonly: { text: "只读", tone: "" },

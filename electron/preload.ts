@@ -136,6 +136,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   schedulesRemove: (id: string) => ipcRenderer.invoke("schedules:remove", id),
   schedulesSetEnabled: (payload: { id: string; enabled: boolean }) =>
     ipcRenderer.invoke("schedules:set-enabled", payload),
+  schedulesRunNow: (id: string) => ipcRenderer.invoke("schedules:run-now", id),
+  schedulesHistory: (limit?: number) => ipcRenderer.invoke("schedules:history", limit),
+  schedulesNextRun: (id: string) => ipcRenderer.invoke("schedules:next-run", id),
 
   /** 确认一条记忆仍然成立（只刷新人工确认时间，不改文本）。 */
   memoryConfirm: (payload: { text: string }) =>

@@ -86,6 +86,24 @@ export interface Settings {
    */
   conversationAgents: Record<string, string>;
   /**
+   * 用户自建业务域（显示名数组，如 ["投标方案","渠道商务"]）。
+   * 与出厂 CATEGORY（coding/bid/...）并排出现在分类筛选与专家编辑表单里；
+   * preset.domains 可以引用自定义域名（按显示名原样存储）。
+   */
+  customDomains: string[];
+  /**
+   * 技能域归属的用户覆盖索引（技能名/目录名 → 域显示名）。
+   * 合并顺序：frontmatter domain: > 用户覆盖 > 出厂索引 > general。
+   * 写入路径：技能页"移到域"操作（skill-domains.ts 的 mergeSkillDomainIndex）。
+   */
+  userSkillDomainIndex: Record<string, string>;
+  /**
+   * 专家团（多个专家按顺序接力）。渲染层创建与解散，这里只负责持久化。
+   * 成员引用 AgentPreset.id；被删的预设显示为「已移除」，不做级联清理 ——
+   * 团是用户排好的顺序，自动改它反而会让"看起来还在的团"悄悄变样。
+   */
+  expertTeams?: Array<{ id: string; name: string; desc: string; members: string[]; createdAt: string }>;
+  /**
    * 模型网关覆盖（界面"模型与凭据"写入）。
    *
    * 优先级：这份设置 > 环境变量 > .env.local。为什么要能覆盖：
@@ -226,6 +244,8 @@ export const DEFAULT_SETTINGS: Settings = {
   trust: "partial",
   activeAgentId: "coding",
   conversationAgents: {},
+  customDomains: [],
+  userSkillDomainIndex: {},
   memoryEnabled: true,
   // 默认开。用户关掉后会落盘，下次启动仍尊重那个选择。没网关时萃取自己跳过。
   memoryAutoExtract: true,
@@ -366,6 +386,21 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   if (typeof raw.tenantId === "string") base.tenantId = raw.tenantId;
   if (typeof raw.conversationId === "string") base.conversationId = raw.conversationId;
   if (raw.trust === "partial" || raw.trust === "full") base.trust = raw.trust;
+
+  if (Array.isArray(raw.expertTeams)) {
+    const teams = raw.expertTeams.filter(
+      (x): x is NonNullable<Settings["expertTeams"]>[number] =>
+        !!x && typeof x === "object" && typeof (x as { id?: unknown }).id === "string" &&
+        typeof (x as { name?: unknown }).name === "string" && Array.isArray((x as { members?: unknown }).members),
+    ).map((x) => ({
+      id: String(x.id),
+      name: String(x.name).slice(0, 80),
+      desc: String(x.desc ?? "").slice(0, 200),
+      members: x.members.map(String).slice(0, 12),
+      createdAt: String(x.createdAt ?? new Date().toISOString()),
+    }));
+    if (teams.length > 0) base.expertTeams = teams;
+  }
 
   if (Array.isArray(raw.agents) && raw.agents.length > 0) {
     /**
@@ -538,6 +573,25 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   } else if (!ids.has(base.activeAgentId) && base.agents.length > 0) {
     // 活跃预设被删了：回落到第一个，而不是留一个悬空 id
     base.activeAgentId = base.agents[0].id;
+  }
+
+  // 自定义业务域：非空串去重
+  if (Array.isArray(raw.customDomains)) {
+    base.customDomains = [...new Set(
+      raw.customDomains.filter((d): d is string => typeof d === "string" && d.trim().length > 0)
+        .map((d) => d.trim()),
+    )];
+  }
+
+  // 技能域归属用户覆盖：键值都为非空串
+  if (raw.userSkillDomainIndex && typeof raw.userSkillDomainIndex === "object") {
+    const cleaned: Record<string, string> = {};
+    for (const [k, v] of Object.entries(raw.userSkillDomainIndex as Record<string, unknown>)) {
+      if (typeof k === "string" && k.trim() && typeof v === "string" && v.trim()) {
+        cleaned[k.trim()] = v.trim();
+      }
+    }
+    base.userSkillDomainIndex = cleaned;
   }
 
   // 会话绑定专家：逐条清洗（键非空串、值是现存预设 id；预设被删的绑定作废回落底座）

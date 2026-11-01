@@ -284,6 +284,8 @@ export interface AgentPreset {
   persona: string;
   builtIn: boolean;
   tone: "blue" | "violet" | "green" | "amber";
+  /** 技能域（专家卡片分类标签 + 技能过滤），与主进程 settings-store 同名同义。 */
+  domains?: string[];
 }
 
 export interface WorkspaceStats {
@@ -311,6 +313,12 @@ export interface Settings {
   agents: AgentPreset[];
   /** 会话绑定专家（会话 id → 预设 id）。与主进程 Settings 镜像；普通对话缺省 coding 底座。 */
   conversationAgents: Record<string, string>;
+  /** 用户自建业务域（显示名）。与出厂分类并排出现在分类行与专家编辑表单。 */
+  customDomains: string[];
+  /** 技能域归属用户覆盖（技能名/目录名 → 域显示名）。frontmatter domain: 之下、出厂索引之上。 */
+  userSkillDomainIndex: Record<string, string>;
+  /** 专家团（多个专家接力）。渲染层创建，与专家同文件持久化。 */
+  expertTeams?: Array<{ id: string; name: string; desc: string; members: string[]; createdAt: string }>;
   /** 模型网关覆盖（设置页写入；优先级高于 .env.local / 环境变量）。 */
   gateway?: {
     baseUrl: string;
@@ -774,6 +782,9 @@ export interface CerebroBridge {
   schedulesAdd(input: { name: string; prompt: string; tenantId: string; conversationId: string; trigger: Record<string, unknown> }): Promise<{ ok: boolean; entry?: unknown; error?: string }>;
   schedulesRemove(id: string): Promise<{ ok: boolean }>;
   schedulesSetEnabled(payload: { id: string; enabled: boolean }): Promise<{ ok: boolean }>;
+  schedulesRunNow(id: string): Promise<{ ok: boolean; error?: string }>;
+  schedulesHistory(limit?: number): Promise<Array<{ at: string; id: string; name: string; phase: string; result?: string; manual?: boolean }>>;
+  schedulesNextRun(id: string): Promise<string | null>;
 
   start(opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }): Promise<
     | { ok: true; workspace: string; tenantId: string; conversationId: string; model?: string }

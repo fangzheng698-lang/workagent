@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState } from "react";
 import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles, Download, Eraser } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
@@ -20,8 +20,8 @@ import type { SecurityRuleView } from "../bridge";
  *
  * 分区可以被左下角头像菜单深链（App.tsx 传 initialTab）。
  */
-type Tab = "个人主页" | "通用" | "外观" | "快捷键" | "记忆与进化" | "模型" | "数据管理" | "安全中心" | "应用管理" | "定时任务";
-const TABS: Tab[] = ["个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "应用管理", "定时任务"];
+type Tab = "个人主页" | "通用" | "外观" | "快捷键" | "记忆与进化" | "模型" | "数据管理" | "安全中心" | "应用管理";
+const TABS: Tab[] = ["个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "应用管理"];
 
 /** 快捷键页的数据：只列真实实现的键位，没有的不写。 */
 const SHORTCUTS: { keys: string; desc: string }[] = [
@@ -129,168 +129,6 @@ function RuleEditor({
         <Plus size={12} /> 添加规则
       </button>
     </div>
-  );
-}
-
-/** 定时任务区（schedules IPC → 列表/新建/启停/删除）。 */
-function SchedulesSection({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
-  const [entries, setEntries] = useState<Array<{
-    id: string; name: string; prompt: string; tenantId: string; conversationId: string;
-    trigger: { kind: string; at?: string; hour?: number; minute?: number; minutes?: number };
-    enabled: boolean; lastRunAt?: string; lastResult?: string; createdAt: string;
-  }> | null>(null);
-  const [open, setOpen] = useState(false);
-  const [name, setName] = useState("");
-  const [prompt, setPrompt] = useState("");
-  const [kind, setKind] = useState<"once" | "daily" | "interval">("daily");
-  const [at, setAt] = useState("");
-  const [hour, setHour] = useState(9);
-  const [minute, setMinute] = useState(0);
-  const [minutes, setMinutes] = useState(30);
-  const [busy, setBusy] = useState(false);
-
-  const refresh = useCallback(async () => {
-    try {
-      const list = await window.cerebro?.schedulesList?.();
-      setEntries(Array.isArray(list) ? list : []);
-    } catch {
-      setEntries([]);
-    }
-  }, []);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  const triggerOf = (): Record<string, unknown> => {
-    if (kind === "once") return { kind, at: new Date(at).toISOString() };
-    if (kind === "daily") return { kind, hour, minute };
-    return { kind, minutes };
-  };
-
-  const add = async () => {
-    if (!prompt.trim()) {
-      notify("任务内容不能为空");
-      return;
-    }
-    if (kind === "once" && Number.isNaN(new Date(at).getTime())) {
-      notify("时间格式不对");
-      return;
-    }
-    setBusy(true);
-    try {
-      const r = await window.cerebro?.schedulesAdd?.({
-        name: name.trim() || "定时任务",
-        prompt: prompt.trim(),
-        tenantId: rt.settings?.tenantId ?? "",
-        conversationId: rt.snapshot?.session?.id ?? "",
-        trigger: triggerOf(),
-      });
-      if (r?.ok) {
-        notify("定时任务已创建");
-        setOpen(false);
-        setName("");
-        setPrompt("");
-        await refresh();
-      } else {
-        notify(`创建失败：${r?.error ?? "未知"}`);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const describeTrigger = (t: { kind: string; at?: string; hour?: number; minute?: number; minutes?: number }): string => {
-    if (t.kind === "once") return `一次 · ${t.at ? new Date(t.at).toLocaleString() : "?"}`;
-    if (t.kind === "daily") return `每天 ${String(t.hour).padStart(2, "0")}:${String(t.minute).padStart(2, "0")}`;
-    return `每 ${t.minutes} 分钟`;
-  };
-
-  return (
-    <>
-      <h3>定时任务</h3>
-      <div className="setting-row">
-        <div><b>计划执行</b><small>到期自动把任务内容发进目标会话；审批与沙箱策略照常生效</small></div>
-        <button type="button" className="tag" style={{ cursor: "pointer" }} onClick={() => setOpen(!open)}>
-          {open ? "收起" : "＋ 新建"}
-        </button>
-      </div>
-      {open ? (
-        <div style={{ border: "1px solid rgba(15,23,42,0.08)", borderRadius: 10, padding: 12, display: "flex", flexDirection: "column", gap: 8, margin: "6px 0" }}>
-          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="任务名（如：每天早上看构建）" style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid rgba(15,23,42,0.1)", fontSize: 12.5 }} />
-          <textarea value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="到点要发送给 agent 的完整指令（自包含：目标、约束、验收）" rows={3} style={{ padding: "6px 10px", borderRadius: 8, border: "1px solid rgba(15,23,42,0.1)", fontSize: 12.5, resize: "vertical" }} />
-          <div style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 12 }}>
-            <select value={kind} onChange={(e) => setKind(e.target.value as typeof kind)} style={{ padding: "4px 8px", borderRadius: 8, border: "1px solid rgba(15,23,42,0.1)" }}>
-              <option value="daily">每天</option>
-              <option value="interval">每隔</option>
-              <option value="once">指定时间一次</option>
-            </select>
-            {kind === "daily" ? (
-              <>
-                <input type="number" min={0} max={23} value={hour} onChange={(e) => setHour(Number(e.target.value))} style={{ width: 56, padding: "4px 8px", borderRadius: 8, border: "1px solid rgba(15,23,42,0.1)" }} /> 时
-                <input type="number" min={0} max={59} value={minute} onChange={(e) => setMinute(Number(e.target.value))} style={{ width: 56, padding: "4px 8px", borderRadius: 8, border: "1px solid rgba(15,23,42,0.1)" }} /> 分
-              </>
-            ) : kind === "interval" ? (
-              <>
-                <input type="number" min={1} max={1440} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} style={{ width: 64, padding: "4px 8px", borderRadius: 8, border: "1px solid rgba(15,23,42,0.1)" }} /> 分钟
-              </>
-            ) : (
-              <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} style={{ padding: "4px 8px", borderRadius: 8, border: "1px solid rgba(15,23,42,0.1)" }} />
-            )}
-          </div>
-          <div style={{ fontSize: 11, color: "#8b98ac" }}>
-            将发进当前会话：{rt.snapshot?.session?.id ?? "（先开一个会话）"}
-          </div>
-          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
-            <button type="button" onClick={() => setOpen(false)} style={{ fontSize: 12, padding: "4px 12px", borderRadius: 8, border: "1px solid rgba(15,23,42,0.1)", background: "#fff" }}>取消</button>
-            <button type="button" disabled={busy || !rt.snapshot?.session?.id} onClick={() => void add()} style={{ fontSize: 12, padding: "4px 14px", borderRadius: 8, border: 0, background: "#3b82f6", color: "#fff" }}>创建</button>
-          </div>
-        </div>
-      ) : null}
-      {entries === null ? (
-        <p className="muted-text">加载中…</p>
-      ) : entries.length === 0 ? (
-        <p className="muted-text">还没有定时任务。</p>
-      ) : (
-        entries.map((e) => (
-          <div className="setting-row" key={e.id}>
-            <div>
-              <b>{e.name} {!e.enabled && <span className="tag">已停用</span>}</b>
-              <small>
-                {describeTrigger(e.trigger)} · 上次：{e.lastRunAt ? new Date(e.lastRunAt).toLocaleString() : "未运行"}
-                {e.lastResult ? ` · ${e.lastResult}` : ""}
-              </small>
-              <small style={{ display: "block", color: "#6b7280", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 480 }}>{e.prompt}</small>
-            </div>
-            <span style={{ display: "inline-flex", gap: 6 }}>
-              <button
-                type="button"
-                className="tag"
-                style={{ cursor: "pointer" }}
-                onClick={async () => {
-                  await window.cerebro?.schedulesSetEnabled?.({ id: e.id, enabled: !e.enabled });
-                  await refresh();
-                }}
-              >
-                {e.enabled ? "停用" : "启用"}
-              </button>
-              <button
-                type="button"
-                className="tag danger"
-                style={{ cursor: "pointer" }}
-                onClick={async () => {
-                  await window.cerebro?.schedulesRemove?.(e.id);
-                  notify("已删除");
-                  await refresh();
-                }}
-              >
-                删除
-              </button>
-            </span>
-          </div>
-        ))
-      )}
-    </>
   );
 }
 
@@ -462,7 +300,6 @@ export default function SettingsPage({
             </>
           )}
 
-          {tab === "定时任务" && <SchedulesSection rt={rt} notify={notify} />}
 
           {tab === "通用" && (
             <>

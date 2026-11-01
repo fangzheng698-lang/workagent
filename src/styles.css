@@ -3794,34 +3794,38 @@ body { min-width: 0; min-height: 560px; }
 /* ══════════════ 定时任务页（对齐 WorkBuddy automation 布局） ══════════════ */
 .sched-head {
   display: flex; align-items: center; justify-content: space-between;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
 }
-.sched-tabs { display: flex; align-items: baseline; gap: 16px; }
+/*
+ * 页签对齐 WorkBuddy：两个平级标题并排，激活的深色、未激活浅灰。
+ * 不用大号加粗 —— WorkBuddy 这里就是正文级的字，页面靠留白而不是字号立住。
+ */
+.sched-tabs { display: flex; align-items: baseline; gap: 14px; }
 .sched-tabs button {
   border: 0; background: transparent; padding: 0; cursor: pointer;
-  font-size: 20px; font-weight: 700; color: #b6c0d4;
+  font-size: 16px; font-weight: 500; color: #a8b3c6;
 }
-.sched-tabs button.active { color: #1c2b45; }
+.sched-tabs button.active { color: #1c2b45; font-weight: 600; }
 .sched-actions { display: flex; align-items: center; gap: 8px; }
 .sched-search {
-  width: 200px; height: 30px; border: 1px solid #d7e1f0; border-radius: 8px;
-  padding: 0 10px; font-size: 12.5px; color: #243047;
+  width: 180px; height: 28px; border: 1px solid #d7e1f0; border-radius: 7px;
+  padding: 0 10px; font-size: 12px; color: #243047;
 }
 .sched-secondary {
-  height: 30px; border: 1px solid #dde5f1; background: #fff; border-radius: 8px;
-  padding: 0 12px; font-size: 12.5px; color: #31415f; cursor: pointer;
+  height: 28px; border: 1px solid #dde5f1; background: #fff; border-radius: 7px;
+  padding: 0 11px; font-size: 12px; color: #31415f; cursor: pointer;
 }
 .sched-secondary.on { border-color: #315fcb; color: #315fcb; background: #eef3ff; }
 .sched-primary {
-  height: 30px; border: 0; background: #1c2b45; color: #fff; border-radius: 8px;
-  padding: 0 14px; font-size: 12.5px; cursor: pointer;
-  display: inline-flex; align-items: center; gap: 5px;
+  height: 28px; border: 0; background: #1c2b45; color: #fff; border-radius: 7px;
+  padding: 0 12px; font-size: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px;
 }
 .sched-primary:disabled { opacity: .5; cursor: not-allowed; }
 .sched-filters { display: flex; gap: 8px; margin-bottom: 14px; }
 .sched-filter {
-  height: 28px; border: 0; background: transparent; border-radius: 8px;
-  padding: 0 10px; font-size: 12.5px; color: #5c6b85; cursor: pointer;
+  height: 26px; border: 0; background: transparent; border-radius: 7px;
+  padding: 0 9px; font-size: 12px; color: #5c6b85; cursor: pointer;
 }
 .sched-filter.active { background: #eceff5; color: #1c2b45; font-weight: 600; }
 .sched-batch-bar {
@@ -3885,11 +3889,12 @@ body { min-width: 0; min-height: 560px; }
   font-size: 11px; color: #8a94a6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .sched-empty {
-  display: flex; flex-direction: column; align-items: center; gap: 8px;
-  padding: 60px 0; color: #8a94a6;
+  display: flex; flex-direction: column; align-items: center; gap: 7px;
+  padding: 48px 0; color: #8a94a6;
 }
-.sched-empty b { font-size: 14px; color: #31415f; }
-.sched-empty small { font-size: 12px; }
+.sched-empty svg { color: #b6c0d4; }
+.sched-empty b { font-size: 13px; font-weight: 500; color: #31415f; }
+.sched-empty small { font-size: 11.5px; }
 /* 运行记录 */
 .sched-history { display: flex; flex-direction: column; gap: 0; border: 1px solid #e9eef6; border-radius: 14px; background: #fff; padding: 6px 0; }
 .sched-history-row { display: flex; align-items: center; gap: 10px; padding: 9px 16px; }
@@ -3922,4 +3927,232 @@ body { min-width: 0; min-height: 560px; }
 .sched-dialog-foot > button:first-child {
   height: 30px; border: 1px solid #dde5f1; background: #fff; border-radius: 8px;
   padding: 0 14px; font-size: 12.5px; color: #31415f; cursor: pointer;
+}
+
+/* ══════════════ 专家市场（对齐 WorkBuddy 专家页） ══════════════ */
+.mkt-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.mkt-tabs { display: flex; align-items: baseline; gap: 14px; }
+.mkt-tabs button {
+  border: 0; background: transparent; padding: 0; cursor: pointer;
+  font-size: 16px; font-weight: 500; color: #a8b3c6;
+}
+.mkt-tabs button.active { color: #1c2b45; font-weight: 600; }
+.mkt-actions { display: flex; align-items: center; gap: 8px; }
+.mkt-sort {
+  display: flex; background: #eceff5; border-radius: 8px; padding: 2px; gap: 2px;
+}
+.mkt-sort-item {
+  height: 24px; border: 0; background: transparent; border-radius: 6px;
+  padding: 0 10px; font-size: 12px; color: #5c6b85; cursor: pointer;
+}
+.mkt-sort-item.active { background: #fff; color: #1c2b45; font-weight: 600; box-shadow: 0 1px 2px #17284d14; }
+.mkt-cats { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+.mkt-cat {
+  height: 26px; border: 0; background: transparent; border-radius: 7px;
+  padding: 0 10px; font-size: 12px; color: #5c6b85; cursor: pointer;
+}
+.mkt-cat.active { background: #eceff5; color: #1c2b45; font-weight: 600; }
+.mkt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.mkt-card {
+  border: 1px solid #e9eef6; border-radius: 14px; background: #fff;
+  padding: 14px 16px 12px; display: flex; flex-direction: column; gap: 10px; cursor: pointer;
+}
+.mkt-card:hover { box-shadow: 0 6px 20px #17284d10; }
+.mkt-card.selected { border-color: #b9ceff; }
+.mkt-card-head { display: flex; gap: 11px; min-width: 0; }
+.mkt-card-id { flex: 1; min-width: 0; }
+.mkt-card-id h3 {
+  margin: 0 0 3px; font-size: 14px; color: #1c2b45;
+  display: flex; align-items: center; gap: 7px;
+}
+.mkt-inuse {
+  font-size: 10px; font-weight: 500; color: #17b26a; background: #e8f8f0;
+  border-radius: 5px; padding: 1px 6px;
+}
+.mkt-card-id p {
+  margin: 0; font-size: 12px; line-height: 1.55; color: #7d8ba3;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.agent-icon.big { width: 52px; height: 52px; border-radius: 14px; }
+.mkt-card-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.mkt-card-tags span {
+  font-size: 11px; color: #5c6b85; background: #f1f4f9;
+  border-radius: 6px; padding: 2px 8px;
+}
+.mkt-card-tags span.muted { color: #a8b3c6; }
+.mkt-card-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11.5px; color: #9aa6bc;
+}
+.mkt-card-foot > span:first-child { display: inline-flex; align-items: center; gap: 4px; }
+.mkt-card-ops { display: inline-flex; align-items: center; gap: 4px; }
+.mkt-run {
+  height: 24px; border: 1px solid #e3e9f3; background: #fff; border-radius: 7px;
+  padding: 0 8px; font-size: 11.5px; color: #4d5c74; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.mkt-run:disabled { opacity: .5; cursor: not-allowed; }
+/* 详情弹层 */
+.mkt-detail {
+  position: fixed; z-index: 90; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: min(560px, calc(100vw - 48px)); max-height: calc(100vh - 80px); overflow-y: auto;
+  background: #fff; border-radius: 18px; box-shadow: 0 24px 64px #17284d2e;
+  padding: 20px 22px; display: flex; flex-direction: column; gap: 12px;
+}
+.mkt-detail-close { position: absolute; right: 14px; top: 14px; }
+.mkt-detail-head { display: flex; align-items: center; gap: 14px; }
+.mkt-detail-head h3 { margin: 0 0 8px; font-size: 17px; color: #1c2b45; display: flex; align-items: center; gap: 8px; }
+.mkt-detail-sub { font-size: 11px; font-weight: 400; color: #9aa6bc; }
+.mkt-summon {
+  height: 30px; border: 0; background: #1c2b45; color: #fff; border-radius: 8px;
+  padding: 0 14px; font-size: 12.5px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.mkt-summon:disabled { opacity: .5; cursor: not-allowed; }
+.mkt-detail-desc { margin: 0; font-size: 13px; line-height: 1.65; color: #31415f; }
+.mkt-detail-stats {
+  display: flex; border-top: 1px solid #f0f3f9; border-bottom: 1px solid #f0f3f9;
+  padding: 12px 0; gap: 0;
+}
+.mkt-detail-stats > div { flex: 1; text-align: center; }
+.mkt-detail-stats b { display: block; font-size: 16px; color: #1c2b45; }
+.mkt-detail-stats small { font-size: 11px; color: #9aa6bc; }
+.mkt-detail-section { display: flex; flex-direction: column; gap: 8px; }
+.mkt-detail-section > b {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; color: #1c2b45;
+}
+.mkt-detail-section textarea {
+  border: 1px solid #d7e1f0; border-radius: 8px; padding: 8px 10px;
+  font-size: 12.5px; color: #243047; font-family: inherit; resize: vertical;
+}
+.mkt-example {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  border: 0; background: #f4f6fa; border-radius: 10px; padding: 11px 14px;
+  font-size: 12.5px; color: #31415f; text-align: left; cursor: pointer;
+}
+.mkt-example:hover { background: #eceff5; }
+.mkt-example svg { color: #8a94a6; flex-shrink: 0; }
+.mkt-member-chip {
+  border: 0; background: #f1f4f9; border-radius: 6px; padding: 3px 9px;
+  font-size: 11px; color: #5c6b85; cursor: pointer;
+}
+.mkt-member-chip:hover { background: #e8eef7; color: #315fcb; }
+.mkt-team-form {
+  border: 1px solid #e9eef6; border-radius: 12px; background: #fff;
+  padding: 14px 16px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 10px;
+}
+
+/* ══════════════ 专家市场（对齐 WorkBuddy 专家页） ══════════════ */
+.mkt-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.mkt-tabs { display: flex; align-items: baseline; gap: 14px; }
+.mkt-tabs button {
+  border: 0; background: transparent; padding: 0; cursor: pointer;
+  font-size: 16px; font-weight: 500; color: #a8b3c6;
+}
+.mkt-tabs button.active { color: #1c2b45; font-weight: 600; }
+.mkt-actions { display: flex; align-items: center; gap: 8px; }
+.mkt-sort {
+  display: flex; background: #eceff5; border-radius: 8px; padding: 2px; gap: 2px;
+}
+.mkt-sort-item {
+  height: 24px; border: 0; background: transparent; border-radius: 6px;
+  padding: 0 10px; font-size: 12px; color: #5c6b85; cursor: pointer;
+}
+.mkt-sort-item.active { background: #fff; color: #1c2b45; font-weight: 600; box-shadow: 0 1px 2px #17284d14; }
+.mkt-cats { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 14px; }
+.mkt-cat {
+  height: 26px; border: 0; background: transparent; border-radius: 7px;
+  padding: 0 10px; font-size: 12px; color: #5c6b85; cursor: pointer;
+}
+.mkt-cat.active { background: #eceff5; color: #1c2b45; font-weight: 600; }
+.mkt-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.mkt-card {
+  border: 1px solid #e9eef6; border-radius: 14px; background: #fff;
+  padding: 14px 16px 12px; display: flex; flex-direction: column; gap: 10px; cursor: pointer;
+}
+.mkt-card:hover { box-shadow: 0 6px 20px #17284d10; }
+.mkt-card.selected { border-color: #b9ceff; }
+.mkt-card-head { display: flex; gap: 11px; min-width: 0; }
+.mkt-card-id { flex: 1; min-width: 0; }
+.mkt-card-id h3 {
+  margin: 0 0 3px; font-size: 14px; color: #1c2b45;
+  display: flex; align-items: center; gap: 7px;
+}
+.mkt-inuse {
+  font-size: 10px; font-weight: 500; color: #17b26a; background: #e8f8f0;
+  border-radius: 5px; padding: 1px 6px;
+}
+.mkt-card-id p {
+  margin: 0; font-size: 12px; line-height: 1.55; color: #7d8ba3;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.agent-icon.big { width: 52px; height: 52px; border-radius: 14px; }
+.mkt-card-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+.mkt-card-tags span {
+  font-size: 11px; color: #5c6b85; background: #f1f4f9;
+  border-radius: 6px; padding: 2px 8px;
+}
+.mkt-card-tags span.muted { color: #a8b3c6; }
+.mkt-card-foot {
+  display: flex; align-items: center; justify-content: space-between;
+  font-size: 11.5px; color: #9aa6bc;
+}
+.mkt-card-foot > span:first-child { display: inline-flex; align-items: center; gap: 4px; }
+.mkt-card-ops { display: inline-flex; align-items: center; gap: 4px; }
+.mkt-run {
+  height: 24px; border: 1px solid #e3e9f3; background: #fff; border-radius: 7px;
+  padding: 0 8px; font-size: 11.5px; color: #4d5c74; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px;
+}
+.mkt-run:disabled { opacity: .5; cursor: not-allowed; }
+/* 详情弹层 */
+.mkt-detail {
+  position: fixed; z-index: 90; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: min(560px, calc(100vw - 48px)); max-height: calc(100vh - 80px); overflow-y: auto;
+  background: #fff; border-radius: 18px; box-shadow: 0 24px 64px #17284d2e;
+  padding: 20px 22px; display: flex; flex-direction: column; gap: 12px;
+}
+.mkt-detail-close { position: absolute; right: 14px; top: 14px; }
+.mkt-detail-head { display: flex; align-items: center; gap: 14px; }
+.mkt-detail-head h3 { margin: 0 0 8px; font-size: 17px; color: #1c2b45; display: flex; align-items: center; gap: 8px; }
+.mkt-detail-sub { font-size: 11px; font-weight: 400; color: #9aa6bc; }
+.mkt-summon {
+  height: 30px; border: 0; background: #1c2b45; color: #fff; border-radius: 8px;
+  padding: 0 14px; font-size: 12.5px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.mkt-summon:disabled { opacity: .5; cursor: not-allowed; }
+.mkt-detail-desc { margin: 0; font-size: 13px; line-height: 1.65; color: #31415f; }
+.mkt-detail-stats {
+  display: flex; border-top: 1px solid #f0f3f9; border-bottom: 1px solid #f0f3f9;
+  padding: 12px 0; gap: 0;
+}
+.mkt-detail-stats > div { flex: 1; text-align: center; }
+.mkt-detail-stats b { display: block; font-size: 16px; color: #1c2b45; }
+.mkt-detail-stats small { font-size: 11px; color: #9aa6bc; }
+.mkt-detail-section { display: flex; flex-direction: column; gap: 8px; }
+.mkt-detail-section > b {
+  display: inline-flex; align-items: center; gap: 6px;
+  font-size: 13px; color: #1c2b45;
+}
+.mkt-detail-section textarea {
+  border: 1px solid #d7e1f0; border-radius: 8px; padding: 8px 10px;
+  font-size: 12.5px; color: #243047; font-family: inherit; resize: vertical;
+}
+.mkt-example {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  border: 0; background: #f4f6fa; border-radius: 10px; padding: 11px 14px;
+  font-size: 12.5px; color: #31415f; text-align: left; cursor: pointer;
+}
+.mkt-example:hover { background: #eceff5; }
+.mkt-example svg { color: #8a94a6; flex-shrink: 0; }
+.mkt-member-chip {
+  border: 0; background: #f1f4f9; border-radius: 6px; padding: 3px 9px;
+  font-size: 11px; color: #5c6b85; cursor: pointer;
+}
+.mkt-member-chip:hover { background: #e8eef7; color: #315fcb; }
+.mkt-team-form {
+  border: 1px solid #e9eef6; border-radius: 12px; background: #fff;
+  padding: 14px 16px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 10px;
 }

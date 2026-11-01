@@ -124,6 +124,58 @@ export class ScheduleStore {
     this.timer = null;
   }
 
+  /**
+   * 立即运行一条任务（WorkBuddy「马上执行」）。
+   *
+   * 走与到期触发完全相同的 onFire 链路——审批与沙箱策略原样生效。
+   * 手动触发不改变调度节奏：interval 的下次触发仍按上次**自动**运行算，
+   * 所以这里先记下旧 lastRun，跑完恢复。
+   */
+  async runNow(id: string): Promise<{ ok: boolean; error?: string }> {
+    const e = this.entries.find((x) => x.id === id);
+    if (!e) return { ok: false, error: "任务不存在" };
+    if (this.firing) return { ok: false, error: "上一轮还没跑完，稍后再试" };
+    this.firing = true;
+    const prevLast = e.lastRunAt;
+    try {
+      appendFireLog(this.filePath, { at: new Date().toISOString(), id: e.id, name: e.name, phase: "start", manual: true });
+      try {
+        const result = await this.onFire(e);
+        e.lastRunAt = new Date().toISOString();
+        e.lastResult = result.slice(0, 500);
+      } catch (err) {
+        e.lastRunAt = new Date().toISOString();
+        e.lastResult = `失败：${(err as Error).message}`.slice(0, 500);
+      }
+      e.lastRunAt = prevLast ?? e.lastRunAt; // 手动跑不推进 interval 节奏
+      // 但 once 任务手动跑完同样算数：停用
+      if (e.trigger.kind === "once") e.enabled = false;
+      this.save();
+      appendFireLog(this.filePath, { at: new Date().toISOString(), id: e.id, name: e.name, phase: "done", result: e.lastResult, manual: true });
+      return { ok: true };
+    } finally {
+      this.firing = false;
+    }
+  }
+
+  /** 最近触发记录（运行记录抽屉）。日志是逐行 JSON，倒序取最新的。 */
+  history(limit = 50): Array<{ at: string; id: string; name: string; phase: string; result?: string; manual?: boolean }> {
+    try {
+      const raw = fs.readFileSync(`${this.filePath}.log`, "utf8");
+      const rows = raw.trim().split("\n").filter(Boolean);
+      const out: Array<{ at: string; id: string; name: string; phase: string; result?: string; manual?: boolean }> = [];
+      for (let i = rows.length - 1; i >= 0 && out.length < limit * 2; i -= 1) {
+        try {
+          const r = JSON.parse(rows[i]) as { at: string; id: string; name: string; phase: string; result?: string; manual?: boolean };
+          out.push(r);
+        } catch { /* 坏行跳过 */ }
+      }
+      return out.slice(0, limit);
+    } catch {
+      return [];
+    }
+  }
+
   /** 下一次触发时间（设置页展示用）。 */
   nextRunAt(e: ScheduleEntry): string | null {
     if (!e.enabled) return null;
