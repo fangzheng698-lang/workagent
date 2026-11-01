@@ -305,7 +305,7 @@ function createWindow() {
      * 文件必须是 PNG：Electron 的 icon 选项不吃 .icns。
      */
     icon: path.join(__dirname, "..", "build", "icon.png"),
-    backgroundColor: "#f4f7fc",
+    backgroundColor: "#ffffff",
     titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
