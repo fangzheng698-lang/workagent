@@ -874,7 +874,14 @@ export default function App() {
                  * 分组判据是路径，见 project-group.ts。
                  */
                 collapseEmptySidebarConvs(
-                  orderConversations(grouped.loose, sessionMeta, { showArchived }).slice(0, 30),
+                  orderConversations(
+                    /* ★ 已归入专家分组的会话不在这里重复出现——专家的对话就住在专家块里 */
+                    grouped.loose.filter(
+                      (c) => (rt.settings?.conversationAgents?.[c.id] ?? "coding") === "coding",
+                    ),
+                    sessionMeta,
+                    { showArchived },
+                  ).slice(0, 30),
                   { activeId: activeConvId },
                 ).flatMap((row) => {
                   if (row.kind === "empty-group" && !openEmptyGroups[row.when]) {

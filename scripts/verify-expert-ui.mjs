@@ -138,9 +138,12 @@ try {
   /* 同一会话可能渲染两处（专家分组区块 + 最近会话列表）；分组区块行只有头像没有名字徽标（设计如此）。 */
   const activeRows = rowList.filter((r) => r.active);
   const rabbitRow = activeRows.find((r) => r.hasRabbit) ?? {};
-  const taggedRow = activeRows.find((r) => r.tag != null) ?? {};
   check("② 当前会话左侧变成兔子头像", rabbitRow.hasRabbit === true, JSON.stringify(rabbitRow));
-  check("② 当前会话带「投标专家」名字徽标", taggedRow.tag === "投标专家", String(taggedRow.tag));
+  /* 名字徽标随"最近会话"去重退役：专家身份由分组区块组头标明（对齐 qclaw 截图的 头像+标题） */
+  const groupName2 = await win.evaluate(() =>
+    document.querySelector(".expert-group-name")?.textContent ?? null,
+  );
+  check("② 专家身份由分组区块标明（组头=投标专家）", groupName2 === "投标专家", String(groupName2));
 
   /* ── ③ 专家会话菜单有「新对话（继承本专家）」 ── */
   /**
@@ -178,12 +181,18 @@ try {
   });
   const childActive = childState.filter((r) => r.active);
   const childRabbit = childActive.find((r) => r.hasRabbit) ?? {};
-  const childTag = childActive.find((r) => r.tag != null) ?? {};
-  check("③ 子对话在专家名下：左侧仍是兔子头像", childRabbit.hasRabbit === true, JSON.stringify(childRabbit));
-  check("③ 子对话徽标仍是「投标专家」", childTag.tag === "投标专家", String(childTag.tag));
+  const childGroup = await win.evaluate(() =>
+    [...document.querySelectorAll(".expert-group")].map((g) => ({
+      name: g.querySelector(".expert-group-name")?.textContent ?? "",
+      count: g.querySelectorAll(".recent-item").length,
+    })),
+  );
+  const bidGrp = childGroup.find((g) => g.name === "投标专家");
+  check("③ 子对话在投标专家分组内（组内会话数 >=2）", bidGrp != null && (bidGrp.count ?? 0) >= 2, JSON.stringify(childGroup));
 
 
-  /* ── ⑤ 专家区块：侧栏按专家分组，组头有 + 新建 ── */
+  /* ── ⑤ 专家区块：侧栏按专家分组，组头有 + 新建 ──
+     ★ 同时验证去重：专家会话不得再出现在「最近会话」列表（用户反馈的重复问题） */
   await win.waitForTimeout(1000);
   const sidebarDump = await win.evaluate(() => {
     const scroll = document.querySelector(".recent-scroll");
@@ -211,6 +220,16 @@ try {
   const bidGroup = groupState.find((g) => g.name === "投标专家");
   check("⑤ 侧栏出现「投标专家」分组（兔子头像组头）", bidGroup != null && bidGroup.avatar === true, JSON.stringify(groupState));
   check("⑤ 专家组下挂 >=2 个会话（原会话 + 子对话）", (bidGroup?.convCount ?? 0) >= 2, String(bidGroup?.convCount));
+  /* ★ 去重：最近会话列表里不再有专家会话（兔子头像/专家徽标不应出现） */
+  const recentDup = await win.evaluate(() => {
+    const lists = [...document.querySelectorAll(".recent-list")];
+    const rows = lists.flatMap((l) => [...l.querySelectorAll(":scope > .recent-item, :scope * > .recent-item")]);
+    return {
+      rabbit: rows.filter((r) => r.querySelector("img.recent-agent-avatar")).length,
+      tag: rows.filter((r) => r.querySelector(".recent-agent-tag")).length,
+    };
+  });
+  check("⑤ 去重：「最近会话」列表不再含专家会话", recentDup.rabbit === 0 && recentDup.tag === 0, JSON.stringify(recentDup));
 
   /* ── ⑥ @ 补全唤起专家（useMemo deps 修复的回归） ── */
   const ta = await win.$(".composer-input");
