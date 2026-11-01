@@ -169,7 +169,7 @@ check("★ 分组标题渲染：组界变化时画组头（系统命令/技能/�
   check("★ 子对话继承专家（ConversationMenu onNewChild + newConversation agentId）", () => {
     const app = strip(fs.readFileSync("src/App.tsx", "utf-8"));
     assert.ok(app.includes("onNewChild"), "菜单缺子对话入口");
-    assert.ok(app.includes("新对话（继承本专家）"), "菜单文案缺失");
+    assert.ok(app.includes("新建子对话"), "菜单文案缺失");
     assert.ok((app.match(/rt\.newConversation\(undefined, aid\)/g) ?? []).length >= 2, "两处菜单都要接 newConversation(agentId)");
     const rt = strip(fs.readFileSync("src/usePiRuntime.ts", "utf-8"));
     assert.ok(rt.includes("agentId: agentId || undefined"), "pendingNew 未带 agentId");

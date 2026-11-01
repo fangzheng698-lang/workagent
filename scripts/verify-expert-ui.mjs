@@ -108,51 +108,65 @@ try {
   });
   console.log("  [diag2] settings:", JSON.stringify(diag2));
 
-  /* 发一条消息让会话有内容（侧栏只列有内容的会话） */
-  await win.evaluate(() => window.cerebro?.prompt?.("测试：一句话确认你是谁"));
-  await win.waitForTimeout(6000);
+  /* 发一条消息让会话有内容 —— 必须走真实 UI 键入（直通 IPC 会绕过 React 的 send()，
+   * pendingNew/会话创建这些渲染层逻辑全被跳过，测出来的不是用户路径） */
+  const typeAndSend = async (text) => {
+    const ta = win.locator(".composer-input");
+    await ta.click();
+    await ta.fill(text);
+    await ta.press("Enter");
+  };
+  await typeAndSend("测试：一句话确认你是谁");
+  await win.waitForTimeout(8000);
 
-  const convState = await win.evaluate(() => {
+  const convState = await win.evaluate(async () => {
+    const s = await window.cerebro?.settings?.();
     const rows = [...document.querySelectorAll(".recent-item")];
-    return rows.map((r) => ({
-      active: r.classList.contains("selected"),
-      hasCortex: !!r.querySelector("img.cortex-avatar"),
-      hasRabbit: !!r.querySelector("img.recent-agent-avatar"),
-      tag: r.querySelector(".recent-agent-tag")?.textContent ?? null,
-    }));
+    return {
+      boundKeys: Object.keys(s?.conversationAgents ?? {}),
+      rows: rows.map((r) => ({
+        id: r.getAttribute("data-conv"),
+        active: r.classList.contains("selected"),
+        hasCortex: !!r.querySelector("img.cortex-avatar"),
+        hasRabbit: !!r.querySelector("img.recent-agent-avatar"),
+        tag: r.querySelector(".recent-agent-tag")?.textContent ?? null,
+      })),
+    };
   });
-  const expertRow = convState.find((r) => r.active) ?? {};
-  check("② 当前会话左侧变成兔子头像", expertRow.hasRabbit === true, JSON.stringify(expertRow));
-  check("② 当前会话带「投标专家」名字徽标", expertRow.tag === "投标专家", String(expertRow.tag));
+  console.log("  [diag3] binding vs rows:", JSON.stringify(convState).slice(0, 500));
+  const rowList = convState.rows;
+  /* 同一会话可能渲染两处（专家分组区块 + 最近会话列表）；分组区块行只有头像没有名字徽标（设计如此）。 */
+  const activeRows = rowList.filter((r) => r.active);
+  const rabbitRow = activeRows.find((r) => r.hasRabbit) ?? {};
+  const taggedRow = activeRows.find((r) => r.tag != null) ?? {};
+  check("② 当前会话左侧变成兔子头像", rabbitRow.hasRabbit === true, JSON.stringify(rabbitRow));
+  check("② 当前会话带「投标专家」名字徽标", taggedRow.tag === "投标专家", String(taggedRow.tag));
 
   /* ── ③ 专家会话菜单有「新对话（继承本专家）」 ── */
-  const menuHasChild = await win.evaluate(() => {
-    const row = document.querySelector(".recent-item.selected");
-    if (!row) return { found: false };
-    const more = row.querySelector(".recent-more");
-    if (!more) return { found: false };
-    more.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    return { found: true };
-  });
-  await win.waitForTimeout(400);
+  /**
+   * 用 Playwright 真实点击（hover → more 按钮 → 菜单项）。
+   * dispatchEvent 模拟在 React 合成事件 + createPortal 场景下不稳（实测点不开菜单）。
+   * 选第一行 selected —— expert-group 区块行（DOM 顺序在前）。
+   */
+  const selRow = win.locator(".recent-item.selected").first();
+  await selRow.hover();
+  const moreBtn = selRow.locator(".recent-more");
+  await moreBtn.click({ force: true });
+  await win.waitForTimeout(500);
   const childText = await win.evaluate(() => {
     const menu = document.querySelector(".conv-more-menu");
     if (!menu) return null;
-    return [...menu.querySelectorAll("button")].map((b) => b.textContent?.trim() ?? "").find((t) => t.includes("新对话")) ?? null;
+    return [...menu.querySelectorAll("button")].map((b) => b.textContent?.trim() ?? "").find((t) => t.includes("子对话")) ?? null;
   });
-  check("③ 专家会话菜单有「新对话（继承本专家）」", childText === "新对话（继承本专家）", String(childText));
+  check("③ 专家会话菜单有「新建子对话」", childText === "新建子对话", String(childText));
 
-  /* 点击它：应该进入新建页，且 pendingNew 带了 bid-expert */
-  await win.evaluate(() => {
-    const menu = document.querySelector(".conv-more-menu");
-    const btn = [...(menu?.querySelectorAll("button") ?? [])].find((b) => (b.textContent ?? "").includes("新对话（继承本专家）"));
-    btn?.click();
-  });
-  await win.waitForTimeout(800);
+  /* 点击它（Playwright 真实点击——evaluate 的 btn.click() 不触发 React 合成事件）： */
+  await win.locator(".conv-more-menu button", { hasText: "新建子对话" }).first().click();
+  await win.waitForTimeout(1000);
 
-  /* 发一条消息触发建会话，然后检查新会话的专家身份 */
-  await win.evaluate(() => window.cerebro?.prompt?.("子对话测试：你现在的角色是什么"));
-  await win.waitForTimeout(6000);
+  /* 子对话首条消息：真实键入（消费 pendingNew → 建会话 → 继承专家） */
+  await typeAndSend("子对话测试：你现在的角色是什么");
+  await win.waitForTimeout(8000);
 
   const childState = await win.evaluate(() => {
     const rows = [...document.querySelectorAll(".recent-item")];
@@ -162,9 +176,72 @@ try {
       tag: r.querySelector(".recent-agent-tag")?.textContent ?? null,
     }));
   });
-  const childRow = childState.find((r) => r.active) ?? {};
-  check("③ 子对话自动继承专家：左侧仍是兔子头像", childRow.hasRabbit === true, JSON.stringify(childRow));
-  check("③ 子对话徽标仍是「投标专家」", childRow.tag === "投标专家", String(childRow.tag));
+  const childActive = childState.filter((r) => r.active);
+  const childRabbit = childActive.find((r) => r.hasRabbit) ?? {};
+  const childTag = childActive.find((r) => r.tag != null) ?? {};
+  check("③ 子对话在专家名下：左侧仍是兔子头像", childRabbit.hasRabbit === true, JSON.stringify(childRabbit));
+  check("③ 子对话徽标仍是「投标专家」", childTag.tag === "投标专家", String(childTag.tag));
+
+
+  /* ── ⑤ 专家区块：侧栏按专家分组，组头有 + 新建 ── */
+  await win.waitForTimeout(1000);
+  const sidebarDump = await win.evaluate(() => {
+    const scroll = document.querySelector(".recent-scroll");
+    return scroll ? scroll.innerHTML.slice(0, 1200) : "NO_SCROLL";
+  });
+  console.log("  [diag5] sidebar:", sidebarDump.replace(/class="/g, 'c="').slice(0, 900));
+  const groupState = await win.evaluate(async () => {
+    const groups = [...document.querySelectorAll(".expert-group")];
+    const s = await window.cerebro?.settings?.();
+    const diag = {
+      scrolls: document.querySelectorAll(".recent-scroll").length,
+      expertGroups: groups.length,
+      conversationAgents: s?.conversationAgents ?? null,
+      sidebarHasExpertSection: document.body.innerHTML.includes("expert-group"),
+    };
+    (window).__diag = diag;
+    return groups.map((g) => ({
+      name: g.querySelector(".expert-group-name")?.textContent ?? null,
+      avatar: !!g.querySelector(".expert-group-avatar"),
+      convCount: g.querySelectorAll(".recent-item").length,
+      hasAdd: !!g.querySelector(".expert-group-head .icon-button"),
+    }));
+  });
+  console.log("  [diag6]", JSON.stringify(await win.evaluate(() => (window).__diag)));
+  const bidGroup = groupState.find((g) => g.name === "投标专家");
+  check("⑤ 侧栏出现「投标专家」分组（兔子头像组头）", bidGroup != null && bidGroup.avatar === true, JSON.stringify(groupState));
+  check("⑤ 专家组下挂 >=2 个会话（原会话 + 子对话）", (bidGroup?.convCount ?? 0) >= 2, String(bidGroup?.convCount));
+
+  /* ── ⑥ @ 补全唤起专家（useMemo deps 修复的回归） ── */
+  const ta = await win.$(".composer-input");
+  await ta?.click();
+  await ta?.type("@", { delay: 40 });
+  await win.waitForTimeout(600);
+  const suggestTexts = await win.evaluate(() =>
+    [...document.querySelectorAll(".suggest-row b")].map((b) => b.textContent?.trim() ?? ""),
+  );
+  check("⑥ @ 弹出专家候选（含投标专家）", suggestTexts.includes("投标专家"), JSON.stringify(suggestTexts.slice(0, 6)));
+  const hasGroupHead = await win.evaluate(() =>
+    [...document.querySelectorAll(".suggest-group")].map((g) => g.textContent ?? "").join("/"),
+  );
+  check("⑥ @ 候选带「专家」组头", hasGroupHead.includes("专家"), hasGroupHead);
+  /* 收起弹层，避免影响后续 */
+  await ta?.press("Escape");
+  await win.evaluate(() => {
+    const ta = document.querySelector(".composer-input");
+    if (ta) { ta.value = ""; ta.dispatchEvent(new Event("input", { bubbles: true })); }
+  });
+
+  /* ── ⑦ 菜单文案 =「新建子对话」（无"继承"字样） ── */
+  const selRow7 = win.locator(".recent-item.selected").first();
+  await selRow7.hover();
+  await selRow7.locator(".recent-more").click({ force: true });
+  await win.waitForTimeout(500);
+  const childText7 = await win.evaluate(() => {
+    const menu = document.querySelector(".conv-more-menu");
+    return [...(menu?.querySelectorAll("button") ?? [])].map((b) => b.textContent?.trim() ?? "").find((t) => t.includes("对话")) ?? null;
+  });
+  check("⑦ 菜单项为「新建子对话」（无'继承'字样）", childText7 === "新建子对话", String(childText7));
 
   /* ── ④ 回普通对话：/expert coding 回底座，头像回到 Cortex ── */
   await win.evaluate(async () => {
@@ -172,8 +249,8 @@ try {
     const coding = (s?.agents ?? []).find((a) => a.id === "coding");
     return window.cerebro.applyPreset(coding);
   });
-  await win.evaluate(() => window.cerebro?.prompt?.("回到底座测试"));
-  await win.waitForTimeout(6000);
+  await typeAndSend("回到底座测试");
+  await win.waitForTimeout(8000);
   const backState = await win.evaluate(() => {
     const rows = [...document.querySelectorAll(".recent-item")];
     return rows.map((r) => ({ active: r.classList.contains("selected"), hasCortex: !!r.querySelector("img.cortex-avatar"), tag: r.querySelector(".recent-agent-tag")?.textContent ?? null }));
@@ -182,8 +259,9 @@ try {
   check("④ 切回底座后头像回到 Cortex", backRow.hasCortex === true, JSON.stringify(backRow));
   check("④ 底座会话无专家徽标", backRow.tag == null, String(backRow.tag));
 
+
   /* 截图存证 */
-  await win.screenshot({ path: path.resolve(".shot", "expert-ui-walkthrough.png"), fullPage: false });
+  await win.screenshot({ path: path.resolve(".shot", "expert-ui-v2.png"), fullPage: false });
   console.log("\n📸 截图: .shot/expert-ui-walkthrough.png");
 } finally {
   await app.close().catch(() => {});

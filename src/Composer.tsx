@@ -227,7 +227,12 @@ export function usePrefixComposer(opts: {
       ];
     }
     return [];
-  }, [state, skills, files]);
+    /**
+     * experts 必须进依赖：设置是异步加载的，首渲染时 experts=[]（空数组
+     * 引用稳定），漏了它 items 会**永远停在空专家列表**——@ 唤不起专家
+     * （用户实测抓到）。skills/files 同理是异步载入，但它们当时已在。
+     */
+  }, [state, skills, files, experts]);
 
   const recompute = (next: string, caret: number) => {
     const d = detectPrefix(next, caret);
