@@ -59,6 +59,29 @@ await runE2E("技能飞轮：库容治理", async (c) => {
 
     /* 清理：归档掉测试技能（留在 _archive，不删） */
     await page.evaluate(async () => window.cerebro.skillArchive("flywheel-probe"));
+
+    /* ── 开关语义（用户要求：飞轮必须可控、默认关） ── */
+    const def = await page.evaluate(async () => {
+      /* 新会话默认读不到用户配置 → settings 里的默认值必须是关 */
+      const s = await window.cerebro.settings();
+      return { enabled: s?.skillFlywheel?.enabled === true, budget: s?.skillFlywheel?.budget };
+    });
+    c.ok("飞轮默认关闭", def.enabled === false, `enabled=${def.enabled}`);
+
+    /* 开启 + 预算生效 */
+    await page.evaluate(async () => {
+      await window.cerebro.saveSettings({ skillFlywheel: { enabled: true, budget: 25 } });
+    });
+    const on = await page.evaluate(async () => {
+      const s = await window.cerebro.settings();
+      return { enabled: s?.skillFlywheel?.enabled === true, budget: s?.skillFlywheel?.budget };
+    });
+    c.ok("开启后预算落盘（25）", on.enabled === true && on.budget === 25, `budget=${on.budget}`);
+
+    /* 恢复默认关 */
+    await page.evaluate(async () => {
+      await window.cerebro.saveSettings({ skillFlywheel: { enabled: false, budget: 40 } });
+    });
   } finally {
     await close();
   }

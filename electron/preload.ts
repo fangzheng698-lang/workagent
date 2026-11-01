@@ -141,6 +141,10 @@ contextBridge.exposeInMainWorld("cerebro", {
   schedulesNextRun: (id: string) => ipcRenderer.invoke("schedules:next-run", id),
   /** 系统目录选择器（审计报告输出位置等）。取消返回空串。 */
   pickDirectory: () => ipcRenderer.invoke("cerebro:pick-dir"),
+  /** 技能飞轮状态：库容/淘汰候选/归档清单（ADR-0013 P1）。 */
+  skillFlywheel: () => ipcRenderer.invoke("cerebro:skill:flywheel", {}),
+  skillArchive: (name: string) => ipcRenderer.invoke("cerebro:skill:archive", { name }),
+  skillRevive: (dirPath: string) => ipcRenderer.invoke("cerebro:skill:revive", { dirPath }),
   /** 导出当前会话的可验证审计报告（ADR-0013；需在设置开启并选目录）。 */
   proofExport: (conversationId?: string) => ipcRenderer.invoke("cerebro:proof:export", conversationId),
   /** 专家巡检：扫本机未导入的专家。 */

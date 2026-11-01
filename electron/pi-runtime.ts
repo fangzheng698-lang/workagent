@@ -627,6 +627,8 @@ export interface RuntimeOptions {
   memoryAutoExtract?: boolean;
   /** 技能写入审批。默认开：先出确认卡。显式 false 才直接安装。 */
   skillWriteApproval?: boolean;
+  /** 技能飞轮（ADR-0013 P1）。默认关：库满自动归档是替用户做决定，须显式开启。 */
+  skillFlywheel?: { enabled: boolean; budget?: number };
   /**
    * 压缩后自动重读关键文件（默认开）。
    *
@@ -8483,8 +8485,13 @@ export class PiRuntime {
    */
   private flywheelAdmission(newName: string): { allowed: boolean; reason?: string } {
     try {
+      /**
+       * 开关语义（用户要求）：飞轮是**可控功能**，默认关。
+       * off = 只保留统计与手动归档/复活，新建永不被拦、永不自动归档。
+       */
+      if (this.opts.skillFlywheel?.enabled !== true) return { allowed: true };
       const root = this.skillsRoot();
-      const st = flywheelState(root);
+      const st = flywheelState(root, this.opts.skillFlywheel?.budget ?? 40);
       if (st.total < st.budget) return { allowed: true };
       const candidates = this.flywheelCandidates();
       const decision = decideAdmission(st, [], candidates);
