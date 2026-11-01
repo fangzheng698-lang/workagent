@@ -690,6 +690,8 @@ app.whenReady().then(() => {
     if (patch.conversationId) identity.conversationId = patch.conversationId;
     // 安全中心配置热更：保存即生效，不等重启（与 setTrust 同一条理）
     if (patch.security && runtime) runtime.setSecurityConfig(settings.security ?? patch.security);
+    // 技能飞轮热更（ADR-0013 P1）：开关/预算保存即生效，不等重启
+    if (patch.skillFlywheel && runtime) runtime.setSkillFlywheel(patch.skillFlywheel);
     return settings;
   });
 
