@@ -739,7 +739,7 @@ app.whenReady().then(() => {
             gateway: settings.gateway,
             memoryEnabled: settings.memoryEnabled !== false,
             memoryAutoExtract: settings.memoryAutoExtract !== false,
-            skillWriteApproval: settings.skillWriteApproval === true,
+            skillWriteApproval: settings.skillWriteApproval !== false,
             /**
              * L1 轻量清理开关。从 settings 读回，**不接收渲染层在
              * pi:start 里传的值** —— 理由同 memoryBudget / policy：
@@ -1278,6 +1278,22 @@ app.whenReady().then(() => {
     });
     runtime?.setMemoryAutoExtract(payload.enabled === true);
     return { ok: true as const, enabled: payload.enabled === true };
+  });
+
+  /**
+   * 技能沉淀审批：落盘 + 即时生效。
+   *
+   * 默认开。关了之后重复做法会直接安装，用户看不到确认卡。
+   * 所以这里必须把显式 false 写进设置文件，不能只改运行时。
+   */
+  ipcMain.handle("cerebro:skill:approval", (_e, payload: { enabled: boolean }) => {
+    const enabled = payload.enabled !== false;
+    settings = saveSettings(app.getPath("userData"), {
+      ...settings,
+      skillWriteApproval: enabled,
+    });
+    runtime?.setSkillWriteApproval(enabled);
+    return { ok: true as const, enabled };
   });
 
   /**

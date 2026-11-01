@@ -622,7 +622,7 @@ export interface RuntimeOptions {
    * 显式 false 才关。未配置网关 / 萃取失败时静默跳过，不阻塞对话。
    */
   memoryAutoExtract?: boolean;
-  /** 技能写入审批。默认关：草案可直接安装，但仍走审查。 */
+  /** 技能写入审批。默认开：先出确认卡。显式 false 才直接安装。 */
   skillWriteApproval?: boolean;
   /**
    * 压缩后自动重读关键文件（默认开）。
@@ -7748,6 +7748,11 @@ export class PiRuntime {
   /** 切换自动记忆萃取（即时生效，无需重启）。 */
   setMemoryAutoExtract(enabled: boolean): void {
     this.opts = { ...this.opts, memoryAutoExtract: enabled };
+  }
+
+  /** 切换技能沉淀审批（即时生效，无需重启）。 */
+  setSkillWriteApproval(enabled: boolean): void {
+    this.opts = { ...this.opts, skillWriteApproval: enabled };
   }
 
   /**

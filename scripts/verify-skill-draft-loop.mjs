@@ -5,7 +5,7 @@
  *
  *   回合收尾 noteSkillDraft()
  *     → decideSkillDraft（≥2 实步骤 + 重复成功/被纠正才产草案）
- *     → skillWriteApproval 开 → 发卡等确认；关 → 直接装（仍过审查）
+ *     → skillWriteApproval 缺省/开 → 发卡等确认；显式关 → 直接装（仍过审查）
  *     → confirmSkillDraft：update 走 installSkillFrom 审查，create 写骨架
  *     → UI 收 skill-draft 事件渲染卡，confirmSkillDraft 回传后反馈
  *
@@ -41,6 +41,8 @@ const upr = strip(fs.readFileSync(path.join(ROOT, "src/usePiRuntime.ts"), "utf-8
 const chat = strip(fs.readFileSync(path.join(ROOT, "src/pages/ChatPage.tsx"), "utf-8"));
 const preload = strip(fs.readFileSync(path.join(ROOT, "electron/preload.ts"), "utf-8"));
 const main = strip(fs.readFileSync(path.join(ROOT, "electron/main.ts"), "utf-8"));
+const settingsStore = strip(fs.readFileSync(path.join(ROOT, "electron/cerebro/settings-store.ts"), "utf-8"));
+const settingsPage = strip(fs.readFileSync(path.join(ROOT, "src/pages/SettingsPage.tsx"), "utf-8"));
 
 /* ══════ 1. 发出方（主进程） ══════ */
 
@@ -48,10 +50,12 @@ check("回合收尾真的调 decideSkillDraft（不是死代码）", () => {
   assert.ok(/decideSkillDraft\(\{/.test(rt), "pi-runtime 未调用 decideSkillDraft");
   assert.ok(/this\.pendingSkillDraft = decision\.draft/.test(rt), "草案未暂存");
 });
-check("审批开 → 发卡；审批关 → 直接装（两条路都在）", () => {
+check("缺省/开 → 发卡；显式关 → 直接装（两条路都在）", () => {
   assert.ok(/skillDraftNeedsCard\(this\.opts\.skillWriteApproval\)/.test(rt), "未按审批开关分流");
   assert.ok(/emit\(\{ type: "skill-draft"/.test(rt), "未发 skill-draft 事件");
   assert.ok(/confirmSkillDraft\(true\)/.test(rt), "审批关时未直接确认安装");
+  assert.ok(/skillWriteApproval: settings\.skillWriteApproval !== false/.test(main),
+    "启动时缺省必须按开处理");
 });
 check("列表不展示 .installing- 残留，删除把卡片文件路径传下去", () => {
   assert.ok(/isInstallLeftover\(path\.basename\(path\.dirname\(s\.filePath/.test(rt),
@@ -68,6 +72,15 @@ check("update 草案必须再过安装审查（不能直接覆盖）", () => {
 
 /* ══════ 2. IPC 边界（preload → main → runtime） ══════ */
 
+check("默认开，且设置页能关掉", () => {
+  assert.ok(/skillWriteApproval: true/.test(settingsStore), "默认值不是开");
+  assert.ok(/skillWriteApproval: \(payload: \{ enabled: boolean \}\)/.test(preload), "preload 未暴露开关");
+  assert.ok(/cerebro:skill:approval/.test(main), "main 未落盘审批开关");
+  assert.ok(/setSkillWriteApproval\(enabled: boolean\)/.test(rt), "运行时不能即时切换");
+  assert.ok(/技能沉淀需确认/.test(settingsPage), "设置页没有确认开关");
+  assert.ok(/rt\.setSkillWriteApproval\(\{ enabled: next \}\)/.test(settingsPage),
+    "设置页开关没有接到即时生效的入口");
+});
 check("preload 暴露 confirmSkillDraft", () => {
   assert.ok(/confirmSkillDraft: \(confirmed: boolean\)/.test(preload), "preload 未暴露");
 });
@@ -219,10 +232,10 @@ check("update 确认后仍走 needs-review（不假称已安装）", () => {
   });
   assert.equal(r.status, "needs-review");
 });
-check("skillWriteApproval=true 必须发卡", () => {
+check("缺省和开着必须发卡，只有显式关才直接装", () => {
   assert.equal(SD.skillDraftNeedsCard(true), true);
+  assert.equal(SD.skillDraftNeedsCard(undefined), true);
   assert.equal(SD.skillDraftNeedsCard(false), false);
-  assert.equal(SD.skillDraftNeedsCard(undefined), false);
 });
 
 fs.rmSync(tmp, { recursive: true, force: true });

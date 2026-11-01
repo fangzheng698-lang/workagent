@@ -329,6 +329,8 @@ export default function SettingsPage({
   const [memUserPath, setMemUserPath] = useState("");
   /** 自动萃取开关。读回设置前先按默认开显示，避免闪成关。 */
   const [memAuto, setMemAuto] = useState(true);
+  /** 技能沉淀审批。缺省即开，读回后再按设置文件纠正。 */
+  const [skillApproval, setSkillApproval] = useState(true);
   const [memExtracting, setMemExtracting] = useState(false);
 
   /* ── 上下文管理：L1 轻量清理（默认关） ── */
@@ -414,6 +416,11 @@ export default function SettingsPage({
     // 只在进入设置页时拉一次；保存后由本地状态接管
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (!rt.settings) return;
+    setSkillApproval(rt.settings.skillWriteApproval !== false);
+  }, [rt.settings]);
 
   const connText = rt.conn === "ready" ? "已连接" : rt.conn === "error" ? "启动失败" : rt.conn === "unavailable" ? "非 Electron 环境" : "启动中";
 
@@ -618,6 +625,27 @@ export default function SettingsPage({
                     notify(next ? "已开启自动记忆萃取" : "已关闭自动记忆萃取");
                   })()}>
                   {memAuto ? <><Check size={12} /> 开</> : "关"}
+                </button>
+              </div>
+
+              <div className="setting-row">
+                <div>
+                  <b>技能沉淀需确认</b>
+                  <small>默认开启。重复做法会先出确认卡，未确认不写入。关掉后直接安装，仍走审查</small>
+                </div>
+                <button className={`switch ${skillApproval ? "on" : ""}`}
+                  onClick={() => void (async () => {
+                    const next = !skillApproval;
+                    setSkillApproval(next);
+                    const r = await rt.setSkillWriteApproval({ enabled: next });
+                    if (!r.ok) {
+                      setSkillApproval(!next);
+                      notify("切换失败");
+                      return;
+                    }
+                    notify(next ? "新技能会先请你确认" : "已关闭确认，重复做法将直接安装");
+                  })()}>
+                  {skillApproval ? <><Check size={12} /> 开</> : "关"}
                 </button>
               </div>
 
