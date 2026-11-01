@@ -26,6 +26,7 @@ import { collapseEmptySidebarConvs, conversationDateLabel, conversationHoverSnip
 import WorkspacePicker from "./WorkspacePicker";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
+import SchedulesPage from "./pages/SchedulesPage";
 import SettingsPage from "./pages/SettingsPage";
 
 /**
@@ -46,6 +47,7 @@ const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
    *   项目记忆同一处。不再单独占一栏。
    */
   { id: "experts", label: "专家·工具·技能", icon: Bot },
+  { id: "schedules", label: "定时任务", icon: ListChecks },
   { id: "settings", label: "设置", icon: Settings },
 ];
 
@@ -1119,6 +1121,7 @@ export default function App() {
           </ChatPage>
         )}
         {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} />}
+        {page === "定时任务" && <SchedulesPage rt={rt} notify={notify} />}
         {page === "设置" && <SettingsPage rt={rt} notify={notify} initialTab={settingsTab} />}
 
         <footer className="app-footer">

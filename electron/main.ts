@@ -517,6 +517,14 @@ app.whenReady().then(() => {
   ipcMain.handle("schedules:set-enabled", (_e, payload: { id: string; enabled: boolean }) => ({
     ok: scheduleStore.setEnabled(String(payload.id), Boolean(payload.enabled)),
   }));
+  ipcMain.handle("schedules:run-now", async (_e, id: string) => {
+    try {
+      return await scheduleStore.runNow(String(id));
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+  ipcMain.handle("schedules:history", (_e, limit?: number) => scheduleStore.history(Number(limit) || 50));
   ipcMain.handle("schedules:next-run", (_e, id: string) => {
     const e = scheduleStore.list().find((x) => x.id === id);
     return e ? scheduleStore.nextRunAt(e) : null;

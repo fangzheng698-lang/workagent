@@ -91,6 +91,10 @@ const DEFAULT_BATCH = [
    */
   { name: "verify-session-status-e2e",    est: 90,  what: "同应用多会话：查看会话恢复原审批卡 / 黄蓝 / 结束回日期" },
 { name: "verify-sidebar-menu-e2e",      est: 60,  what: "侧栏三点菜单不白屏 / 悬停卡片正常字重 / 摘要慢滚" },
+{ name: "verify-schedules-nav-e2e",     est: 45,  what: "定时任务是主导航独立页，设置页不再有该标签" },
+{ name: "verify-schedules-page-e2e",    est: 75,  what: "定时任务页：双列卡片/筛选/搜索/开关/倒计时/批量/运行记录" },
+{ name: "verify-experts-market-e2e",    est: 75,  what: "专家市场：卡片/筛选/排序/详情弹层/专家团创建与任务弹层" },
+{ name: "verify-expert-team-relay-e2e", est: 60,  what: "专家团接力隔离：会话不变/工具按棒切换/记忆域跟随" },
   /**
    * 思考块展示（历史回填 / 折叠可辨识 / 展开看全文 / 面板只元数据）。
    *
