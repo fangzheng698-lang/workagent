@@ -78,6 +78,7 @@
     "verify:mae2e": "node scripts/verify-multi-agent-e2e.mjs",
     "verify:agprogress": "node scripts/verify-agent-progress.mjs",
     "verify:plus": "node scripts/verify-plus-menu.mjs",
+    "verify:history-nav": "node scripts/verify-history-nav.mjs",
     "verify:drop": "node scripts/verify-drop-attach.mjs",
     "verify:skillquality": "node scripts/verify-skill-quality.mjs",
     "verify:rewind": "node scripts/verify-rewind.mjs",
