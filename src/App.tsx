@@ -273,6 +273,8 @@ export default function App() {
   const [batchSelected, setBatchSelected] = useState<string[]>([]);
   /** 展开过的空会话分组（按日期）。默认收起，避免一排相同的「新建对话」。 */
   const [openEmptyGroups, setOpenEmptyGroups] = useState<Record<string, boolean>>({});
+  /** 专家分组折叠状态（默认展开——专家名下的对话就是要先看到的）。 */
+  const [openExpertGroups, setOpenExpertGroups] = useState<Record<string, boolean>>({});
   const tenantId = rt.settings?.tenantId ?? "";
   useEffect(() => {
     setSessionMeta(loadMeta(localStorage, sessionMetaKey(tenantId)));
@@ -713,7 +715,7 @@ export default function App() {
                                         setIsHome(true);
                                         setHomeByUser(true);
                                         setPage("新建任务");
-                                        notify(`新对话已就绪：沿用「${(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? aid}」专家`);
+                                        notify(`新子对话已就绪：「${(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? aid}」专家`);
                                       } : undefined;
                                     })()}
                                   />
@@ -730,6 +732,110 @@ export default function App() {
                 })
               )}
             </div>
+
+              {/*
+                ★ 专家区块：每个非底座专家一个可折叠分组，组下挂它的会话。
+
+                为什么按专家分组（而不是按时间平铺）：用户对齐 qclaw 的
+                心智是"专家名下有哪些对话"——对话是专家能力的应用场景。
+                组头 + 号 = 在该专家下新建对话（独立的对话，基于该专家
+                的能力，不是"继承"什么——对话之间互相独立）。
+              */}
+              {(() => {
+                const expertSections = (rt.settings?.agents ?? [])
+                  .filter((a) => a.id !== "coding")
+                  .map((a) => ({
+                    agent: a,
+                    convs: grouped.loose.filter(
+                      (c) => (rt.settings?.conversationAgents?.[c.id] ?? "coding") === a.id,
+                    ),
+                  }))
+                  .filter((s) => s.convs.length > 0);
+                if (expertSections.length === 0) return null;
+                return expertSections.map(({ agent, convs }) => {
+                  const open = openExpertGroups[agent.id] ?? true;
+                  return (
+                    <div key={agent.id} className="expert-group">
+                      <div className="expert-group-head" onClick={() =>
+                        setOpenExpertGroups((prev) => ({ ...prev, [agent.id]: !open }))}>
+                        {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        <img className="expert-group-avatar" src={expertBadgeUrl} alt="" draggable={false} />
+                        <span className="expert-group-name">{agent.name}</span>
+                        <small className="proj-count">{convs.length}</small>
+                        <button className="icon-button" title={`以「${agent.name}」新建对话（独立对话，基于该专家的能力）`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            rt.newConversation(undefined, agent.id);
+                            setIsHome(true);
+                            setHomeByUser(true);
+                            setPage("新建任务");
+                          }}>
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                      {open && (
+                        <div className="proj-convs">
+                          {orderConversations(convs, sessionMeta, { showArchived }).map((c) => {
+                            const tone = rowTone(c.id);
+                            return (
+                              <ConversationRow key={c.id}
+                                convId={c.id}
+                                className={`recent-item sub ${c.active ? "selected" : ""} ${batchSelected.includes(c.id) ? "batched" : ""} ${tone}`}
+                                title={conversationListLabel(c.id, c.title)}
+                                preview={c.preview}
+                                where={agent.name}
+                                files={c.files}
+                                updatedAt={c.updatedAt}
+                                onClick={() => batchMode ? toggleBatch(c.id) : void switchConversation(c.id)}>
+                                {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
+                                <img className="recent-agent-avatar" src={expertBadgeUrl} alt="" draggable={false} />
+                                <SidebarTitle text={conversationListLabel(c.id, c.title)} />
+                                {tone === "confirming"
+                                  ? <span className="recent-run confirm" title="需要确认" />
+                                  : tone === "running"
+                                    ? <span className="recent-run" title="运行中" />
+                                    : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
+                                {!batchMode && (
+                                  <ConversationMenu
+                                    id={c.id}
+                                    path={c.path}
+                                    label={conversationListLabel(c.id, c.title)}
+                                    active={c.active}
+                                    pinned={isPinned(sessionMeta, c.id)}
+                                    archived={isArchived(sessionMeta, c.id)}
+                                    movable={false}
+                                    projects={projects}
+                                    onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
+                                    onArchive={() => archiveOne(c.id)}
+                                    onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
+                                    onDelete={() => void removeConversation(c.id)}
+                                    onRename={(title) => renameConversation(c.id, title)}
+                                    onShare={() => void shareConversation(c.id, conversationListLabel(c.id, c.title))}
+                                    onOpenWindow={() => void openConversationWindow(c.id)}
+                                    onMove={(projectId) => void moveConversation(c.id, projectId)}
+                                    onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
+                                    onViewTrace={() => { void viewTraceOf(c.id, ""); }}
+                                    onNewChild={(() => {
+                                      const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
+                                      return aid !== "coding" ? () => {
+                                        rt.newConversation(undefined, aid);
+                                        setIsHome(true);
+                                        setHomeByUser(true);
+                                        setPage("新建任务");
+                                        notify(`新子对话已就绪：「${agent.name}」专家`);
+                                      } : undefined;
+                                    })()}
+                                  />
+                                )}
+                              </ConversationRow>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                });
+              })()}
 
               <div className="section-label">
                 最近会话
@@ -850,7 +956,7 @@ export default function App() {
                               setIsHome(true);
                               setHomeByUser(true);
                               setPage("新建任务");
-                              notify(`新对话已就绪：沿用「${(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? aid}」专家`);
+                              notify(`新子对话已就绪：「${(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? aid}」专家`);
                             } : undefined;
                           })()}
                         />
@@ -1230,8 +1336,8 @@ function ConversationMenu({
           <div className="menu-backdrop conv-menu-backdrop" onClick={(e) => { e.stopPropagation(); close(); }} />
           <div className="conv-more-menu" style={{ left: pos.x, top: pos.y }} role="menu" onClick={(e) => e.stopPropagation()}>
             {onNewChild && (
-              <button type="button" title="新建一个使用同一专家的对话" onClick={() => { onNewChild(); close(); }}>
-                <Plus size={15} /> 新对话（继承本专家）
+              <button type="button" title="在此专家名下新建一个独立对话" onClick={() => { onNewChild(); close(); }}>
+                <Plus size={15} /> 新建子对话
               </button>
             )}
             <button type="button" onClick={() => { onPin(); close(); }}>
