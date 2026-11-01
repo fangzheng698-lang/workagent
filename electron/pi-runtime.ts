@@ -133,6 +133,7 @@ import {
   type SkillMeta,
 } from "./cerebro/skill-installer.js";
 import { filterSkillsByDomain } from "./cerebro/skill-domains.js";
+import { resolveBundledOfficeSkillsDir, seedOfficeSkills } from "./cerebro/office-skills.js";
 import { renderCapabilityNotice, type CatalogMcpServer, type CatalogSkill } from "./cerebro/capability-catalog.js";
 import { residentToolNames } from "./cerebro/capability-install.js";
 import { buildCapabilitySearchTool, buildInstallCapabilityTool } from "./cerebro/capability-tools.js";
@@ -1575,6 +1576,31 @@ export class PiRuntime {
 
     const agentDir = this.gateway ? path.join(app.getPath("userData"), "agent") : getAgentDir();
     fs.mkdirSync(agentDir, { recursive: true });
+    /**
+     * 办公四件套补种。Pi 只扫 agentDir/skills，而那是本机目录 ——
+     * 重装、换机器、或第一次启动都不会自带 pptx/docx/xlsx/pdf。
+     * 缺才补，已有不覆盖（用户改过或卸掉的不抢回来）。
+     * 失败只记日志：缺一件办公技能不该挡住对话。
+     */
+    try {
+      const seeded = seedOfficeSkills(
+        path.join(agentDir, "skills"),
+        resolveBundledOfficeSkillsDir({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appPath: app.getAppPath(),
+          cwd: process.cwd(),
+        }),
+      );
+      if (seeded.seeded.length > 0) {
+        console.log(`[cerebro] 已补种办公技能：${seeded.seeded.join(", ")}`);
+      }
+      if (seeded.missing.length > 0) {
+        console.warn(`[cerebro] 出厂办公技能缺失：${seeded.missing.join(", ")}`);
+      }
+    } catch (e) {
+      console.warn(`[cerebro] 办公技能补种失败：${(e as Error).message}`);
+    }
 
     /**
      * 模型运行时。
