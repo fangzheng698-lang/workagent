@@ -785,6 +785,9 @@ export interface CerebroBridge {
   schedulesRunNow(id: string): Promise<{ ok: boolean; error?: string }>;
   schedulesHistory(limit?: number): Promise<Array<{ at: string; id: string; name: string; phase: string; result?: string; manual?: boolean }>>;
   schedulesNextRun(id: string): Promise<string | null>;
+  /* ── 专家巡检 ── */
+  expertsScan(): Promise<{ scannedAt: string; root: string; experts: Array<{ dir: string; name: string; desc: string; emoji: string; absPath: string; imported: boolean; matchedPresetId?: string }> }>;
+  expertsImport(dir: string): Promise<{ ok: boolean; preset?: unknown; error?: string }>;
 
   start(opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }): Promise<
     | { ok: true; workspace: string; tenantId: string; conversationId: string; model?: string }

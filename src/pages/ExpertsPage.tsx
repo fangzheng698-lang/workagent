@@ -13,7 +13,7 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import {
-  Check, ChevronRight, FolderOpen, Pencil, Play, Plus, RefreshCw, Save, ShieldAlert,
+  Check, ChevronRight, FolderInput, FolderOpen, Pencil, Play, Plus, RefreshCw, Save, Search, ShieldAlert,
   Sparkles, Trash2, Wrench, X, Bot, Plug, Users, Zap, MessageSquarePlus,
 } from "lucide-react";
 import type { AgentPreset, McpServerInfo, SkillInfo } from "../bridge";
@@ -89,6 +89,39 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
   const [category, setCategory] = useState<string>("all");
   const [detail, setDetail] = useState<AgentPreset | null>(null);
   const [creating, setCreating] = useState(false);
+  /* 专家巡检：扫本机 ~/.qclaw/agents 下未导入的专家 */
+  const [scanOpen, setScanOpen] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [scanResult, setScanResult] = useState<import("../bridge").CerebroBridge["expertsScan"] extends (...a: never[]) => Promise<infer R> ? R | null : null>(null);
+  const [importing, setImporting] = useState("");
+
+  const runScan = async () => {
+    setScanOpen(true);
+    setScanning(true);
+    try {
+      const r = await window.cerebro?.expertsScan?.();
+      setScanResult(r ?? null);
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const importExpert = async (dir: string, name: string) => {
+    setImporting(dir);
+    try {
+      const r = await window.cerebro?.expertsImport?.(dir);
+      if (r?.ok) {
+        notify(`已导入「${name}」——在专家列表里可召唤或编入专家团`);
+        /* 重拉设置让新预设立刻出现在市场 */
+        await rt.saveSettings({} as never);
+        await runScan();
+      } else {
+        notify(`导入失败：${r?.error ?? "未知"}`);
+      }
+    } finally {
+      setImporting("");
+    }
+  };
   /* 编辑态沿用旧的表单（专家团与单个专家共用同一份编辑器） */
   const [draft, setDraft] = useState<AgentPreset | null>(null);
 
@@ -100,11 +133,46 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
     return n;
   }, [rt.settings]);
 
+  /**
+   * 分类 = 出厂域（出现过的）+ 用户自建域（customDomains 全量）。
+   * 自建域即使还没专家引用也显示——空分类提示"点新建专家"比消失更友好。
+   */
   const categories = useMemo(() => {
     const seen = new Set<string>();
     for (const p of presets) for (const d of p.domains ?? []) seen.add(d);
-    return [...seen].sort((a, b) => CATEGORY_ORDER.indexOf(a) - CATEGORY_ORDER.indexOf(b));
-  }, [presets]);
+    for (const d of rt.settings?.customDomains ?? []) seen.add(d);
+    const customFirst = rt.settings?.customDomains ?? [];
+    return [...seen].sort((a, b) => {
+      const ia = CATEGORY_ORDER.indexOf(a), ib = CATEGORY_ORDER.indexOf(b);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      // 都不在出厂序里（自定义域）：按 customDomains 声明序
+      return customFirst.indexOf(a) - customFirst.indexOf(b);
+    });
+  }, [presets, rt.settings]);
+
+  /** 新建自定义业务域（settings.customDomains 落盘）。 */
+  const addCustomDomain = async (name: string) => {
+    const d = name.trim();
+    if (!d || !rt.settings) return;
+    if ((rt.settings.customDomains ?? []).includes(d) || d in DOMAIN_LABEL) { notify(`域「${d}」已存在`); return; }
+    await rt.saveSettings({ customDomains: [...(rt.settings.customDomains ?? []), d] });
+    notify(`已新增业务域「${d}」`);
+  };
+  /** 删除自定义业务域（引用它的 preset.domains 同步移除该标签）。 */
+  const removeCustomDomain = async (d: string) => {
+    if (!rt.settings) return;
+    await rt.saveSettings({
+      customDomains: (rt.settings.customDomains ?? []).filter((x) => x !== d),
+      agents: rt.settings.agents.map((a) => ({ ...a, domains: (a.domains ?? []).filter((x) => x !== d) })),
+    } as never);
+    if (category === d) setCategory("all");
+    notify(`已删除业务域「${d}」`);
+  };
+  /** [新建域] 输入态。 */
+  const [domainAdding, setDomainAdding] = useState(false);
+  const [domainDraft, setDomainDraft] = useState("");
 
   const shown = useMemo(() => {
     let list = presets;
@@ -198,6 +266,9 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
                   <button key={k} className={`mkt-sort-item ${sort === k ? "active" : ""}`} onClick={() => setSort(k)}>{label}</button>
                 ))}
               </div>
+              <button className="secondary-button" onClick={() => void runScan()} title="扫描本机目录，发现还没导入的专家">
+                <Search size={13} /> 巡检
+              </button>
               <button className="secondary-button" onClick={startCreate} disabled={!rt.settings}>
                 <Plus size={13} /> 新建专家
               </button>
@@ -215,11 +286,35 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
           {/* ── 分类筛选 ── */}
           <div className="mkt-cats">
             <button className={`mkt-cat ${category === "all" ? "active" : ""}`} onClick={() => setCategory("all")}>全部</button>
-            {categories.map((d) => (
-              <button key={d} className={`mkt-cat ${category === d ? "active" : ""}`} onClick={() => setCategory(d)}>
-                {DOMAIN_LABEL[d] ?? d}
+            {categories.map((d) => {
+              const custom = (rt.settings?.customDomains ?? []).includes(d);
+              return (
+                <span key={d} className="mkt-cat-wrap">
+                  <button className={`mkt-cat ${category === d ? "active" : ""}`} onClick={() => setCategory(d)}>
+                    {DOMAIN_LABEL[d] ?? d}
+                  </button>
+                  {custom && (
+                    <button className="mkt-cat-del" title={`删除业务域「${d}」`} onClick={() => void removeCustomDomain(d)}>×</button>
+                  )}
+                </span>
+              );
+            })}
+            {domainAdding ? (
+              <span className="mkt-cat-add">
+                <input autoFocus value={domainDraft} placeholder="业务域名称" maxLength={12}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") { void addCustomDomain(domainDraft); setDomainAdding(false); setDomainDraft(""); }
+                    if (e.key === "Escape") { setDomainAdding(false); setDomainDraft(""); }
+                  }}
+                  onChange={(e) => setDomainDraft(e.target.value)} />
+                <button onClick={() => { void addCustomDomain(domainDraft); setDomainAdding(false); setDomainDraft(""); }}>确定</button>
+                <button onClick={() => { setDomainAdding(false); setDomainDraft(""); }}>取消</button>
+              </span>
+            ) : (
+              <button className="mkt-cat mkt-cat-new" title="新建自定义业务域（专家与技能都可归入）" onClick={() => setDomainAdding(true)}>
+                <Plus size={11} /> 业务域
               </button>
-            ))}
+            )}
           </div>
 
           {!rt.settings ? (
@@ -266,6 +361,50 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
         </>
       ) : (
         <ExpertTeams rt={rt} notify={notify} onPickExpert={setDetail} creating={creating} setCreating={setCreating} />
+      )}
+
+      {/* ── 专家巡检弹层 ── */}
+      {scanOpen && (
+        <>
+          <div className="menu-backdrop conv-menu-backdrop" onClick={() => setScanOpen(false)} />
+          <div className="mkt-detail" role="dialog" aria-label="专家巡检">
+            <button className="icon-button mkt-detail-close" onClick={() => setScanOpen(false)}><X size={16} /></button>
+            <div className="mkt-detail-head">
+              <div className="agent-icon big violet"><Users size={24} /></div>
+              <div>
+                <h3>本机专家巡检</h3>
+                <small className="muted-text">
+                  {scanResult ? `扫描 ${scanResult.root} · ${new Date(scanResult.scannedAt).toLocaleTimeString()}` : "正在扫描…"}
+                </small>
+              </div>
+            </div>
+            {scanning ? (
+              <p className="muted-text">扫描中…</p>
+            ) : !scanResult || scanResult.experts.length === 0 ? (
+              <p className="muted-text">本机目录里没有发现带画像的专家（~/.qclaw/agents/*/IDENTITY.md）。</p>
+            ) : (
+              <div className="mkt-detail-section">
+                <b><Sparkles size={13} /> 发现 {scanResult.experts.length} 个专家画像</b>
+                {scanResult.experts.map((e) => (
+                  <div key={e.dir} className="scan-row">
+                    <span className="scan-emoji">{e.emoji || "🤖"}</span>
+                    <div className="scan-main">
+                      <b>{e.name}{e.imported && <span className="scan-in">已导入</span>}</b>
+                      <small>{e.desc || e.dir}{e.matchedPresetId ? ` · 对应「${e.matchedPresetId}」` : ""}</small>
+                      <small className="scan-path">{e.absPath}</small>
+                    </div>
+                    {!e.imported && (
+                      <button className="mkt-summon" disabled={importing === e.dir} onClick={() => void importExpert(e.dir, e.name)}>
+                        {importing === e.dir ? "导入中…" : "导入"}
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <small className="muted-text">导入 = 把画像复制成 Cortex 预设（源目录只读不动）。导入后可在专家团里编入接力。</small>
+              </div>
+            )}
+          </div>
+        </>
       )}
 
       {/* ── 详情弹层（WorkBuddy 同款结构） ── */}
@@ -330,9 +469,12 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
             </div>
           </div>
           <div className="field-row">
-            <label>技能域（卡片标签与技能过滤都来自这里）</label>
+            <label>技能域（卡片标签与技能过滤都来自这里；可多选，第一个是记忆主域）</label>
             <div className="tool-picker">
-              {CATEGORY_ORDER.map((d) => {
+              {[
+                ...CATEGORY_ORDER,
+                ...(rt.settings?.customDomains ?? []).filter((d) => !CATEGORY_ORDER.includes(d as never)),
+              ].map((d) => {
                 const on = (draft.domains ?? []).includes(d);
                 return (
                   <button key={d} className={`tool-pick ${on ? "on" : ""}`}
@@ -921,11 +1063,28 @@ function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void })
   const [busy, setBusy] = useState(false);
   const [skillAdding, setSkillAdding] = useState(false);
   const [skillDraft, setSkillDraft] = useState({ name: "", description: "" });
+  /** 正在"移到域"的技能名（卡片上展开域选择器）。 */
+  const [moving, setMoving] = useState<string | null>(null);
 
   const reload = async () => {
     setBusy(true);
     setSkills(await rt.skills());
     setBusy(false);
+  };
+
+  /**
+   * 技能移到业务域：写 settings.userSkillDomainIndex（用户覆盖层）。
+   * 优先级：frontmatter domain: > 本索引 > 出厂索引 > general——
+   * frontmatter 已声明域的技能，用户覆盖仍能赢（merge 顺序里用户在后）。
+   * 域名按显示名原样存（与 preset.domains / customDomains 同一命名空间）。
+   */
+  const moveSkillToDomain = async (skill: SkillInfo, domain: string) => {
+    if (!rt.settings) return;
+    await rt.saveSettings({
+      userSkillDomainIndex: { ...(rt.settings.userSkillDomainIndex ?? {}), [skill.name]: domain },
+    });
+    notify(`「${skill.name}」已移入「${domain}」域`);
+    setMoving(null);
   };
 
   // 初次加载；技能/连接器都是低频配置，不需要轮询
@@ -1014,6 +1173,9 @@ function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void })
                     </small>
                   </div>
                   <div className="skill-card-actions">
+                    <button className="icon-button" title="移到业务域" onClick={() => setMoving(moving === s.name ? null : s.name)}>
+                      <FolderInput size={13} />
+                    </button>
                     <button className="icon-button" title={`打开 ${s.file}`} onClick={() => void rt.openPath(s.file)}>
                       <FolderOpen size={13} />
                     </button>
@@ -1023,6 +1185,18 @@ function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void })
                       </button>
                     )}
                   </div>
+                  {moving === s.name && (
+                    <div className="skill-card-move">
+                      <small>移到业务域：</small>
+                      <div className="tool-picker">
+                        {[...(rt.settings?.customDomains ?? []), ...Object.values(DOMAIN_LABEL)].map((d) => (
+                          <button key={d} className="tool-pick" onClick={() => void moveSkillToDomain(s, d)}>
+                            {d}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })}

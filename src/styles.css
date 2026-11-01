@@ -2564,6 +2564,33 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .skill-card-actions .icon-button { opacity: .55; }
 .skill-card:hover .skill-card-actions .icon-button { opacity: 1; }
 
+/* 自定义业务域：分类行的删除 × 与新建输入 */
+.mkt-cat-wrap { display: inline-flex; align-items: center; position: relative; }
+.mkt-cat-del {
+  margin-left: -4px; width: 14px; height: 14px; border-radius: 999px;
+  font-size: 11px; line-height: 1; color: #8a94a6; background: #eef1f6;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.mkt-cat-del:hover { background: #fcebeb; color: #b03a3a; }
+.mkt-cat-new { color: #315fcb; }
+.mkt-cat-add { display: inline-flex; align-items: center; gap: 4px; }
+.mkt-cat-add input {
+  width: 96px; font-size: 11px; padding: 3px 7px; border-radius: 6px;
+  border: 1px solid var(--line); background: #fff; color: #26313f;
+}
+.mkt-cat-add button {
+  font-size: 10.5px; padding: 3px 7px; border-radius: 6px; color: #47536b;
+}
+.mkt-cat-add button:hover { background: #f2f6fd; }
+
+/* 技能卡"移到域"展开区 */
+.skill-card-move {
+  width: 100%; margin-top: 9px; padding-top: 9px;
+  border-top: 1px dashed var(--line);
+}
+.skill-card-move small { display: block; font-size: 10px; color: #7b899f; margin-bottom: 5px; }
+.skill-card-move .tool-picker { flex-wrap: wrap; gap: 5px; }
+
 /*
  * 技能卡片网格（对齐 WorkBuddy 技能市场卡片）：
  * 两列圆角卡，彩色图标块 + 名称 + 描述 + 元信息行，hover 浮起。
@@ -2605,6 +2632,33 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .skill-card-actions { display: flex; gap: 4px; flex-shrink: 0; }
 .skill-card-actions .icon-button { opacity: .55; }
 .skill-card:hover .skill-card-actions .icon-button { opacity: 1; }
+
+/* 自定义业务域：分类行的删除 × 与新建输入 */
+.mkt-cat-wrap { display: inline-flex; align-items: center; position: relative; }
+.mkt-cat-del {
+  margin-left: -4px; width: 14px; height: 14px; border-radius: 999px;
+  font-size: 11px; line-height: 1; color: #8a94a6; background: #eef1f6;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.mkt-cat-del:hover { background: #fcebeb; color: #b03a3a; }
+.mkt-cat-new { color: #315fcb; }
+.mkt-cat-add { display: inline-flex; align-items: center; gap: 4px; }
+.mkt-cat-add input {
+  width: 96px; font-size: 11px; padding: 3px 7px; border-radius: 6px;
+  border: 1px solid var(--line); background: #fff; color: #26313f;
+}
+.mkt-cat-add button {
+  font-size: 10.5px; padding: 3px 7px; border-radius: 6px; color: #47536b;
+}
+.mkt-cat-add button:hover { background: #f2f6fd; }
+
+/* 技能卡"移到域"展开区 */
+.skill-card-move {
+  width: 100%; margin-top: 9px; padding-top: 9px;
+  border-top: 1px dashed var(--line);
+}
+.skill-card-move small { display: block; font-size: 10px; color: #7b899f; margin-bottom: 5px; }
+.skill-card-move .tool-picker { flex-wrap: wrap; gap: 5px; }
 
 .mcp-form { border: 1px dashed var(--line); border-radius: 9px; padding: 11px; margin-bottom: 11px; background: #fafbfd; }
 .mcp-row { display: flex; align-items: center; gap: 9px; margin-bottom: 7px; }
@@ -4156,3 +4210,12 @@ body { min-width: 0; min-height: 560px; }
   border: 1px solid #e9eef6; border-radius: 12px; background: #fff;
   padding: 14px 16px; margin-bottom: 14px; display: flex; flex-direction: column; gap: 10px;
 }
+
+/* 专家巡检弹层里的条目 */
+.scan-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid #eef1f7; border-radius: 12px; }
+.scan-emoji { font-size: 22px; flex-shrink: 0; }
+.scan-main { flex: 1; min-width: 0; }
+.scan-main b { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #1c2b45; }
+.scan-in { font-size: 10px; font-weight: 500; color: #8a94a6; background: #eef1f6; border-radius: 5px; padding: 1px 6px; }
+.scan-main small { display: block; font-size: 11.5px; color: #7d8ba3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scan-main small.scan-path { font-size: 10.5px; color: #a8b3c6; font-family: var(--mono, monospace); }
