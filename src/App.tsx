@@ -994,7 +994,7 @@ export default function App() {
               onClick={() => setAvatarOpen(true)}
               role="button" tabIndex={0}
               onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setAvatarOpen(true); }}>
-              <CortexAvatar size={28} />
+              <CortexAvatar size={28} variant="welcome" />
               <div className="profile-copy">
                 <b>{rt.settings?.tenantId || "会话工作区"}</b>
                 <small title={rt.workspace || "未就绪"}>
@@ -1008,7 +1008,7 @@ export default function App() {
         {!navOpen && (
           /* 收起态也要有头像入口（对齐 WorkBuddy）：点开同一个菜单 */
           <button className="profile-mini" title="账号与设置" onClick={() => setAvatarOpen(true)}>
-            <CortexAvatar size={36} />
+            <CortexAvatar size={36} variant="welcome" />
           </button>
         )}
 
@@ -1021,7 +1021,7 @@ export default function App() {
             <div className="menu-backdrop" onClick={() => setAvatarOpen(false)} />
             <div className={`avatar-menu ${navOpen ? "" : "as-mini"}`} role="menu">
               <div className="avatar-menu-head">
-                <CortexAvatar size={36} />
+                <CortexAvatar size={36} variant="welcome" />
                 <div className="avatar-menu-id">
                   <b>{rt.settings?.tenantId || "未设置租户"}</b>
                   <small title={rt.workspace || ""}>{rt.workspace ? shortenPath(rt.workspace) : "工作区未就绪"}</small>
