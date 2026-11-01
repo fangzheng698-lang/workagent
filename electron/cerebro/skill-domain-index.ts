@@ -51,6 +51,13 @@ export const DEFAULT_SKILL_DOMAIN_INDEX: Readonly<Record<string, string>> = {
   "writing-plans": "coding",
   "writing-skills": "coding",
 
+  /* ── 文档 / 办公（Anthropic 官方四件套，2026-11-01 引入）──
+   * pptx/docx/xlsx/pdf 名字直接命中 DOMAIN_KEYWORDS 的 office 域，
+   * 这里显式登记只是防未来关键词改动导致误过滤。 */
+  "pptx": "office",
+  "docx": "office",
+  "xlsx": "office",
+
   /* ── 投标 / 方案 ── */
   "bid-writing": "bid",
   "smart-agent-tech-selection": "bid",
