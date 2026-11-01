@@ -86,6 +86,47 @@ export const RESIDENT_TOOLS = [
   "tool_search",
   "codemode",
   /**
+   * 两套浏览器是平台原语，不是专家自选工具。
+   *
+   * customTools 不在 allowlist 里就不会被选中。以前只挂进 sessionToolsFor，
+   * 启动后再 setActiveToolsByName(residentToolNames) 会把 cortex_browser_* /
+   * cortex_chrome_* 留在未激活——注册表里有，模型看不见，于是「打开网页」
+   * 被旁路掉。名字必须和工具桥的前缀一致。
+   */
+  "cortex_browser_open",
+  "cortex_browser_list_tabs",
+  "cortex_browser_close_tab",
+  "cortex_browser_snapshot",
+  "cortex_browser_navigate",
+  "cortex_browser_click",
+  "cortex_browser_type",
+  "cortex_browser_press",
+  "cortex_browser_scroll",
+  "cortex_browser_select_option",
+  "cortex_browser_wait_for",
+  "cortex_browser_evaluate",
+  "cortex_browser_screenshot",
+  "cortex_browser_fill_fields",
+  "cortex_browser_submit_secret",
+  "cortex_browser_set_environment",
+  "cortex_browser_recording_start",
+  "cortex_browser_recording_stop",
+  "cortex_browser_request_takeover",
+  "cortex_chrome_status",
+  "cortex_chrome_launch",
+  "cortex_chrome_attach",
+  "cortex_chrome_detach",
+  "cortex_chrome_list_pages",
+  "cortex_chrome_open",
+  "cortex_chrome_navigate",
+  "cortex_chrome_snapshot",
+  "cortex_chrome_click",
+  "cortex_chrome_type",
+  "cortex_chrome_press",
+  "cortex_chrome_scroll",
+  "cortex_chrome_evaluate",
+  "cortex_chrome_screenshot",
+  /**
    * task：模型自派子代理的入口。
    *
    * 它进常驻名单是**必须的** —— customTools 不在 allowlist 里就不会被
@@ -100,4 +141,17 @@ export const RESIDENT_TOOLS = [
 export function residentToolNames(available: readonly string[]): string[] {
   const known = new Set(available);
   return RESIDENT_TOOLS.filter((name) => known.has(name));
+}
+
+/**
+ * 专家预设只列文件/命令工具。套用预设时如果原样替换激活集，
+ * 浏览器原语会被摘掉，模型又看不见。这里把已注册的两套浏览器工具补回去。
+ * 未注册的不补（CEREBRO_BROWSER_TOOLS=0 / CEREBRO_CHROME_TOOLS=0）。
+ */
+export function withBrowserTools(requested: readonly string[], available: readonly string[]): string[] {
+  const known = new Set(available);
+  const extra = RESIDENT_TOOLS.filter(
+    (name) => (name.startsWith("cortex_browser_") || name.startsWith("cortex_chrome_")) && known.has(name),
+  );
+  return [...new Set([...requested.filter((name) => known.has(name)), ...extra])];
 }

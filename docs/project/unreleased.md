@@ -30,6 +30,12 @@
 - per-op 文件授权 + 进程策略（环境裁剪）。
 - 安全中心 UI + 审批结果不占屏。
 
+### 浏览器
+
+- 内置浏览器：应用右侧面板，agent 可导航、点击、输入、截图（`cortex_browser_*`）。
+- 外部浏览器：独立 Chrome/Edge 窗口，本机 CDP。专用 profile，或附着用户已开的调试端口。与内置面板不共享登录态（`cortex_chrome_*`，ADR-0012）。
+- 两套浏览器工具进入常驻激活名单。专家预设只列文件/命令工具时，不再把 `cortex_browser_*` / `cortex_chrome_*` 摘成未激活。
+
 ### 平台能力
 - 多 Agent（core / runner / progress）。
 - 技能标准 / 域名 / 用量统计。

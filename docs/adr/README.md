@@ -28,6 +28,9 @@
 | [0008](./0008-answer-queue.md) | 回答队列：有界 + 三道闸 | Accepted |
 | [0009](./0009-edit-resend.md) | 编辑重发复用 branchFromTurn（无独立导航） | Accepted |
 | [0010](./0010-context-compaction.md) | 上下文压缩：跟随模型窗口 + 摘要带指令 + 自动重读 | Accepted |
+| [0013](./0013-proof-carrying-agent.md) | Cortex 差异化路线：可交出的信任（Proof-carrying Agent） | Proposed |
+| [0011](./0011-embedded-browser.md) | 内置浏览器：应用内 WebContentsView，进程内 CDP | Proposed |
+| [0012](./0012-external-browser.md) | 外部浏览器：独立窗口 + 本机 CDP，与内置浏览器分开 | Accepted |
 
 ## 新增一篇 ADR
 

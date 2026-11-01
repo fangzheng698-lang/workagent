@@ -59,4 +59,4 @@ OpenBot 的代码与设计仅作为**学习参照**：阅读其架构文档与�
 
 - Effect 降级改写是机械劳动但有漏网风险（异常路径语义差异）——门禁照 ADR-0003 每模块配 `verify-browser-<x>.mjs`，快照预算/策略白名单必须有单测。
 - Electron 40 的 `WebContentsView` 与 OpenBot 用的版本可能有 API 差异，实现时逐个核对 `attach`/`setBounds` 行为。
-- 与现有 playwright MCP 路线并存期间，agent 工具清单里会出现两套浏览器工具，需在能力通知里明确"内置浏览器优先，MCP 为 fallback"。
+- 与外部浏览器（ADR-0012，`cortex_chrome_*`）并存。两套工具名、窗口、登录态都分开：本 ADR 只覆盖应用内侧栏。外部窗口不走 `webContents.debugger`。

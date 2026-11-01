@@ -110,7 +110,7 @@ import {
   type GuardProbeResult,
   type TraceRecord,
 } from "./pi-runtime.js";
-import { initSharedBrowserHost, sharedBrowser } from "./pi-runtime.js";
+import { initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
 import { ScheduleStore, type ScheduleEntry } from "./cerebro/schedule-store.js";
 import { scanLocalExperts, expertPersonaMaterial } from "./cerebro/expert-scanner.js";
 import { compileProofReport } from "./cerebro/proof-export.js";
@@ -921,17 +921,21 @@ app.whenReady().then(() => {
        * 脱敏代理（ADR-0013 P0）：开关默认关，关=零开销早退。
        * 替换发生在 prompt 进入 runtime 之前——模型、trace、记忆
        * 全链路只见占位符；还原表只在本次调用内存里，不落盘。
+       * 会话豁免按 conversationId 前缀匹配 exemptPatterns。
        */
       let outgoing = text;
       let redactCount = 0;
       if (settings.redactProxy?.enabled) {
-        const r = redactText(text, settings.redactProxy.exemptPatterns ?? []);
+        const convId = runtime.currentConversationId();
+        const exempt = settings.redactProxy.exemptPatterns ?? [];
+        const patterns = exempt.some((p) => p && convId.includes(p)) ? [convId] : [];
+        const r = redactText(text, patterns);
         outgoing = r.outbound;
         redactCount = r.count;
         if (redactCount > 0) {
           win?.webContents.send("cerebro:event", {
             type: "redacted",
-            conversationId: runtime.currentConversationId(),
+            conversationId: convId,
             count: redactCount,
           });
         }
@@ -2264,6 +2268,7 @@ app.whenReady().then(() => {
 });
 
 app.on("window-all-closed", () => {
+  shutdownExternalBrowser();
   runtime?.dispose();
   for (const rt of parked.values()) rt.dispose();
   parked.clear();
