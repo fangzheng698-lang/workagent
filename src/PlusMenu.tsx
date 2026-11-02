@@ -17,13 +17,13 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
-  Bot, Check, ChevronRight, ListChecks, MessageSquare, Network, Paperclip,
+  Bot, Check, ChevronRight, GitBranch, ListChecks, MessageSquare, Network, Paperclip,
   Plus, Sparkles, Target, Wrench, X,
 } from "lucide-react";
 import type { AgentPreset, SkillInfo } from "./bridge";
 import type { Runtime } from "./usePiRuntime";
 import {
-  TOPOLOGY_META, WORK_MODES, modeMeta,
+  TOPOLOGY_META, modeMeta, visibleModes,
   type AgentTopology, type WorkMode,
 } from "./modes";
 
@@ -34,6 +34,7 @@ const MODE_ICON: Record<WorkMode, typeof MessageSquare> = {
   plan: ListChecks,
   goal: Target,
   agents: Network,
+  graph: GitBranch,
 };
 
 export function PlusMenu({
@@ -197,7 +198,7 @@ export function PlusMenu({
           {panel === "modes" && (
             <>
               <SubHead title="工作模式" onBack={() => setPanel("root")} />
-              {WORK_MODES.map((m) => {
+              {visibleModes(rt.settings?.workGraphEnabled === true).map((m) => {
                 const Icon = MODE_ICON[m.id];
                 const on = m.id === mode;
                 return (
@@ -212,7 +213,7 @@ export function PlusMenu({
                       else setOpen(false);
                     }}
                   >
-                    <span className={`plus-row-ic ${m.id === "agents" ? "violet" : m.id === "plan" ? "amber" : m.id === "goal" ? "teal" : ""}`}>
+                    <span className={`plus-row-ic ${m.id === "agents" ? "violet" : m.id === "plan" ? "amber" : m.id === "goal" ? "teal" : m.id === "graph" ? "green" : ""}`}>
                       <Icon size={14} />
                     </span>
                     <span className="plus-row-text">

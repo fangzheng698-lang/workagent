@@ -118,6 +118,7 @@ import { flywheelState, listArchived, archiveSkillDir, reviveSkill } from "./cer
 import { redactText } from "./cerebro/redact-proxy.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
 import { canReuseRuntime } from "./cerebro/session-reuse.js";
+import { readMcpCatalog, toolsVisibleToExpert } from "./cerebro/domain-binding.js";
 import {
   listSecurityAudit,
   clearSecurityAudit,
@@ -269,7 +270,17 @@ function applyPreset(
       "检查点回退等工程能力继承自 Cortex 编码智能体，请像编码智能体一样" +
       "主动使用工具完成任务；领域方法论只决定你『怎么把活干好』。\n\n";
   runtime.setPersona(preset.id === "coding" ? preset.persona : BASE_IDENTITY + preset.persona);
-  const activeTools = runtime.setActiveTools(preset.tools);
+  /**
+   * 域 MCP 只在专家域命中时追加。
+   * 未标域的服务器不注入；没有命中时，名字与预设逐项相同。
+   * 连接仍由 Pi 读 mcp.json 完成，这里只决定这一轮看见哪些名字。
+   */
+  const visibleTools = toolsVisibleToExpert(
+    preset.tools,
+    readMcpCatalog(runtime.mcpConfigPath()),
+    preset.domains,
+  );
+  const activeTools = runtime.setActiveTools(visibleTools);
   /**
    * 技能域跟着预设切换。
    *
@@ -684,7 +695,7 @@ app.whenReady().then(() => {
   ipcMain.handle("cerebro:settings", () => settings);
 
   /** 保存设置。UI 开关（侧栏/面板/紧凑）与智能体预设都落这里。 */
-  ipcMain.handle("cerebro:settings:save", (_e, patch: Partial<Settings>) => {
+  ipcMain.handle("cerebro:settings:save", async (_e, patch: Partial<Settings>) => {
     settings = saveSettings(app.getPath("userData"), { ...settings, ...patch });
     if (patch.tenantId) identity.tenantId = patch.tenantId;
     if (patch.conversationId) identity.conversationId = patch.conversationId;
@@ -692,6 +703,9 @@ app.whenReady().then(() => {
     if (patch.security && runtime) runtime.setSecurityConfig(settings.security ?? patch.security);
     // 技能飞轮热更（ADR-0013 P1）：开关/预算保存即生效，不等重启
     if (patch.skillFlywheel && runtime) runtime.setSkillFlywheel(patch.skillFlywheel);
+    if (typeof patch.workGraphEnabled === "boolean" && runtime) {
+      await runtime.setWorkGraphEnabled(patch.workGraphEnabled);
+    }
     return settings;
   });
 
@@ -791,6 +805,7 @@ app.whenReady().then(() => {
             ? `${settings.gateway.providerId}|${settings.gateway.model}|${settings.gateway.baseUrl}`
             : "" },
         )) {
+          await current.setWorkGraphMode(false);
           const adopted = await current.adoptConversation({
             tenantId,
             conversationId,
@@ -858,6 +873,7 @@ app.whenReady().then(() => {
              * `pi:policy`（setPolicy）并同步写回 settings。
              */
             policy: settings.policy,
+            workGraphEnabled: settings.workGraphEnabled === true,
             userDataDir: app.getPath("userData"),
           },
           (e) => pushFrom(created, e),
@@ -1029,6 +1045,11 @@ app.whenReady().then(() => {
    * "设置显示已保存、实际没生效"，这是本项目最讨厌的失败形态。
    * 这里以运行时 sanitize 后的结果为唯一真相，把它写回磁盘。
    */
+  ipcMain.handle("pi:workgraph:mode", async (_e, enabled: boolean) => {
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.setWorkGraphMode(enabled === true);
+  });
+
   ipcMain.handle("pi:policy", (_e, policy: unknown, opts?: { persist?: boolean }) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
     const applied = runtime.setPolicy(policy);

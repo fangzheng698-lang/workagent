@@ -169,6 +169,13 @@ export interface Settings {
    */
   skillFlywheel?: { enabled: boolean; budget?: number };
   /**
+   * 复杂任务工作图。默认关。
+   *
+   * 开了才让工作模式菜单出现「图」。普通办公和编码不进这张图。
+   * 必须显式 true 才开；旧设置文件没有这个键时保持关闭。
+   */
+  workGraphEnabled?: boolean;
+  /**
    * 记忆注入的字节预算（默认 24KB；0 或负数 = 不限）。
    *
    * 为什么必须持久化：这个值是用户的偏好（"我的记忆多，别裁"），
@@ -277,6 +284,7 @@ export const DEFAULT_SETTINGS: Settings = {
   proofExport: { enabled: false, dir: "" },
   redactProxy: { enabled: false, exemptPatterns: [] },
   skillFlywheel: { enabled: false, budget: 40 },
+  workGraphEnabled: false,
   // 24KB：足以容纳 120+ 条事实，作用是兜住异常增长，不是压榨正常用量
   memoryBudgetBytes: 24 * 1024,
   /* 缺省即开。显式 false 才关。缓存账不再当门。 */
@@ -542,6 +550,7 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
       dir: typeof raw.proofExport.dir === "string" ? raw.proofExport.dir : "",
     };
   }
+  if (typeof raw.workGraphEnabled === "boolean") base.workGraphEnabled = raw.workGraphEnabled;
   if (raw.skillFlywheel && typeof raw.skillFlywheel === "object") {
     const budget = Number(raw.skillFlywheel.budget);
     base.skillFlywheel = {

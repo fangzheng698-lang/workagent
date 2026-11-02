@@ -2327,6 +2327,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   border: 1px solid transparent;
 }
 .mode-badge.plan { background: #fdf3e3; color: #a0701f; border-color: #f6e6c8; }
+.mode-badge.graph { background: #e8f6ef; color: #2f8b62; border-color: #d5eee2; }
 .mode-badge.agents { background: #f0ecfe; color: #6b5bd2; border-color: #e2dbfb; }
 .mode-badge em {
   font-style: normal; font-size: 9.5px; opacity: 0.75;

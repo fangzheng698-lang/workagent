@@ -140,6 +140,10 @@ import { filterSkillsByDomain } from "./cerebro/skill-domains.js";
 import { resolveBundledOfficeSkillsDir, seedOfficeSkills } from "./cerebro/office-skills.js";
 import { renderCapabilityNotice, type CatalogMcpServer, type CatalogSkill } from "./cerebro/capability-catalog.js";
 import { residentToolNames, withBrowserTools } from "./cerebro/capability-install.js";
+/** 工作图默认关闭。开着时才动态加载挂载入口，默认路径不建库。 */
+function workGraphEnabled(opts?: { workGraphEnabled?: boolean }): boolean {
+  return opts?.workGraphEnabled === true || process.env.CEREBRO_WORKGRAPH === "1";
+}
 import { buildCapabilitySearchTool, buildInstallCapabilityTool } from "./cerebro/capability-tools.js";
 import { mergeSkillDomainIndex } from "./cerebro/skill-domain-index.js";
 import { memoryFileForDomain, normalizeFact, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./cerebro/memory-domains.js";
@@ -690,6 +694,14 @@ export interface RuntimeOptions {
    * 的落盘根。未传（如单测环境）则审计与备份静默跳过。
    */
   userDataDir?: string;
+  /**
+   * 复杂任务工作图。默认关。
+   *
+   * 开了才加载工作图工具，并按规划者/执行者切换工具面。
+   * 关着时工具名、信任和系统提示都与原来相同。
+   * 必须从 settings 传入：只改环境变量，重启后界面会显示已开、实际没开。
+   */
+  workGraphEnabled?: boolean;
 }
 
 /**
@@ -702,6 +714,155 @@ const SHELL_TOOLS = new Set(["bash", "powershell"]);
 
 export class PiRuntime {
   private session: AgentSession | null = null;
+  /** 工作图只在显式开启后才有实例。默认 null，启动路径不建库。 */
+  private workGraph: { taskId: string; tools: (role: "planner" | "worker" | (() => "planner" | "worker"), afterWrite: (turn: { role: "planner" | "worker"; text: string }) => void) => ToolDefinition[] } | null = null;
+  private workGraphRole: "planner" | "worker" = "planner";
+  /** 只有工作模式选了「图」才激活。设置开关只决定菜单里出不出现。 */
+  private workGraphMode = false;
+  private workGraphWake: string | null = null;
+  /** 同一会话重启后，只在下一条用户消息前注入一次。关着时保持 null。 */
+  private workGraphResumeText: string | null = null;
+
+  private allowlist(): string[] {
+    return this.activeToolNames([
+      "read", "write", "edit", "ls", "grep", "find",
+      "bash", "powershell",
+      "fetch", "web_search",
+      "task_list",
+      "capability_search",
+      "install_capability",
+      "tool_search",
+      "codemode",
+      "task",
+      "graph_overview", "add_work", "list_facts", "record_fact", "complete_work",
+    ]);
+  }
+
+  private activeToolNames(available: readonly string[]): string[] {
+    const resident = residentToolNames(available);
+    if (!this.workGraphMode) return resident;
+    const extra = ["graph_overview", "add_work", "list_facts", "record_fact", "complete_work"];
+    const merged = [...resident, ...extra.filter((name) => available.includes(name) && !resident.includes(name))];
+    return roleSurface(this.workGraphRole, merged);
+  }
+
+  hasWorkGraph(): boolean {
+    return this.workGraph !== null;
+  }
+
+  isWorkGraphEnabled(): boolean {
+    return workGraphEnabled(this.opts);
+  }
+
+  ensureWorkGraph(graph: { taskId: string; tools: (role: "planner" | "worker" | (() => "planner" | "worker"), afterWrite: (turn: { role: "planner" | "worker"; text: string }) => void) => ToolDefinition[] } | null): typeof graph {
+    if (!this.workGraph && graph) this.workGraph = graph;
+    return this.workGraph;
+  }
+
+  workGraphTools(): ToolDefinition[] {
+    return this.workGraph?.tools(() => this.workGraphRole, (turn) => this.setWorkGraphWake(turn.text, turn.role)) ?? [];
+  }
+
+  workGraphDataDir(): string {
+    const root = this.opts.userDataDir || this.workspace || "";
+    return path.join(root, "workgraph");
+  }
+
+  /** 图按会话接回。不使用全局任务，避免串到别的对话。 */
+  workGraphTaskId(): string {
+    const id = (this.opts.conversationId ?? "").trim();
+    return id || "task-unscoped";
+  }
+
+  noteWorkGraphResume(text: string): void {
+    if (!this.workGraphMode || !text.trim()) return;
+    this.workGraphResumeText = text;
+  }
+
+  /** 关着或没有未完成图时，原样返回用户文本。 */
+  consumeWorkGraphResume(text: string): string {
+    if (!this.workGraphMode || !this.workGraphResumeText) return text;
+    const resume = this.workGraphResumeText;
+    this.workGraphResumeText = null;
+    return `${resume}\n\n用户本轮要求：\n${text}`;
+  }
+
+  setWorkGraphWake(text: string, role: "planner" | "worker" = "planner"): void {
+    this.workGraphWake = text;
+    this.workGraphRole = role;
+  }
+
+  /**
+   * 设置页热切换工作图。关的时候清掉挂载和唤醒，不留半开状态。
+   * 工具面立刻重收；真正的工具定义要等下一次建会话才加载或卸载。
+   */
+  async setWorkGraphEnabled(enabled: boolean): Promise<{ ok: true; enabled: boolean; active: string[] } | { ok: false; error: string }> {
+    this.opts = { ...this.opts, workGraphEnabled: enabled };
+    if (!enabled) {
+      this.workGraphMode = false;
+      this.workGraph = null;
+      this.workGraphWake = null;
+      this.workGraphResumeText = null;
+      this.workGraphRole = "planner";
+    }
+    const session = this.session;
+    if (!session) return { ok: true, enabled, active: [] };
+    try {
+      const active = planToolSurface(this.activeToolNames(session.getAllTools().map((tool) => tool.name)), this.policy);
+      if (active.length > 0) session.setActiveToolsByName(active);
+      return { ok: true, enabled, active };
+    } catch (err) {
+      return { ok: false, error: `工作图开关已保存，但当前工具面没刷新：${(err as Error).message}` };
+    }
+  }
+
+  /**
+   * 工作模式里的「图」。不写设置。
+   * 选中才激活工具；切走就收回。当前会话还没有工具时，重建这一条会话挂上。
+   */
+  async setWorkGraphMode(enabled: boolean): Promise<{ ok: true; enabled: boolean; rebound: boolean } | { ok: false; error: string }> {
+    if (enabled && !workGraphEnabled(this.opts)) {
+      return { ok: false, error: "先在通用设置里打开复杂任务闭环，工作模式里才会出现图" };
+    }
+    if (this.session?.isStreaming || this.pendingApprovals.size > 0) {
+      return { ok: false, error: "当前还在执行，不能切换图模式" };
+    }
+    this.workGraphMode = enabled;
+    if (!enabled) {
+      this.workGraphWake = null;
+      this.workGraphResumeText = null;
+      this.workGraphRole = "planner";
+      this.refreshWorkGraphSurface();
+      return { ok: true, enabled, rebound: false };
+    }
+    const hasTools = this.session?.getAllTools().some((tool) => tool.name === "add_work") ?? false;
+    if (!hasTools) {
+      const keepMode = this.workGraphMode;
+      const adopted = await this.adoptConversation({
+        tenantId: this.opts.tenantId,
+        conversationId: this.opts.conversationId ?? "",
+        projectId: this.opts.projectId,
+      });
+      this.workGraphMode = keepMode;
+      if (!adopted.ok) return { ok: false, error: adopted.error };
+      this.refreshWorkGraphSurface();
+      return { ok: true, enabled, rebound: true };
+    }
+    this.refreshWorkGraphSurface();
+    return { ok: true, enabled, rebound: false };
+  }
+
+  private refreshWorkGraphSurface(): void {
+    const session = this.session;
+    if (!session) return;
+    try {
+      const active = planToolSurface(this.activeToolNames(session.getAllTools().map((tool) => tool.name)), this.policy);
+      if (active.length > 0) session.setActiveToolsByName(active);
+    } catch (err) {
+      console.warn(`[cerebro] 图模式工具面没刷新：${(err as Error).message}`);
+    }
+  }
+
   private unsubscribe: (() => void) | null = null;
   private opts: RuntimeOptions;
   private emit: (e: RuntimeEvent) => void;
@@ -1872,7 +2033,7 @@ export class PiRuntime {
        * 用 bash 拼 `ls`/`grep` —— 而 bash **不受路径归一约束**，
        * 等于绕过了刚建好的隔离。这不是功能缺失，是隔离漏洞。
        */
-      customTools: sessionToolsFor(this, ws),
+      customTools: await sessionToolsFor(this, ws),
       /**
        * ★ 必须显式列出允许清单，自定义工具才会被选中。
        *
@@ -1884,18 +2045,7 @@ export class PiRuntime {
        *
        * 显式给 allowlist 才稳。只列名字，Pi 内置与自定义都能匹配。
        */
-      tools: [...residentToolNames([
-        "read", "write", "edit", "ls", "grep", "find",
-        "bash", "powershell",
-        "fetch", "web_search",
-        "task_list",
-        "capability_search",
-        "install_capability",
-        "tool_search",
-        "codemode",
-        /* task 必须在字面量里：residentToolNames 只是过滤器，不在清单里就被丢掉 */
-        "task",
-      ])],
+      tools: this.allowlist(),
     });
 
     this.session = session;
@@ -2126,19 +2276,8 @@ export class PiRuntime {
       resourceLoader: this.resourceLoader,
       modelRuntime: this.modelRuntimeRef,
       model: this.pinnedModelRef,
-      customTools: sessionToolsFor(this, ws),
-      tools: [...residentToolNames([
-        "read", "write", "edit", "ls", "grep", "find",
-        "bash", "powershell",
-        "fetch", "web_search",
-        "task_list",
-        "capability_search",
-        "install_capability",
-        "tool_search",
-        "codemode",
-        /* task 必须在字面量里：residentToolNames 只是过滤器，不在清单里就被丢掉 */
-        "task",
-      ])],
+      customTools: await sessionToolsFor(this, ws),
+      tools: this.allowlist(),
     });
 
     this.unsubscribe?.();
@@ -10472,8 +10611,51 @@ export class PiRuntime {
     } catch (err) {
       console.warn(`[cerebro] L2 主动压缩失败（fail-open，继续发送）：${(err as Error).message}`);
     }
-    await this.session.prompt(text);
+    await this.session.prompt(this.consumeWorkGraphResume(text));
+    await this.flushWorkGraphWake();
   }
+
+  /**
+   * 写回产生的下一轮。正文只能来自上一轮工具返回。
+   * 进入前先按当前角色收工具面。不在这里重读图。
+   * 同一条用户消息最多续 8 轮。超出后停在当前会话，把未发唤醒留给下一条消息。
+   */
+  private async flushWorkGraphWake(): Promise<void> {
+    let guard = 0;
+    while (this.workGraphWake && this.session && guard < 8) {
+      const next = this.workGraphWake;
+      this.workGraphWake = null;
+      guard += 1;
+      this.applyRoleSurface();
+      await this.session.prompt(next);
+    }
+    this.handoffWorkGraphWindow();
+  }
+
+  /** 8 轮用尽仍有下一跳时，不静默丢掉。下一条用户消息前注入一次。 */
+  private handoffWorkGraphWindow(): void {
+    if (!this.workGraphMode || !this.workGraphWake) return;
+    const pending = this.workGraphWake;
+    this.workGraphWake = null;
+    this.workGraphResumeText = [
+      "同一条消息的续跑已到 8 轮上限。工作图还没做完，不要另开一套步骤。",
+      "下一条消息只从下面这段未发唤醒继续。",
+      pending,
+    ].join("\n");
+  }
+
+  /** 只在工作图开启后收工具面。关着时不碰当前激活集。 */
+  private applyRoleSurface(): void {
+    const session = this.session;
+    if (!session || !this.workGraphMode) return;
+    try {
+      const active = planToolSurface(this.activeToolNames(session.getAllTools().map((tool) => tool.name)), this.policy);
+      if (active.length > 0) session.setActiveToolsByName(active);
+    } catch (err) {
+      console.warn(`[cerebro] 工作图角色工具面同步失败：${(err as Error).message}`);
+    }
+  }
+
 
   /**
    * 热切思考档位。只改当前会话，不写 Pi 的全局默认。
@@ -10992,7 +11174,7 @@ function readOnlyExtras(cwd: string, hooks?: Parameters<typeof buildWebTools>[0]
  * 会话内任务清单工具。单独一个函数而不是塞进 readOnlyExtras：
  * 它需要拿到运行时实例的 get/set，不能在模块级闭包里造。
  */
-function sessionToolsFor(rt: PiRuntime, cwd: string): ToolDefinition[] {
+async function sessionToolsFor(rt: PiRuntime, cwd: string): Promise<ToolDefinition[]> {
   return [
     ...readOnlyExtras(cwd, rt.securityContentHooks()),
     taskListToolFor(rt),
@@ -11002,7 +11184,36 @@ function sessionToolsFor(rt: PiRuntime, cwd: string): ToolDefinition[] {
     ...externalBrowserToolsFor(rt),
     ...delegateToolsFor(rt),
     ...capabilityToolsFor(rt),
+    ...await workGraphToolsFor(rt),
   ];
+}
+
+/**
+ * 工作图工具。关着时这个函数立即返回空数组，不加载图模块。
+ * 开着时才动态 import，并让写回文本成为下一轮唯一输入。
+ */
+function roleSurface(role: "planner" | "worker", names: readonly string[]): string[] {
+  const graph = ["graph_overview", "add_work", "list_facts", "record_fact", "complete_work"];
+  const allowed = role === "planner"
+    ? new Set(["graph_overview", "add_work", "list_facts"])
+    : new Set(["record_fact", "complete_work", "list_facts"]);
+  const blocked = role === "planner"
+    ? new Set(["bash", "powershell", "record_fact", "complete_work"])
+    : new Set(["add_work", "graph_overview"]);
+  return names.filter((name) => !blocked.has(name) && (!graph.includes(name) || allowed.has(name)));
+}
+
+async function workGraphToolsFor(rt: PiRuntime): Promise<ToolDefinition[]> {
+  if (!rt.isWorkGraphEnabled()) return [];
+  const dir = rt.workGraphDataDir();
+  if (!dir || dir === path.join("", "workgraph")) return [];
+  if (!rt.hasWorkGraph()) {
+    const { mountWorkGraph } = await import("./cerebro/workgraph/mount.js");
+    const mounted = mountWorkGraph(dir, "复杂任务", rt.workGraphTaskId());
+    if (mounted.resumeText) rt.noteWorkGraphResume(mounted.resumeText);
+    rt.ensureWorkGraph(mounted);
+  }
+  return rt.workGraphTools();
 }
 
 /**

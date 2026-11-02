@@ -54,7 +54,7 @@ const build = (entry, name) => {
 const modes = await import(pathToFileURL(build("src/modes.ts", "modes.mjs")).href);
 const composerMod = await import(pathToFileURL(build("src/Composer.tsx", "composer.mjs")).href);
 
-const { detectBackgroundShell, WORK_MODES, modeMeta, TOPOLOGY_META } = modes;
+const { detectBackgroundShell, WORK_MODES, modeMeta, TOPOLOGY_META, visibleModes } = modes;
 const { detectPrefix } = composerMod;
 
 /* ══════════ ① `!!` 判定 ══════════ */
@@ -131,6 +131,13 @@ console.log("\n── 模式定义 ──");
 
 await check("四种模式齐全（chat/plan/goal/agents）", () => {
   assert.deepEqual(WORK_MODES.map((m) => m.id), ["chat", "plan", "goal", "agents"]);
+  return true;
+});
+
+await check("图模式默认不进菜单，开关打开才出现", () => {
+  assert.deepEqual(visibleModes(false).map((m) => m.id), ["chat", "plan", "goal", "agents"]);
+  assert.deepEqual(visibleModes(true).map((m) => m.id), ["chat", "plan", "goal", "agents", "graph"]);
+  assert.equal(modeMeta("graph").label, "图");
   return true;
 });
 
@@ -220,9 +227,73 @@ if (!ready) {
     [...document.querySelectorAll(".plus-row.pick b")].map((b) => (b.textContent || "").trim()));
   await check(
     "模式页列出四种（对话/计划/目标/多 Agent）",
-    ["对话", "计划", "目标", "多 Agent"].every((m) => modeList.includes(m)),
+    ["对话", "计划", "目标", "多 Agent"].every((m) => modeList.includes(m)) && !modeList.includes("图"),
     modeList.join(","),
   );
+
+  /* 开关关闭时没有图。打开后才出现，选中后显示徽标，再切回对话时收回。 */
+  await page.evaluate(() => {
+    document.querySelector("[data-nav='settings']")?.click();
+  });
+  await page.waitForTimeout(500);
+  await page.evaluate(() => {
+    [...document.querySelectorAll(".settings-menu button")]
+      .find((el) => (el.textContent || "").trim() === "通用")?.click();
+  });
+  await page.waitForTimeout(300);
+  const opened = await page.evaluate(() => {
+    const row = [...document.querySelectorAll(".setting-row")]
+      .find((el) => /复杂任务闭环/.test(el.textContent || ""));
+    row?.querySelector("button.switch")?.click();
+    return Boolean(row);
+  });
+  await check("通用页能找到复杂任务闭环开关", opened);
+  await page.waitForTimeout(800);
+  await page.evaluate(() => {
+    document.querySelector("[data-nav='chat']")?.click();
+  });
+  await page.waitForTimeout(500);
+  await page.evaluate(() => document.querySelector(".plus-btn")?.click());
+  await page.waitForTimeout(400);
+  await page.evaluate(() => {
+    [...document.querySelectorAll(".plus-row")].find((r) => /模式/.test(r.textContent || ""))?.click();
+  });
+  await page.waitForTimeout(500);
+  const graphList = await page.evaluate(() =>
+    [...document.querySelectorAll(".plus-row.pick b")].map((b) => (b.textContent || "").trim()));
+  await check(
+    "开关打开后模式页出现图，且四种原模式仍在",
+    ["对话", "计划", "目标", "多 Agent", "图"].every((m) => graphList.includes(m)),
+    graphList.join(","),
+  );
+  const picked = await page.evaluate(async () => {
+    [...document.querySelectorAll(".plus-row.pick")].find((r) => (r.querySelector("b")?.textContent || "").trim() === "图")?.click();
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    const el = document.querySelector(".mode-badge");
+    return el ? { text: (el.innerText || "").replace(/\n/g, " "), cls: el.className } : null;
+  });
+  await check("选中图后徽标出现", Boolean(picked), picked?.text ?? "无");
+  await check("徽标标出图", /图/.test(picked?.text ?? ""), picked?.text ?? "");
+  await check("徽标有 graph 样式", /graph/.test(picked?.cls ?? ""), picked?.cls ?? "");
+  await page.evaluate(async () => {
+    document.querySelector(".plus-btn")?.click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    [...document.querySelectorAll(".plus-row")].find((r) => /模式/.test(r.textContent || ""))?.click();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    [...document.querySelectorAll(".plus-row.pick")].find((r) => /对话/.test(r.textContent || ""))?.click();
+  });
+  await page.waitForTimeout(800);
+  const backToChat = await page.evaluate(() => document.querySelectorAll(".mode-badge").length);
+  await check("从图切回对话后徽标消失", backToChat === 0, `找到 ${backToChat} 个`);
+  await page.evaluate(async () => {
+    await window.cerebro.saveSettings({ workGraphEnabled: false });
+  });
+  await page.evaluate(() => document.querySelector(".plus-btn")?.click());
+  await page.waitForTimeout(400);
+  await page.evaluate(() => {
+    [...document.querySelectorAll(".plus-row")].find((r) => /模式/.test(r.textContent || ""))?.click();
+  });
+  await page.waitForTimeout(400);
 
   /* 选「计划」→ 徽标出现 */
   await page.evaluate(() => {

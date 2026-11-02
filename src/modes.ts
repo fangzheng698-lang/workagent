@@ -26,7 +26,7 @@
  * 其余差异（信任级别、工具集、专家）都是**参数**，不是模式 ——
  * 它们改变"怎么执行"，不改变"谁做决定"。
  */
-export type WorkMode = "chat" | "plan" | "goal" | "agents";
+export type WorkMode = "chat" | "plan" | "goal" | "agents" | "graph";
 
 export interface ModeMeta {
   id: WorkMode;
@@ -76,7 +76,24 @@ export const WORK_MODES: ModeMeta[] = [
   },
 ];
 
+/**
+ * 图不是第五种默认模式。通用设置打开后才出现在菜单里。
+ * 关掉开关时，原来的四种模式一个都不变。
+ */
+export const GRAPH_MODE: ModeMeta = {
+  id: "graph",
+  label: "图",
+  hint: "规划者派工，执行者写回后再决定下一步",
+  placeholder: "描述要查清的目标。先派工，写回后再决定下一步…",
+  canMutate: true,
+};
+
+export function visibleModes(graphEnabled: boolean): ModeMeta[] {
+  return graphEnabled ? [...WORK_MODES, GRAPH_MODE] : [...WORK_MODES];
+}
+
 export function modeMeta(id: WorkMode): ModeMeta {
+  if (id === "graph") return GRAPH_MODE;
   return WORK_MODES.find((m) => m.id === id) ?? WORK_MODES[0];
 }
 
