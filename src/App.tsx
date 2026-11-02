@@ -110,6 +110,21 @@ export default function App() {
   const [avatarOpen, setAvatarOpen] = useState(false);
   /** 头像菜单 / 导航深链到设置页的目标 tab（设置页内部会同步它）。 */
   const [settingsTab, setSettingsTab] = useState("个人主页");
+
+  /**
+   * 跨组件跳转：审批卡右上角「查看拦截规则」→ 设置·安全中心。
+   * 用 window 事件而不是层层传 props —— 发卡组件（ChatPage 深处）
+   * 到 App 的距离太远，事件是这里最诚实的解法。
+   */
+  useEffect(() => {
+    const onNavSettings = (e: Event) => {
+      const tab = (e as CustomEvent<{ tab?: string }>).detail?.tab;
+      if (tab) setSettingsTab(tab);
+      setPage("设置");
+    };
+    window.addEventListener("cortex:nav-settings", onNavSettings);
+    return () => window.removeEventListener("cortex:nav-settings", onNavSettings);
+  }, []);
   /**
    * 用户**主动**点了「对话」回首页 —— 此时即使 blocks 里还有内容，
    * 也不能被"有内容就进对话页"的不变式拽回去。

@@ -1987,6 +1987,32 @@ export default function ChatPage({
           </div>
         )}
 
+        {/*
+          首页（空会话）也可能有审批卡：模型在上一轮发起的会话外路径
+          请求、或规则命中的确认，会话结束后卡仍挂着。isHome 提前
+          return 的分支此前漏挂 approval-dock —— 用户在首页根本看不到
+          还有一张卡在等（实测 2026-11-02：切页回来卡消失）。
+        */}
+        {askedApprovals.length > 0 || rt.skillDraft ? (
+          <div className="approval-dock" aria-label="待确认的操作">
+            {rt.skillDraft ? (
+              <SkillDraftCard
+                draft={rt.skillDraft}
+                busy={rt.skillDraftBusy}
+                onConfirm={(confirmed) => void rt.confirmSkillDraft(confirmed)}
+              />
+            ) : null}
+            {askedApprovals.map((a) => (
+              <ApprovalCard
+                key={a.id}
+                req={a}
+                busy={rt.approvalBusy === a.id}
+                onDecide={(d) => void rt.decideApproval(a.id, d)}
+              />
+            ))}
+          </div>
+        ) : null}
+
         {composer}
 
         <div className="suggestions">

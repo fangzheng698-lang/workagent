@@ -35,6 +35,11 @@ export interface ApprovalRequest {
   /** codemode 等父工具发出的内层调用。卡上必须写明，不能看起来像模型直接调的。 */
   parentToolCallId?: string;
   /**
+   * 命中的询问规则原文（如 `ask bash(/bin/ps:*)`）。
+   * 有值时卡片标题写明"命中询问规则"，并提供「查看拦截规则」跳转。
+   */
+  matchedRule?: string;
+  /**
    * 主进程发卡时刻与等待上限。
    *
    * 倒计时必须用这两个数，不能在渲染层另起一个 60s。
@@ -77,12 +82,28 @@ export function ApprovalCard({
   const expired = remain === 0;
   const urgent = remain != null && remain > 0 && remain <= 20_000;
 
+  /**
+   * 标题：命中询问规则时写明是哪条规则在问（对齐 WorkBuddy
+   * 「删除文件命中询问规则，需要确认。」），让用户知道这是自己
+   * 配的规则在起作用，不是系统随机拦。
+   */
+  const title = req.matchedRule
+    ? `命中询问规则，需要确认。`
+    : req.parentToolCallId
+      ? "需要你确认"
+      : req.external
+        ? "需要你确认会话外访问"
+        : "需要你确认";
+  /* 文件类审批拆出路径行（WorkBuddy 同款「文件：」「当前命令：」两行结构） */
+  const isFileTool = req.external || /^(read|write|edit|ls|find|grep)$/i.test(req.tool);
+  const filePath = isFileTool && !req.target.includes(" ") ? req.target : null;
+
   return (
     <div className={`approval-card${urgent ? " urgent" : ""}${expired ? " expired" : ""}`} role="alertdialog" aria-label="命令执行审批">
       <div className="approval-head">
         <span className="approval-ic"><AlertTriangle size={16} /></span>
-        <div>
-          <b>需要你确认</b>
+        <div className="approval-head-main">
+          <b>{title}</b>
           {req.parentToolCallId ? (
             <span>
               这是脚本里的内层调用，不是模型直接调的 <b>{req.tool}</b>。
@@ -93,20 +114,39 @@ export function ApprovalCard({
               模型想用 <b>{req.tool}</b> 访问<b>会话目录之外</b>的路径。
               它会直接作用在你本机的真实文件上（可能是读、写或删除）。
             </span>
+          ) : req.matchedRule ? (
+            <span>命中规则 <code className="approval-rule">{req.matchedRule}</code></span>
           ) : (
             <span>模型想执行一条 {req.tool} 命令。它不受会话目录约束，可触达本机任意路径。</span>
           )}
         </div>
+        {/* 右上角「查看拦截规则」：跳到设置→安全中心的规则编辑区（WorkBuddy 同位） */}
+        <button
+          className="approval-rules-link"
+          title="查看与编辑拦截/询问规则"
+          onClick={() => {
+            window.dispatchEvent(new CustomEvent("cortex:nav-settings", { detail: { tab: "安全中心" } }));
+          }}
+        >
+          查看拦截规则
+        </button>
       </div>
 
-      <div className="approval-cmd">
-        {req.external ? <FolderOpen size={13} /> : <Terminal size={13} />}
-        <code>{req.target}</code>
-      </div>
+      {filePath ? (
+        <>
+          <div className="approval-kv"><span>文件：</span><code>{filePath}</code></div>
+          <div className="approval-kv"><span>当前命令：</span><code>{req.target}</code></div>
+        </>
+      ) : (
+        <div className="approval-cmd">
+          {req.external ? <FolderOpen size={13} /> : <Terminal size={13} />}
+          <code>{req.target}</code>
+        </div>
+      )}
 
       <div className="approval-actions">
         <button className="approve-btn primary" disabled={busy || expired} onClick={() => onDecide("allow")}>
-          <Check size={14} /> 允许本次
+          <Check size={14} /> {req.matchedRule ? "允许执行" : "允许本次"}
         </button>
         <button className="approve-btn" disabled={busy || expired} onClick={() => onDecide("always")}>
           <ShieldCheck size={14} />
