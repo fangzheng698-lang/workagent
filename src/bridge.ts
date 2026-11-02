@@ -55,7 +55,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; timeoutMs: number; issuedAt: number }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; timeoutMs: number; issuedAt: number }
   | { type: "browser-secret-input"; id: string; origin: string; method: string; timeoutMs: number; issuedAt: number }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
@@ -1065,7 +1065,7 @@ export interface CerebroBridge {
    */
   savePastedImage(name: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; error?: string }>;
   approve(id: string, decision: "allow" | "always" | "deny"): Promise<{ ok: boolean }>;
-  pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string }>>;
+  pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string }>>;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
 
   /* 后台任务：起/列/取消/读日志。 */

@@ -532,7 +532,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; timeoutMs: number; issuedAt: number }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; timeoutMs: number; issuedAt: number }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   /** 网络/网关失败后的自动重试状态。Pi 内置指数退避，这里只负责让它可见。 */
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
@@ -1054,7 +1054,7 @@ export class PiRuntime {
   /** 待审批的 shell 调用（callId → resolve）。用 Map 而非队列，支持并发审批。 */
   private pendingApprovals = new Map<string, (d: ApprovalDecision) => void>();
   /** 审批元信息（供重开后恢复审批卡）。 */
-  private approvalMeta = new Map<string, { tool: string; command: string }>();
+  private approvalMeta = new Map<string, { tool: string; command: string; matchedRule?: string }>();
   /** 本会话内用户选择「总是允许」的工具集合。 */
   private alwaysAllow = new Set<string>();
   /**
@@ -3763,8 +3763,12 @@ export class PiRuntime {
       return { block: true, reason: "（测试模式）此操作需要人工审批" };
     }
 
-    // 挂起，等 Renderer 回审批结果
-    const reply = await this.requestApproval({ id, tool, command: cmd, parentToolCallId });
+    // 挂起，等 Renderer 回审批结果。命中 ask 规则时把规则原文带上——
+    // 卡上显示"命中规则"，用户才知道是哪条规则在问他（对齐 WorkBuddy 查看拦截规则）。
+    const reply = await this.requestApproval({
+      id, tool, command: cmd, parentToolCallId,
+      matchedRule: byRule?.action === "ask" ? byRule.rule.raw : undefined,
+    });
 
     if (reply === "allow") {
       this.turnAudit.shellApproved++;
@@ -3820,6 +3824,8 @@ export class PiRuntime {
   requestApproval(req: {
     id: string; tool: string; command: string; external?: boolean;
     parentToolCallId?: string;
+    /** 命中的询问规则原文（ask 规则发卡时带上，卡上显示"命中规则"并可跳转规则区）。 */
+    matchedRule?: string;
   }): Promise<ApprovalDecision> {
     return new Promise<ApprovalDecision>((resolve) => {
       const timer = setTimeout(() => {
@@ -3836,7 +3842,7 @@ export class PiRuntime {
         this.approvalMeta.delete(req.id);
         resolve(d);
       });
-      this.approvalMeta.set(req.id, { tool: req.tool, command: req.command });
+      this.approvalMeta.set(req.id, { tool: req.tool, command: req.command, matchedRule: req.matchedRule });
 
       writeActivity(this.workspace, "confirming");
       this.emit({
@@ -3847,6 +3853,7 @@ export class PiRuntime {
         /** 会话外路径的审批要让用户一眼看出"这不是会话内的文件"。 */
         external: req.external,
         parentToolCallId: req.parentToolCallId,
+        matchedRule: req.matchedRule,
         /**
          * 倒计时的唯一时钟在主进程。渲染层用 issuedAt + timeoutMs 自己算剩余，
          * 不另起一个会和这里的 setTimeout 漂移的计时器。
@@ -3893,6 +3900,7 @@ export class PiRuntime {
         id,
         tool: meta.tool,
         target: meta.command,
+        matchedRule: meta.matchedRule,
         timeoutMs: APPROVAL_TIMEOUT_MS,
         issuedAt: now,
       });
@@ -3900,10 +3908,10 @@ export class PiRuntime {
   }
 
   /** 当前待审批列表（重连/重开后能恢复审批卡，不至于卡死）。 */
-  pendingApprovalList(): Array<{ id: string; tool: string; command: string }> {
+  pendingApprovalList(): Array<{ id: string; tool: string; command: string; matchedRule?: string }> {
     return [...this.pendingApprovals.keys()].map((id) => {
       const p = this.approvalMeta.get(id);
-      return { id, tool: p?.tool ?? "", command: p?.command ?? "" };
+      return { id, tool: p?.tool ?? "", command: p?.command ?? "", matchedRule: p?.matchedRule };
     });
   }
 
@@ -8506,6 +8514,7 @@ export class PiRuntime {
         if (archived) {
           this.emit({ type: "notice", text: `技能库已满（预算 ${st.budget}）：低价值技能「${decision.requireArchive.name}」已归档（可复活），为新技能「${newName}」腾出空间。原因：${decision.requireArchive.reason}` });
         }
+        /* 归档失败不拦新建——预算是软约束，别让一个目录权限问题挡住用户 */
       }
       return { allowed: true };
     } catch {
@@ -8535,7 +8544,7 @@ export class PiRuntime {
     }
   }
 
-  /** 飞轮 IPC 用：技能根目录（只读暴露，调用方在主进程内）。 */
+  /** 飞轮 IPC 用：技能根目录（只读暴露，不做路径拼接逸出防护——调用方在主进程内）。 */
   /** 会话复用判定用：gateway 指纹（providerId/model/baseUrl），变了就必须重建。 */
   gatewaySignature(): string {
     return this.gateway

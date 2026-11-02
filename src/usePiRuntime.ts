@@ -705,6 +705,7 @@ export function usePiRuntime(opts: {
               target: e.target,
               external: e.external,
               parentToolCallId: e.parentToolCallId,
+              matchedRule: e.matchedRule,
               timeoutMs: e.timeoutMs,
               issuedAt: e.issuedAt,
             },
@@ -961,6 +962,7 @@ export function usePiRuntime(opts: {
           id: a.id,
           tool: a.tool,
           target: a.command,
+          matchedRule: a.matchedRule,
           timeoutMs: 180_000,
           issuedAt: Date.now(),
         })));
