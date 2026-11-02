@@ -100,6 +100,7 @@ const DEFAULT_BATCH = [
 { name: "verify-p0-adr13-e2e",          est: 70,  what: "ADR-0013 P0：审计报告开关/目录/导出哈希链 + 脱敏开关" },
 { name: "verify-flywheel-e2e",          est: 60,  what: "技能飞轮：库容预算/归档不删/复活回库" },
 { name: "verify-model-switch-e2e",      est: 70,  what: "模型切换：真换模型 + conversationId 保留不丢记忆" },
+{ name: "verify-approval-rule-card-e2e", est: 55, what: "审批卡规则命中样式 + 查看拦截规则跳转" },
   /**
    * 思考块展示（历史回填 / 折叠可辨识 / 展开看全文 / 面板只元数据）。
    *
