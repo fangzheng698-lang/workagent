@@ -607,6 +607,13 @@ export default function ChatPage({
        */
         void pushPolicy(transition.policy, { persist: next !== "plan" });
       }
+      if (next === "graph" || mode === "graph") {
+        const graph = await rt.setWorkGraphMode(next === "graph");
+        if (!graph.ok) {
+          notify(graph.error);
+          return;
+        }
+      }
       setMode(next);
     })();
   };
@@ -1239,7 +1246,7 @@ export default function ChatPage({
       return;
     }
 
-    await rt.send(withFiles);
+    await rt.send(mode === "graph" ? `${withFiles}\n\n${buildModeBlock("graph")}` : withFiles);
   };
 
   /**
@@ -1794,7 +1801,7 @@ export default function ChatPage({
             */}
             {mode !== "chat" && (
               <span className={`mode-badge ${mode}`} title={`当前模式：${modeMeta(mode).label}`}>
-                {mode === "plan" ? <ListChecks size={12} /> : mode === "goal" ? <Target size={12} /> : <Network size={12} />}
+                {mode === "plan" ? <ListChecks size={12} /> : mode === "goal" ? <Target size={12} /> : mode === "graph" ? <GitBranch size={12} /> : <Network size={12} />}
                 {modeMeta(mode).label}
                 {mode === "agents" && (
                   <em>{topology ? TOPOLOGY_META.find((t) => t.id === topology)?.label : "自动"}</em>

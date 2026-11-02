@@ -327,6 +327,8 @@ export interface Settings {
   redactProxy?: { enabled: boolean; exemptPatterns?: string[] };
   /** 技能飞轮（ADR-0013 P1）。默认关；开启后库满自动归档低价值技能。 */
   skillFlywheel?: { enabled: boolean; budget?: number };
+  /** 复杂任务工作图。默认关；开启后工作模式里才会出现「图」。 */
+  workGraphEnabled?: boolean;
   /** 模型网关覆盖（设置页写入；优先级高于 .env.local / 环境变量）。 */
   gateway?: {
     baseUrl: string;
@@ -834,6 +836,7 @@ export interface CerebroBridge {
    * 保留 `ok:false` 分支是因为"运行时未启动"是真实可发生的（启动中/崩溃后）。
    */
   setPolicy(policy: unknown, opts?: { persist?: boolean }): Promise<{ ok: true; policy: unknown } | { ok: false; error: string }>;
+  setWorkGraphMode(enabled: boolean): Promise<{ ok: true; enabled: boolean; rebound: boolean } | { ok: false; error: string }>;
   /** 读回主进程当前策略（含策略静默放行的统计）。 */
   getPolicy(): Promise<{
     policy: unknown;

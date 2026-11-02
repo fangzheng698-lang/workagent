@@ -320,6 +320,27 @@ export default function SettingsPage({
                   </span>
                 </div>
               )}
+              <div className="setting-row">
+                <div>
+                  <b>复杂任务闭环</b>
+                  <small>
+                    开启后，在输入框的工作模式里选择「图」。对话、计划、目标、多 Agent 不会被替换。
+                    同一会话中断后可接回未完成图，不会自动开工。同一条消息最多续 8 轮，超出后留给下一条消息继续。
+                    写回后只留规划工具，派工后只留执行工具。关闭时办公和编码与原来一样，不建工作图。
+                    {rt.settings?.workGraphEnabled ? " 当前开启。" : " 当前关闭。"}
+                  </small>
+                </div>
+                <button
+                  className={`switch ${rt.settings?.workGraphEnabled ? "on" : ""}`}
+                  onClick={async () => {
+                    const on = rt.settings?.workGraphEnabled !== true;
+                    await rt.saveSettings({ workGraphEnabled: on });
+                    notify(on ? "复杂任务闭环已开启。请在输入框工作模式中选择「图」。" : "复杂任务闭环已关闭");
+                  }}
+                >
+                  {rt.settings?.workGraphEnabled ? <><Check size={12} /> 开</> : "关"}
+                </button>
+              </div>
             </>
           )}
 

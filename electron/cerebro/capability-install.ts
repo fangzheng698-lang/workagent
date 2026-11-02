@@ -138,6 +138,18 @@ export const RESIDENT_TOOLS = [
   "task",
 ] as const;
 
+/**
+ * 工作图工具不进默认常驻名单。
+ * 只有显式开启闭环后，运行时才把这些名字并进激活集。
+ */
+export const WORKGRAPH_TOOL_NAMES = [
+  "graph_overview",
+  "add_work",
+  "list_facts",
+  "record_fact",
+  "complete_work",
+] as const;
+
 export function residentToolNames(available: readonly string[]): string[] {
   const known = new Set(available);
   return RESIDENT_TOOLS.filter((name) => known.has(name));

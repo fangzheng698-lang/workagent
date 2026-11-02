@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   setTrust: (trust: "partial" | "full") => ipcRenderer.invoke("pi:trust", trust),
   /** 自治度策略热更（主进程准入路径上生效，不只是 UI 过滤）。 */
   setPolicy: (policy: unknown, opts?: { persist?: boolean }) => ipcRenderer.invoke("pi:policy", policy, opts),
+  setWorkGraphMode: (enabled: boolean) => ipcRenderer.invoke("pi:workgraph:mode", enabled),
   /** 读回主进程的当前策略（唯一真相在那边，UI 不另存一份）。 */
   getPolicy: () => ipcRenderer.invoke("pi:policy:get"),
 

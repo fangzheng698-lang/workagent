@@ -13,6 +13,7 @@
     "electron:start": "electron .",
     "typecheck": "tsc -b --pretty && node scripts/fix-preload.mjs",
     "verify": "node scripts/verify-runtime.mjs",
+    "verify:workgraph": "node scripts/verify-workgraph.mjs",
     "shot": "node scripts/shot.mjs",
     "verify:ui": "node scripts/verify-ui.mjs",
     "verify:preview": "node scripts/verify-live-preview.mjs",

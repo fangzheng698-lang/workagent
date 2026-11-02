@@ -97,6 +97,13 @@ export function buildModeBlock(mode: WorkMode, outcome?: AgentsOutcome): string 
 
     case "agents":
       return buildAgentsBlock(outcome);
+
+    case "graph":
+      return (
+        `[工作模式：图]\n` +
+        `当前是规划者。先调用 add_work 派下一项工作，不要自己执行。\n` +
+        `写回之后再决定下一步。没有已写回事实原文时，不要调用 complete_work。`
+      );
   }
 }
 

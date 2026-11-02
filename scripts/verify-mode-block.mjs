@@ -60,6 +60,13 @@ await test("plan/goal 的约束块带明确的模式标签", () => {
   assert.match(M.buildModeBlock("goal"), /\[工作模式：目标\]/);
 });
 
+await test("图模式有派工约束，且不改变对话模式", () => {
+  assert.match(M.buildModeBlock("graph"), /\[工作模式：图\]/);
+  assert.match(M.buildModeBlock("graph"), /add_work/);
+  assert.equal(M.buildModeBlock("chat"), "");
+  assert.equal(M.modeNeedsBlock("graph"), true);
+});
+
 /* ═══════════ ② plan 模式必须禁止动手 ═══════════ */
 
 await test("plan 模式明确禁止修改文件与执行命令", () => {

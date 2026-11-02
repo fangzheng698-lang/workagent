@@ -1322,6 +1322,10 @@ export function usePiRuntime(opts: {
    * 现在策略只走这一条路：主进程 setPolicy → 准入路径上先裁决。
    * 渲染层不再持有"权威策略"，只镜像显示。
    */
+  const setWorkGraphMode = useCallback(async (enabled: boolean) => {
+    return bridge()?.setWorkGraphMode(enabled) ?? { ok: false as const, error: "运行时未连接" };
+  }, []);
+
   const setPolicy = useCallback(async (p: SessionPolicy, opts?: { persist?: boolean }) => {
     setPolicyState(p);
     const r = await bridge()?.setPolicy(p, opts);
@@ -2167,7 +2171,7 @@ export function usePiRuntime(opts: {
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
     start, send, steer, setThinkingLevel, abort, aborted, selfReview, gate, bypass, taskList, compact, undo, setTrust, setTools, applyPreset, saveSettings,
     listCheckpoints, rewind,
-    policy, setPolicy, syncPolicy,
+    policy, setPolicy, setWorkGraphMode, syncPolicy,
     showThinking, setShowThinking,
     density, setDensity,
     copyText, regenerateTurn, branchFromTurn, resolveEntryId,
