@@ -11613,7 +11613,17 @@ function scanConversationTexts(convDir: string): { title: string; preview: strin
   } catch {
     return empty;
   }
-  return { title: lastAssistant || title, preview };
+  /**
+   * 标题只跟**用户首条消息**走。助手回复不进标题。
+   *
+   * 之前是 `lastAssistant || title`：右侧历史导航、侧栏、悬停卡全变成
+   * LLM 最后一段回复（"一页搞定。用 python-pptx 画真实 .pptx…"），
+   * 多会话并排时无法分辨哪条是哪个任务（2026-11-03 用户截图）。
+   * 没有用户消息就留空，UI 回落到日期，不能拿模型回复冒充。
+   * lastAssistant 仍留给悬停预览，不进 title。
+   */
+  void lastAssistant;
+  return { title, preview };
 }
 
 /** 递归数文件（限深，跳过噪音目录）—— 会话列表的"文件数"用。 */

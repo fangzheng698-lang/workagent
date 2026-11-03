@@ -10,7 +10,7 @@
  * 不在这里决定「切会话怎么做」——回调交给 App，和侧栏走同一条 switchConversation。
  */
 import { useEffect, useRef, useState } from "react";
-import type { HistoryNavItem } from "./history-nav";
+import { HISTORY_NAV_MIN, type HistoryNavItem } from "./history-nav";
 
 export function HistoryNav({
   items,
@@ -49,7 +49,8 @@ export function HistoryNav({
     el?.scrollIntoView({ block: "nearest" });
   }, [open, items]);
 
-  if (items.length < 5) return null;
+  /** 与 historyNavVisible 同一门槛：超过 10 条才挂。 */
+  if (items.length < HISTORY_NAV_MIN) return null;
 
   /**
    * WorkBuddy 收起态行距 GZ=14，不是把 26px 行高叠死。

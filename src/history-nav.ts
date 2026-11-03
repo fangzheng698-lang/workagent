@@ -29,11 +29,12 @@ export interface HistoryNavItem {
 export const HISTORY_NAV_LIMIT = 24;
 
 /**
- * WorkBuddy `ConversationHistoryNavigation`：`totalCount >= 5` 才挂。
+ * 右缘横线不是装饰。会话不够多时整条导航不挂。
  *
- * 少于这个数，右缘横线只是装饰，首页和短会话都不该出现。
+ * 用户口径（2026-11-03）：超过 10 条才展示。10 条及以下右缘空着，
+ * 不拿一排短横线占阅读区。
  */
-export const HISTORY_NAV_MIN = 5;
+export const HISTORY_NAV_MIN = 11;
 
 export function historyNavVisible(count: number): boolean {
   return count >= HISTORY_NAV_MIN;
