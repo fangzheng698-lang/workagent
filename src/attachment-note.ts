@@ -43,8 +43,17 @@ const VIDEO = new Set(["mp4", "mov", "mkv", "avi", "webm", "m4v", "flv", "wmv"])
 /** 音频扩展名。 */
 const AUDIO = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]);
 
-/** 富文档（需要专门工具解析，read 直接读会拿到二进制）。 */
-const DOC = new Set(["docx", "doc", "xlsx", "xls", "pptx", "ppt", "pdf", "csv", "tsv"]);
+/**
+ * 富文档。docx/xlsx/pdf/pptx 走 read_office，一次交出大纲。
+ * 只说「别用 read」会把模型推去自己写脚本切 txt —— 见 task-1793698358118。
+ */
+const OFFICE = new Set([
+  "docx", "dotx", "docm", "dotm", "doc", "dot", "wps", "wpt",
+  "xlsx", "xlsm", "xltx", "xltm", "xls", "xlt", "csv", "tsv",
+  "pptx", "ppt", "ppsx", "potx", "pps", "pot",
+  "pdf",
+  "md", "markdown",
+]);
 
 /** 取小写扩展名（不含点）。没有扩展名返回空串。 */
 export function extOf(path: string): string {
@@ -73,7 +82,12 @@ export function attachmentNote(path: string, isDir?: boolean): string {
 
   if (VIDEO.has(ext)) return "视频，不能直接当文本读：需要时抽帧/抽音轨再看";
   if (AUDIO.has(ext)) return "音频，不能直接当文本读：需要时先转写";
-  if (DOC.has(ext)) return "需用对应解析工具读（read 直读会拿到二进制）";
+  if (OFFICE.has(ext)) {
+    if (ext === "doc" || ext === "dot" || ext === "wps" || ext === "wpt" || ext === "xls" || ext === "xlt" || ext === "pps" || ext === "pot") {
+      return `${ext} 是旧格式，read_office 读不了。请另存为 docx / xlsx / pptx 后再读，不要自己用 bash 转换。`;
+    }
+    return `${ext}，用 read_office 读，不要用 read，也不要自己写脚本转成 txt 再切片。小文件看大纲和正文；大文件只给目录，用 section（p12、sheet:表名、slide:3、s03）取需要的那一块。扫描页不会被当成空白页。要改内容用 office_edit，不要用 write 重写，也不要另存成 PDF。`;
+  }
 
   return "";
 }
