@@ -145,6 +145,7 @@ function workGraphEnabled(opts?: { workGraphEnabled?: boolean }): boolean {
   return opts?.workGraphEnabled === true || process.env.CEREBRO_WORKGRAPH === "1";
 }
 import { buildCapabilitySearchTool, buildInstallCapabilityTool } from "./cerebro/capability-tools.js";
+import { buildSkillManageTool } from "./cerebro/skill-manage-tool.js";
 import { mergeSkillDomainIndex } from "./cerebro/skill-domain-index.js";
 import { memoryFileForDomain, normalizeFact, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./cerebro/memory-domains.js";
 import {
@@ -738,6 +739,7 @@ export class PiRuntime {
       "task_list",
       "capability_search",
       "install_capability",
+      "skill_manage",
       "tool_search",
       "codemode",
       "task",
@@ -1256,6 +1258,10 @@ export class PiRuntime {
    * 必须是"本轮"而不是全局 —— 跨轮累加会把上一轮的成功算给这一轮的技能。
    */
   private turnSkillHits: string[] = [];
+  /** 本轮 skill_manage 签发的 SKILL.md 绝对路径。没签发的技能库写入一律拒绝。 */
+  private skillWriteGrants = new Set<string>();
+  /** 本轮已经自己写成技能。收尾不再用次数门槛补一张确认卡。 */
+  private turnSelfSedimented = false;
   /** 技能使用统计（懒建，工作区就绪后才有落点）。 */
   private skillUsage: SkillUsageStore | null = null;
   /**
@@ -3630,6 +3636,9 @@ export class PiRuntime {
         );
         if (gate?.block) return gate;
 
+        const skillGate = this.gateSkillWrite(event.toolName, input, finalPath);
+        if (skillGate) return skillGate;
+
         /**
          * 检查点快照 —— **必须放在这里**。
          *
@@ -4735,22 +4744,14 @@ export class PiRuntime {
    * （重新建同名 id 就又能看到），删目录不可逆。要清磁盘走工作区页的
    * 清理入口，那里有明确的容量与后果提示。
    *
-   * 活跃会话在该项目下时拒绝：记录删了但会话还在跑，会出现
-   * "当前会话不属于任何项目"却仍在写该项目目录的矛盾状态。
+   * 不因为「当前会话还在这个项目里」而拒绝。删的是侧栏记录，不是目录；
+   * 当前会话继续写原目录是预期（文件还在）。侧栏会把已无记录的项目会话
+   * 收回「最近会话」，避免它们从列表里蒸发。
    */
   deleteProject(id: string): { ok: true } | { ok: false; error: string } {
     const store = this.loadStore();
     const target = store.projects.find((p) => p.id === id);
     if (!target) return { ok: false, error: "项目不存在" };
-
-    const current = this.opts.conversationId;
-    if (current) {
-      const curPath = sessionWorkspace(this.wctx);
-      const projPrefix = path.join(CEREBRO_WORKSPACE, target.root) + path.sep;
-      if (curPath.startsWith(projPrefix)) {
-        return { ok: false, error: "当前会话属于该项目，先切到其他会话再删除项目" };
-      }
-    }
 
     store.projects = store.projects.filter((p) => p.id !== id);
     const w = this.saveStore(store);
@@ -4838,7 +4839,10 @@ export class PiRuntime {
     const tenant = String(this.opts.tenantId || "").trim();
     if (!tenant) return { ok: false, error: "租户未配置" };
     if (id === this.opts.conversationId) {
-      return { ok: false, error: "当前会话正在使用，先切换到其他会话再删除" };
+      if (this.sessionBusy()) {
+        return { ok: false, error: "当前会话还在执行或等待确认，先处理完再删除" };
+      }
+      this.opts = { ...this.opts, conversationId: "" };
     }
     const hit = this.resolveConversation(id);
     if (!hit.ok) return hit;
@@ -7783,11 +7787,11 @@ export class PiRuntime {
   }
 
   /**
-   * 重复做法只记草案，不安装。
+   * 次数门槛只是兜底，不是主沉淀路径。
    *
-   * 第一次、第二次同一套步骤都不出卡。第三次同一套步骤才问要不要存。
-   * 用户纠正过，也要先有一次成功的旧做法作对照，不能一句「不对」就沉淀。
-   * 已有同类技能时 action=update，避免每轮新建一个近重复技能。
+   * 主路径是任务执行中模型自己调用 skill_manage，再 write 技能目录。
+   * 这里只在模型漏判、且同一套步骤已经稳定成功时补一张确认卡。
+   * 本轮已经自己沉淀过，就不再补卡。
    */
   private noteSkillDraft(): void {
     const steps = this.turnToolCalls
@@ -7799,6 +7803,7 @@ export class PiRuntime {
       .filter(Boolean);
     const task = this.turnUserText.trim();
     const corrected = /不对|不是|错了|不要这样|重做|改成/.test(task);
+    if (this.turnSelfSedimented) return;
     const decision = decideSkillDraft({
       task,
       steps,
@@ -8666,6 +8671,215 @@ export class PiRuntime {
    * 自动沉淀不再使用这个空骨架。
    * 写入前必须通过结构校验，正文里要有可照做的步骤。
    */
+  /**
+   * 任务中自我沉淀的入口状态。
+   *
+   * create 不写文件。它只签发一个本轮有效的写入许可，并返回技能目录。
+   * 真正的 SKILL.md 由模型用 write 写到这个目录，写入前仍过准入。
+   * 普通 write 不能绕过这一步直接改技能库。
+   */
+  beginSkillSediment(name: string):
+    | { ok: true; dir: string; file: string; template: string }
+    | { ok: false; error: string } {
+    const safe = name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!/^[a-z0-9][a-z0-9-]{1,48}$/.test(safe)) {
+      return { ok: false, error: "技能名只能是小写字母、数字和连字符，且至少 2 个字符" };
+    }
+    const dir = path.join(this.skillsRoot(), safe);
+    const file = path.join(dir, "SKILL.md");
+    if (fs.existsSync(file)) {
+      return {
+        ok: false,
+        error: `技能「${safe}」已存在。要改它，先 skill_manage action=modify；只有 agent_created: true 的技能能改。`,
+      };
+    }
+    this.skillWriteGrants.add(path.resolve(file));
+    return { ok: true, dir, file, template: this.skillSedimentTemplate(safe) };
+  }
+
+  /** 模板即标准：agent_created 与四章节都在，照抄填空就能过准入。 */
+  private skillSedimentTemplate(name: string): string {
+    return [
+      "---",
+      `name: ${name}`,
+      "description: <这个技能做什么、什么时候触发。写具体，别写“辅助工具”。>",
+      "disable: false",
+      "agent_created: true",
+      "---",
+      "",
+      `# ${name}`,
+      "",
+      "## 触发条件",
+      "<!-- 什么时候用本技能：具体场景、关键词、前置状态。 -->",
+      "",
+      "## 执行步骤",
+      "1. <!-- 确切命令 / 路径 / 操作，给得出命令的给命令 -->",
+      "2. <!-- …… -->",
+      "",
+      "## 反模式（不要这样做）",
+      "- <!-- 真实踩过的坑 -->",
+      "",
+      "## 验证方法",
+      "- <!-- 检查命令 / 预期输出 -->",
+      "",
+    ].join("\n");
+  }
+
+  /** 已有且由模型创建的技能，才允许本轮改写。 */
+  beginSkillModify(name: string):
+    | { ok: true; dir: string; file: string }
+    | { ok: false; error: string } {
+    const located = this.locateAgentSkill(name);
+    if (!located.ok) return located;
+    this.skillWriteGrants.add(path.resolve(located.file));
+    return located;
+  }
+
+  listAgentSkills(): Array<{ name: string; description: string; agentCreated: boolean; file: string }> {
+    return this.skillIndex().map((skill) => {
+      const file = path.join(this.skillsRoot(), skill.name, "SKILL.md");
+      return { ...skill, agentCreated: this.skillIsAgentCreated(file), file };
+    });
+  }
+
+  /**
+   * write/edit 碰到技能目录时的准入。
+   *
+   * 没拿到 skill_manage 许可就拒绝。拿到许可也要过结构、质量和安全评审，
+   * 不过就 block，不把半成品写进下次会当指令用的技能库。
+   */
+  admitSkillWrite(tool: string, filePath: string, content: string): { ok: true } | { ok: false; error: string } {
+    const resolved = path.resolve(filePath);
+    const root = path.resolve(this.skillsRoot());
+    if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) return { ok: true };
+    if (path.basename(resolved) !== "SKILL.md") {
+      return { ok: false, error: "技能目录里只写 SKILL.md。参考材料写在正文里，不要另建文件绕过评审。" };
+    }
+    if (!this.skillWriteGrants.has(resolved)) {
+      return { ok: false, error: "技能库不能直接 write。先调用 skill_manage，拿到本轮写入许可后再写这个路径。" };
+    }
+    if (tool === "edit" && !this.skillIsAgentCreated(resolved)) {
+      return { ok: false, error: "只能修改带 agent_created: true 的技能。内置技能和市场技能不走这条路径。" };
+    }
+    const admission = admitGeneratedSkill(content);
+    if (!admission.ok) return { ok: false, error: `技能没通过准入，未写入：${admission.error}` };
+    if (!/^agent_created:\s*true\s*$/m.test(content)) {
+      return { ok: false, error: "frontmatter 必须保留 agent_created: true，否则下次不能再修改这个技能。" };
+    }
+    this.turnSelfSedimented = true;
+    void this.resourceLoader?.reload().catch(() => undefined);
+    return { ok: true };
+  }
+
+  private locateAgentSkill(name: string):
+    | { ok: true; dir: string; file: string }
+    | { ok: false; error: string } {
+    const safe = name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+    const file = path.join(this.skillsRoot(), safe, "SKILL.md");
+    if (!fs.existsSync(file)) {
+      return { ok: false, error: `没有名为「${safe || name}」的技能。先 skill_manage action=list。` };
+    }
+    if (!this.skillIsAgentCreated(file)) {
+      return { ok: false, error: `技能「${safe}」不是任务中沉淀的，不能用 skill_manage 修改或删除。` };
+    }
+    return { ok: true, dir: path.dirname(file), file };
+  }
+
+  private skillIsAgentCreated(file: string): boolean {
+    try {
+      const raw = fs.readFileSync(file, "utf-8");
+      return /^agent_created:\s*true\s*$/m.test(raw);
+    } catch {
+      return false;
+    }
+  }
+
+  /** 删除只对模型自己沉淀的技能开放，且必须用户点头。 */
+  async removeAgentSkill(name: string): Promise<{ ok: true; file: string } | { ok: false; error: string }> {
+    const located = this.locateAgentSkill(name);
+    if (!located.ok) return located;
+    const id = `skill-del-${Date.now().toString(36)}`;
+    const reply = await this.requestApproval({
+      id, tool: "skill_manage", command: `delete 技能 ${name}（${located.dir}）`, external: false,
+    });
+    const allowed = reply === "allow" || reply === "always";
+    this.emit({ type: "approval-resolved", id, allowed, scope: "once" });
+    if (!allowed) return { ok: false, error: "用户未确认删除，技能保留。" };
+    try {
+      fs.rmSync(located.dir, { recursive: true, force: true });
+    } catch (e) {
+      return { ok: false, error: `删除失败：${(e as Error).message}` };
+    }
+    void this.resourceLoader?.reload().catch(() => undefined);
+    return { ok: true, file: located.file };
+  }
+
+  /**
+   * 技能库写入闸。
+   *
+   * 普通文件不进这里。技能目录必须先有 skill_manage 许可，
+   * 且 write 的全文、edit 的改后全文都要过准入。
+   */
+  private gateSkillWrite(
+    tool: string,
+    input: Record<string, unknown>,
+    finalPath: string | undefined,
+  ): { block: true; reason: string } | undefined {
+    if ((tool !== "write" && tool !== "edit") || !finalPath) return undefined;
+    const root = path.resolve(this.skillsRoot());
+    const resolved = path.resolve(finalPath);
+    if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) return undefined;
+    const next = tool === "write"
+      ? (typeof input.content === "string" ? input.content : "")
+      : this.editedSkillText(resolved, input);
+    if (next == null) {
+      return { block: true, reason: "无法预览 edit 后的技能全文，已拒绝写入。改用 write 覆盖整份 SKILL.md。" };
+    }
+    const admitted = this.admitSkillWrite(tool, resolved, next);
+    if (admitted.ok) return undefined;
+    return { block: true, reason: admitted.error };
+  }
+
+  /** 用即将执行的替换预览全文。匹配失败就拒绝，不把半份技能写进去。 */
+  private editedSkillText(file: string, input: Record<string, unknown>): string | null {
+    let current = "";
+    try {
+      current = fs.readFileSync(file, "utf-8");
+    } catch {
+      return null;
+    }
+    const edits = Array.isArray(input.edits) ? input.edits : [];
+    const pending = [...edits];
+    if (typeof input.oldText === "string" && typeof input.newText === "string") {
+      pending.push({ oldText: input.oldText, newText: input.newText });
+    }
+    if (pending.length === 0) return null;
+    let next = current;
+    for (const edit of pending) {
+      if (!edit || typeof edit !== "object") return null;
+      const oldText = (edit as { oldText?: unknown }).oldText;
+      const newText = (edit as { newText?: unknown }).newText;
+      if (typeof oldText !== "string" || typeof newText !== "string" || !oldText) return null;
+      const at = next.indexOf(oldText);
+      if (at < 0 || next.indexOf(oldText, at + 1) >= 0) return null;
+      next = `${next.slice(0, at)}${newText}${next.slice(at + oldText.length)}`;
+    }
+    return next;
+  }
+
+  /** 每轮提醒模型自己判断要不要沉淀。不提次数，也不替它写正文。 */
+  private skillSedimentReminder(): string {
+    const calls = this.turnToolCalls.length;
+    const hint = calls >= 15
+      ? `本轮已有 ${calls} 次工具调用。若做法可复用，先 skill_manage 再写最终回复。`
+      : "较大的多步任务、难缠的排错、或明显可复用的工作流，在最终回复前用 skill_manage 沉淀。";
+    return [
+      hint,
+      "skill_manage 只签发路径和许可。SKILL.md 由你用 write 写到返回的路径，不要把占位符留在文件里。",
+      "一次性交付、探针回复、打开某个文件夹，不沉淀。事实写记忆，做法写技能。",
+    ].join(" ");
+  }
+
   private writeGeneratedSkill(name: string, markdown: string): { ok: true; file: string } | { ok: false; error: string } {
     const safe = name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
     if (!safe) return { ok: false, error: "技能名只能包含小写字母、数字与连字符" };
@@ -9472,6 +9686,7 @@ export class PiRuntime {
      * 否则沉淀出来的是一段文字描述，下次照样从头踩坑。
      */
     lines.push(skillStandardCompact());
+    lines.push(this.skillSedimentReminder());
     if (stale) {
       lines.push(
         "注意：本会话此前提到的任何「没有某工具」「不能写文件」等结论，如与上方当前状态冲突，一律以上方为准 —— 不得引用旧结论拒绝执行。",
@@ -9573,7 +9788,7 @@ export class PiRuntime {
       content = content.slice(0, MAX);
       truncated = true;
     }
-    if (content.includes(" ")) {
+    if (content.includes("")) {
       return { ok: false, error: `二进制文件，不提供预览：${relPath}` };
     }
     return { ok: true, path: abs, content, size: st.size, truncated };
@@ -10655,6 +10870,8 @@ export class PiRuntime {
     this.turnUserText = text;
     this.turnToolCalls = [];
     this.turnSkillHits = [];
+    this.skillWriteGrants.clear();
+    this.turnSelfSedimented = false;
     this.turnAssistantText = "";
     this.turnAborted = false;
     this.turnAudit = { pathBlocked: 0, pathRewritten: 0, shellBlocked: 0, shellApproved: 0, fetchHosts: [] };
@@ -11215,6 +11432,12 @@ function makeCipher(legacyKeyPath: string): Cipher {
 
 function capabilityToolsFor(rt: PiRuntime): ToolDefinition[] {
   return [
+    buildSkillManageTool({
+      list: () => rt.listAgentSkills(),
+      beginCreate: (name) => rt.beginSkillSediment(name),
+      beginModify: (name) => rt.beginSkillModify(name),
+      remove: (name) => rt.removeAgentSkill(name),
+    }),
     buildCapabilitySearchTool({
       listSkills: () => rt.capabilitySkillList(),
       listServers: () => rt.capabilityServerList(),

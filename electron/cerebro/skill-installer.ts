@@ -139,7 +139,7 @@ export const SKILL_STANDARD_LINES: readonly string[] = [
 
 /** 标准的一句话压缩版 —— 给"每轮都注入"的能力通知用，不能超一行。 */
 export function skillStandardCompact(): string {
-  return "写 SKILL.md 时遵守技能写作标准：触发条件先行、步骤可照做（给命令不给散文）、写反模式与坑、附验证方法；不按行数取舍，已有同类技能先 UPDATE，不要新建冗余技能。";
+  return "任务中发现可复用做法时，在最终回复前用 skill_manage 沉淀，不要等次数门槛，也不要直接 write 技能目录。触发条件先行、步骤可照做、写反模式与验证方法；已有同类技能先 modify。";
 }
 
 /**
