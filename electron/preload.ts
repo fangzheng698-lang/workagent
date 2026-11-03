@@ -264,6 +264,12 @@ contextBridge.exposeInMainWorld("cerebro", {
   pendingApprovals: () => ipcRenderer.invoke("cerebro:pending-approvals"),
   /** 测试环境才可用：弹出审批卡但不执行。 */
   e2eHoldApproval: (command: string) => ipcRenderer.invoke("cerebro:e2e-hold-approval", command),
+  e2eSeedSkillDraft: (input: {
+    task: string;
+    steps: string[];
+    priorSuccesses: number;
+    corrected: boolean;
+  }) => ipcRenderer.invoke("cerebro:e2e-seed-skill-draft", input),
 
   /* 后台任务：长命令不阻塞对话，左下角胶囊显示运行中数量。 */
   bgStart: (command: string) => ipcRenderer.invoke("cerebro:bg-start", command),

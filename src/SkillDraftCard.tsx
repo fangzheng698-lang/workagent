@@ -24,19 +24,23 @@ export function SkillDraftCard({
         <div>
           <b>{updating ? "更新已有技能？" : "保存为技能？"}</b>
           <span>
-            {draft.reason === "user-correction" ? "这次做法被纠正过。" : "同类任务已经成功过一次。"}
+            {draft.reason === "user-correction"
+              ? "这套做法被纠正过，且已有一次成功对照。"
+              : "同一套步骤已经稳定成功过两次。"}
             {updating
-              ? `确认后会审查并更新「${draft.name}」，不会直接覆盖。`
-              : `确认后只建立「${draft.name}」的骨架，正文仍可再改。`}
+              ? `点「审查并更新」才会写入「${draft.name}」。`
+              : `点「保存技能」才会写入「${draft.name}」。只看这张黄卡不会落盘。`}
           </span>
         </div>
       </div>
-      <div className="approval-cmd">
-        <code>{draft.preview}</code>
-      </div>
+      <ol className="skill-draft-steps">
+        {draft.preview.split("\n").filter(Boolean).map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
       <div className="approval-actions">
         <button className="approve-btn primary" disabled={busy} onClick={() => onConfirm(true)}>
-          <Check size={14} /> {updating ? "审查并更新" : "建立骨架"}
+          <Check size={14} /> {updating ? "审查并更新" : "保存技能"}
         </button>
         <button className="approve-btn" disabled={busy} onClick={() => onConfirm(false)}>
           <X size={14} /> 不用保存

@@ -157,7 +157,7 @@ check("明确说每次打开的，仍可沉淀", () => {
   const r = SD.decideSkillDraft({
     task: "每次打开下载文件夹",
     steps: ["bash open ~/Downloads", "bash ls ~/Downloads"],
-    priorSuccesses: 1, corrected: false, existing: [],
+    priorSuccesses: 2, corrected: false, existing: [],
   });
   assert.equal(r.ok, true);
 });
@@ -179,11 +179,20 @@ check("首次成功不产草案", () => {
   assert.equal(r.ok, false);
   assert.equal(r.reason, "first-success");
 });
-check("重复成功产 create 草案", () => {
+check("只重复一次还不出卡", () => {
+  const r = SD.decideSkillDraft({
+    task: "修 build 报错",
+    steps: ["bash npm run build", "edit tsconfig.json"],
+    priorSuccesses: 1, corrected: false, existing: [],
+  });
+  assert.equal(r.ok, false);
+  assert.equal(r.reason, "not-stable");
+});
+check("同一套步骤稳定两次后才产 create 草案", () => {
   const r = SD.decideSkillDraft({
     task: "修 build 报错",
     steps: ["bash npm run build", "edit tsconfig.json", "bash npm run build"],
-    priorSuccesses: 1, corrected: false, existing: [],
+    priorSuccesses: 2, corrected: false, existing: [],
   });
   assert.ok(r.ok);
   assert.equal(r.draft.action, "create");
@@ -198,7 +207,7 @@ check("已有同类技能产 update 草案（不新建冗余）", () => {
   const r = SD.decideSkillDraft({
     task: "fix the build error",
     steps: ["bash npm run build", "edit tsconfig.json"],
-    priorSuccesses: 1, corrected: false,
+    priorSuccesses: 2, corrected: false,
     existing: [{ name: "fix-build-error", description: "fix the build error in tsconfig" }],
   });
   assert.ok(r.ok, JSON.stringify(r));
@@ -209,12 +218,12 @@ check("中文任务无同名技能 → 稳定哈希名（同任务同名字）",
   const a = SD.decideSkillDraft({
     task: "整理项目周报",
     steps: ["bash npm run report", "bash cp report.md out/"],
-    priorSuccesses: 1, corrected: false, existing: [],
+    priorSuccesses: 2, corrected: false, existing: [],
   });
   const b = SD.decideSkillDraft({
     task: "整理项目周报",
     steps: ["bash npm run report", "bash cp report.md out/"],
-    priorSuccesses: 1, corrected: false, existing: [],
+    priorSuccesses: 2, corrected: false, existing: [],
   });
   assert.ok(a.ok && b.ok, JSON.stringify([a, b]));
   assert.equal(a.draft.name, b.draft.name, "同任务两次草案必须同名（哈希稳定）");

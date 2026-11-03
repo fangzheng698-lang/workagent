@@ -293,7 +293,7 @@ import {
   type MemorySnapshot,
 } from "./cerebro/memory-snapshot.js";
 import { decideSkillDraft, skillDraftNeedsCard, skillDraftNotice, type SkillDraft } from "./cerebro/skill-draft.js";
-import { validateSkillStructure } from "./cerebro/skill-structure.js";
+import { admitGeneratedSkill } from "./cerebro/skill-admission.js";
 import { applySkillCuration, planSkillCuration, searchHistory } from "./cerebro/skill-curation.js";
 import {
   CEREBRO_WORKSPACE,
@@ -5586,6 +5586,31 @@ export class PiRuntime {
     (globalThis as unknown as Record<string, unknown>).__cortexRuntime = this;
   }
 
+  /**
+   * 用一轮真实步骤发出技能确认卡。只给门禁用，不绕过确认，也不绕过三关。
+   * 点保存之后仍走 confirmSkillDraft → writeGeneratedSkill。
+   */
+  __debugSeedSkillDraft(input: {
+    task: string;
+    steps: string[];
+    priorSuccesses: number;
+    corrected: boolean;
+  }): { ok: true; name: string } | { ok: false; error: string } {
+    const decision = decideSkillDraft({
+      task: input.task,
+      steps: input.steps,
+      priorSuccesses: input.priorSuccesses,
+      corrected: input.corrected,
+      existing: this.skillIndex(),
+    });
+    if (!decision.ok) return { ok: false, error: decision.reason };
+    const notice = skillDraftNotice(decision.draft);
+    if (!notice) return { ok: false, error: "草案没有可展示的步骤" };
+    this.pendingSkillDraft = decision.draft;
+    this.emit({ type: "skill-draft", ...notice });
+    return { ok: true, name: decision.draft.name };
+  }
+
   /* ═════════════ 技能安装（三种来源，同一套审查） ═════════════ */
 
   /** 技能根目录（installSkill 会在这里建子目录）。 */
@@ -7728,7 +7753,8 @@ export class PiRuntime {
   /**
    * 重复做法只记草案，不安装。
    *
-   * 第一次成功不产草案。同一类再成功，或用户纠正过，才生成。
+   * 第一次、第二次同一套步骤都不出卡。第三次同一套步骤才问要不要存。
+   * 用户纠正过，也要先有一次成功的旧做法作对照，不能一句「不对」就沉淀。
    * 已有同类技能时 action=update，避免每轮新建一个近重复技能。
    */
   private noteSkillDraft(): void {
@@ -7744,7 +7770,7 @@ export class PiRuntime {
     const decision = decideSkillDraft({
       task,
       steps,
-      priorSuccesses: this.priorSuccessCount(task),
+      priorSuccesses: this.priorSuccessCount(task, steps),
       corrected,
       existing: this.skillIndex(),
       loaded: [...new Set(this.turnSkillHits)],
@@ -7773,8 +7799,8 @@ export class PiRuntime {
       });
       return;
     }
-    if (result.ok) this.emit({ type: "notice", text: `已建立技能骨架：${result.file}` });
-    else this.emit({ type: "error", message: result.error });
+    if (result.ok) this.emit({ type: "notice", text: `已建立技能：${result.file}` });
+    else this.emit({ type: "notice", text: `这轮做法没沉淀成技能：${result.error}` });
   }
 
   /** 只取技能名和描述，不读正文。草案阶段不该把全部技能灌进上下文。 */
@@ -7796,29 +7822,43 @@ export class PiRuntime {
   }
 
   /**
-   * 同一类任务此前成功过几次。日记只作计数，不注入。
+   * 同一套步骤此前成功过几次。日记只作计数，不注入。
    *
-   * 只数标题行，且排除本轮刚刚写下的那条。
-   * 回复正文里复述用户原话，不能算另一次成功。
+   * 只数「做法」行，且排除本轮刚刚写下的那条。
+   * 任务标题相同但步骤不同，不算同一做法——否则换了一套命令也会被当成稳定。
+   * 没有步骤指纹的旧日记不计入，避免把改机制前的偶然成功算进来。
    */
-  private priorSuccessCount(task: string): number {
+  private priorSuccessCount(task: string, steps: string[]): number {
     const key = task.trim().slice(0, 40);
-    if (key.length < 4) return 0;
+    const fingerprint = this.procedureFingerprint(steps);
+    if (key.length < 4 || !fingerprint) return 0;
     try {
       const dir = path.dirname(this.diaryPath());
       if (!dir || !fs.existsSync(dir)) return 0;
       const needle = ` ${key}`;
+      const mark = `- 做法：${fingerprint}`;
       let n = 0;
       for (const name of fs.readdirSync(dir)) {
         if (!name.endsWith(".md")) continue;
-        for (const line of fs.readFileSync(path.join(dir, name), "utf-8").split("\n")) {
-          if (line.startsWith("## ") && line.includes(needle)) n += 1;
+        const lines = fs.readFileSync(path.join(dir, name), "utf-8").split("\n");
+        for (let i = 0; i < lines.length; i += 1) {
+          if (!lines[i].startsWith("## ") || !lines[i].includes(needle)) continue;
+          const window = lines.slice(i + 1, i + 6);
+          if (window.some((line) => line.trim() === mark)) n += 1;
         }
       }
       return n;
     } catch {
       return 0;
     }
+  }
+
+  /** 步骤指纹。排序后比较，避免同一步骤只因调用顺序不同就被当成另一套做法。 */
+  private procedureFingerprint(steps: string[]): string {
+    return [...new Set(steps.map((step) => step.trim()).filter(Boolean))]
+      .sort()
+      .join(" | ")
+      .slice(0, 240);
   }
 
   /** 供 UI 取草案。没有草案时返回 null，不伪装成已安装。 */
@@ -8320,10 +8360,20 @@ export class PiRuntime {
         .map((c) => c.arg.trim().split(/\s+/).pop() as string),
     )];
 
+    const fingerprint = this.procedureFingerprint(
+      this.turnToolCalls
+        .map((c) => {
+          const tool = String(c.tool ?? "").trim();
+          const arg = String(c.arg ?? "").trim();
+          return arg ? `${tool} ${arg}` : tool;
+        })
+        .filter(Boolean),
+    );
     const entry = [
       `## ${hhmm} ${q}`,
       reply ? `- 回复：${reply}${this.turnAssistantText.length > 200 ? "…" : ""}` : "- 回复：（无文本输出）",
       `- 工具：${toolLine}`,
+      fingerprint ? `- 做法：${fingerprint}` : null,
       files.length > 0 ? `- 产出：${files.join("、")}` : null,
       "",
     ].filter(Boolean).join("\n") + "\n";
@@ -8587,8 +8637,13 @@ export class PiRuntime {
   private writeGeneratedSkill(name: string, markdown: string): { ok: true; file: string } | { ok: false; error: string } {
     const safe = name.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
     if (!safe) return { ok: false, error: "技能名只能包含小写字母、数字与连字符" };
-    const structure = validateSkillStructure(markdown);
-    if (structure.length) return { ok: false, error: structure.map((issue) => issue.message).join("；") };
+    /**
+     * skill-creator / 质量评审 / 安全评审必须在这里发生。
+     * 它们是技能文件或开发期脚本，模型没读到就不会执行；
+     * 自动沉淀不能把“没加载技能”当成“已经评审过”。
+     */
+    const admission = admitGeneratedSkill(markdown);
+    if (!admission.ok) return { ok: false, error: admission.error };
     const dir = path.join(this.agentDirPath(), "skills", safe);
     const file = path.join(dir, "SKILL.md");
     if (fs.existsSync(file)) return { ok: false, error: `技能 "${safe}" 已存在：${file}` };
