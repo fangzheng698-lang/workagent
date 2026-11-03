@@ -774,12 +774,12 @@ test("技能标准：六条，覆盖触发/步骤/反模式/验证/精进/篇幅
   }
 });
 
-test("技能标准压缩版：一行、带 UPDATE 纪律（要进每轮注入，不能长）", () => {
+test("技能标准压缩版：一行、指向 skill_manage（要进每轮注入，不能长）", () => {
   const s = skillStandardCompact();
   assert.ok(s.length < 160, `压缩版过长会稀释能力通知：${s.length}`);
   assert.match(s, /触发条件/);
-  assert.match(s, /UPDATE/);
-  assert.match(s, /不要新建冗余技能/);
+  assert.match(s, /skill_manage/);
+  assert.match(s, /modify/);
 });
 
 test("萃取提示词：记忆接近上限时要求瘦身（避免 ADD 被静默丢弃）", () => {

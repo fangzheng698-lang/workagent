@@ -88,6 +88,7 @@ export const RESIDENT_TOOLS = [
   "task_list",
   "capability_search",
   "install_capability",
+  "skill_manage",
   "tool_search",
   "codemode",
   /**
