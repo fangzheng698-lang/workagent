@@ -4,10 +4,8 @@
  * 安全审查回答“会不会害人”。这里回答“下次能不能照做”。
  */
 
-export const SKILL_MAX_LINES = 150;
-
 export interface SkillStructureIssue {
-  rule: "frontmatter" | "sections" | "steps" | "length";
+  rule: "frontmatter" | "sections" | "steps";
   message: string;
 }
 
@@ -42,9 +40,10 @@ export function validateSkillStructure(markdown: string): SkillStructureIssue[] 
     issues.push({ rule: "steps", message: "执行步骤至少要有两条可照做的编号步骤" });
   }
 
-  const lines = text.split("\n").length;
-  if (lines > SKILL_MAX_LINES) {
-    issues.push({ rule: "length", message: `SKILL.md 有 ${lines} 行，超过 ${SKILL_MAX_LINES} 行` });
-  }
+  /**
+   * 行数不是质量。
+   * 好用的技能可以长；不合格只由上面三条决定：frontmatter、四章节、可照做步骤。
+   * 150 行曾经是硬拒绝，长步骤会把本已做成的做法挡在门外。
+   */
   return issues;
 }

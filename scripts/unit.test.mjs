@@ -769,7 +769,7 @@ test("技能骨架：没给 description 时不留空 frontmatter 字段", () => 
 test("技能标准：六条，覆盖触发/步骤/反模式/验证/精进/篇幅", () => {
   assert.equal(SKILL_STANDARD_LINES.length, 6);
   const all = SKILL_STANDARD_LINES.join("\n");
-  for (const kw of ["触发条件", "步骤", "反模式", "验证", "UPDATE", "150 行"]) {
+  for (const kw of ["触发条件", "步骤", "反模式", "验证", "UPDATE", "不按行数拒绝"]) {
     assert.ok(all.includes(kw), `标准缺少 ${kw}`);
   }
 });

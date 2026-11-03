@@ -1070,6 +1070,12 @@ export interface CerebroBridge {
   approve(id: string, decision: "allow" | "always" | "deny"): Promise<{ ok: boolean }>;
   pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string }>>;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
+  e2eSeedSkillDraft?(input: {
+    task: string;
+    steps: string[];
+    priorSuccesses: number;
+    corrected: boolean;
+  }): Promise<{ ok: boolean; name?: string; error?: string }>;
 
   /* 后台任务：起/列/取消/读日志。 */
   bgStart(command: string): Promise<

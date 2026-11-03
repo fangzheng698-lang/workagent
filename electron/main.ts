@@ -1904,6 +1904,26 @@ app.whenReady().then(() => {
     return { ok: true as const, ...runtime.holdApproval(String(command ?? "")) };
   });
 
+  /**
+   * 只给可见演示用：发出一张真实技能确认卡。
+   * 不绕过确认，也不绕过写入前的结构/质量/安全三关。
+   */
+  ipcMain.handle("cerebro:e2e-seed-skill-draft", (_e, input: {
+    task?: string;
+    steps?: string[];
+    priorSuccesses?: number;
+    corrected?: boolean;
+  }) => {
+    if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.__debugSeedSkillDraft({
+      task: String(input?.task ?? ""),
+      steps: Array.isArray(input?.steps) ? input.steps.map(String) : [],
+      priorSuccesses: Number(input?.priorSuccesses ?? 0),
+      corrected: Boolean(input?.corrected),
+    });
+  });
+
   /** MCP 服务器清单（读真实 mcp.json，逐项校验）。 */
   ipcMain.handle("cerebro:mcp", () => runtime?.listMcpServers() ?? []);
 

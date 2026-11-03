@@ -15,9 +15,18 @@ export interface SkillDraftInput {
   task: string;
   /** 本轮真实执行过的步骤。少于 2 步不算可复用做法。 */
   steps: string[];
-  /** 同一类任务此前成功过几次。第一次只计数，不产草案。 */
+  /**
+   * 同一套步骤此前成功过几次。
+   * 0 = 这套步骤第一次出现，只计数。
+   * 1 = 只重复过一次，步骤还可能是偶然，仍不出卡。
+   * ≥2 = 同一套步骤已经稳定成功两次，才值得问要不要沉淀。
+   */
   priorSuccesses: number;
-  /** 用户本轮是否纠正过做法。纠正一次就值得留下，不必等第二次成功。 */
+  /**
+   * 用户本轮是否纠正过做法。
+   * 纠正不能单独成技能：至少还要有一次成功的旧做法作对照，
+   * 否则一句「不对」就会把没验证过的步骤写成技能。
+   */
   corrected: boolean;
   /** 已有技能索引。只看 name/description，不读正文。 */
   existing: SkillIndexEntry[];
@@ -43,6 +52,14 @@ export type SkillDraftDecision =
   | { ok: false; reason: string };
 
 const MIN_STEPS = 2;
+
+/**
+ * 同一套步骤至少此前成功这么多次，才出确认卡。
+ *
+ * 1 次重复太容易：两次碰巧走了同一条命令，就会问要不要存技能。
+ * 2 次重复意味着这套步骤已经稳定出现过三次（含本轮），才算做法而不是巧合。
+ */
+export const MIN_PRIOR_SAME_STEPS = 2;
 
 /** 只有工具名，没有参数或做法，不能算步骤。 */
 const TOOL_ONLY = /^(read|write|edit|bash|powershell|grep|find|ls|fetch|web_search)$/i;
@@ -112,9 +129,23 @@ export function isNotReusableTask(task: string): boolean {
   return false;
 }
 
+/**
+ * 步骤只留做法，不留一次性原文。
+ *
+ * 工具参数里常有整文件、整段脚本。原样写进 SKILL.md 不是更好的技能，
+ * 只是把这一轮的现场抄进去。首行之后的内容丢掉，首行再截断。
+ */
+export const SKILL_STEP_MAX_CHARS = 240;
+
+export function summarizeStep(step: string): string {
+  const first = String(step ?? "").replace(/\r\n?/g, "\n").split("\n")[0]?.trim() ?? "";
+  if (first.length <= SKILL_STEP_MAX_CHARS) return first;
+  return `${first.slice(0, SKILL_STEP_MAX_CHARS - 1)}…`;
+}
+
 /** 去掉只有工具名的步骤。`bash` 不是做法，`bash npm test` 才是。 */
 export function concreteSteps(steps: string[]): string[] {
-  return cleanSteps(steps).filter((step) => !TOOL_ONLY.test(step));
+  return cleanSteps(steps.map(summarizeStep)).filter((step) => !TOOL_ONLY.test(step));
 }
 
 function cleanSteps(steps: string[]): string[] {
@@ -199,9 +230,12 @@ export function decideSkillDraft(input: SkillDraftInput): SkillDraftDecision {
   if (isNotReusableTask(task)) return { ok: false, reason: "not-reusable" };
   if (steps.length < MIN_STEPS) return { ok: false, reason: "not-a-procedure" };
 
-  const repeat = input.priorSuccesses >= 1;
-  const corrected = input.corrected === true;
-  if (!repeat && !corrected) return { ok: false, reason: "first-success" };
+  const prior = Number.isFinite(input.priorSuccesses) ? input.priorSuccesses : 0;
+  const repeat = prior >= MIN_PRIOR_SAME_STEPS;
+  const corrected = input.corrected === true && prior >= 1;
+  if (!repeat && !corrected) {
+    return { ok: false, reason: prior <= 0 ? "first-success" : "not-stable" };
+  }
 
   const loaded = findLoadedSkill(input.loaded, input.existing ?? []);
   const umbrella = loaded ?? findUmbrella(task, input.existing ?? []);
