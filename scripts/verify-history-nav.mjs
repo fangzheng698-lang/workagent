@@ -1,8 +1,8 @@
 /**
- * 右侧历史会话导航门禁。
+ * 对话区右缘导航门禁。
  *
- * 纯逻辑：谁出现、当前项、空标题、归档、项目 id。
- * 源码接线：ChatPage 必须挂 HistoryNav，并且点击走 onOpenConversation。
+ * 右缘只列当前会话的用户消息。别的会话、助手回复都不进。
+ * 点击滚到那一句，不切会话。
  */
 import { build } from "esbuild";
 import { readFileSync, rmSync } from "node:fs";
@@ -23,61 +23,52 @@ rmSync(tmp, { force: true });
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
 const chat = strip(readFileSync("src/pages/ChatPage.tsx", "utf8"));
 const app = strip(readFileSync("src/App.tsx", "utf8"));
+const nav = strip(readFileSync("src/HistoryNav.tsx", "utf8"));
 const css = readFileSync("src/styles.css", "utf8");
 
-const meta = { pinned: [], archived: ["old-archived"], agents: {} };
-const now = Date.parse("2026-11-01T10:00:00+08:00");
-
-function conv(id, extra = {}) {
-  return {
-    id,
-    updatedAt: "2026-11-01T01:00:00.000Z",
-    path: `/ws/t/_conversations/${id}`,
-    ...extra,
-  };
-}
-
-await test("超过 10 条用户会话才显示右缘导航", () => {
+await test("超过 10 条用户消息才显示右缘导航", () => {
   assert.equal(mod.HISTORY_NAV_MIN, 11);
   assert.equal(mod.historyNavVisible(0), false);
   assert.equal(mod.historyNavVisible(10), false);
   assert.equal(mod.historyNavVisible(11), true);
 });
 
-await test("当前项标记、空标题回落日期、归档默认不进", () => {
-  const items = mod.buildHistoryNav([
-    conv("task-1790000000000", { title: "推送到仓库", active: true }),
-    conv("task-1780000000000", { title: "" }),
-    conv("old-archived", { title: "已归档的" }),
-  ], meta, { activeId: "task-1790000000000", now });
-  assert.equal(items.some((x) => x.id === "old-archived"), false);
-  assert.equal(items[0].id, "task-1790000000000");
-  assert.equal(items[0].active, true);
-  assert.equal(items[0].label, "推送到仓库");
-  assert.match(items.find((x) => x.id === "task-1780000000000").label, /新建对话/);
+await test("只列当前会话的用户消息，助手回复和其他会话不进", () => {
+  const items = mod.buildTurnNav([
+    { id: "u1", kind: "user", text: "分析这个 word" },
+    { id: "a1", kind: "assistant", text: "一页搞定。用 python-pptx 画真实 pptx" },
+    { id: "t1", kind: "tool", text: "mode-1793628256866" },
+    { id: "u2", kind: "user", text: "打开谷歌浏览器" },
+    { id: "u3", kind: "user", text: "   " },
+  ]);
+  assert.deepEqual(items.map((x) => x.label), ["分析这个 word", "打开谷歌浏览器"]);
+  assert.equal(items.at(-1).active, true);
+  assert.equal(items[0].active, false);
+  assert.equal(items.some((x) => /python-pptx|mode-179/.test(x.label)), false);
 });
 
-await test("项目会话带上 projectId，租户级会话不带", () => {
-  assert.equal(
-    mod.projectIdOf("/ws/t/_projects/pm1/_conversations/task-1"),
-    "pm1",
-  );
-  assert.equal(mod.projectIdOf("/ws/t/_conversations/task-1"), "");
-  assert.equal(mod.projectIdOf("/ws/t/_projects/_conversations/task-1"), "");
+await test("超长列表只留最近的，不挤掉当前句", () => {
+  const blocks = Array.from({ length: 30 }, (_, i) => ({
+    id: `u${i}`,
+    kind: "user",
+    text: `第 ${i} 句`,
+  }));
+  const items = mod.buildTurnNav(blocks, { limit: 24 });
+  assert.equal(items.length, 24);
+  assert.equal(items[0].label, "第 6 句");
+  assert.equal(items.at(-1).id, "u29");
+  assert.equal(items.at(-1).active, true);
 });
 
-await test("置顶排在更新时间之前", () => {
-  const items = mod.buildHistoryNav([
-    conv("a", { title: "新的", updatedAt: "2026-11-01T08:00:00.000Z" }),
-    conv("b", { title: "钉住的旧的", updatedAt: "2026-10-01T08:00:00.000Z" }),
-  ], { pinned: ["b"], archived: [], agents: {} }, { activeId: "a", now });
-  assert.deepEqual(items.map((x) => x.id), ["b", "a"]);
-});
-
-await test("导航挂在对话主区右缘，不贴窗口，点击走已有的打开会话回调", () => {
+await test("右缘挂在主区，数据来自当前会话 blocks，点击不切会话", () => {
   assert.match(app, /<HistoryNav/);
-  assert.match(app, /buildHistoryNav/);
-  assert.match(app, /openProjectConversation\(id, projectId \|\| undefined\)/);
+  assert.match(app, /buildTurnNav\(rt\.blocks\)/);
+  assert.doesNotMatch(app, /buildHistoryNav/);
+  assert.match(app, /cortex:jump-user/);
+  assert.doesNotMatch(nav, /openProjectConversation|onOpen\(/);
+  assert.match(nav, /onJump\(item\.id\)/);
+  assert.match(chat, /cortex:jump-user/);
+  assert.match(chat, /data-block-id/);
   assert.match(app, /!isHome && historyNavVisible/);
   assert.match(app, /<main className="main-area">[\s\S]*<HistoryNav/);
   assert.doesNotMatch(chat, /<HistoryNav/);

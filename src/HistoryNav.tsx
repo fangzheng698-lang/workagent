@@ -1,23 +1,18 @@
 /**
- * 对话区右缘的历史会话导航。
+ * 对话区右缘的当前会话大纲。
  *
- * 对齐 WorkBuddy `conversation-history-navigation`（2026-11-01 从 asar 抠出）：
- *   · 收起：右缘一排短横线，当前项更深、更实
- *   · 悬停展开：右对齐标题 + 末尾短横线，毛玻璃面板
- *   · 当前项加粗、横线更长；悬停项文字变深、横线略长
- *   · 点一条切到那个会话
- *
- * 不在这里决定「切会话怎么做」——回调交给 App，和侧栏走同一条 switchConversation。
+ * 收起是一排短横线，悬停展开成用户原话。点一条滚到那句，不切会话。
+ * 别的会话不进这里——切会话是侧栏的事。
  */
 import { useEffect, useRef, useState } from "react";
-import { HISTORY_NAV_MIN, type HistoryNavItem } from "./history-nav";
+import { HISTORY_NAV_MIN, type TurnNavItem } from "./history-nav";
 
 export function HistoryNav({
   items,
-  onOpen,
+  onJump,
 }: {
-  items: HistoryNavItem[];
-  onOpen: (id: string, projectId: string) => void;
+  items: TurnNavItem[];
+  onJump: (blockId: string) => void;
 }) {
   /** 默认收起。WorkBuddy 也是进会话后只见横线，悬停才展开标题。 */
   const [open, setOpen] = useState(false);
@@ -65,7 +60,7 @@ export function HistoryNav({
     <nav
       className={`history-nav${open ? " open" : ""}`}
       data-history-nav=""
-      aria-label="历史会话"
+      aria-label="本会话用户消息"
       onMouseEnter={cancelClose}
       onMouseLeave={armClose}
     >
@@ -84,8 +79,7 @@ export function HistoryNav({
               onMouseEnter={() => setHoverId(item.id)}
               onMouseLeave={() => setHoverId("")}
               onClick={() => {
-                if (item.active) return;
-                onOpen(item.id, item.projectId);
+                onJump(item.id);
                 setOpen(false);
               }}
             >

@@ -24,7 +24,7 @@ import {
 import { groupByProjectPath } from "./project-group";
 import { collapseEmptySidebarConvs, conversationDateLabel, conversationHoverSnippet, conversationListLabel, conversationUpdatedLabel } from "./conversation-label";
 import { HistoryNav } from "./HistoryNav";
-import { buildHistoryNav, historyNavVisible } from "./history-nav";
+import { buildTurnNav, historyNavVisible } from "./history-nav";
 import WorkspacePicker from "./WorkspacePicker";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
@@ -304,7 +304,8 @@ export default function App() {
   };
   const activeConv = rt.conversations.find((c) => c.active);
   const activeConvId = activeConv?.id ?? "";
-  const historyItems = buildHistoryNav(rt.conversations, sessionMeta, { activeId: activeConvId });
+  /** 右缘只列当前会话的用户消息。别的会话走侧栏，不进这个窗口。 */
+  const historyItems = buildTurnNav(rt.blocks);
   /**
    * 只有还没结束才占右侧：弹窗审批是黄，正在跑是蓝。
    * 结束后回到日期，不留绿点。
@@ -1141,7 +1142,9 @@ export default function App() {
         {page === "新建任务" && !isHome && historyNavVisible(historyItems.length) && (
           <HistoryNav
             items={historyItems}
-            onOpen={(id, projectId) => void openProjectConversation(id, projectId || undefined)}
+            onJump={(blockId) => {
+              window.dispatchEvent(new CustomEvent("cortex:jump-user", { detail: { blockId } }));
+            }}
           />
         )}
         {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} />}
