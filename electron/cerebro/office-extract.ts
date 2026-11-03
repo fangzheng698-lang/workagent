@@ -165,6 +165,9 @@ export function officeBypassReason(
   const converts = commandTokens(cmd).some(isConverterToken);
   const dumpsTxt = /(?:>>?|\btee\b)\s*['"]?[^\s'"]+\.txt\b/i.test(cmd);
   if (!converts && !dumpsTxt) return null;
+  if (/\b(?:soffice|libreoffice)\b/i.test(cmd) && /--convert-to\s+pdf\b/i.test(cmd)) {
+    return "不要自己把 docx 转成 PDF。页数用 docx_pages，它只返回页数。读内容用 read_office。";
+  }
   return "这条命令在自己解析办公文档。停下来，改用 read_office。不要 pandoc / python / pdftotext，也不要把结果切成 txt 再 read。";
 }
 

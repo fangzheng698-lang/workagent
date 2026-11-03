@@ -111,7 +111,7 @@ const PRUNABLE_TOOLS = new Set([
  * 可清名单，下一轮大纲就没了，模型只能再读一遍 —— 这正是切片回路的后半段。
  * 它的体积由工具自己的预算卡住（大纲 + 12KB），不需要靠 L1 再切一刀。
  */
-export const NEVER_PRUNABLE_TOOLS: readonly string[] = ["read_office", "pdf_page", "ocr_office"];
+export const NEVER_PRUNABLE_TOOLS: readonly string[] = ["read_office", "pdf_page", "ocr_office", "docx_pages"];
 
 /** L1 的配置。 */
 export interface PruneOptions {

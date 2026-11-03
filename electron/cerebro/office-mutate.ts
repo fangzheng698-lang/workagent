@@ -8,7 +8,7 @@
  * PDF 不在这里改。生成 PDF 会把可编辑稿变成死文件，那是上次事故的旁路。
  * 扫描件识别另走 ocr_office；本机没有 tesseract 时如实说装不上，不编造文字。
  */
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -180,6 +180,67 @@ export async function ocrPdfPage(filePath: string, page: number): Promise<{ ok: 
   const text = r.stdout.trim();
   if (!text) return { ok: false, error: "OCR 没有识别出文字。不要把这一页当成空白，也不要自己猜内容。" };
   return { ok: true, text: `第 ${page} 页 OCR：\n${text.slice(0, 4000)}` };
+}
+
+/**
+ * 从 docx 里读页数，不转 PDF。
+ *
+ * 分页标记和 Word 打开后写回的 lastRenderedPageBreak 是文件里的事实。
+ * docProps 里的 Pages 不是：python-docx 新建的文件会留着模板的 1。
+ * 没有分页标记时按字数估算，并写明这不是排版页数。
+ */
+export function readDocxPageCount(xml: string, appXml = ""): { pages: number; source: "breaks" | "estimate"; chars: number } {
+  const rendered = xml.match(/<w:lastRenderedPageBreak\b/g)?.length ?? 0;
+  const explicit = xml.match(/<w:br\b[^>]*w:type="page"/g)?.length ?? 0;
+  const chars = [...xml.matchAll(/<w:t\b[^>]*>([^<]*)<\/w:t>/g)].reduce((n, m) => n + m[1].length, 0);
+  if (rendered > 0 || explicit > 0) {
+    return { pages: rendered + explicit + 1, source: "breaks", chars };
+  }
+  const recorded = /<Pages>(\d+)<\/Pages>/.exec(appXml);
+  const recordedPages = recorded ? Number(recorded[1]) : 0;
+  if (recordedPages > 1 && chars > 0) {
+    return { pages: recordedPages, source: "breaks", chars };
+  }
+  return { pages: Math.max(1, Math.ceil(chars / 900)), source: "estimate", chars };
+}
+
+export function countDocxPages(filePath: string): { ok: true; pages: number; text: string } | OfficeMutateErr {
+  const abs = path.resolve(filePath);
+  if (officeExtOf(abs) !== "docx") return { ok: false, error: "只有 docx 能数页。PDF 用 read_office，不要另存成 PDF。" };
+  if (!fs.existsSync(abs)) return { ok: false, error: `${abs} 不存在。先写完再数页。` };
+  let documentXml = "";
+  let appXml = "";
+  try {
+    const buf = fs.readFileSync(abs);
+    const unzipped = execFileSyncUnzip(buf);
+    documentXml = unzipped.documentXml;
+    appXml = unzipped.appXml;
+  } catch (e) {
+    return { ok: false, error: `读不到文档结构：${e instanceof Error ? e.message : String(e)}` };
+  }
+  const counted = readDocxPageCount(documentXml, appXml);
+  const basis = counted.source === "breaks"
+    ? `读到 ${counted.pages} 页`
+    : `没有分页标记，按 ${counted.chars} 字估算 ${counted.pages} 页，不是排版页数`;
+  return { ok: true, pages: counted.pages, text: `${abs}：${basis}。不要转 PDF，也不要把正文切成 txt。` };
+}
+
+function execFileSyncUnzip(buf: Buffer): { documentXml: string; appXml: string } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-docx-pages-"));
+  const zip = path.join(dir, "in.docx");
+  try {
+    fs.writeFileSync(zip, buf);
+    execFileSync("unzip", ["-o", "-q", zip, "word/document.xml", "-d", dir], { timeout: 15_000 });
+    try { execFileSync("unzip", ["-o", "-q", zip, "docProps/app.xml", "-d", dir], { timeout: 15_000 }); } catch { /* 没有属性页也能数分页标记 */ }
+    return {
+      documentXml: fs.readFileSync(path.join(dir, "word/document.xml"), "utf8"),
+      appXml: fs.existsSync(path.join(dir, "docProps/app.xml"))
+        ? fs.readFileSync(path.join(dir, "docProps/app.xml"), "utf8")
+        : "",
+    };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 export async function recalcWorkbook(filePath: string): Promise<{ ok: true; text: string } | OfficeMutateErr> {

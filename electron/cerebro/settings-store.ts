@@ -268,7 +268,7 @@ const WEB_TOOLS = ["fetch", "web_search"];
  * 办公文档读取。和联网一样是能力补全，不是用户偏好：
  * 老配置没这一项时，模型又会退回「自己写脚本切 txt」。
  */
-const OFFICE_READ_TOOLS = ["read_office", "pdf_page", "ocr_office"];
+const OFFICE_READ_TOOLS = ["read_office", "pdf_page", "ocr_office", "docx_pages"];
 const OFFICE_WRITE_TOOLS = ["office_edit", "office_recalc"];
 const OFFICE_TOOLS = [...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS];
 const ALL_TOOLS = ["read", "write", "edit", "bash", "ls", "grep", "find", ...WEB_TOOLS, ...OFFICE_TOOLS];
