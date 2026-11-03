@@ -2630,8 +2630,17 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .approval-cmd svg { flex-shrink: 0; color: #b07818; margin-top: 1px; }
 .approval-cmd code {
+  display: block;
   font-family: var(--mono); font-size: 11.5px; line-height: 1.6;
   white-space: pre-wrap; word-break: break-all; color: #3d3220;
+  /*
+   * 长命令（heredoc 脚本十几行）必须在命令框自身收滚动，
+   * 不能靠外层 dock 裁：dock overflow 会把动作按钮一起裁出视口
+   * （2026-11-03 用户截图：允许/拒绝按钮只剩一条蓝边）。
+   * 110px ≈ 6 行，单卡总高保持在 dock 可视区内。
+   */
+  max-height: 110px; overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: #00000022 transparent;
 }
 .approval-kv {
   display: flex; align-items: flex-start; gap: 6px; margin: 8px 0;
@@ -2666,10 +2675,12 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .approval-card.urgent::before { background: linear-gradient(180deg, var(--red), #e89a9a); }
 .approval-card.urgent .approval-ic { background: var(--red-soft); color: var(--red); }
 .approval-card.expired { opacity: .68; }
-/* 钉在输入框上方：对话怎么滚，这张卡都还在视野里。 */
+/* 钉在输入框上方：对话怎么滚，这张卡都还在视野里。
+ * 卡内长命令已自带滚动（.approval-cmd code），这里 340px 只是
+ * 多张卡叠放的兜底上限；正常单卡不应触顶，动作按钮永远可见。 */
 .approval-dock {
   display: flex; flex-direction: column; gap: 8px;
-  max-height: 280px; overflow-y: auto; margin: 0 0 8px;
+  max-height: 340px; overflow-y: auto; margin: 0 0 8px;
 }
 
 /* 自动重试提示：比"一直转圈"更能解释当前状态 */

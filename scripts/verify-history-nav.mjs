@@ -37,11 +37,11 @@ function conv(id, extra = {}) {
   };
 }
 
-await test("对齐 WorkBuddy：少于 5 条不显示", () => {
-  assert.equal(mod.HISTORY_NAV_MIN, 5);
+await test("超过 10 条用户会话才显示右缘导航", () => {
+  assert.equal(mod.HISTORY_NAV_MIN, 11);
   assert.equal(mod.historyNavVisible(0), false);
-  assert.equal(mod.historyNavVisible(4), false);
-  assert.equal(mod.historyNavVisible(5), true);
+  assert.equal(mod.historyNavVisible(10), false);
+  assert.equal(mod.historyNavVisible(11), true);
 });
 
 await test("当前项标记、空标题回落日期、归档默认不进", () => {
