@@ -87,7 +87,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   return (
     <div className="code-block">
       <div className="code-head">
-        <span className="code-lang">{lang || "code"}</span>
+        {lang ? <span className="code-lang">{lang}</span> : <span />}
         <CopyButton text={code} />
       </div>
       <pre><code className={lang ? `language-${lang}` : undefined}>{code}</code></pre>

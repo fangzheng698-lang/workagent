@@ -693,11 +693,14 @@ code { font-family: var(--mono); }
  * 用户读完一次通常就折起来，不该占主视觉重量。
  */
 .turn-process {
-  border-left: 2px solid #e2e9f5; margin-left: 2px; padding-left: 0;
+  /*
+   * 不再画左边框。进行中已经有转圈图标，蓝条会从「正在思考」一直拉到
+   * 工具行，看起来像选区。失败和中止仍留一条，那是状态，不是装饰。
+   */
+  border-left: 0; margin-left: 0; padding-left: 0;
 }
-.turn-process.running { border-left-color: #b5ccf7; }
-.turn-process.failed { border-left-color: #f0c2c2; }
-.turn-process.stopped { border-left-color: #e8d3a8; }
+.turn-process.failed { border-left: 2px solid #f0c2c2; margin-left: 2px; }
+.turn-process.stopped { border-left: 2px solid #e8d3a8; margin-left: 2px; }
 
 .turn-process-head {
   display: flex; align-items: center; gap: 6px; width: 100%;
@@ -732,8 +735,8 @@ code { font-family: var(--mono); }
 @keyframes tp-rotate { to { transform: rotate(360deg); } }
 
 .turn-process-body {
-  display: flex; flex-direction: column; gap: 6px;
-  padding: 4px 0 2px 10px;
+  display: flex; flex-direction: column; gap: 1px;
+  padding: 2px 0 2px 10px;
 }
 /* hidden 属性默认是 display:none，但 flex 容器会覆盖它 —— 显式压回来 */
 .turn-process-body[hidden] { display: none; }
@@ -1143,7 +1146,7 @@ code { font-family: var(--mono); }
  * 两者视觉重量差太远，交错出现就会"割裂"。这里把它压成一行：
  * 无边框、无底色、字号略小、左侧留一个色点表示状态，
  * 让它读起来像正文叙述里的一句动作，而不是插进来一张卡片。 */
-.tool-line { display: flex; flex-direction: column; gap: 0; margin: -2px 0; }
+.tool-line { display: flex; flex-direction: column; gap: 0; margin: 0; min-width: 0; }
 .tool-line-head {
   display: flex; align-items: center; gap: 6px; width: 100%;
   border: 0; background: transparent; padding: 2px 0; cursor: pointer;
@@ -1164,6 +1167,7 @@ code { font-family: var(--mono); }
 .tool-line-arg {
   font-family: var(--mono); font-size: 10.5px; color: #71809a;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0;
+  flex: 1;
 }
 .cmd-peek {
   position: fixed; z-index: 80; max-height: 280px; overflow: auto;
@@ -2555,6 +2559,8 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   font-family: var(--mono); font-size: 10px; letter-spacing: .04em;
   color: #7b899f; text-transform: lowercase;
 }
+/* 没标语言时不画一个孤零零的 EN/code 角标。复制按钮仍留在右上。 */
+.code-lang:empty { display: none; }
 .code-copy {
   display: inline-flex; align-items: center; gap: 4px;
   border: none; background: transparent; cursor: pointer;
@@ -3528,7 +3534,13 @@ body { min-width: 0; min-height: 560px; }
 .message.assistant { gap: 0; }
 .message-content.plain {
   background: transparent; border: 0; box-shadow: none;
-  max-width: 100%; padding: 2px 0;
+  /*
+   * 阅读栏对齐 WorkBuddy `--cb-chat-max-content-width`（约 832px）。
+   * 整页仍可拖拽撑满（P1-6 的 --conv-max），这里只收助手正文：
+   * 一行超过约 70 个汉字，眼睛要横向找行首。工具卡不走这条。
+   */
+  max-width: min(100%, 832px);
+  padding: 2px 0;
   /*
    * 助手正文已经由 Markdown 渲染成块级元素。
    * 这里若继续 pre-wrap，源文本里分隔段落的空行会再画成一行空白，
@@ -3540,9 +3552,9 @@ body { min-width: 0; min-height: 560px; }
 
 /* ══════════════ 过程块（WorkBuddy 式"过程可见"） ══════════════ */
 .process-block {
-  border-left: 2px solid #dbe4f5; padding: 2px 0 2px 10px; margin: 2px 0 2px 2px;
+  border-left: 0; padding: 2px 0; margin: 2px 0;
 }
-.process-block.live { border-left-color: #a9c4f5; }
+.process-block.live { border-left: 0; }
 /**
  * 折叠态要看起来"可点开"，不是一条灰字。
  *
@@ -3563,26 +3575,11 @@ body { min-width: 0; min-height: 560px; }
 .process-head:hover { color: #4d6fa8; }
 .process-head svg { flex-shrink: 0; }
 .process-head span { flex-shrink: 0; }
-.process-head small {
-  flex: 1; min-width: 0; color: #a5b1c4; font-size: 10px;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-}
 .process-body {
-  margin: 3px 0 5px; font-family: var(--mono); font-size: 10.5px; line-height: 1.72;
+  margin: 2px 0 4px; font-family: var(--mono); font-size: 10.5px; line-height: 1.6;
   color: #6a7a94; white-space: pre-wrap; word-break: break-word;
-  max-height: 280px; overflow-y: auto;
+  max-height: 220px; overflow-y: auto;
 }
-.process-body.summary {
-  /* 折叠摘要：10 行上限，不再靠滚动条藏全文。 */
-  max-height: none;
-  overflow: hidden;
-}
-.process-more {
-  display: block; margin: 0 0 4px; padding: 0;
-  border: 0; background: transparent; cursor: pointer;
-  font-size: 10.5px; color: #7a89a3;
-}
-.process-more:hover { color: #3e6fe6; }
 .process-block.live .process-body {
   /* 流式中：底部渐隐，暗示"还在增长" */
   mask-image: linear-gradient(180deg, #000 82%, transparent 100%);
