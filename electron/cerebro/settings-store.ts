@@ -264,8 +264,15 @@ export interface Settings {
  * 占一个常驻专家位。
  */
 const WEB_TOOLS = ["fetch", "web_search"];
-const ALL_TOOLS = ["read", "write", "edit", "bash", "ls", "grep", "find", ...WEB_TOOLS];
-const READ_ONLY_TOOLS = ["read", "ls", "grep", "find", ...WEB_TOOLS];
+/**
+ * 办公文档读取。和联网一样是能力补全，不是用户偏好：
+ * 老配置没这一项时，模型又会退回「自己写脚本切 txt」。
+ */
+const OFFICE_READ_TOOLS = ["read_office", "pdf_page", "ocr_office"];
+const OFFICE_WRITE_TOOLS = ["office_edit", "office_recalc"];
+const OFFICE_TOOLS = [...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS];
+const ALL_TOOLS = ["read", "write", "edit", "bash", "ls", "grep", "find", ...WEB_TOOLS, ...OFFICE_TOOLS];
+const READ_ONLY_TOOLS = ["read", "ls", "grep", "find", ...WEB_TOOLS, ...OFFICE_READ_TOOLS];
 
 export const DEFAULT_SETTINGS: Settings = {
   tenantId: "",
@@ -478,7 +485,10 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
      * 不该因为配置老就一直缺着。
      */
     const withWeb = cleaned.map((a) => {
-      const missing = WEB_TOOLS.filter((t) => !a.tools.includes(t));
+      const wanted = a.tools.some((t) => t === "write" || t === "edit" || t === "bash")
+        ? OFFICE_TOOLS
+        : OFFICE_READ_TOOLS;
+      const missing = [...WEB_TOOLS, ...wanted].filter((t) => !a.tools.includes(t));
       return missing.length ? { ...a, tools: [...a.tools, ...missing] } : a;
     });
     if (withWeb.length > 0) base.agents = withWeb;

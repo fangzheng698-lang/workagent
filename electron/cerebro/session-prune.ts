@@ -104,7 +104,14 @@ const PRUNABLE_TOOLS = new Set([
  * 白名单已经排除了它们，这里显式列出来是为了让意图可查 ——
  * 将来有人想扩大白名单时，会先看到这份名单。
  */
-export const NEVER_PRUNABLE_TOOLS: readonly string[] = [];
+/**
+ * 不参与 L1 清空的工具。
+ *
+ * read_office 的返回就是模型要据以作答的正文。把它和 read/bash 放进同一张
+ * 可清名单，下一轮大纲就没了，模型只能再读一遍 —— 这正是切片回路的后半段。
+ * 它的体积由工具自己的预算卡住（大纲 + 12KB），不需要靠 L1 再切一刀。
+ */
+export const NEVER_PRUNABLE_TOOLS: readonly string[] = ["read_office", "pdf_page", "ocr_office"];
 
 /** L1 的配置。 */
 export interface PruneOptions {
@@ -265,7 +272,7 @@ export function pruneMessages(
       const name = String(m.toolName ?? "");
       const len = textLength(m.content);
       beforeChars += len;
-      if (PRUNABLE_TOOLS.has(name) && len > 0) candidates.push(i);
+      if (PRUNABLE_TOOLS.has(name) && !NEVER_PRUNABLE_TOOLS.includes(name) && len > 0) candidates.push(i);
       continue;
     }
 
