@@ -6,7 +6,7 @@
  */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { extractOffice, legacyOfficeExt, officeExtOf } from "./office-extract.js";
-import { mutateOfficeFromUnknown, ocrPdfPage, recalcWorkbook, renderPdfPage } from "./office-mutate.js";
+import { countDocxPages, mutateOfficeFromUnknown, ocrPdfPage, recalcWorkbook, renderPdfPage } from "./office-mutate.js";
 
 function ok(text: string, details: Record<string, unknown> = {}) {
   return { content: [{ type: "text" as const, text }], details };
@@ -23,7 +23,7 @@ export function buildOfficeTool(): ToolDefinition {
       "读取 docx / xlsx / xlsm / csv / pdf / pptx / md。" +
       "小文件返回大纲和正文；超过 2MB 只返回目录。扫描页会标明抽不出字，不要当成空白。" +
       "第一步只调一次、不带 section。PDF 用 section=p12（一次最多 3 页），Excel 用 section=sheet:表名，幻灯片用 section=slide:3，Markdown 用 section=s03。" +
-      "旧格式 doc/xls/ppt 读不了，让用户另存。不要用 read，不要用 bash 自己转 txt，也不要生成 PDF。",
+      "旧格式 doc/xls/ppt 读不了，让用户另存。不要用 read，不要用 bash 自己转 txt。页数用 docx_pages，不要生成 PDF。",
     promptSnippet: "read_office: 读 Word/Excel/PDF/PPT。大文件只给目录，按页/按表再取",
     promptGuidelines: [
       "看到 docx/xlsx/pdf/pptx 附件，第一轮调用 read_office，不要先 ls、不要先探测 python 库。",
@@ -169,6 +169,38 @@ export function buildOfficeOcrTool(): ToolDefinition {
       const recognized = await ocrPdfPage(src.path, Number(src.page));
       if (!recognized.ok) return fail(recognized.error);
       return ok(recognized.text, { path: src.path, page: src.page });
+    },
+  };
+}
+
+export function buildDocxPagesTool(): ToolDefinition {
+  return {
+    name: "docx_pages",
+    label: "数页",
+    description:
+      "从已写好的 docx 里读取页数，不转 PDF，也不返回正文。" +
+      "有分页标记就返回标记页数；没有标记就返回字数估算，并标明不是排版页数。" +
+      "不要用 bash 调 LibreOffice 或 python 把文档转成 PDF。",
+    promptSnippet: "docx_pages: 从 docx 读取页数，不转 PDF",
+    promptGuidelines: [
+      "页数验收用 docx_pages。返回写明是估算时，不要把它当成排版页数，也不要自己转 PDF。",
+    ],
+    exposure: "direct" as const,
+    defaultActive: true,
+    annotations: { readOnlyHint: true, idempotentHint: true },
+    parameters: {
+      type: "object",
+      properties: {
+        path: { type: "string", description: "已写好的 docx 绝对路径" },
+      },
+      required: ["path"],
+    } as never,
+    async execute(_id, params: unknown) {
+      const src = (params ?? {}) as { path?: string };
+      if (!src.path) return fail("缺少 path");
+      const counted = await countDocxPages(src.path);
+      if (!counted.ok) return fail(counted.error);
+      return ok(counted.text, { path: src.path, pages: counted.pages });
     },
   };
 }

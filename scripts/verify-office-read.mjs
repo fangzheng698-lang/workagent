@@ -200,10 +200,12 @@ const bypass = extract.officeBypassReason;
 check("read 办公文档被拒绝", String(bypass("read", { path: "/tmp/a.docx" })).includes("read_office"));
 check("read 普通文本不拦", bypass("read", { path: "/tmp/a.txt" }) === null);
 check("bash 转 docx 被拒绝", String(bypass("bash", { command: "python3 -c \"from docx import Document; Document('/tmp/a.docx')\"" })).includes("read_office"));
+check("自己把 docx 转 PDF 数页仍被拒绝", String(bypass("bash", { command: "soffice --headless --convert-to pdf --outdir /tmp /tmp/a.docx" })).includes("docx_pages"));
 check("复制 docx 不拦", bypass("bash", { command: "cp /tmp/a.docx /tmp/b.docx" }) === null);
 check("文件名里的 python 不误伤", bypass("bash", { command: "cp /tmp/python.docx /tmp/b.docx" }) === null);
 const runtimeLive = fs.readFileSync(path.join(root, "electron/pi-runtime.ts"), "utf8");
 check("工具钩子接了办公文档拦截", runtimeLive.includes("officeBypassReason(event.toolName"));
+check("数页工具进了会话工具面", runtimeLive.includes("buildDocxPagesTool()"));
 check("! 命令同样拦截", runtimeLive.includes("officeBypassReason(\"bash\""));
 
 const md = path.join(tmp, "need.md");
@@ -228,6 +230,12 @@ const madeDoc = await mutate.mutateOffice({
   ops: [{ op: "add_heading", title: "验收" }, { op: "add_paragraph", value: "服务费 30% 绑定。" }],
 });
 check("能新建 docx", madeDoc.ok === true && fs.existsSync(made));
+const pages = await mutate.countDocxPages(made);
+check("写完的 docx 能读出页数", pages.ok === true && pages.pages >= 1 && pages.text.includes("估算"), pages.ok ? pages.text : pages.error);
+check("数页结果不含正文", pages.ok === true && !pages.text.includes("服务费"));
+const markedCount = mutate.readDocxPageCount('<w:t>甲</w:t><w:br w:type="page"/><w:t>乙</w:t><w:lastRenderedPageBreak/>');
+check("分页标记按读取计数，不用属性里的 1", markedCount.pages === 3 && markedCount.source === "breaks");
+check("属性里的 Pages=1 不当成真页数", mutate.readDocxPageCount("<w:t>甲</w:t>", "<Pages>1</Pages>").source === "estimate");
 const replaced = await mutate.mutateOffice({
   path: made,
   ops: [{ op: "replace", find: "30%", replace: "40%" }],

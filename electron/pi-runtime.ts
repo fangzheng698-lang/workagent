@@ -232,7 +232,7 @@ import {
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
 import { officeBypassReason } from "./cerebro/office-extract.js";
-import { buildOfficeEditTool, buildOfficeOcrTool, buildOfficeRecalcTool, buildOfficeTool, buildPdfPageTool } from "./cerebro/office-tool.js";
+import { buildDocxPagesTool, buildOfficeEditTool, buildOfficeOcrTool, buildOfficeRecalcTool, buildOfficeTool, buildPdfPageTool } from "./cerebro/office-tool.js";
 import { buildTaskListTool } from "./cerebro/task-list-tool.js";
 import { buildTaskTool } from "./cerebro/task-tool.js";
 import { decideShape } from "./agents/shape.js";
@@ -11248,7 +11248,7 @@ function readOnlyExtras(cwd: string, hooks?: Parameters<typeof buildWebTools>[0]
    * 实测确认（2026-10-22）：注册后 snapshot 显示 fetch(off)。
    */
   const web = buildWebTools(hooks);
-  return [...all.filter((t) => t.name !== "read"), ...web, buildOfficeTool(), buildOfficeEditTool(), buildPdfPageTool(), buildOfficeOcrTool(), buildOfficeRecalcTool()];
+  return [...all.filter((t) => t.name !== "read"), ...web, buildOfficeTool(), buildOfficeEditTool(), buildPdfPageTool(), buildOfficeOcrTool(), buildOfficeRecalcTool(), buildDocxPagesTool()];
 }
 
 /**

@@ -159,6 +159,7 @@ export const BUILTIN_ANNOTATIONS: Record<string, ToolAnnotations> = {
   powershell: { destructiveHint: true, openWorldHint: true },
   fetch: { readOnlyHint: true, openWorldHint: true },
   read_office: { readOnlyHint: true, idempotentHint: true },
+  docx_pages: { readOnlyHint: true, idempotentHint: true },
   pdf_page: { readOnlyHint: true, idempotentHint: true },
   ocr_office: { readOnlyHint: true, idempotentHint: true },
   office_edit: { destructiveHint: true, idempotentHint: true },
