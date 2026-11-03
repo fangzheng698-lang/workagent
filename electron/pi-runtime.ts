@@ -1007,6 +1007,8 @@ export class PiRuntime {
   private lastRecallBudget: AdaptiveBudgetPlan | null = null;
   /** 最近一次压缩的开始时间（用于算耗时）。 */
   private compactionStartedAt: number | null = null;
+  /** 压缩调用进行中。冷却在结束后才写，挡不住同一毫秒的第二次调用。 */
+  private compacting = false;
   /**
    * 最近一次压缩的净收益。
    *
@@ -6732,7 +6734,8 @@ export class PiRuntime {
       message: `L2 主动压缩触发：${decision.reason}`,
     });
     try {
-      await this.compact();
+      const ran = await this.compact();
+      if (!ran) return;
       this.lastProactiveCompactAt = Date.now();
       this.lastProactiveCompactHistoryLen =
         this.session?.sessionManager?.getBranch()?.length ?? null;
@@ -10824,7 +10827,14 @@ export class PiRuntime {
    * 就是实际全部。若将来自动压缩变多，需要另想办法（例如在临近阈值时
    * 主动调 compact 抢在 SDK 前面）。
    */
-  async compact(instructions?: string): Promise<void> {
+  async compact(instructions?: string): Promise<boolean> {
+    /**
+     * 进行中直接返回。冷却只在结束后才写，挡不住「上轮结束」和
+     * 「下一条消息前」在同一毫秒里各调一次。锁必须在 await 之前置上。
+     */
+    if (this.compacting) return false;
+    this.compacting = true;
+    try {
     const explicit = Boolean(instructions && instructions.trim());
     const text = explicit
       ? instructions!
@@ -10839,7 +10849,12 @@ export class PiRuntime {
      */
     this.lastCompactionInstructions = text.slice(0, 4096);
     this.lastCompactionUsedExplicit = explicit;
-    await this.session?.compact(text);
+    if (!this.session) return false;
+    await this.session.compact(text);
+    return true;
+    } finally {
+      this.compacting = false;
+    }
   }
 
   /** 最近一次压缩实际下发的指令（空串 = 从未压缩过）。 */

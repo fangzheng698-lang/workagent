@@ -68,6 +68,58 @@ export function compactionStillRunning(text: string): boolean {
   return /压缩中/.test(text) && !/未完成/.test(text);
 }
 
+/**
+ * 一次压缩只留一条分界。
+ *
+ * 主动压缩挂在「上一轮结束」和「下一条消息发出前」。冷却只在压缩结束后才写，
+ * 所以两次判定会在同一毫秒里各插一条「压缩中」。结束事件若只改最后一条，
+ * 前面那条就永远停在进行中，和完成条叠在一起。
+ *
+ * 开始：已有进行中的条就复用，不新增。
+ * 结束：所有进行中的条都收掉，只留这一次的完成结果。
+ */
+export interface CompactionBlock {
+  id: string;
+  kind: string;
+  text?: string;
+  at: number;
+}
+
+/**
+ * 已经有完成条时，前面残留的「压缩中」不再显示。
+ *
+ * 旧包的结束事件只改最后一条。重开窗口前，这两条都还在内存里。
+ * 渲染时收掉，不必等下一次压缩事件。
+ */
+export function hideStaleRunningCompaction<T extends CompactionBlock>(blocks: T[]): T[] {
+  const done = blocks.some(
+    (b) => b.kind === "compaction" && !compactionStillRunning(b.text ?? ""),
+  );
+  if (!done) return blocks;
+  const next = blocks.filter(
+    (b) => !(b.kind === "compaction" && compactionStillRunning(b.text ?? "")),
+  );
+  return next.length === blocks.length ? blocks : next;
+}
+
+export function applyCompactionEvent<T extends CompactionBlock>(
+  blocks: T[],
+  event: { phase: "start" | "end"; text: string; at: number },
+  nextId: () => string,
+): T[] {
+  const running = blocks.some(
+    (b) => b.kind === "compaction" && compactionStillRunning(b.text ?? ""),
+  );
+  if (event.phase === "start") {
+    if (running) return blocks;
+    return [...blocks, { id: nextId(), kind: "compaction", at: event.at, text: event.text } as T];
+  }
+  const kept = blocks.filter(
+    (b) => !(b.kind === "compaction" && compactionStillRunning(b.text ?? "")),
+  );
+  return [...kept, { id: nextId(), kind: "compaction", at: event.at, text: event.text } as T];
+}
+
 export function compactionView(text: string, running: boolean): CompactionView {
   /**
    * token 变化从原始文本里提取。

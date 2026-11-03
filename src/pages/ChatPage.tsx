@@ -18,6 +18,7 @@ import { TraceFullscreen } from "../InspectorPanels";
 import { PlusMenu } from "../PlusMenu";
 import { BackgroundTasks } from "../BackgroundTasks";
 import { groupTurns } from "../turn-group";
+import { hideStaleRunningCompaction } from "../compaction";
 import { disclosureKey, emptyDisclosureState, setReading, type DisclosureState } from "../disclosure-choice";
 import { TurnView, type TurnActions } from "../TurnView";
 import { laterTurnCount, regeneratePlan } from "../message-actions";
@@ -2230,7 +2231,7 @@ export default function ChatPage({
           分组逻辑在 `turn-group.ts`（纯函数，门禁可直接 import 验证）。
         */}
         {(() => {
-          const all = groupTurns(rt.blocks);
+          const all = groupTurns(hideStaleRunningCompaction(rt.blocks));
           /**
            * 有界挂载：只渲染最近 `windowTurns` 轮。
            *

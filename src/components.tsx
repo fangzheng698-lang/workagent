@@ -12,7 +12,6 @@ import {
   countDiffLines, diffSummary, hasRealChanges, parseDiff,
 } from "./diff-parse";
 import {
-  collapsedSummary,
   disclosureKey,
   resolveOpen,
   setChoice,
@@ -218,6 +217,18 @@ export function ToolCallCard({
  * 拿不到对应动词时退回工具名：宁可技术上精确，也不要编一个不准确的动词。
  */
 /**
+ * 工具行只露动作对象，不把脚本铺进对话。
+ *
+ * 多行命令取第一行有内容的部分，并截到一行能放下的长度。
+ * 全文仍在 hover 卡片里，点开详情也能看到。
+ */
+export function toolArgPreview(arg: string, limit = 72): string {
+  const first = arg.split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+  if (!first) return "—";
+  return first.length > limit ? `${first.slice(0, limit)}…` : first;
+}
+
+/**
  * 命令被省略时，停在这一行上看全文。
  *
  * 不用原生 title：它又慢、又单行，长脚本会被压成一行。
@@ -226,7 +237,7 @@ export function ToolCallCard({
 function CommandPeek({ tool, arg }: { tool: string; arg: string }) {
   const ref = useRef<HTMLElement>(null);
   const [box, setBox] = useState<{ left: number; top: number; width: number } | null>(null);
-  const first = arg.split("\n")[0]?.trim() || arg;
+  const first = toolArgPreview(arg);
   const show = (el: HTMLElement) => {
     const clipped = el.scrollWidth > el.clientWidth + 1 || arg.includes("\n");
     if (!clipped) { setBox(null); return; }
@@ -243,7 +254,7 @@ function CommandPeek({ tool, arg }: { tool: string; arg: string }) {
         className="tool-line-arg"
         onMouseEnter={(e) => show(e.currentTarget)}
         onMouseLeave={() => setBox(null)}
-      >{arg}</code>
+      >{first}</code>
       {box && createPortal(
         <div
           className={`cmd-peek${box.top < (ref.current?.getBoundingClientRect().top ?? 0) ? " above" : ""}`}
@@ -313,10 +324,10 @@ function ToolResultBlock({ text, isError }: { text?: string; isError?: boolean }
  *
  * ## 交互约定（对齐 WorkBuddy / Claude 的 reasoning 展示）
  *
- *   · 流式中：**默认展开**，让用户看得到模型在想什么（否则长时间等待是黑屏）
- *   · 结束后：**自动折叠**成一行，不占版面
- *   · 折叠态：标题写明"思考过程" + 行数 + 首句预览 —— 要让人知道
- *     "这里有一段可展开的推理"，而不是一个无意义的灰条
+ *   · 流式中：只留一行「正在思考」，正文不往对话里摊
+ *   · 结束后：一行「思考过程 · N 行」，点开才看全文
+ *   · 折叠态不预览推理正文。模型常把下一步计划写进思考，
+ *     摊开后会和下面的正式答复重复，对话就变成日志
  *   · 用户手动展开后，不再被自动折叠打断（用户意图优先）
  *
  * 文案用「思考过程」而非「过程」：后者太泛，用户不知道展开的是什么。
@@ -364,15 +375,7 @@ function ProcessBlock({
 
   const lines = text.split("\n").filter((l) => l.trim()).length;
   const chars = text.trim().length;
-  const preview = text.replace(/\s+/g, " ").trim().slice(0, 64);
   const indicatorOnly = Boolean(hidden);
-  /**
-   * 折叠摘要只切渲染。`text` 仍是全文，展开时用它，不用 summary.text。
-   * 流式中不截：正在长的内容截成 10 行会让用户以为思考停了。
-   */
-  const summary = collapsedSummary(text);
-  const bodyText = open || !summary.truncated ? text : summary.text;
-
   return (
     <div className={`process-block ${done ? "done" : "live"}${indicatorOnly ? " indicator-only" : ""}`}>
       <button
@@ -391,19 +394,10 @@ function ProcessBlock({
               ? `思考过程 · ${lines} 行 / ${chars} 字`
               : "正在思考…"}
         </span>
-        {!open && !indicatorOnly && <small>{preview}</small>}
         {indicatorOnly ? null : open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
       </button>
-      {!indicatorOnly && (open || summary.truncated) && (
-        <pre className={`process-body${open ? "" : " summary"}`}>{bodyText}</pre>
-      )}
-      {!open && summary.truncated && !indicatorOnly && (
-        <button
-          className="process-more"
-          onClick={() => choose(true)}
-        >
-          还有 {summary.hidden} 行 · 展开全文
-        </button>
+      {open && !indicatorOnly && (
+        <pre className="process-body">{text}</pre>
       )}
     </div>
   );

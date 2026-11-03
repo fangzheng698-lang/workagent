@@ -17,11 +17,27 @@ import type {
 import { DEFAULT_DENSITY, normalizeDensity, type TranscriptDensity } from "./density";
 import { DEFAULT_POLICY, type SessionPolicy } from "./permission";
 import { approvalOutcomeBlocks } from "./approval-note";
-import { compactionStillRunning } from "./compaction";
+import { applyCompactionEvent } from "./compaction";
 import { interpretSkillDraftConfirm } from "../electron/cerebro/skill-draft.ts";
 import type { SkillDraftConfirmResult } from "../electron/cerebro/skill-draft.ts";
 
 export type ConnState = "idle" | "starting" | "ready" | "error" | "unavailable";
+
+/**
+ * 一段思考在下一段内容到来时结束，不等整轮结束。
+ *
+ * 模型是「想一段 → 调工具 / 写正文 → 再想一段」。只在 turn-end 收尾，
+ * 前面那段会一直显示「正在思考」，和后面已经出来的正文叠在一起。
+ * 空段不收：还没字的块收成「思考过程 · 0 行」没有意义。
+ */
+export function closeOpenThinking(blocks: ChatBlock[]): ChatBlock[] {
+  const open = blocks.some((b) => b.kind === "thinking" && !b.done && (b.text ?? "").trim());
+  if (!open) return blocks;
+  return blocks.map((b) => {
+    if (b.kind !== "thinking" || b.done || !(b.text ?? "").trim()) return b;
+    return { ...b, done: true };
+  });
+}
 
 export interface SkillDraftCard {
   action: "update" | "create";
@@ -64,7 +80,10 @@ export interface ChatBlock {
   call?: ToolInvocation;
   /** 落块时间（ms）—— 任务中心算真实耗时用。 */
   at: number;
-  /** 仅 thinking 块：本轮已结束（渲染层据此自动折叠）。 */
+  /**
+   * 仅 thinking 块：这一段已经结束（渲染层据此收成「思考过程」）。
+   * 结束点不是整轮结束，是下一段非思考内容到来。
+   */
   done?: boolean;
   /**
    * 仅 agent-run 块：多 Agent 协作的实时进度（按 worker 归组）。
@@ -522,6 +541,7 @@ export function usePiRuntime(opts: {
         case "agent-progress": {
           const ev = e as Extract<import("./bridge").RuntimeEvent, { type: "agent-progress" }>;
           setBlocks((prev) => {
+            prev = closeOpenThinking(prev);
             const idx = prev.findIndex(
               (b) => b.kind === "agent-run" && b.run?.traceId === ev.traceId,
             );
@@ -590,7 +610,7 @@ export function usePiRuntime(opts: {
 
         case "notice":
           setBlocks((prev) => [
-            ...prev,
+            ...closeOpenThinking(prev),
             { id: nextId(), kind: "notice", text: e.text, at: Date.now() },
           ]);
           return;
@@ -598,11 +618,12 @@ export function usePiRuntime(opts: {
         case "text":
           setStreaming(true);
           setBlocks((prev) => {
-            const last = prev[prev.length - 1];
+            const closed = closeOpenThinking(prev);
+            const last = closed[closed.length - 1];
             if (last && last.kind === "assistant") {
-              return [...prev.slice(0, -1), { ...last, text: (last.text ?? "") + e.delta }];
+              return [...closed.slice(0, -1), { ...last, text: (last.text ?? "") + e.delta }];
             }
-            return [...prev, { id: nextId(), kind: "assistant", text: e.delta, at: Date.now() }];
+            return [...closed, { id: nextId(), kind: "assistant", text: e.delta, at: Date.now() }];
           });
           return;
 
@@ -610,18 +631,16 @@ export function usePiRuntime(opts: {
           /**
            * 思考流进「过程」块，不进正文。
            *
-           * WorkBuddy 式的体验：工作过程中用户看得到模型在想什么/做什么
-           * （否则长时间等待就是黑屏），但这段内容不该跟最终答复混在一起。
-           * 做法：累积到一个 kind:"thinking" 的块，渲染成浅色的可折叠
-           * 过程区；turn-end 时标记完成、自动折叠。
+           * 一段只在它还是最后一块时续写。中间插过正文或工具后再来的
+           * thinking，是下一段，不能拼回已经收尾的那一段。
            */
           setStreaming(true);
           setBlocks((prev) => {
             const last = prev[prev.length - 1];
-            if (last && last.kind === "thinking") {
+            if (last && last.kind === "thinking" && !last.done) {
               return [...prev.slice(0, -1), { ...last, text: (last.text ?? "") + e.delta }];
             }
-            return [...prev, { id: nextId(), kind: "thinking", text: e.delta, at: Date.now() }];
+            return [...closeOpenThinking(prev), { id: nextId(), kind: "thinking", text: e.delta, at: Date.now() }];
           });
           return;
 
@@ -650,7 +669,7 @@ export function usePiRuntime(opts: {
         case "tool-start": {
           if (e.callId) lastCall.current.set(e.tool, e.callId);
           setBlocks((prev) => [
-            ...prev,
+            ...closeOpenThinking(prev),
             {
               id: nextId(),
               kind: "tool",
@@ -755,7 +774,7 @@ export function usePiRuntime(opts: {
         /** bash 被真阻断 —— 必须看得见，否则用户以为命令跑了。 */
         case "shell-blocked":
           setBlocks((prev) => [
-            ...prev,
+            ...closeOpenThinking(prev),
             {
               id: nextId(),
               kind: "tool",
@@ -802,7 +821,7 @@ export function usePiRuntime(opts: {
             if (idx < 0) {
               // 没有对应的 tool-start（工具被拦在启动前）也要显示出来
               return [
-                ...prev,
+                ...closeOpenThinking(prev),
                 {
                   id: nextId(),
                   kind: "tool",
@@ -836,10 +855,7 @@ export function usePiRuntime(opts: {
            * 过程块卡在"正在处理…"不折叠（实测踩到）。
            * 这里遍历所有 thinking 块统一收尾。
            */
-          setBlocks((prev) => {
-            if (!prev.some((b) => b.kind === "thinking" && !b.done)) return prev;
-            return prev.map((b) => (b.kind === "thinking" && !b.done ? { ...b, done: true } : b));
-          });
+          setBlocks((prev) => closeOpenThinking(prev));
           void refresh();
           return;
 
@@ -852,42 +868,15 @@ export function usePiRuntime(opts: {
           return;
 
         case "compaction":
-          if (e.phase === "start") {
-            setBlocks((prev) => [
-              ...prev,
-              { id: nextId(), kind: "compaction", at: Date.now(), text: `上下文压缩中（${reasonLabel(e.reason)}）…` },
-            ]);
-          } else {
-            setBlocks((prev) => {
-              const text = e.failed
+          setBlocks((prev) => {
+            const closed = closeOpenThinking(prev);
+            const text = e.phase === "start"
+              ? `上下文压缩中（${reasonLabel(e.reason)}）…`
+              : e.failed
                 ? `压缩未完成（${reasonLabel(e.reason)}）：${e.errorMessage ?? "原因未知"}`
                 : `上下文已压缩（${reasonLabel(e.reason)}）${e.tokensBefore != null && e.tokensAfter != null ? `：${e.tokensBefore} → ${e.tokensAfter} tok` : ""}`;
-              const idx = [...prev].reverse().findIndex((b) => b.kind === "compaction" && compactionStillRunning(b.text ?? ""));
-              if (idx >= 0) {
-                const at = prev.length - 1 - idx;
-                const next = prev.slice();
-                next[at] = { ...prev[at], text };
-                return next;
-              }
-              return [
-              ...prev,
-              {
-                id: nextId(),
-                kind: "compaction",
-                at: Date.now(),
-                /**
-                 * 失败与成功必须说不同的话。
-                 *
-                 * SDK 在失败时也发 `compaction_end`，只是 `result` 为
-                 * undefined。旧代码不区分，于是失败也显示"上下文已压缩"
-                 * —— 而实际上下文一点没变，用户会以为压过了、继续聊。
-                 * 本机 30 条失败压缩全都这样显示过。
-                 */
-                text,
-              },
-            ];
-            });
-          }
+            return applyCompactionEvent(closed, { phase: e.phase, text, at: Date.now() }, nextId);
+          });
           return;
 
         case "skill-draft":
@@ -901,7 +890,7 @@ export function usePiRuntime(opts: {
           return;
 
         case "error":
-          setBlocks((prev) => [...prev, { id: nextId(), kind: "error", at: Date.now(), text: e.message }]);
+          setBlocks((prev) => [...closeOpenThinking(prev), { id: nextId(), kind: "error", at: Date.now(), text: e.message }]);
           setStreaming(false);
           return;
 

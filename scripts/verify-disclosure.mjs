@@ -223,7 +223,7 @@ test("reading 与 choice 必须能被区分（决定调用方是否重新排期�
 /* ═══════════ ⑦ 决策表全覆盖 ═══════════ */
 
 test("折叠摘要上限是 10 行，且不改原文", () => {
-  assert.equal(COLLAPSED_SUMMARY_LINES, 10);
+  assert.equal(COLLAPSED_SUMMARY_LINES, 10); // 工具函数仍保留；思考块不再用它摊正文
   const lines = Array.from({ length: 14 }, (_, i) => `第 ${i + 1} 行`);
   const full = lines.join("\n");
   const s = collapsedSummary(full);
@@ -269,7 +269,9 @@ test("ProcessBlock 不再用 touched 粘住折叠（必须走 disclosure-choice�
   assert.equal(/\btouched\b/.test(body), false, "touched 会把看过永久化成不折叠");
   assert.match(body, /resolveOpen\(/, "开合必须问共享模型，不能本地 useState 说了算");
   assert.match(body, /setChoice\(/, "点击必须写成显式选择");
-  assert.match(body, /collapsedSummary\(/, "折叠渲染必须走 10 行摘要");
+  assert.equal(/collapsedSummary\(/.test(body), false, "思考块折叠态不再摊 10 行摘要");
+  assert.equal(/process-more/.test(body), false, "折叠态不再另起一行写还有 N 行");
+  assert.match(body, /open && !indicatorOnly/, "全文只在用户点开后渲染");
   assert.match(body, /disclosureKey\("thinking"/, "思考层的 key 必须与轮次层分开");
 });
 
