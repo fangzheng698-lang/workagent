@@ -939,13 +939,47 @@ code { font-family: var(--mono); }
  * 对齐参考：白底圆角卡片 + 绿色完成勾 + 底部「完成 n / m」胶囊。
  * 进行中用旋转图标，待办用空心圆 —— 三种状态一眼能分。
  */
+/*
+ * 浮在状态条上沿，不进文档流。
+ * bottom: 100% 相对 dock-anchor：状态条在锚点里，卡片下沿停在它上面 8px。
+ * 拖高只往上长，不盖状态条，也不把输入框顶上去。
+ * 审批卡在场时整张不渲染（见 taskFloatYieldsToApproval）。
+ */
+.dock-anchor { position: relative; flex-shrink: 0; }
 .task-float {
-  align-self: center; width: min(420px, 100%);
-  margin: 0 0 8px; padding: 8px 10px 8px;
+  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px);
+  z-index: 12;
+  width: auto; margin: 0; padding: 0;
   background: #fff; border: 1px solid #e6ebf4; border-radius: 12px;
   box-shadow: 0 8px 24px #1b2a4414;
 }
-.task-float ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; max-height: 220px; overflow-y: auto; }
+.task-float-bar {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; margin: 0; padding: 7px 10px;
+  border: 0; background: transparent; cursor: pointer;
+  font: inherit; text-align: left; color: #3d4c66;
+}
+.task-float-bar svg { flex-shrink: 0; color: #8b97ab; }
+.task-float-bar .doing { color: #4b77f5; }
+.task-float-title {
+  flex: 1; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px;
+}
+.task-float-count {
+  flex-shrink: 0; font-size: 11px; color: #8b97ab;
+  font-variant-numeric: tabular-nums;
+}
+.task-float-chev { color: #aeb8c9; }
+.task-float ol {
+  list-style: none; margin: 0; padding: 0 6px;
+  display: grid; gap: 2px; overflow-y: auto;
+}
+.task-float-resize {
+  height: 8px; cursor: ns-resize; touch-action: none;
+  border-top: 1px solid #eef2f8;
+}
+.task-float-resize:hover { background: #f4f7fc; }
 .task-float li {
   display: flex; align-items: flex-start; gap: 7px;
   padding: 3px 4px; border-radius: 6px;
@@ -957,13 +991,6 @@ code { font-family: var(--mono); }
 .task-float li.done { color: #8b97ab; }
 .task-float li.done svg { color: #2ea36a; }
 .task-float li span { min-width: 0; overflow-wrap: anywhere; }
-.tf-sum {
-  display: flex; align-items: center; justify-content: center; gap: 6px;
-  margin: 8px auto 2px; width: fit-content;
-  padding: 5px 16px; border-radius: 999px;
-  background: #f4f6fa; color: #8b97ab; font-size: 12px;
-}
-.tf-sum svg { color: #aeb8c9; }
 
 .plan-dock {
   margin: 0 0 6px; padding: 7px 10px 8px;
@@ -1744,6 +1771,8 @@ td b { color: #405372; font-weight: 600; }
   display: flex; align-items: center; gap: 7px; padding: 6px 4px;
   font-size: 10.5px; color: #74839d;
 }
+/* 钉在输入框上方时不跟消息滚。卡片 bottom 锚在这一层顶边。 */
+.dock-anchor > .streaming-line { margin: 0 0 6px; }
 .empty-conversation {
   text-align: center; padding: 60px 0; color: #a5b1c4;
 }

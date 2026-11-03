@@ -41,6 +41,10 @@ import { classifyPaste, pastedImageName } from "../paste-image";
 import { formatAttachmentList } from "../attachment-note";
 import { extractPlan, looksLikePlan, planSummary, toggleStep, type PlanStep } from "../plan-steps";
 import {
+  TASK_FLOAT_DEFAULT, clampTaskFloatHeight, taskFloatDoneCount, taskFloatHeadline,
+  taskFloatYieldsToApproval,
+} from "../task-float";
+import {
   criterionKey, formatGoalPrompt, goalProgress, isValidGoal,
   loadCriteria, parseVerdicts, saveCriteria,
   type CriterionStatus,
@@ -1499,28 +1503,12 @@ export default function ChatPage({
         这份的每一项状态都来自模型的真实工具调用，所以进行中的项
         可以转圈、完成的项可以打勾，而不是用户自己记。
       */}
-      {rt.taskList.length > 0 ? (
-        <div className="task-float" aria-label="任务进度" data-task-count={rt.taskList.length}>
-          <ol>
-            {rt.taskList.map((it) => (
-              <li key={it.id} className={it.status} data-task-status={it.status}>
-                {it.status === "done"
-                  ? <CheckCircle2 size={14} />
-                  : it.status === "doing"
-                    ? <Loader2 size={14} className="spin" />
-                    : <Circle size={14} />}
-                <span>{it.text}</span>
-              </li>
-            ))}
-          </ol>
-          <div className="tf-sum">
-            <Loader2 size={13} />
-            <span>
-              完成 {rt.taskList.filter((it) => it.status === "done").length} / {rt.taskList.length}
-            </span>
-          </div>
-        </div>
-      ) : null}
+      {/*
+        任务卡不再画在 composer 文档流里。
+        以前它和输入框挤在同一列，8 条清单直接把消息区顶矮，
+        白底还盖住消息流底部的「正在处理」。
+        现在由外层 TaskFloat 绝对定位到输入框上沿，向上长。
+      */}
       {planSteps.length > 0 ? (
         <div className="plan-dock" aria-label="计划清单">
           <div className="pd-head">
@@ -2314,9 +2302,6 @@ export default function ChatPage({
             <span className="retry-msg">{rt.retry.message}</span>
           </div>
         )}
-        {rt.streaming && (
-          <div className="streaming-line"><span className="run-dot" aria-hidden /> cortex正在处理…</div>
-        )}
         {/* 重新生成会丢内容时的确认条，紧贴操作发生处 */}
         {regenBanner}
         {/*
@@ -2389,6 +2374,18 @@ export default function ChatPage({
       ) : null}
       {/* 回退菜单（两条渲染路径共用同一份，见 `rewindMenu` 的说明） */}
       {rewindMenu}
+      <div className="dock-anchor">
+        {/*
+          锚点只包状态条和任务卡，不包输入框。
+          卡片 bottom: 100% 因此停在状态条上沿，拖高只往上长。
+        */}
+        {rt.streaming && (
+          <div className="streaming-line"><span className="run-dot" aria-hidden /> cortex正在处理…</div>
+        )}
+        {rt.taskList.length > 0 && !taskFloatYieldsToApproval(askedApprovals.length > 0 || !!rt.skillDraft) ? (
+          <TaskFloat items={rt.taskList} />
+        ) : null}
+      </div>
       {composer}
     </div>
   );
@@ -2399,6 +2396,75 @@ export default function ChatPage({
  * 生效（连续的 edit/write 聚合成一张轻卡），不再和 turn 分组抢同一层。
  * 分组纯函数仍在 `edit-group.ts`，门禁 `verify:editgroup` 继续验它。
  */
+
+function TaskMark({ status }: { status: "pending" | "doing" | "done" }) {
+  if (status === "done") return <CheckCircle2 size={14} />;
+  if (status === "doing") return <Loader2 size={14} className="spin doing" />;
+  return <Circle size={14} />;
+}
+
+/**
+ * 任务进度卡。默认一行，点开后清单向上长，顶边可拖高。
+ * 高度只记在这次挂载里：换会话组件会卸载，不把上一次的拖拽带过去。
+ */
+function TaskFloat({ items }: {
+  items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" }>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [listH, setListH] = useState(TASK_FLOAT_DEFAULT);
+  const drag = useRef<{ y: number; h: number } | null>(null);
+  const headline = taskFloatHeadline(items);
+  const done = taskFloatDoneCount(items);
+
+  const onResizeDown = (e: PointerEvent<HTMLDivElement>) => {
+    drag.current = { y: e.clientY, h: listH };
+    e.currentTarget.setPointerCapture(e.pointerId);
+  };
+  const onResizeMove = (e: PointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return;
+    /* 把手在卡片顶边，往上拖 clientY 变小，列表变高。 */
+    setListH(clampTaskFloatHeight(drag.current.h + (drag.current.y - e.clientY)));
+  };
+  const onResizeUp = () => { drag.current = null; };
+
+  return (
+    <div className="task-float" aria-label="任务进度" data-task-count={items.length} data-open={open ? "1" : "0"}>
+      {open ? (
+        <>
+          <div
+            className="task-float-resize"
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="拖拽调整任务清单高度"
+            onPointerDown={onResizeDown}
+            onPointerMove={onResizeMove}
+            onPointerUp={onResizeUp}
+            onPointerCancel={onResizeUp}
+          />
+          <ol style={{ maxHeight: listH }}>
+            {items.map((it) => (
+              <li key={it.id} className={it.status} data-task-status={it.status}>
+                <TaskMark status={it.status} />
+                <span>{it.text}</span>
+              </li>
+            ))}
+          </ol>
+        </>
+      ) : null}
+      <button
+        type="button"
+        className="task-float-bar"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {headline ? <TaskMark status={headline.status} /> : <Circle size={14} />}
+        <span className="task-float-title">{headline?.text ?? "任务"}</span>
+        <span className="task-float-count">完成 {done} / {items.length}</span>
+        {open ? <ChevronDown size={14} className="task-float-chev" /> : <ChevronUp size={14} className="task-float-chev" />}
+      </button>
+    </div>
+  );
+}
 
 function TrustPopover({ trust, onPick, onClose }: {
   trust: "partial" | "full";
