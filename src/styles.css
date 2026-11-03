@@ -3224,9 +3224,12 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .recent-more:hover { background: #e7eefc; color: #315fcb; }
 .conv-menu-backdrop { z-index: 85; }
 .conv-more-menu {
-  position: fixed; z-index: 90; width: 220px; padding: 6px;
+  position: fixed; z-index: 90; width: 220px; max-height: calc(100vh - 16px);
+  overflow-x: hidden; overflow-y: auto; padding: 6px;
   background: #fff; border: 1px solid #e6edf6; border-radius: 12px;
   box-shadow: 0 12px 32px #17284d1f;
+  /* 菜单挂在 body 上，不在侧栏拖拽区内；仍显式关掉，避免窗口拖拽吃掉点击。 */
+  -webkit-app-region: no-drag;
 }
 .conv-rename { padding: 4px; }
 .conv-rename input {

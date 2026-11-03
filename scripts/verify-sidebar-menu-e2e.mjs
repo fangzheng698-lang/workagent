@@ -34,6 +34,31 @@ await runE2E("侧栏三点菜单不白屏", async (c) => {
     const menuOpen = await page.waitForSelector(".conv-more-menu", { timeout: 5000 }).then(() => true).catch(() => false);
     c.ok("点三点后菜单打开", menuOpen);
 
+    /* 菜单不能盖住主区，也不能掉出窗口底边。 */
+    const geom = await page.evaluate(() => {
+      const menu = document.querySelector(".conv-more-menu");
+      const sidebar = document.querySelector(".sidebar");
+      const btn = document.querySelector(".recent-more");
+      if (!menu || !sidebar || !btn) return null;
+      const m = menu.getBoundingClientRect();
+      const s = sidebar.getBoundingClientRect();
+      const b = btn.getBoundingClientRect();
+      const deleteItem = [...menu.querySelectorAll("button")].find((el) => (el.textContent || "").includes("删除会话"));
+      const d = deleteItem?.getBoundingClientRect();
+      return {
+        menuRight: m.right,
+        sidebarRight: s.right,
+        menuBottom: m.bottom,
+        viewport: window.innerHeight,
+        deleteTop: d?.top ?? -1,
+        deleteBottom: d?.bottom ?? -1,
+        buttonRight: b.right,
+      };
+    });
+    c.ok("菜单不盖住右侧面板", Boolean(geom) && geom.menuRight <= geom.sidebarRight + 1, JSON.stringify(geom));
+    c.ok("菜单底边留在窗口内", Boolean(geom) && geom.menuBottom <= geom.viewport - 4, JSON.stringify(geom));
+    c.ok("删除会话仍在可视区内", Boolean(geom) && geom.deleteTop >= 0 && geom.deleteBottom <= geom.viewport - 4, JSON.stringify(geom));
+
     const alive = await page.evaluate(() => {
       const root = document.getElementById("root");
       return Boolean(root && root.children.length > 0 && document.querySelector(".sidebar"));
@@ -43,6 +68,48 @@ await runE2E("侧栏三点菜单不白屏", async (c) => {
     /* 悬停卡片被菜单盖住，不残留 */
     const cardGone = await page.evaluate(() => !document.querySelector(".conv-hover-card"));
     c.ok("菜单打开时悬停卡片已收起", cardGone);
+
+    /* 靠下的会话：菜单必须向上翻，不能掉出窗口。 */
+    await page.mouse.click(600, 400);
+    await page.waitForSelector(".conv-more-menu", { state: "detached", timeout: 5000 }).catch(() => null);
+    const low = await page.evaluate(() => {
+      const scroller = document.querySelector(".recent-scroll");
+      if (scroller) scroller.scrollTop = scroller.scrollHeight;
+      const rows = [...document.querySelectorAll(".recent-item")].filter((row) => {
+        const box = row.getBoundingClientRect();
+        return box.height > 0 && box.bottom > 0;
+      });
+      const row = rows[rows.length - 1];
+      return row?.getAttribute("data-conv") ?? null;
+    });
+    if (low) {
+      await page.hover(`.recent-item[data-conv="${low}"]`);
+      await page.waitForTimeout(200);
+      await page.locator(`.recent-item[data-conv="${low}"] .recent-more`).first().click();
+      await page.waitForSelector(".conv-more-menu", { timeout: 5000 });
+      const lowGeom = await page.evaluate(() => {
+        const menu = document.querySelector(".conv-more-menu");
+        const sidebar = document.querySelector(".sidebar");
+        if (!menu || !sidebar) return null;
+        const m = menu.getBoundingClientRect();
+        const s = sidebar.getBoundingClientRect();
+        const deleteItem = [...menu.querySelectorAll("button")].find((el) => (el.textContent || "").includes("删除会话"));
+        const d = deleteItem?.getBoundingClientRect();
+        return {
+          menuRight: m.right,
+          sidebarRight: s.right,
+          menuTop: m.top,
+          menuBottom: m.bottom,
+          viewport: window.innerHeight,
+          deleteBottom: d?.bottom ?? -1,
+        };
+      });
+      c.ok("靠下会话菜单不盖住右侧面板", Boolean(lowGeom) && lowGeom.menuRight <= lowGeom.sidebarRight + 1, JSON.stringify(lowGeom));
+      c.ok("靠下会话菜单向上翻且留在窗口内", Boolean(lowGeom) && lowGeom.menuTop >= 4 && lowGeom.menuBottom <= lowGeom.viewport - 4, JSON.stringify(lowGeom));
+      c.ok("靠下会话的删除项可点", Boolean(lowGeom) && lowGeom.deleteBottom > 0 && lowGeom.deleteBottom <= lowGeom.viewport - 4, JSON.stringify(lowGeom));
+    } else {
+      c.skip("靠下会话菜单", "没有会话行");
+    }
 
     /* 点空白处关菜单 */
     await page.mouse.click(600, 400);

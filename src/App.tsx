@@ -23,6 +23,7 @@ import {
 } from "./session-meta";
 import { groupByProjectPath } from "./project-group";
 import { collapseEmptySidebarConvs, conversationDateLabel, conversationHoverSnippet, conversationListLabel, conversationUpdatedLabel } from "./conversation-label";
+import { placeConversationMenu } from "./menu-place";
 import { HistoryNav } from "./HistoryNav";
 import { buildTurnNav, historyNavVisible } from "./history-nav";
 import WorkspacePicker from "./WorkspacePicker";
@@ -1314,6 +1315,8 @@ function ConversationMenu({
 }) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState({ x: 0, y: 0 });
+  const menuRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLElement | null>(null);
   const [armed, setArmed] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [draft, setDraft] = useState(label);
@@ -1323,13 +1326,26 @@ function ConversationMenu({
     const t = window.setTimeout(() => setArmed(false), 2500);
     return () => window.clearTimeout(t);
   }, [armed]);
-  const openAt = (el: HTMLElement) => {
+  /**
+   * 菜单右缘对齐三点按钮，整段留在侧栏里，不往主区铺。
+   *
+   * 之前 x = r.right - 8，菜单从按钮往右长 220px，直接盖住右侧对话面板，
+   * 面板上的按钮被挡住点不到。侧栏只有 236px，菜单必须往左展开。
+   *
+   * 高度也不能写死：靠下的会话往下排会出窗口底边，「删除会话」就点不到。
+   * 放不下就从按钮上沿往上翻；窗口本身比菜单矮时，贴顶并靠 max-height 滚动。
+   */
+  const place = (el: HTMLElement, height: number) => {
     const r = el.getBoundingClientRect();
-    const width = 220;
-    const height = 320;
-    const x = Math.min(r.right - 8, window.innerWidth - width - 8);
-    const y = Math.min(r.bottom + 6, window.innerHeight - height - 8);
-    setPos({ x: Math.max(8, x), y: Math.max(8, y) });
+    setPos(placeConversationMenu(
+      { right: r.right, top: r.top, bottom: r.bottom },
+      { width: 220, height },
+      { width: window.innerWidth, height: window.innerHeight },
+    ));
+  };
+  const openAt = (el: HTMLElement) => {
+    anchorRef.current = el;
+    place(el, 430);
     setArmed(false);
     setRenaming(false);
     setSaveOpen(false);
@@ -1340,6 +1356,18 @@ function ConversationMenu({
     /* 只通知这一行收起悬停卡片。不能直接 remove，那会把 React 管的节点拆掉，界面白屏。 */
     row?.dispatchEvent(new Event("conv-menu"));
   };
+  useEffect(() => {
+    if (!open) return;
+    const fit = () => {
+      const anchor = anchorRef.current;
+      const menu = menuRef.current;
+      if (!anchor || !menu) return;
+      place(anchor, menu.scrollHeight);
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [open, renaming, saveOpen, armed]);
   const close = () => {
     setOpen(false);
     setArmed(false);
@@ -1372,7 +1400,7 @@ function ConversationMenu({
       {open && createPortal(
         <>
           <div className="menu-backdrop conv-menu-backdrop" onClick={(e) => { e.stopPropagation(); close(); }} />
-          <div className="conv-more-menu" style={{ left: pos.x, top: pos.y }} role="menu" onClick={(e) => e.stopPropagation()}>
+          <div ref={menuRef} className="conv-more-menu" style={{ left: pos.x, top: pos.y }} role="menu" onClick={(e) => e.stopPropagation()}>
             {onNewChild && (
               <button type="button" title="在此专家名下新建一个独立对话" onClick={() => { onNewChild(); close(); }}>
                 <Plus size={15} /> 新建子对话
