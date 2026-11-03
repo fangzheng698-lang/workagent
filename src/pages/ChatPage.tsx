@@ -25,6 +25,7 @@ import { HIT_WHERE_LABEL, searchConversation, type SearchHit } from "../search";
 import {
   DEFAULT_WINDOW_TURNS, canLoadMore, nextWindowSize, trimWindow,
 } from "../window";
+import { HISTORY_NAV_LIMIT } from "../history-nav";
 import {
   enqueue, dequeue, MAX_QUEUE, queueAgeLabel, shouldAutoSend, takeNext,
   type QueuedMessage,
@@ -791,6 +792,27 @@ export default function ChatPage({
   useEffect(() => {
     setWindowTurns(DEFAULT_WINDOW_TURNS);
   }, [activeConvId]);
+  /**
+   * 右缘点一条用户消息：先把挂载窗口撑到能包含它，再滚过去。
+   * 窗口默认只留最近 40 轮，不扩窗口就滚不到更早的那句。
+   */
+  useEffect(() => {
+    const onJump = (ev: Event) => {
+      const blockId = String((ev as CustomEvent<{ blockId?: string }>).detail?.blockId ?? "");
+      if (!blockId) return;
+      const users = rt.blocks.filter((b) => b.kind === "user");
+      const at = users.findIndex((b) => b.id === blockId);
+      if (at < 0) return;
+      const need = users.length - at;
+      setWindowTurns((n) => Math.max(n, need, HISTORY_NAV_LIMIT));
+      window.setTimeout(() => {
+        document.querySelector(`[data-block-id="${CSS.escape(blockId)}"]`)
+          ?.scrollIntoView({ block: "center" });
+      }, 0);
+    };
+    window.addEventListener("cortex:jump-user", onJump);
+    return () => window.removeEventListener("cortex:jump-user", onJump);
+  }, [rt.blocks]);
 
   /**
    * 「重新生成会丢掉后面几轮」的确认。
