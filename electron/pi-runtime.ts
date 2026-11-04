@@ -56,7 +56,7 @@ import {
   splitBullets,
 } from "./memory-ops.js";
 
-import { decidePath, applyDecision, PATH_TOOLS } from "./cerebro/path-guard.js";
+import { decidePath, applyDecision, isProtectedPath, PATH_TOOLS } from "./cerebro/path-guard.js";
 import { extractDiffStat } from "./cerebro/diff-stat.js";
 import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./cerebro/edit-feedback.js";
 import { repeatFailure, type RepeatCall } from "./cerebro/repeat-guard.js";
@@ -440,6 +440,8 @@ export interface HistoryMessage {
 
 export interface RuntimeSnapshot {
   workspace: string;
+  /** 当前项目 id。空表示这条会话没有项目归属。 */
+  projectId?: string;
   trust: TrustLevel;
   /**
    * 是否真的能跑（session + 模型注册表 + 固定模型三者齐备）。
@@ -4281,6 +4283,11 @@ export class PiRuntime {
       workspace: this.workspace,
       /** 当前会话 id（会话绑定专家、徽标等 UI 状态的权威来源）。 */
       conversationId: this.opts.conversationId,
+      /**
+       * 当前项目 id。右侧用它找 linkedDirs，不能从路径名反推：
+       * 项目名可以改，目录名不会跟着改。
+       */
+      projectId: this.currentProjectId,
       trust: this.opts.trust,
       /**
        * 是否**真的能跑**（不只是目录建好了）。
@@ -9767,9 +9774,16 @@ export class PiRuntime {
     try {
       abs = resolvePathStrict(relPath, this.wctx);
     } catch (e) {
-      return { ok: false, error: (e as Error).message };
+      /**
+       * 右侧预览这次对话打开过的会话外文件。
+       * 只读，且必须落在这条会话打开过（或项目关联）的目录之内。
+       * 写操作仍走原来的审批，这里不开第二条写通道。
+       */
+      const external = this.previewLinkedFile(relPath);
+      if (!external) return { ok: false, error: (e as Error).message };
+      abs = external;
     }
-    if (!isUnder(abs, ws)) {
+    if (!isUnder(abs, ws) && !this.previewLinkedFile(abs)) {
       return { ok: false, error: `拒绝读取：${abs} 不在会话目录 ${ws} 之内` };
     }
 
@@ -9792,6 +9806,44 @@ export class PiRuntime {
       return { ok: false, error: `二进制文件，不提供预览：${relPath}` };
     }
     return { ok: true, path: abs, content, size: st.size, truncated };
+  }
+
+  /**
+   * 关联目录的只读预览落点。
+   *
+   * 没在会话里打开过、借 `..` 逃出去、或是系统保护路径，一律返回空串。
+   * 空串表示「不能走这条口子」，调用方继续按会话隔离拒绝。
+   */
+  private previewLinkedFile(rawPath: string): string {
+    const raw = String(rawPath || "").trim();
+    if (!raw || !path.isAbsolute(raw) || raw.includes("\0")) return "";
+    const abs = path.resolve(raw);
+    if (isProtectedPath(abs)) return "";
+    const roots = this.openedExternalRoots();
+    const allowed = roots.some((dir) => abs === dir || abs.startsWith(dir + path.sep));
+    return allowed ? abs : "";
+  }
+
+  /** 这次会话工具记录里打开过的会话外目录。只用于只读预览，不放开写入。 */
+  private openedExternalRoots(): string[] {
+    const ws = this.workspace;
+    const out = new Set<string>();
+    const add = (raw: string) => {
+      const value = raw.trim().replace(/\/+$/, "");
+      if (!value.startsWith("/") || value.includes("..") || isProtectedPath(value)) return;
+      if (ws && (value === ws || value.startsWith(ws + path.sep))) return;
+      out.add(path.resolve(value));
+    };
+    for (const row of this.traceTail(400)) {
+      const text = `${row.requested ?? ""}\n${row.resolved ?? ""}`;
+      for (const match of text.matchAll(/(\/(?:Users|home|opt|tmp)\/[^\s"'`,;，。|&]+)/g)) add(match[1]);
+    }
+    const pid = this.currentProjectId;
+    if (pid) {
+      const project = this.loadStore().projects.find((p) => p.id === pid);
+      for (const dir of project?.linkedDirs ?? []) add(dir);
+    }
+    return [...out];
   }
 
   /**

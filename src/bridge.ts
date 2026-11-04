@@ -266,6 +266,8 @@ export interface RuntimeSnapshot {
   persona: string;
   /** 当前会话 id（会话绑定专家、徽标等 UI 状态的权威来源）。与主进程 RuntimeSnapshot 镜像。 */
   conversationId: string;
+  /** 当前项目 id。空表示这条会话没有项目归属。 */
+  projectId?: string;
   bash: "blocked" | "unrestricted";
   /**
    * 真实启动就绪（session + 模型运行时都就绪）。

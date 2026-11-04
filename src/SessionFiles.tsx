@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { FileText, FolderOpen, FolderTree, RefreshCw } from "lucide-react";
 import type { Runtime } from "./usePiRuntime";
 import type { FileNode } from "./data";
-import { flattenTree, touchedPaths } from "./session-files";
+import { externalRoots, externalTouchedPaths, flattenTree, touchedPaths } from "./session-files";
 
 export function SessionFiles({
   rt,
@@ -19,6 +19,7 @@ export function SessionFiles({
   owner?: "conversation" | "agent";
 }) {
   const [tree, setTree] = useState<FileNode[]>([]);
+  const [linked, setLinked] = useState<string[]>([]);
   const [selected, setSelected] = useState("");
   const [preview, setPreview] = useState("");
   const [error, setError] = useState("");
@@ -40,6 +41,23 @@ export function SessionFiles({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rt.conn, rt.workspace, rt.blocks.length]);
 
+  useEffect(() => {
+    const pid = rt.snapshot?.projectId;
+    if (!pid || rt.conn !== "ready") {
+      setLinked([]);
+      return;
+    }
+    let cancelled = false;
+    void rt.projects().then((list) => {
+      if (cancelled) return;
+      const hit = list.find((p) => p.id === pid);
+      setLinked(hit?.linkedDirs ?? []);
+    }).catch(() => {
+      if (!cancelled) setLinked([]);
+    });
+    return () => { cancelled = true; };
+  }, [rt.conn, rt.snapshot?.projectId, rt.projects]);
+
   const touched = useMemo(() => new Set(touchedPaths(
     rt.blocks.flatMap((b) => {
       const agentOwned = b.kind === "agent-run";
@@ -58,6 +76,32 @@ export function SessionFiles({
     }),
     rt.workspace,
   )), [owner, rt.blocks, rt.workspace]);
+
+  const outside = useMemo(() => externalTouchedPaths(
+    rt.blocks.flatMap((b) => {
+      const agentOwned = b.kind === "agent-run";
+      if (owner === "agent" && !agentOwned) return [];
+      if (owner === "conversation" && agentOwned) return [];
+      if (b.kind === "assistant" && b.text) {
+        return [{ tool: "assistant", text: b.text }];
+      }
+      if (b.kind === "tool" && b.call) {
+        return [{ tool: b.call.tool, arg: b.call.arg, result: b.call.result }];
+      }
+      if (b.kind === "agent-run" && b.run) {
+        return Object.values(b.run.workers).flatMap((worker) => worker.steps.map((step) => ({
+          tool: step.tool,
+          arg: step.arg,
+        })));
+      }
+      return [];
+    }),
+    rt.workspace,
+  ), [owner, rt.blocks, rt.workspace]);
+  const outsideRoots = useMemo(() => {
+    const fromTools = externalRoots(outside);
+    return [...new Set([...linked, ...fromTools])].sort();
+  }, [linked, outside]);
 
   const rows = useMemo(() => flattenTree(tree), [tree]);
   const root = rt.workspace || "";
@@ -84,6 +128,17 @@ export function SessionFiles({
       </div>
       {touched.size > 0 && (
         <p className="sf-note">{owner === "agent" ? "智能体改过" : "对话改过"} {touched.size} 个路径</p>
+      )}
+      {outsideRoots.length > 0 && (
+        <div className="sf-linked">
+          <p className="sf-note">最终文件所在文件夹</p>
+          {outsideRoots.map((dir) => (
+            <button key={dir} className="sf-where" title={`在访达中打开 ${dir}`} onClick={() => void window.cerebro?.openPath(dir)}>
+              <code>{dir}</code>
+              <FolderOpen size={12} />
+            </button>
+          ))}
+        </div>
       )}
       {error ? <p className="muted-text">{error}</p> : null}
       {rows.length === 0 ? (
