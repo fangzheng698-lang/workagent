@@ -27,6 +27,7 @@ import {
   DEFAULT_WINDOW_TURNS, canLoadMore, nextWindowSize, trimWindow,
 } from "../window";
 import { HISTORY_NAV_LIMIT } from "../history-nav";
+import { applyDynamicChatColumn } from "../chat-column";
 import {
   enqueue, dequeue, MAX_QUEUE, queueAgeLabel, shouldAutoSend, takeNext,
   type QueuedMessage,
@@ -784,7 +785,20 @@ export default function ChatPage({
   const resetWidth = () => {
     document.documentElement.style.removeProperty("--conv-max");
     localStorage.removeItem("cortex:content-width");
+    const page = follower.scrollRef.current?.parentElement;
+    if (page) applyDynamicChatColumn(page.clientWidth, document.documentElement.style);
   };
+
+  /* 默认阅读列走 WorkBuddy 分段公式。用户拖过（--conv-max 已写）时不覆盖。 */
+  useEffect(() => {
+    const page = follower.scrollRef.current?.parentElement ?? document.querySelector(".conversation-page");
+    if (!page) return;
+    const apply = () => applyDynamicChatColumn(page.clientWidth, document.documentElement.style);
+    apply();
+    const obs = new ResizeObserver(() => apply());
+    obs.observe(page);
+    return () => obs.disconnect();
+  }, []);
 
 
   /**

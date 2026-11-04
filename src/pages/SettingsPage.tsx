@@ -3,6 +3,9 @@ import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, S
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
 import { DENSITY_META } from "../density";
+import {
+  applyFontSize, FONT_SIZE_LEVELS, readFontSizeLevel, type FontSizeLevel,
+} from "../font-size";
 import type { SecurityRuleView } from "../bridge";
 
 /**
@@ -31,6 +34,9 @@ const SHORTCUTS: { keys: string; desc: string }[] = [
   { keys: "@", desc: "引用工作区文件（输入框前缀）" },
   { keys: "/", desc: "使用技能，或执行 /compact、/undo、/thinking" },
   { keys: "!", desc: "执行 shell（输入框前缀）" },
+  { keys: "⌘/Ctrl +", desc: "聊天字号加大一档（共 6 档）" },
+  { keys: "⌘/Ctrl -", desc: "聊天字号减小一档" },
+  { keys: "⌘/Ctrl 0", desc: "聊天字号回到默认（第 2 档，正文 15px）" },
 ];
 
 function formatBytes(n: number): string {
@@ -38,6 +44,47 @@ function formatBytes(n: number): string {
   const units = ["B", "KB", "MB", "GB", "TB"];
   const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), units.length - 1);
   return `${(n / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+const FONT_LABEL: Record<FontSizeLevel, string> = {
+  1: "小", 2: "默认", 3: "中", 4: "大", 5: "较大", 6: "最大",
+};
+
+/** 聊天字号只活在渲染层 localStorage，不进主进程设置。 */
+function FontSizeRow() {
+  const [level, setLevel] = useState<FontSizeLevel>(() => readFontSizeLevel(
+    typeof localStorage === "undefined" ? null : localStorage,
+  ));
+  useEffect(() => {
+    const onChange = (ev: Event) => {
+      const next = (ev as CustomEvent<{ level?: FontSizeLevel }>).detail?.level;
+      if (next) setLevel(next);
+    };
+    window.addEventListener("cortex:font-size", onChange);
+    return () => window.removeEventListener("cortex:font-size", onChange);
+  }, []);
+  return (
+    <div className="setting-row setting-row-col">
+      <div>
+        <b>聊天字号</b>
+        <small>只改对话正文和输入框。默认第 2 档，正文 15px。⌘/Ctrl 加 +/-/0 同样生效。</small>
+      </div>
+      <div className="segmented">
+        {FONT_SIZE_LEVELS.map((n) => (
+          <button
+            key={n}
+            className={level === n ? "active" : ""}
+            onClick={() => {
+              applyFontSize(n, document.documentElement.style, localStorage);
+              setLevel(n);
+            }}
+          >
+            {FONT_LABEL[n]}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /** 规则操作的可读名。 */
@@ -366,6 +413,7 @@ export default function SettingsPage({
                       {rt.settings.ui.inspectorOpen ? <><Check size={12} /> 开</> : "关"}
                     </button>
                   </div>
+                  <FontSizeRow />
                   <div className="setting-row">
                     <div><b>紧凑模式</b><small>工具结果默认折叠，聊天区更窄</small></div>
                     <button className={`switch ${rt.settings.ui.compact ? "on" : ""}`}

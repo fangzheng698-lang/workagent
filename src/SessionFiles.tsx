@@ -8,7 +8,7 @@ import { useEffect, useMemo, useState } from "react";
 import { FileText, FolderOpen, FolderTree, RefreshCw } from "lucide-react";
 import type { Runtime } from "./usePiRuntime";
 import type { FileNode } from "./data";
-import { externalRoots, externalTouchedPaths, flattenTree, touchedPaths } from "./session-files";
+import { externalRoots, externalTouchedPaths, flattenTree, touchedPaths, type TouchSource } from "./session-files";
 
 export function SessionFiles({
   rt,
@@ -78,7 +78,7 @@ export function SessionFiles({
   )), [owner, rt.blocks, rt.workspace]);
 
   const outside = useMemo(() => externalTouchedPaths(
-    rt.blocks.flatMap((b) => {
+    rt.blocks.flatMap((b): TouchSource[] => {
       const agentOwned = b.kind === "agent-run";
       if (owner === "agent" && !agentOwned) return [];
       if (owner === "conversation" && agentOwned) return [];
