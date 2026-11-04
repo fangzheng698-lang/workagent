@@ -4,7 +4,7 @@
  * ## 为什么需要这个模块
  *
  * 附件进模型时只是**一行路径**（`- /Users/qz/Desktop/报表.pdf`）。对普通
- * 文件这够用：模型会调 read / pdf 工具。但拖进来的可能是**目录**或
+ * 文件这够用：模型会调 read，二进制文档则用 bash 转换后再读。但拖进来的可能是**目录**或
  * **压缩包**，这时「只给路径」会把模型带进坑：
  *
  *   · 目录 —— 模型直接 `read <目录>`，工具报错（read 只吃文件），
@@ -44,16 +44,34 @@ const VIDEO = new Set(["mp4", "mov", "mkv", "avi", "webm", "m4v", "flv", "wmv"])
 const AUDIO = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]);
 
 /**
- * 富文档。docx/xlsx/pdf/pptx 走 read_office，一次交出大纲。
- * 只说「别用 read」会把模型推去自己写脚本切 txt —— 见 task-1793698358118。
+ * 二进制办公文档。没有专用读取工具：和普通文件一样，用 bash 转成文本再 read。
+ * 不在这里发明节号、页号或「不许自己转换」。
  */
-const OFFICE = new Set([
-  "docx", "dotx", "docm", "dotm", "doc", "dot", "wps", "wpt",
-  "xlsx", "xlsm", "xltx", "xltm", "xls", "xlt", "csv", "tsv",
-  "pptx", "ppt", "ppsx", "potx", "pps", "pot",
-  "pdf",
-  "md", "markdown",
-]);
+const OFFICE: Record<string, string> = {
+  docx: "用 pandoc 转成 markdown 再 read",
+  dotx: "用 pandoc 转成 markdown 再 read",
+  docm: "用 pandoc 转成 markdown 再 read",
+  dotm: "用 pandoc 转成 markdown 再 read",
+  doc: "旧 Word，先转成 docx 再读",
+  dot: "旧 Word 模板，先转成 docx 再读",
+  wps: "WPS 文字，先转成 docx 再读",
+  wpt: "WPS 模板，先转成 docx 再读",
+  xlsx: "用 python 读表，不要整份当文本 read",
+  xlsm: "用 python 读表，不要整份当文本 read",
+  xltx: "用 python 读表，不要整份当文本 read",
+  xltm: "用 python 读表，不要整份当文本 read",
+  xls: "旧 Excel，先转成 xlsx 再读",
+  xlt: "旧 Excel 模板，先转成 xlsx 再读",
+  csv: "文本表，直接 read",
+  tsv: "文本表，直接 read",
+  pptx: "用 python 抽每页文字再 read",
+  ppsx: "用 python 抽每页文字再 read",
+  potx: "用 python 抽每页文字再 read",
+  ppt: "旧演示文稿，先转成 pptx 再读",
+  pps: "旧演示文稿，先转成 pptx 再读",
+  pot: "旧演示模板，先转成 pptx 再读",
+  pdf: "用 pdftotext 或 python 抽文本再 read；扫出来的页再看图",
+};
 
 /** 取小写扩展名（不含点）。没有扩展名返回空串。 */
 export function extOf(path: string): string {
@@ -82,12 +100,7 @@ export function attachmentNote(path: string, isDir?: boolean): string {
 
   if (VIDEO.has(ext)) return "视频，不能直接当文本读：需要时抽帧/抽音轨再看";
   if (AUDIO.has(ext)) return "音频，不能直接当文本读：需要时先转写";
-  if (OFFICE.has(ext)) {
-    if (ext === "doc" || ext === "dot" || ext === "wps" || ext === "wpt" || ext === "xls" || ext === "xlt" || ext === "pps" || ext === "pot") {
-      return `${ext} 是旧格式，read_office 读不了。请另存为 docx / xlsx / pptx 后再读，不要自己用 bash 转换。`;
-    }
-    return `${ext}，用 read_office 读，不要用 read，也不要自己写脚本转成 txt 再切片。小文件看大纲和正文；大文件只给目录，用 section（p12、sheet:表名、slide:3、s03）取需要的那一块。扫描页不会被当成空白页。要改内容用 office_edit，不要用 write 重写，也不要另存成 PDF。`;
-  }
+  if (OFFICE[ext]) return `${ext}，${OFFICE[ext]}`;
 
   return "";
 }

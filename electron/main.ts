@@ -4,6 +4,7 @@ import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { fileURLToPath } from "node:url";
+import { loadLoginShellEnv } from "./cerebro/shell-env.js";
 
 /**
  * 本文件编译成 ESM（package.json 是 type: module），而 **ESM 没有 `__dirname`**。
@@ -484,7 +485,24 @@ function logWindow(tag: string): void {
   );
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  /**
+   * 窗口出现之前先补 PATH。
+   *
+   * bash 继承主进程环境。从 Dock 拉起时这份 PATH 找不到
+   * ~/.local/bin 里的 pandoc，模型读 docx 时就会自己去找、去装。
+   * 失败只记一行，不挡窗口。
+   */
+  try {
+    const shellEnv = await loadLoginShellEnv();
+    console.log(
+      `[cerebro] shell-env ${shellEnv.source} path=${shellEnv.pathEntries}` +
+        (shellEnv.error ? ` err=${shellEnv.error.slice(0, 180)}` : ""),
+    );
+  } catch (err) {
+    console.warn(`[cerebro] shell-env failed ${(err as Error).message ?? err}`);
+  }
+
   /**
    * ⚠️ 必须在 loadSettings 之前跑：否则读的还是新目录（空），
    * 迁移完也不会被重新读取，用户看到的仍是默认配置。

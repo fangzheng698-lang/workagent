@@ -265,14 +265,12 @@ export interface Settings {
  */
 const WEB_TOOLS = ["fetch", "web_search"];
 /**
- * 办公文档读取。和联网一样是能力补全，不是用户偏好：
- * 老配置没这一项时，模型又会退回「自己写脚本切 txt」。
+ * 办公文档没有专用工具。docx / pdf / xlsx / pptx 和普通文件一样：
+ * read 读文本，bash 做转换。老配置里残留的专用工具名在归一化时丢掉。
  */
-const OFFICE_READ_TOOLS = ["read_office", "pdf_page", "ocr_office", "docx_pages"];
-const OFFICE_WRITE_TOOLS = ["office_edit", "office_recalc"];
-const OFFICE_TOOLS = [...OFFICE_READ_TOOLS, ...OFFICE_WRITE_TOOLS];
-const ALL_TOOLS = ["read", "write", "edit", "bash", "ls", "grep", "find", ...WEB_TOOLS, ...OFFICE_TOOLS];
-const READ_ONLY_TOOLS = ["read", "ls", "grep", "find", ...WEB_TOOLS, ...OFFICE_READ_TOOLS];
+const RETIRED_OFFICE_TOOLS = ["read_office", "pdf_page", "ocr_office", "docx_pages", "office_edit", "office_recalc"];
+const ALL_TOOLS = ["read", "write", "edit", "bash", "ls", "grep", "find", ...WEB_TOOLS];
+const READ_ONLY_TOOLS = ["read", "ls", "grep", "find", ...WEB_TOOLS];
 
 export const DEFAULT_SETTINGS: Settings = {
   tenantId: "",
@@ -458,7 +456,9 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
         id: p.id,
         name: typeof p.name === "string" && p.name.trim() ? p.name : p.id,
         desc: typeof p.desc === "string" ? p.desc : "",
-        tools: Array.isArray(p.tools) ? p.tools.filter((t) => typeof t === "string") : [],
+        tools: Array.isArray(p.tools)
+          ? p.tools.filter((t) => typeof t === "string" && !RETIRED_OFFICE_TOOLS.includes(t))
+          : [],
         trust: p.trust === "full" ? "full" : "partial",
         persona: typeof p.persona === "string" ? p.persona : "",
         /**
@@ -485,10 +485,7 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
      * 不该因为配置老就一直缺着。
      */
     const withWeb = cleaned.map((a) => {
-      const wanted = a.tools.some((t) => t === "write" || t === "edit" || t === "bash")
-        ? OFFICE_TOOLS
-        : OFFICE_READ_TOOLS;
-      const missing = [...WEB_TOOLS, ...wanted].filter((t) => !a.tools.includes(t));
+      const missing = WEB_TOOLS.filter((t) => !a.tools.includes(t));
       return missing.length ? { ...a, tools: [...a.tools, ...missing] } : a;
     });
     if (withWeb.length > 0) base.agents = withWeb;
