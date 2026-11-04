@@ -21,7 +21,7 @@ import {
   orderConversations, saveMeta, sessionMetaKey, togglePin, unarchiveSession,
   type SessionMeta,
 } from "./session-meta";
-import { groupByProjectPath } from "./project-group";
+import { groupByProjectPath, projectIdFromPath } from "./project-group";
 import { collapseEmptySidebarConvs, conversationDateLabel, conversationHoverSnippet, conversationListLabel, conversationUpdatedLabel } from "./conversation-label";
 import { placeConversationMenu } from "./menu-place";
 import { HistoryNav } from "./HistoryNav";
@@ -337,8 +337,52 @@ export default function App() {
     notify("已归档（数据未动，可随时恢复）");
   };
   const removeConversation = async (id: string) => {
+    const current = rt.snapshot?.conversationId ?? activeConvId;
+    if (id === current) {
+      const other = rt.conversations.find((c) => c.id !== id);
+      const ok = other
+        ? await rt.switchConversation(other.id, projectIdFromPath("", other.path) ?? undefined)
+        : await rt.switchConversation(`task-${Date.now()}`);
+      if (!ok) {
+        notify("先切走当前会话失败，未能删除");
+        return;
+      }
+    }
     const r = await rt.deleteConversation(id);
     notify(r.ok ? "已删除会话" : `删除失败：${r.error}`);
+  };
+  /**
+   * 侧栏清项目：只删项目记录，磁盘目录与产物保留。
+   * 对齐 WorkBuddy 项目行「⋯ → 删除项目」。当前会话可以继续留在原目录。
+   */
+  const removeProject = async (id: string, name: string) => {
+    const r = await rt.deleteProject(id);
+    if (r.ok) setProjects(await rt.projects());
+    notify(r.ok ? `已清理项目「${name}」（目录保留）` : `清理失败：${r.error}`);
+    return r.ok;
+  };
+  /**
+   * 侧栏清专家分组：从专家表移除，会话还在，只是不再挂在这个组下。
+   * coding 底座没有入口，主进程链路也依赖它。
+   */
+  const removeExpert = async (id: string, name: string) => {
+    if (id === "coding") return false;
+    const agents = rt.settings?.agents ?? [];
+    const next = agents.filter((a) => a.id !== id);
+    if (next.length === agents.length) return false;
+    const bindings = { ...(rt.settings?.conversationAgents ?? {}) };
+    for (const [cid, aid] of Object.entries(bindings)) {
+      if (aid === id) delete bindings[cid];
+    }
+    await rt.saveSettings({ agents: next, conversationAgents: bindings });
+    notify(`已从侧栏移除专家「${name}」`);
+    return true;
+  };
+  const renameProject = async (id: string, name: string) => {
+    const r = await rt.updateProject(id, { name });
+    if (r.ok) setProjects(await rt.projects());
+    notify(r.ok ? `已重命名为「${name}」` : `重命名失败：${r.error}`);
+    return r.ok;
   };
   const renameConversation = async (id: string, title: string) => {
     const r = await rt.renameConversation(id, title);
@@ -410,8 +454,12 @@ export default function App() {
    * 这两件事都会引起 conversations 变化，跟着它刷最省事且不会漏。
    */
   const [projects, setProjects] = useState<import("./bridge").ProjectInfo[]>([]);
+  const [projectsReady, setProjectsReady] = useState(false);
   useEffect(() => {
-    void (async () => setProjects(await rt.projects()))();
+    void (async () => {
+      setProjects(await rt.projects());
+      setProjectsReady(true);
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rt.conversations.length]);
 
@@ -425,6 +473,20 @@ export default function App() {
     () => groupByProjectPath(tenantId, rt.conversations, (c) => c.path),
     [tenantId, rt.conversations],
   );
+  /**
+   * 项目记录已清、目录还在的会话，不能再挂在已消失的项目行下，
+   * 否则侧栏两边都看不到。收回未归属列表，用户还能打开、也能删对话。
+   * 清单没加载完时不做这步，避免首屏闪到「最近会话」。
+   */
+  const sidebarGroups = useMemo(() => {
+    if (!projectsReady) return grouped;
+    const known = new Set(projects.map((p) => p.id));
+    const loose = [...grouped.loose];
+    for (const [pid, convs] of grouped.byProject) {
+      if (!known.has(pid)) loose.push(...convs);
+    }
+    return { byProject: grouped.byProject, loose };
+  }, [grouped, projects, projectsReady]);
 
   /** 展开状态：默认只展开第一个有会话的项目（避免侧栏一进来就很长）。 */
   const [openProjects, setOpenProjects] = useState<Record<string, boolean>>({});
@@ -640,17 +702,29 @@ export default function App() {
                           用它数会出现"显示 3、展开 1"。
                         */}
                         <small className="proj-count">{p.conversationCount}</small>
-                        <button className="icon-button" title="在这个项目里新建任务（发出第一条消息时才创建会话）"
+                        <span className="proj-actions">
+                        <button className="icon-button" title="在这个项目里新建对话"
                           onClick={(e) => {
                             e.stopPropagation();
-                            /* 只登记归属，不建目录：会话在第一条消息发出时创建，归到这个项目下 */
-                            rt.newConversation(p.id);
-                            setIsHome(true);
-                            setHomeByUser(true);
-                            setPage("新建任务");
+                            void (async () => {
+                              const r = await rt.newProjectConversation(p.id);
+                              notify(r.ok ? `已在「${p.name}」新建对话` : `新建失败：${r.error}`);
+                              if (!r.ok) return;
+                              setOpenProjects((prev) => ({ ...prev, [p.id]: true }));
+                              setIsHome(true);
+                              setHomeByUser(true);
+                              setPage("新建任务");
+                            })();
                           }}>
                           <Plus size={12} />
                         </button>
+                        <ProjectMenu
+                          id={p.id}
+                          name={p.name}
+                          onRename={(name) => renameProject(p.id, name)}
+                          onDelete={() => removeProject(p.id, p.name)}
+                        />
+                        </span>
                       </div>
                       {open && (
                         <div className="proj-convs">
@@ -768,7 +842,7 @@ export default function App() {
                   .filter((a) => a.id !== "coding")
                   .map((a) => ({
                     agent: a,
-                    convs: grouped.loose.filter(
+                    convs: sidebarGroups.loose.filter(
                       (c) => (rt.settings?.conversationAgents?.[c.id] ?? "coding") === a.id,
                     ),
                   }))
@@ -784,6 +858,7 @@ export default function App() {
                         <img className="expert-group-avatar" src={expertBadgeUrl} alt="" draggable={false} />
                         <span className="expert-group-name">{agent.name}</span>
                         <small className="proj-count">{convs.length}</small>
+                        <span className="proj-actions">
                         <button className="icon-button" title={`以「${agent.name}」新建对话（独立对话，基于该专家的能力）`}
                           onClick={(e) => {
                             e.stopPropagation();
@@ -794,6 +869,18 @@ export default function App() {
                           }}>
                           <Plus size={12} />
                         </button>
+                        {agent.id !== "coding" && (
+                          <ProjectMenu
+                            id={`expert-${agent.id}`}
+                            name={agent.name}
+                            deleteLabel="移除专家"
+                            deleteHint="从侧栏移除这个专家分组，不删除已有对话"
+                            onRename={async () => false}
+                            allowRename={false}
+                            onDelete={() => removeExpert(agent.id, agent.name)}
+                          />
+                        )}
+                        </span>
                       </div>
                       {open && (
                         <div className="proj-convs">
@@ -898,7 +985,7 @@ export default function App() {
                 collapseEmptySidebarConvs(
                   orderConversations(
                     /* ★ 已归入专家分组的会话不在这里重复出现——专家的对话就住在专家块里 */
-                    grouped.loose.filter(
+                    sidebarGroups.loose.filter(
                       (c) => (rt.settings?.conversationAgents?.[c.id] ?? "coding") === "coding",
                     ),
                     sessionMeta,
@@ -1282,6 +1369,126 @@ export default function App() {
  * 体验差；两段式既防误删又不阻塞。当前活跃会话不可删（主进程也会再拦一层）。
  */
 /**
+ * 项目行右侧的「⋯」。
+ *
+ * 对齐 WorkBuddy：悬停出现，菜单只有「重命名 / 删除项目」。
+ * 删除只清侧栏记录，不删工作区目录和产物。
+ */
+function ProjectMenu({
+  id, name, onRename, onDelete, deleteLabel = "删除项目",
+  deleteHint = "从侧栏清理项目，不删除磁盘目录",
+  allowRename = true,
+}: {
+  id: string;
+  name: string;
+  onRename: (name: string) => Promise<boolean>;
+  onDelete: () => Promise<boolean>;
+  deleteLabel?: string;
+  deleteHint?: string;
+  allowRename?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState({ x: 0, y: 0 });
+  const menuRef = useRef<HTMLDivElement>(null);
+  const anchorRef = useRef<HTMLElement | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState(name);
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = window.setTimeout(() => setArmed(false), 2500);
+    return () => window.clearTimeout(t);
+  }, [armed]);
+  const place = (el: HTMLElement, height: number) => {
+    const r = el.getBoundingClientRect();
+    setPos(placeConversationMenu(
+      { right: r.right, top: r.top, bottom: r.bottom },
+      { width: 220, height },
+      { width: window.innerWidth, height: window.innerHeight },
+    ));
+  };
+  const openAt = (el: HTMLElement) => {
+    anchorRef.current = el;
+    place(el, 120);
+    setRenaming(false);
+    setArmed(false);
+    setDraft(name);
+    setOpen(true);
+    el.closest(".proj-head, .expert-group-head")?.setAttribute("data-menu", "open");
+  };
+  useEffect(() => {
+    if (!open) return;
+    const fit = () => {
+      const anchor = anchorRef.current;
+      const menu = menuRef.current;
+      if (!anchor || !menu) return;
+      place(anchor, menu.scrollHeight);
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [open, renaming, armed]);
+  const close = () => {
+    setOpen(false);
+    setRenaming(false);
+    setArmed(false);
+    document.querySelector(`[data-proj-menu="${id}"]`)
+      ?.closest(".proj-head, .expert-group-head")?.removeAttribute("data-menu");
+  };
+  const submitRename = async () => {
+    const next = draft.replace(/\s+/g, " ").trim();
+    if (!next || next === name) { setRenaming(false); return; }
+    if (await onRename(next)) close();
+  };
+  return (
+    <>
+      <button
+        className="recent-more proj-more"
+        title="更多"
+        data-proj-menu={id}
+        onClick={(e) => {
+          e.stopPropagation();
+          if (open) close();
+          else openAt(e.currentTarget);
+        }}
+      >
+        <MoreHorizontal size={15} />
+      </button>
+      {open && createPortal(
+        <>
+          <div className="menu-backdrop conv-menu-backdrop" onClick={(e) => { e.stopPropagation(); close(); }} />
+          <div ref={menuRef} className="conv-more-menu" style={{ left: pos.x, top: pos.y }} role="menu" onClick={(e) => e.stopPropagation()}>
+            {allowRename && (renaming ? (
+              <form className="conv-rename" onSubmit={(e) => { e.preventDefault(); void submitRename(); }}>
+                <input autoFocus value={draft} maxLength={80}
+                  onChange={(e) => setDraft(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === "Escape") setRenaming(false); }} />
+              </form>
+            ) : (
+              <button type="button" onClick={() => setRenaming(true)}>
+                <Pencil size={15} /> 重命名
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`danger ${armed ? "armed" : ""}`}
+              title={armed ? "再点一次确认" : deleteHint}
+              onClick={() => {
+                if (!armed) { setArmed(true); return; }
+                void onDelete().then((ok) => { if (ok) close(); });
+              }}
+            >
+              <Trash2 size={15} /> {armed ? "再点一次确认" : deleteLabel}
+            </button>
+          </div>
+        </>,
+        document.body,
+      )}
+    </>
+  );
+}
+
+/**
  * 会话行右侧的「⋯」。
  *
  * 对齐 WorkBuddy 的分组：置顶/重命名/分享，独立窗口/保存/打开文件夹/批量，
@@ -1469,10 +1676,8 @@ function ConversationMenu({
             <button
               type="button"
               className={`danger ${armed ? "armed" : ""}`}
-              disabled={active}
-              title={active ? "当前会话不能删除" : armed ? "再点一次确认删除" : "删除会话"}
+              title={armed ? "再点一次确认删除" : "删除这个对话"}
               onClick={() => {
-                if (active) return;
                 if (!armed) { setArmed(true); return; }
                 onDelete();
                 close();
