@@ -216,6 +216,8 @@ export function usePiRuntime(opts: {
    * applyPreset 写"会话绑定专家"时读它——不依赖 React 状态的更新时序。
    */
   const activeConvIdRef = useRef("");
+  /** 当前项目 id。右侧用它对齐关联目录，不从会话路径猜。 */
+  const activeProjectIdRef = useRef("");
   /**
    * send() 定义在 switchConversation / newProjectConversation 之前，
    * 闭包里直接调会拿到暂时性死区里的 const。用 ref 转发：
@@ -647,6 +649,7 @@ export function usePiRuntime(opts: {
         case "snapshot":
           setSnapshot(e.snapshot);
           activeConvIdRef.current = e.snapshot.conversationId ?? activeConvIdRef.current;
+          if (e.snapshot.projectId) activeProjectIdRef.current = e.snapshot.projectId;
           if (e.snapshot.workspace) setWorkspace(e.snapshot.workspace);
           setTrustState(e.snapshot.trust);
           trustRef.current = e.snapshot.trust;

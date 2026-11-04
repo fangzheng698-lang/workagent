@@ -79,6 +79,89 @@ function walk(value: unknown, workspace: string, out: Set<string>, depth: number
   }
 }
 
+/**
+ * 这次对话实际打开过、但不在会话目录里的绝对路径。
+ *
+ * 关联目录（桌面仓库）和审批后的会话外读写都走真实绝对路径，
+ * 不会被写进会话工作区。右侧如果只扫会话目录，这些文件就会消失。
+ * 这里只认工具参数和结果里出现过的路径，不从正文猜。
+ */
+const DELIVERABLE = /\.(?:docx|doc|xlsx|xls|pptx|ppt|pdf|html|htm|md|txt|csv)$/i;
+const TOOL_NOISE = [
+  "/.pi/", "/Library/", "/node_modules/", "/.venv/", "/site-packages/",
+];
+
+export function externalTouchedPaths(sources: TouchSource[], workspace: string): string[] {
+  const out = new Set<string>();
+  for (const source of sources) {
+    walkAbsolute(source.arg, workspace, out, 0);
+    walkAbsolute(source.result, workspace, out, 0);
+    walkAbsolute(source.text, workspace, out, 0);
+  }
+  return [...out].filter((p) => !isToolNoise(p)).sort();
+}
+
+function isToolNoise(abs: string): boolean {
+  if (TOOL_NOISE.some((part) => abs.includes(part))) return true;
+  if (abs === "/tmp" || abs.startsWith("/tmp/")) return true;
+  return false;
+}
+
+/**
+ * 右侧只留最终文件所在的文件夹。
+ *
+ * 工具路径、临时目录、以及更短的父目录（`/Users/qz/Desktop`）都不算产出。
+ * 交付文件（docx/pdf 等）的父目录优先；没有交付文件时，才用打开过的目录。
+ */
+export function externalRoots(paths: string[]): string[] {
+  const clean = paths.filter((p) => !isToolNoise(p));
+  const deliveries = clean.filter((p) => DELIVERABLE.test(p.split("/").pop() ?? ""));
+  const seeds = deliveries.length > 0
+    ? deliveries.map((file) => file.split("/").slice(0, -1).join("/"))
+    : clean.filter((p) => !DELIVERABLE.test(p.split("/").pop() ?? ""));
+  const sorted = [...new Set(seeds.filter(Boolean))].sort((a, b) => b.length - a.length);
+  const kept: string[] = [];
+  for (const item of sorted) {
+    if (kept.some((root) => item === root || item.startsWith(`${root}/`) || root.startsWith(`${item}/`))) continue;
+    kept.push(item);
+  }
+  return kept.sort();
+}
+
+function walkAbsolute(value: unknown, workspace: string, out: Set<string>, depth: number): void {
+  if (depth > 4 || value == null) return;
+  if (typeof value === "string") {
+    addAbsolute(out, value, workspace);
+    const trimmed = value.trim();
+    if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+      try {
+        walkAbsolute(JSON.parse(trimmed), workspace, out, depth + 1);
+      } catch {
+        /* 不是 JSON 就不猜 */
+      }
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) walkAbsolute(item, workspace, out, depth + 1);
+    return;
+  }
+  if (typeof value !== "object") return;
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    walkAbsolute(child, workspace, out, depth + 1);
+  }
+}
+
+function addAbsolute(out: Set<string>, raw: string, workspace: string): void {
+  const root = workspace.trim().replace(/\\/g, "/").replace(/\/+$/, "");
+  for (const match of raw.matchAll(/(?:^|[\s"'`=])(\/(?:Users|home|opt|tmp|var\/folders)\/[^\s"'`,;，。|&]+)/g)) {
+    const value = match[1].replace(/\\/g, "/").replace(/[)）]+$/, "").replace(/\/+$/, "");
+    if (!value || value.includes("\0") || value.includes("..")) continue;
+    if (root && (value === root || value.startsWith(`${root}/`))) continue;
+    out.add(value);
+  }
+}
+
 /** 本轮写过或改过的相对路径。读文件不算。 */
 export function touchedPaths(sources: TouchSource[], workspace: string): string[] {
   const out = new Set<string>();
