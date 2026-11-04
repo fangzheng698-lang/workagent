@@ -5,18 +5,23 @@
  * 用户换地址、模型和 Key 后，启动不能再要求这个模型预先写进仓库文件。
  */
 
+/** 用户能选的协议。只放 Pi 真能打出去的两种兼容接口。 */
+export type ProviderApi = "openai-completions" | "anthropic-messages";
+
 export interface CustomModelInput {
   baseUrl: string;
   apiKey: string;
   model: string;
   providerId: string;
+  /** 缺省是 OpenAI 兼容。旧配置没有这个字段，不能因此变成 Anthropic。 */
+  api?: ProviderApi;
 }
 
 export interface CustomProviderFile {
   providers: Record<string, {
     name: string;
     baseUrl: string;
-    api: "openai-completions";
+    api: ProviderApi;
     apiKey: string;
     compat: { supportsDeveloperRole: false };
     models: Array<{
@@ -250,6 +255,107 @@ export function contextWindowForModel(model: string): { window: number; maxToken
   return { window: spec.window, maxTokens: spec.maxTokens, known: spec.source !== "unknown" };
 }
 
+/**
+ * 一条可写进目录的端点。limits 缺省时按模型名查规格表，对不上用 128k。
+ * apiKey 留在条目里：Pi 一个 provider 只有一把 key，不同地址不能共用。
+ */
+export interface CatalogEndpoint extends CustomModelInput {
+  limits?: { window: number; maxTokens: number } | null;
+}
+
+export interface FallbackCatalog {
+  file: CustomProviderFile;
+  /** 决策链上的 provider/model → 目录里真正可 find 的那条。同地址会合并，不同地址会拆开。 */
+  routes: Array<{ requested: { providerId: string; model: string }; registered: { providerId: string; model: string } }>;
+}
+
+function endpointKey(baseUrl: string, apiKey: string, api: ProviderApi): string {
+  return `${api}\n${baseUrl}\n${apiKey}`;
+}
+
+/** 认不出来就当 OpenAI 兼容。不能把旧配置猜成 Anthropic。 */
+export function normalizeProviderApi(raw: unknown): ProviderApi {
+  return raw === "anthropic-messages" ? "anthropic-messages" : "openai-completions";
+}
+
+function modelRow(model: string, limits?: { window: number; maxTokens: number } | null) {
+  const resolved = limits ?? contextWindowForModel(model);
+  return {
+    id: model,
+    name: model,
+    reasoning: false as const,
+    input: ["text"] as ["text"],
+    cost: { input: 0 as const, output: 0 as const, cacheRead: 0 as const, cacheWrite: 0 as const },
+    contextWindow: resolved.window,
+    maxTokens: resolved.maxTokens,
+  };
+}
+
+/**
+ * 把选中端点和备用端点合成一份 Pi 目录。
+ *
+ * 同一 provider、同一地址、同一把 key：模型并进一条，换的是模型名，地址不变。
+ * 地址或 key 不同：不能并。Pi 一个 provider 只有一个 baseUrl 和一把 key，
+ * 并进去会把备用请求发到选中端点上，还用错 key。这种情况拆成独立 provider，
+ * 并在 routes 里记下「用户写的名字 → 目录里的名字」，路由器按这个找。
+ *
+ * 选中端点无效就返回 null，调用方继续走原来的单模型写法，不发明目录。
+ * 备用端点无效就丢掉这一条，不让一条坏配置挡住启动。
+ */
+export function fallbackCatalog(
+  selected: CatalogEndpoint,
+  extras: readonly CatalogEndpoint[] = [],
+): FallbackCatalog | null {
+  const primary = customProviderFile(selected, selected.limits);
+  if (!primary) return null;
+  const selectedId = selected.providerId.trim();
+  const selectedModel = selected.model.trim();
+  const selectedUrl = selected.baseUrl.trim().replace(/\/+$/, "");
+  const selectedKey = selected.apiKey.trim();
+  const file: CustomProviderFile = {
+    providers: JSON.parse(JSON.stringify(primary.providers)) as CustomProviderFile["providers"],
+  };
+  const routes: FallbackCatalog["routes"] = [{
+    requested: { providerId: selectedId, model: selectedModel },
+    registered: { providerId: selectedId, model: selectedModel },
+  }];
+  const seenModels = new Set<string>([`${selectedId}\n${selectedModel}`]);
+  let split = 0;
+
+  for (const extra of extras) {
+    const built = customProviderFile(extra, extra.limits);
+    if (!built) continue;
+    const providerId = extra.providerId.trim();
+    const model = extra.model.trim();
+    const baseUrl = extra.baseUrl.trim().replace(/\/+$/, "");
+    const apiKey = extra.apiKey.trim();
+    const sameEndpoint = providerId === selectedId
+      && endpointKey(baseUrl, apiKey, normalizeProviderApi(extra.api))
+        === endpointKey(selectedUrl, selectedKey, normalizeProviderApi(selected.api));
+    if (sameEndpoint) {
+      const mark = `${providerId}\n${model}`;
+      if (seenModels.has(mark)) continue;
+      seenModels.add(mark);
+      file.providers[providerId].models.push(modelRow(model, extra.limits));
+      routes.push({
+        requested: { providerId, model },
+        registered: { providerId, model },
+      });
+      continue;
+    }
+    split += 1;
+    const registeredId = `${providerId}--fb${split}`;
+    if (file.providers[registeredId]) continue;
+    const entry = built.providers[providerId];
+    file.providers[registeredId] = { ...entry, name: registeredId };
+    routes.push({
+      requested: { providerId, model },
+      registered: { providerId: registeredId, model },
+    });
+  }
+  return { file, routes };
+}
+
 export function customProviderFile(
   input: CustomModelInput,
   limits?: { window: number; maxTokens: number } | null,
@@ -268,7 +374,7 @@ export function customProviderFile(
       [providerId]: {
         name: providerId,
         baseUrl,
-        api: "openai-completions",
+        api: normalizeProviderApi(input.api),
         apiKey,
         compat: { supportsDeveloperRole: false },
         models: [{

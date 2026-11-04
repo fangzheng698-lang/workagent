@@ -60,7 +60,15 @@ import { decidePath, applyDecision, isProtectedPath, PATH_TOOLS } from "./cerebr
 import { extractDiffStat } from "./cerebro/diff-stat.js";
 import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./cerebro/edit-feedback.js";
 import { repeatFailure, type RepeatCall } from "./cerebro/repeat-guard.js";
-import { contextWindowForModel, customProviderFile, fetchModelWindow, type ContextWindowSpec } from "./cerebro/custom-provider.js";
+import { contextWindowForModel, customProviderFile, fallbackCatalog, fetchModelWindow, type ContextWindowSpec, type FallbackCatalog } from "./cerebro/custom-provider.js";
+import {
+  VIRTUAL_ROUTE_ID,
+  classifyRouteFailure,
+  decideModelRoute,
+  rememberPhysicalRoute,
+  type ModelRouteRef,
+  type RouteState,
+} from "./cerebro/model-route.js";
 import { extractDiff } from "./cerebro/diff-parse.js";
 import { BackgroundTaskManager, type BackgroundTask } from "./agents/background-tasks.js";
 import {
@@ -622,6 +630,10 @@ export interface RuntimeOptions {
    * 优先级高于环境变量 / .env.local。undefined = 不覆盖。
    */
   gateway?: GatewayConfig;
+  /** 用户写明的备用链。缺省或空 = 失败不换路。子任务不读这个字段。 */
+  fallbackChain?: ModelRouteRef[];
+  /** 已保存端点。备用链只有名字，地址和 key 从这里补。 */
+  savedModels?: Array<{ baseUrl: string; apiKey: string; model: string; providerId: string }>;
   /** 长期记忆注入开关（记忆文件每轮重读，开关切换即时生效）。 */
   memoryEnabled?: boolean;
   /**
@@ -954,6 +966,13 @@ export class PiRuntime {
   private callArgs = new Map<string, string>();
   /** 本地网关配置；null 表示未配置（此时完全依赖 Pi 自带 provider）。 */
   private readonly gateway: GatewayConfig | null;
+  /** 备用链上的名字到目录里真实 provider 的对照。不同地址会拆开，不能按原名 find。 */
+  private fallbackRoutes: FallbackCatalog["routes"] = [];
+  /**
+   * 模型失败时记下正文，供下一次重试分类。
+   * Pi 不把虚拟模型的失败消息交给 route()，不记这里，备用链永远看不到 503。
+   */
+  private noteRouteError: ((errorMessage: string) => void) | null = null;
   /** 工具调用起始时间戳（callId → ms），用于算真实耗时。 */
   private callStartedAt = new Map<string, number>();
   /** 智能体画像：真实注入系统提示，空串表示不注入。 */
@@ -1473,8 +1492,11 @@ export class PiRuntime {
    * start() 返回值没有它 —— 调用方拿不到，只能等事件，容易漏。
    */
   get modelName(): string | undefined {
+    const gw = this.gateway;
+    if (gw) return `${gw.providerId}/${gw.model}`;
     const m = this.session?.model;
-    return m ? `${m.provider}/${m.id}` : undefined;
+    if (!m || m.id === VIRTUAL_ROUTE_ID) return undefined;
+    return `${m.provider}/${m.id}`;
   }
 
   /** 会话工作区绝对路径。未配置时为 ""（调用方必须拒绝）。 */
@@ -1832,9 +1854,7 @@ export class PiRuntime {
         this.gateway.apiKey,
         this.gateway.model,
       ).catch(() => null);
-      const modelsPath = this.gateway.providerId === "baizhi"
-        ? this.writeBaizhiProvider()
-        : this.writeCustomProvider();
+      const modelsPath = this.writeProviderCatalog();
       if (!fs.existsSync(modelsPath)) {
         throw new Error(
           `已配置模型网关，但找不到 ${modelsPath}。\n` +
@@ -1884,6 +1904,7 @@ export class PiRuntime {
             `该 provider 现有模型：${known.join(", ") || "(空)"}`,
         );
       }
+      this.installFallbackRouter(modelRuntime, registry, pinnedModel);
     }
 
     /**
@@ -2051,9 +2072,15 @@ export class PiRuntime {
       sessionManager,
       settingsManager,
       resourceLoader: loader,
-      // 钉死模型：不传则 Pi 自己挑"第一个可用"，可能不是配置里指定的
+      // 配了网关时钉虚拟路由器，物理模型由 route() 选。没配则维持原钉法。
       ...(modelRuntime ? { modelRuntime } : {}),
-      ...(pinnedModel ? { model: pinnedModel } : {}),
+      ...(pinnedModel
+        ? {
+            model: modelRuntime
+              ? new ModelRegistry(modelRuntime).find(pinnedModel.provider, VIRTUAL_ROUTE_ID) ?? pinnedModel
+              : pinnedModel,
+          }
+        : {}),
       /**
        * 补齐 Pi 默认不启用的工具。
        *
@@ -2560,6 +2587,7 @@ export class PiRuntime {
           const failed = (e as { message?: { stopReason?: string; errorMessage?: string } }).message;
           if (failed?.stopReason === "error" || failed?.errorMessage) {
             const why = failed.errorMessage || "模型没有返回内容";
+            this.noteRouteError?.(why);
             this.emit({ type: "error", message: `模型没有回复：${why}` });
             this.appendTrace({ type: "error", message: why });
           }
@@ -2909,7 +2937,7 @@ export class PiRuntime {
         pi.registerProvider(gw.providerId, {
           baseUrl: gw.baseUrl,
           apiKey: gw.apiKey,
-          api: "openai-completions",
+          api: gw.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
           models: [
             {
               id: gw.model,
@@ -6659,6 +6687,118 @@ export class PiRuntime {
    * 百智也按当前模型写窗口，不再读仓库里写死的 128k。
    * 文件只进 userData，不改仓库里的 models.json。
    */
+  /**
+   * 选中端点 + 备用端点写成一份目录。
+   *
+   * 同地址并进同一条 provider；地址或 key 不同就拆开，并记下对照。
+   * 合成失败（选中端点本身无效）才退回原来的单模型写法，不让备用配置挡住启动。
+   */
+  /**
+   * 把选中模型包进虚拟路由器。没配链时 route() 仍返回这条物理模型。
+   * 链上的名字先对照目录里拆开的 provider，再 find。找不到就不换，也不发「已改用」。
+   */
+  private installFallbackRouter(
+    modelRuntime: ModelRuntime,
+    registry: ModelRegistry,
+    pinnedModel: ResolvedModel,
+  ): void {
+    const selected: ModelRouteRef = { providerId: pinnedModel.provider, model: pinnedModel.id };
+    let attemptsOnRoute = 0;
+    let announced = "";
+    // Pi 重试时失败消息仍叫虚拟模型，SDK 不把 failed 交进来。这里自己留一份，
+    // 和会话 state 双写：热路径用这份，重启后靠会话里的 lastError。
+    let pendingError = "";
+    modelRuntime.registerVirtualModel({
+      provider: pinnedModel.provider,
+      id: VIRTUAL_ROUTE_ID,
+      name: pinnedModel.name || pinnedModel.id,
+      contextWindow: pinnedModel.contextWindow,
+      maxTokens: pinnedModel.maxTokens,
+      thinkingLevels: ["off", "low", "medium", "high"],
+      route: (request) => {
+        const prior = request.state as RouteState | undefined;
+        const failed = request.failed as { message?: { errorMessage?: string }; errorMessage?: string } | undefined;
+        // Pi 把失败的整条 assistant 消息放在 failed.message。失败消息若仍是虚拟模型，
+        // 这个字段是空的，改读上一次请求自己记下的正文。
+        const errorMessage = failed?.message?.errorMessage
+          ?? failed?.errorMessage
+          ?? pendingError
+          ?? prior?.lastError;
+        if (request.reason === "retry" && errorMessage) pendingError = "";
+        const decision = decideModelRoute({
+          reason: request.reason,
+          selected,
+          chain: this.opts.fallbackChain ?? [],
+          state: prior && errorMessage && !prior.lastError ? { ...prior, lastError: errorMessage } : prior,
+          failure: request.reason === "retry" ? classifyRouteFailure(errorMessage) : undefined,
+          sameRouteAttempts: attemptsOnRoute,
+        });
+        if (request.reason === "user") attemptsOnRoute = 0;
+        if (request.reason === "retry") attemptsOnRoute += 1;
+        if (decision.stayedBecause === "switched") attemptsOnRoute = 0;
+        const resolved = this.fallbackRoutes.find((row) =>
+          row.requested.providerId === decision.route.providerId && row.requested.model === decision.route.model,
+        )?.registered ?? decision.route;
+        // 必须用这份 ModelRuntime 的物理模型。ModelRegistry.find 是另一份快照，
+        // 交回去会被 SDK 判成「不是物理模型」，重试直接失败。
+        const fromRuntime = modelRuntime.getPhysicalModel?.(resolved.providerId, resolved.model);
+        const pinnedPhysical = modelRuntime.getPhysicalModel?.(pinnedModel.provider, pinnedModel.id);
+        const physical = fromRuntime && fromRuntime.api !== "pi-virtual"
+          ? fromRuntime
+          : pinnedPhysical && pinnedPhysical.api !== "pi-virtual"
+            ? pinnedPhysical
+            : undefined;
+        if (!physical) {
+          throw new Error(`备用路由找不到物理模型 ${resolved.providerId}/${resolved.model}`);
+        }
+        if (decision.notice && decision.notice !== announced && physical.id !== pinnedModel.id) {
+          announced = decision.notice;
+          this.emit({ type: "notice", text: decision.notice });
+        }
+        return {
+          model: physical,
+          thinkingLevel: request.thinkingLevel,
+          state: rememberPhysicalRoute(decision.state, { providerId: physical.provider, model: physical.id }),
+        };
+      },
+    });
+    this.noteRouteError = (errorMessage: string) => {
+      pendingError = errorMessage;
+    };
+  }
+
+  /** 热更新备用链。下一轮 route() 读这里。换到新端点仍要重启，目录不会热加载。 */
+  setFallbackChain(chain: ModelRouteRef[]): void {
+    this.opts.fallbackChain = chain;
+  }
+
+  private writeProviderCatalog(): string {
+    const gw = this.gateway;
+    if (!gw) throw new Error("未配置模型网关，不能生成 provider 目录");
+    const selectedLimits = this.windowForGateway();
+    const chain = this.opts.fallbackChain ?? [];
+    const saved = this.opts.savedModels ?? [];
+    const extras = chain.flatMap((ref) => {
+      const hit = saved.find((m) => m.providerId === ref.providerId && m.model === ref.model);
+      if (!hit?.baseUrl || !hit.apiKey) return [];
+      return [{ ...hit, limits: contextWindowForModel(hit.model) }];
+    });
+    const catalog = fallbackCatalog(
+      { ...gw, limits: selectedLimits },
+      extras,
+    );
+    if (!catalog) {
+      this.fallbackRoutes = [];
+      return gw.providerId === "baizhi" ? this.writeBaizhiProvider() : this.writeCustomProvider();
+    }
+    this.fallbackRoutes = catalog.routes;
+    const dir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
+    fs.mkdirSync(dir, { recursive: true });
+    const out = path.join(dir, "route-models.json");
+    fs.writeFileSync(out, JSON.stringify(catalog.file, null, 2), "utf-8");
+    return out;
+  }
+
   private writeBaizhiProvider(): string {
     const gw = this.gateway;
     if (!gw) throw new Error("未配置模型网关，不能生成百智 provider");

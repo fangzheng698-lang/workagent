@@ -14,9 +14,13 @@
  * 网关端点与模型 id。所以这里列的是"你配过的端点"，不是厂商全家桶。
  */
 import { useEffect, useState } from "react";
-import { Check, ChevronDown, Plus, Settings2, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Plus, Settings2, Trash2, X } from "lucide-react";
 import type { Runtime } from "./usePiRuntime";
-import type { CustomModel } from "./bridge";
+import type { CustomModel, ProviderApi } from "./bridge";
+
+function apiLabel(api: ProviderApi | undefined): string {
+  return api === "anthropic-messages" ? "Anthropic 兼容" : "OpenAI 兼容";
+}
 
 export function ModelPicker({ rt, notify, onOpenSettings }: {
   rt: Runtime;
@@ -26,7 +30,9 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
   const [open, setOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState({ name: "", baseUrl: "", apiKey: "", model: "", providerId: "" });
+  const [draft, setDraft] = useState({
+    name: "", baseUrl: "", apiKey: "", model: "", providerId: "", api: "openai-completions" as ProviderApi,
+  });
   /**
    * 本地镜像一份模型列表。
    *
@@ -37,6 +43,8 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
    */
   const [localModels, setLocalModels] = useState<CustomModel[]>([]);
   useEffect(() => { setLocalModels(rt.settings?.models ?? []); }, [rt.settings?.models]);
+  const [localChain, setLocalChain] = useState<Array<{ providerId: string; model: string }>>([]);
+  useEffect(() => { setLocalChain(rt.settings?.fallbackChain ?? []); }, [rt.settings?.fallbackChain]);
 
   const models = localModels;
   const gw = rt.snapshot?.gateway;
@@ -49,11 +57,37 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
 
   const switchTo = async (m: CustomModel) => {
     setBusy(true);
-    await rt.saveSettings({ gateway: { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, providerId: m.providerId } });
+    await rt.saveSettings({ gateway: { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, providerId: m.providerId, api: m.api ?? "openai-completions" } });
     const ok = await rt.start();
     setBusy(false);
     setOpen(false);
     notify(ok ? `已切换到 ${m.name || m.model}` : `切换失败：${rt.error}`);
+  };
+
+  const saveChain = async (next: Array<{ providerId: string; model: string }>) => {
+    setLocalChain(next);
+    const saved = await rt.saveSettings({ fallbackChain: next });
+    const fresh = saved?.fallbackChain ?? next;
+    setLocalChain(fresh);
+    notify(fresh.length === 0
+      ? "已关闭备用：失败后不换模型"
+      : `备用顺序：${fresh.map((r) => r.model).join(" → ")}`);
+  };
+
+  const inChain = (providerId: string, model: string) =>
+    localChain.some((r) => r.providerId === providerId && r.model === model);
+
+  const chainName = (providerId: string, model: string) => {
+    const hit = models.find((m) => m.providerId === providerId && m.model === model);
+    return hit?.name || model;
+  };
+
+  const moveChain = (from: number, to: number) => {
+    if (to < 0 || to >= localChain.length) return;
+    const copy = localChain.slice();
+    const [item] = copy.splice(from, 1);
+    copy.splice(to, 0, item);
+    void saveChain(copy);
   };
 
   const saveNew = async () => {
@@ -68,11 +102,12 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
       apiKey: draft.apiKey.trim(),
       model: draft.model.trim(),
       providerId: draft.providerId.trim(),
+      api: draft.api,
     };
     const next = await rt.saveSettings({ models: [...models, entry] });
     const fresh = next?.models ?? [...models, entry];
     setLocalModels(fresh);
-    setDraft({ name: "", baseUrl: "", apiKey: "", model: "", providerId: "" });
+    setDraft({ name: "", baseUrl: "", apiKey: "", model: "", providerId: "", api: "openai-completions" });
     setAddOpen(false);
     notify(`已添加模型：${entry.name}，点它即可切换`);
   };
@@ -104,7 +139,7 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
                   <div className={`model-item ${isCurrent ? "current" : ""}`} key={m.id}>
                     <button className="model-item-main" onClick={() => void switchTo(m)} disabled={busy}>
                       <span className="model-item-name">{m.name || m.model}</span>
-                      <small>{m.providerId} · {m.model}</small>
+                      <small>{apiLabel(m.api)} · {m.providerId}/{m.model}</small>
                     </button>
                     {isCurrent ? (
                       <Check size={13} className="model-check" />
@@ -124,6 +159,51 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
               })}
             </div>
 
+            {!addOpen && (
+              <div className="model-fallback">
+                <div className="model-fallback-head">
+                  <b>备用顺序</b>
+                  {localChain.length > 0 && <span>{localChain.length}</span>}
+                </div>
+                <p className="model-fallback-hint">
+                  当前模型重试仍失败时，才按这个顺序换，并在对话里说明。不配就不换。
+                </p>
+                {localChain.length === 0 ? (
+                  <p className="model-empty">还没有备用。加入后，当前模型重试失败才会按这个顺序换。</p>
+                ) : (
+                  localChain.map((r, i) => (
+                    <div className="model-fallback-item" key={`${r.providerId}/${r.model}`}>
+                      <span className="model-fallback-idx">{i + 1}</span>
+                      <span className="model-fallback-name">
+                        {chainName(r.providerId, r.model)}
+                        <small>{r.providerId}/{r.model}</small>
+                      </span>
+                      <button className="icon-button" title="上移" disabled={i === 0 || busy}
+                        onClick={() => moveChain(i, i - 1)}><ChevronUp size={12} /></button>
+                      <button className="icon-button" title="下移" disabled={i === localChain.length - 1 || busy}
+                        onClick={() => moveChain(i, i + 1)}><ChevronDown size={12} /></button>
+                      <button className="icon-button danger" title="移出备用" disabled={busy}
+                        onClick={() => void saveChain(localChain.filter((_, j) => j !== i))}>
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))
+                )}
+                {models.filter((m) => !(gw?.providerId === m.providerId && gw?.model === m.model) && !inChain(m.providerId, m.model)).length === 0 && models.length <= 1 ? (
+                  <p className="model-empty">备用只能从已保存、且不是当前在用的模型里选。先用「自定义配置」再加一个。</p>
+                ) : (
+                  models
+                    .filter((m) => !(gw?.providerId === m.providerId && gw?.model === m.model) && !inChain(m.providerId, m.model))
+                    .map((m) => (
+                      <button className="model-fallback-add" key={m.id} disabled={busy}
+                        onClick={() => void saveChain([...localChain, { providerId: m.providerId, model: m.model }])}>
+                        <Plus size={12} /> 加入 {m.name || m.model}
+                      </button>
+                    ))
+                )}
+              </div>
+            )}
+
             {addOpen ? (
               <div className="model-form">
                 <div className="mf-row">
@@ -132,8 +212,17 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
                     onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
                 </div>
                 <div className="mf-row">
+                  <label>接口</label>
+                  <div className="mf-api">
+                    <button type="button" className={draft.api === "openai-completions" ? "on" : ""}
+                      onClick={() => setDraft({ ...draft, api: "openai-completions" })}>OpenAI 兼容</button>
+                    <button type="button" className={draft.api === "anthropic-messages" ? "on" : ""}
+                      onClick={() => setDraft({ ...draft, api: "anthropic-messages" })}>Anthropic 兼容</button>
+                  </div>
+                </div>
+                <div className="mf-row">
                   <label>Base URL</label>
-                  <input value={draft.baseUrl} placeholder="https://…/api/openai"
+                  <input value={draft.baseUrl} placeholder={draft.api === "anthropic-messages" ? "https://api.anthropic.com" : "https://…/v1"}
                     onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })} />
                 </div>
                 <div className="mf-row">

@@ -3484,6 +3484,33 @@ body { min-width: 0; min-height: 560px; }
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-check { color: #2f7a58; flex-shrink: 0; margin-right: 4px; }
 
+.model-fallback { border-top: 1px solid var(--line-2); padding: 8px 8px 6px; max-height: 180px; overflow-y: auto; }
+.model-fallback-head { display: flex; align-items: center; gap: 6px; padding: 0 4px 2px; }
+.model-fallback-head b { font-size: 11px; color: #1b2837; }
+.model-fallback-head span {
+  font-size: 9px; color: #2f5fd0; background: #eef3ff; border-radius: 999px; padding: 1px 6px;
+}
+.model-fallback-hint { margin: 0 4px 6px; font-size: 10px; color: #8291b0; line-height: 1.5; }
+.model-fallback-item { display: flex; align-items: center; gap: 2px; padding: 2px 2px 2px 4px; }
+.model-fallback-idx {
+  width: 16px; height: 16px; border-radius: 999px; background: #eef3ff; color: #2f5fd0;
+  font-size: 9px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.model-fallback-name {
+  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px;
+  font-size: 11px; color: #24385d;
+}
+.model-fallback-name small {
+  font-size: 9px; color: #9aa6bc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.model-fallback-add {
+  width: 100%; border: 0; background: transparent; text-align: left; cursor: pointer;
+  padding: 5px 6px; border-radius: 7px; font-size: 10.5px; color: #4d6fa8;
+  display: inline-flex; align-items: center; gap: 5px;
+}
+.model-fallback-add:hover { background: #f5f8fe; color: #2f5fd0; }
+.model-fallback-add:disabled, .model-fallback-item button:disabled { opacity: .4; cursor: default; }
+
 .model-menu-foot { display: flex; border-top: 1px solid var(--line-2); }
 .model-menu-foot button {
   flex: 1; border: 0; background: transparent; padding: 9px 6px; cursor: pointer;
@@ -3502,6 +3529,12 @@ body { min-width: 0; min-height: 560px; }
 }
 .mf-row input:focus { outline: none; border-color: #a9c8ff; }
 .mf-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; }
+.mf-api { display: flex; gap: 6px; }
+.mf-api button {
+  flex: 1; border: 1px solid var(--line); border-radius: 7px; background: #fff;
+  color: #4d6288; font-size: 10.5px; padding: 6px 4px; cursor: pointer;
+}
+.mf-api button.on { border-color: #7aa2ff; background: #eef4ff; color: #2450b5; font-weight: 650; }
 .mf-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 3px; }
 .mf-actions button { padding: 5px 11px; font-size: 10.5px; }
 
