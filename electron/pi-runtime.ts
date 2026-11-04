@@ -60,7 +60,7 @@ import { decidePath, applyDecision, isProtectedPath, PATH_TOOLS } from "./cerebr
 import { extractDiffStat } from "./cerebro/diff-stat.js";
 import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./cerebro/edit-feedback.js";
 import { repeatFailure, type RepeatCall } from "./cerebro/repeat-guard.js";
-import { customProviderFile } from "./cerebro/custom-provider.js";
+import { contextWindowForModel, customProviderFile, fetchModelWindow, type ContextWindowSpec } from "./cerebro/custom-provider.js";
 import { extractDiff } from "./cerebro/diff-parse.js";
 import { BackgroundTaskManager, type BackgroundTask } from "./agents/background-tasks.js";
 import {
@@ -650,7 +650,7 @@ export interface RuntimeOptions {
    */
   compactionRecallEnabled?: boolean;
   /**
-   * L1 轻量清理（每轮请求前修剪旧工具结果，不调模型）。
+   * L1 轻量清理（一轮里旧工具结果够本才修剪一次，不调模型）。
    *
    * ## 为什么由 opts 传入而不是运行时自己默认开
    *
@@ -1047,9 +1047,15 @@ export class PiRuntime {
   } | null = null;
   /**
    * L1 修剪配置。null = 用户显式关闭。
-   * 缺省开启：每次请求前清旧工具结果，缓存账不再当门。
+   * 缺省开启，但不是每次请求都动手：一轮里旧结果够本、或缓存已过期才清。
    */
   private pruneOptions: PruneOptions | null = { ...DEFAULT_PRUNE_OPTIONS };
+  /**
+   * 本轮用户消息里已经做过一次 L1。
+   * 工具回路里的后续 LLM 调用复用这次视图，不再重算、不再记事件。
+   * 新的用户消息（prompt）把它清掉。
+   */
+  private l1AppliedThisTurn = false;
   /** 最近一次 L1 修剪的结果（仅供观测，不参与任何决策）。 */
   private lastPrune: {
     at: string;
@@ -1278,6 +1284,17 @@ export class PiRuntime {
   private thinkChunks = 0;
   /** 本轮是否被用户中止（门禁据此跳过完成判定）。 */
   private turnAborted = false;
+  /**
+   * 压缩成功后续跑的次数。同一轮用户任务里最多续 1 次。
+   * 用户中止、新 prompt、或已经续过，都不再开。
+   */
+  private compactResumeCount = 0;
+  /** prompt() 开头的压缩后面紧跟着用户消息，不能再续开一轮。 */
+  private suppressCompactResume = false;
+  /** 用户手动 /compact。成功事件的 reason 也是 manual，不能据此续跑。 */
+  private manualCompact = false;
+  /** 本次启动探测到的窗口。null = 还没问过网关，用规格表。 */
+  private probedWindow: ContextWindowSpec | null = null;
   /**
    * 本轮隔离事实计数 —— 绕过检测的输入。
    *
@@ -1817,8 +1834,13 @@ export class PiRuntime {
        * 而 .env.local 走 extraResources（asar 外）。混用同一个根会导致
        * 打包后一个找得到、另一个找不到。
        */
+      this.probedWindow = await fetchModelWindow(
+        this.gateway.baseUrl,
+        this.gateway.apiKey,
+        this.gateway.model,
+      ).catch(() => null);
       const modelsPath = this.gateway.providerId === "baizhi"
-        ? path.join(this.appRoot(), "config", "models.json")
+        ? this.writeBaizhiProvider()
         : this.writeCustomProvider();
       if (!fs.existsSync(modelsPath)) {
         throw new Error(
@@ -2684,6 +2706,17 @@ export class PiRuntime {
         });
         this.pushContext();
         this.pushSnapshot();
+        /*
+         * 压缩成功后继续当前任务。
+         *
+         * SDK 对已经完成的助手回复明确不 continue。L2 又挂在 turn_end，
+         * 压缩发生时这一轮已经结束，所以压缩完会停在摘要上。
+         * 任务还没收尾时再开一轮，让模型在压缩后的上下文里接着做。
+         * 用户中止、没有用户任务、或本轮已经续过，都不开。
+         */
+        void this.resumeAfterCompaction(e.reason, e.willRetry === true).catch((err) => {
+          console.warn(`[cerebro] 压缩后续跑失败（fail-open）：${(err as Error).message}`);
+        });
         return;
 
       case "auto_retry_start":
@@ -2895,8 +2928,12 @@ export class PiRuntime {
                * 填真实单价反而会让 UI 显示错误的"已花费"。
                */
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: 128000,
-              maxTokens: 8192,
+              /**
+               * 窗口跟模型走，不写死 128k。
+               * deepseek-flash 官方是 1M / 最大输出 384K；未知名字仍回 128k，不猜。
+               */
+              contextWindow: this.windowForGateway().window,
+              maxTokens: this.windowForGateway().maxTokens,
             },
           ],
         });
@@ -3123,11 +3160,11 @@ export class PiRuntime {
        * 等于做字符串手术 —— 也正是它现在被用来做 developer→system 那种
        * 字段级替换的原因（只能做小改动）。
        *
-       * ## 为什么不再用缓存账当门
+       * ## 为什么不是每次请求都清
        *
-       * 97 个真实会话里，缓存省钱判据一次都不会放行。那次命中的前缀里
-       * 就含着这些工具结果：保住缓存等于保住膨胀。对齐 WorkBuddy 的
-       * performMicrocompact：每次 LLM 调用前清旧结果，缓存账只写进 reason。
+       * 钩子每次 LLM 调用都会进，但动手要过 `shouldPrune`：缓存还热、
+       * 省下的量盖不住重建成本，或者一轮里还没堆到门槛，就原样放行，交给 L2。
+       * 同一轮用户消息只判一次，工具回路不再重报。
        *
        * ## 不改磁盘
        *
@@ -3138,16 +3175,20 @@ export class PiRuntime {
       /**
        * 记录每轮结束后的缓存命中量。
        *
-       * ## 为什么挂在 agent_end 而不是 turn_end
+       * ## 为什么挂在 message_end 而不是 agent_end
        *
-       * `turn_end` 是"一条 assistant 消息结束"，一轮里可能触发多次（多轮工具
-       * 调用）。而缓存判据只关心"上一次**真实响应**离现在多久"，用
-       * `agent_end`（一次 agent 运行结束）语义更贴切，且次数少得多。
+       * `agent_end` 要等整段工具回路结束。L1 的下一次判定在回路中途的
+       * 下一条用户消息之前就会发生，快照若还停在上一轮，`cacheRead`
+       * 就是 0，判据会写成「缓存未建立，修剪无损失」—— 而会话文件里
+       * 50/52 次响应其实都命中了。task-1793754928196 的 45 条 L1 全是这句。
        *
+       * `message_end` 在每条 assistant 落盘后触发，正好能读到刚写入的 usage。
        * 取不到 usage 时**不更新**，沿用上一次的值 —— 清零会让 `shouldPrune`
        * 误判成"缓存未建立"，从而放行一次本该被拒的修剪。
        */
-      pi.on("agent_end", () => {
+      pi.on("message_end", (event) => {
+        const role = (event as { message?: { role?: string } }).message?.role;
+        if (role !== "assistant") return;
         this.captureUsageSnapshot();
       });
 
@@ -3311,6 +3352,13 @@ export class PiRuntime {
           const msgs = event?.messages;
           if (!Array.isArray(msgs) || msgs.length === 0) return;
 
+          /*
+           * 同一轮用户消息里已经判过。工具回路的后续请求不再重算：
+           * 磁盘上的原文还在，重算只会把同一批旧结果再报一遍。
+           */
+          if (this.l1AppliedThisTurn) return;
+          this.l1AppliedThisTurn = true;
+
           /* 先算能省多少（不实际改），再问该不该改 */
           const dry = pruneMessages(msgs, this.pruneOptions);
           if (!dry.changed) return;
@@ -3326,15 +3374,17 @@ export class PiRuntime {
           const usageNow = this.session?.getContextUsage?.();
           const window = usageNow?.contextWindow ?? this.session?.model?.contextWindow ?? 0;
           const budget = toolResultOverBudget(estimateTokensFromChars(dry.beforeChars), window);
-          const decision = {
-            prune: true,
-            reason: budget.over
-              ? budget.reason
-              : `每轮请求前清理旧工具结果（缓存判据：${cacheDecision.reason}）`,
-          };
+          /*
+           * 缓存账是门。窗口被工具结果顶破时，只在「缓存已不值钱」
+           * （过期、未建立，或省下的量盖过重建成本）才提前切。
+           * 缓存还热就留给 L2：那一次摘要比每轮打掉前缀便宜。
+           */
+          const decision = budget.over && cacheDecision.prune
+            ? { prune: true, reason: `${budget.reason}；${cacheDecision.reason}` }
+            : cacheDecision;
 
           if (!decision.prune) {
-            /* 不修剪也要留痕：否则用户会以为功能没生效 */
+            /* 不修剪也要留痕，但不进事件链：否则「没清」也会刷成压缩 */
             this.lastPrune = {
               at: new Date().toISOString(),
               cleared: 0,
@@ -3354,9 +3404,17 @@ export class PiRuntime {
             reason: decision.reason,
             messageCount: msgs.length,
           };
+          /*
+           * 不写 type=compaction。事件链把那个类型画成「压缩」，
+           * L1 是字符串替换，和 L2 摘要不是一回事。
+           */
           this.appendTrace({
-            type: "compaction",
-            message: `L1 清理：${dry.cleared} 条清空 / ${dry.softTrimmed} 条软修剪，约省 ${savedTokens} tok（${decision.reason}）`,
+            type: "tool",
+            tool: "l1-prune",
+            ok: true,
+            message:
+              `旧工具结果清理：${dry.cleared} 条清空 / ${dry.softTrimmed} 条软修剪，` +
+              `约省 ${savedTokens} tok（${decision.reason}）`,
           });
           /*
            * `as typeof msgs` 不是偷懒：`pruneMessages` 刻意不依赖 SDK 的类型
@@ -4065,9 +4123,29 @@ export class PiRuntime {
     return project ? `${project}::${this.opts.conversationId}` : this.opts.conversationId;
   }
 
-  /** 这一条还在跑，或还停着审批卡。切走时不能拆掉。 */
+  /**
+   * 这一条还在跑，或还停着审批卡。切走时不能拆掉。
+   *
+   * `isStreaming` 只等于 SDK 的 agent run 标志。它在工具轮之间、
+   * 压缩、以及 bash 还没结束时会先掉。只看它，切会话会把还在干活的
+   * runtime 当成空闲拆掉，SDK dispose 接着 abort bash。
+   */
   sessionBusy(): boolean {
-    return this.isStreaming || this.pendingApprovals.size > 0 || this.pendingSkillDraft != null;
+    const session = this.session as {
+      isStreaming?: boolean;
+      isCompacting?: boolean;
+      isBashRunning?: boolean;
+      isRetrying?: boolean;
+      hasPendingBashMessages?: boolean;
+    } | null;
+    return this.isStreaming
+      || this.compacting
+      || session?.isCompacting === true
+      || session?.isBashRunning === true
+      || session?.isRetrying === true
+      || session?.hasPendingBashMessages === true
+      || this.pendingApprovals.size > 0
+      || this.pendingSkillDraft != null;
   }
 
   /** 切回这条会话时，把还没处理的审批卡再画一次。卡还是原来那张，不会新开一轮。 */
@@ -6595,10 +6673,64 @@ export class PiRuntime {
    * 不能再要求这个模型预先写进仓库文件。
    * Key 只进 userData，不进仓库，也不进用户自己的 ~/.pi。
    */
+  /** 当前模型的窗口：网关报了用网关的，否则用规格表。 */
+  private windowForGateway(): ContextWindowSpec {
+    if (this.probedWindow) return this.probedWindow;
+    const named = contextWindowForModel(this.gateway?.model ?? "");
+    return {
+      window: named.window,
+      maxTokens: named.maxTokens,
+      source: named.known ? "catalog" : "unknown",
+    };
+  }
+
+  /**
+   * 百智也按当前模型写窗口，不再读仓库里写死的 128k。
+   * 文件只进 userData，不改仓库里的 models.json。
+   */
+  private writeBaizhiProvider(): string {
+    const gw = this.gateway;
+    if (!gw) throw new Error("未配置模型网关，不能生成百智 provider");
+    const limits = this.windowForGateway();
+    const file = {
+      providers: {
+        baizhi: {
+          name: "百智 AI 网关",
+          baseUrl: gw.baseUrl,
+          api: "openai-completions",
+          apiKey: "$CEREBRO_LLM_API_KEY",
+          compat: { supportsDeveloperRole: false },
+          models: [{
+            id: gw.model,
+            name: gw.model,
+            reasoning: true,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: limits.window,
+            maxTokens: limits.maxTokens,
+          }],
+        },
+      },
+    };
+    const dir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
+    fs.mkdirSync(dir, { recursive: true });
+    const out = path.join(dir, "baizhi-models.json");
+    fs.writeFileSync(out, JSON.stringify(file, null, 2), "utf-8");
+    this.appendTrace({
+      type: "tool",
+      tool: "model",
+      requested: gw.model,
+      ok: true,
+      reason: `上下文窗口 ${limits.window}（${limits.source}）`,
+    });
+    return out;
+  }
+
   private writeCustomProvider(): string {
     const gw = this.gateway;
     if (!gw) throw new Error("未配置模型网关，不能生成自定义 provider");
-    const file = customProviderFile(gw);
+    const limits = this.windowForGateway();
+    const file = customProviderFile(gw, limits);
     if (!file) {
       throw new Error("自定义模型配置无效：需要 http(s) 地址、Key、模型名和 provider 标识");
     }
@@ -6916,7 +7048,10 @@ export class PiRuntime {
     this.pruneOptions = enabled
       ? { ...DEFAULT_PRUNE_OPTIONS, ...(opts ?? {}) }
       : null;
-    if (!enabled) this.lastPrune = null;
+    if (!enabled) {
+      this.lastPrune = null;
+      this.l1AppliedThisTurn = false;
+    }
   }
 
   /**
@@ -10917,6 +11052,8 @@ export class PiRuntime {
     this.idleBeforeTurn = lastActivityBefore ? Date.now() - lastActivityBefore : null;
     this.lastActivityAt = Date.now();
     this.appendTrace({ type: "prompt", message: text.slice(0, 200) });
+    /* 新的用户消息：上一轮的 L1 判定作废，下一跳请求重新算 */
+    this.l1AppliedThisTurn = false;
     writeActivity(this.workspace, "running");
     // 开始新一轮记录（日记在 agent_end 时落盘）
     this.turnUserText = text;
@@ -10926,6 +11063,7 @@ export class PiRuntime {
     this.turnSelfSedimented = false;
     this.turnAssistantText = "";
     this.turnAborted = false;
+    this.compactResumeCount = 0;
     this.turnAudit = { pathBlocked: 0, pathRewritten: 0, shellBlocked: 0, shellApproved: 0, fetchHosts: [] };
     this.outcomes?.nextTurn();
     this.skillUsage?.nextTurn();
@@ -10944,10 +11082,13 @@ export class PiRuntime {
      * 压缩是优化。它失败时把原始上下文照常发出去 —— 宁可这轮贵一点，
      * 也不能让用户的消息发不出去。
      */
+    this.suppressCompactResume = true;
     try {
       await this.maybeProactiveCompact();
     } catch (err) {
       console.warn(`[cerebro] L2 主动压缩失败（fail-open，继续发送）：${(err as Error).message}`);
+    } finally {
+      this.suppressCompactResume = false;
     }
     await this.session.prompt(this.consumeWorkGraphResume(text));
     await this.flushWorkGraphWake();
@@ -11103,8 +11244,10 @@ export class PiRuntime {
      */
     if (this.compacting) return false;
     this.compacting = true;
+    const userAsked = Boolean(instructions && instructions.trim());
+    if (userAsked) this.manualCompact = true;
     try {
-    const explicit = Boolean(instructions && instructions.trim());
+    const explicit = userAsked;
     const text = explicit
       ? instructions!
       : buildCompactionInstructions({ domains: this.skillDomains });
@@ -11123,7 +11266,41 @@ export class PiRuntime {
     return true;
     } finally {
       this.compacting = false;
+      queueMicrotask(() => {
+        this.manualCompact = false;
+      });
     }
+  }
+
+  /**
+   * 压缩成功后接着做当前任务。
+   *
+   * SDK 对已完成的助手回复不 continue。L2 又在 turn_end 才压，
+   * 压完这一轮已经结束。只续一次，避免摘要本身再触发压缩形成循环。
+   */
+  private async resumeAfterCompaction(reason: string, willRetry: boolean): Promise<void> {
+    if (willRetry) return;
+    if (this.suppressCompactResume) return;
+    if (this.manualCompact) return;
+    if (this.turnAborted) return;
+    if (this.compactResumeCount >= 1) return;
+    const task = this.turnUserText.trim();
+    if (!task) return;
+    if (reason === "manual") return;
+    const session = this.session;
+    if (!session || session.isStreaming) return;
+    this.compactResumeCount += 1;
+    this.appendTrace({
+      type: "compaction",
+      message: `压缩后续跑（${reason}）`,
+    });
+    await session.prompt(
+      [
+        "上下文刚压缩完。当前任务还没做完，从压缩摘要里的未完成项继续。",
+        "不要重做已经完成的部分，也不要停下来等用户确认。",
+        `原任务：${task.slice(0, 500)}`,
+      ].join("\n"),
+    );
   }
 
   /** 最近一次压缩实际下发的指令（空串 = 从未压缩过）。 */
