@@ -24,6 +24,11 @@
   --line: #e6ecf6;
   --line-2: #e9eef6;
   --mono: "SF Mono", Menlo, Consolas, monospace;
+  /* WorkBuddy 第 2 档。initFontSize 会按本地档覆盖。 */
+  --cb-md-root: 17.143px;
+  --cb-font-size-offset: 0;
+  /* 阅读列默认 832。对话页按容器宽度改写；拖拽 --conv-max 时不覆盖。 */
+  --cb-chat-max-content-width: 832px;
 }
 * { box-sizing: border-box; }
 body { margin: 0; min-width: 860px; min-height: 700px; }
@@ -364,6 +369,12 @@ code { font-family: var(--mono); }
 .composer textarea {
   display: block; width: 100%; resize: vertical; min-height: 52px; max-height: 160px;
   border: 0; outline: 0; color: #24385d; background: transparent; padding: 4px 4px 10px; line-height: 1.6;
+  /* 输入跟阅读正文同一档、同一套系统字体。Noto 会把 15px 画粗。 */
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+  font-size: calc(var(--cb-md-root, 17.143px) * 0.875);
+  line-height: 22px;
+  font-weight: 400;
+  font-synthesis: none;
 }
 .composer textarea::placeholder { color: #a1aec3; }
 .composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -1118,7 +1129,15 @@ code { font-family: var(--mono); }
   border-radius: 13px; background: #fff; border: 1px solid #e7edf7; color: var(--ink-2);
   box-shadow: 0 3px 12px #284a8010;
 }
-.message.user .message-content { background: #edf3ff; border-color: #dbe7ff; color: #244c9c; }
+/* 用户气泡对齐 WorkBuddy：右对齐文字，不是蓝卡片。字号跟正文 15px。 */
+.message.user .message-content {
+  background: transparent; border: 0; box-shadow: none; color: #1a1a1a;
+  font-size: 15px; line-height: 22px; font-weight: 400;
+  padding: 8px 0 8px 16px; border-radius: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+  font-weight: 400;
+  font-synthesis: none;
+}
 .message-avatar {
   width: 28px; height: 28px; flex-shrink: 0; border-radius: 9px;
   background: #e9efff; color: #4779f5; display: grid; place-items: center;
@@ -1549,7 +1568,7 @@ td b { color: #405372; font-weight: 600; }
  * 下拉会隐藏选项、多一次点击。选项超过 5 个才该换下拉。
  */
 .segmented {
-  display: inline-flex; gap: 2px; padding: 2px;
+  display: inline-flex; gap: 2px; padding: 2px; flex-wrap: wrap;
   background: #f1f5fb; border-radius: 8px; border: 1px solid #e6ecf6;
 }
 .segmented button {
@@ -1810,15 +1829,22 @@ td b { color: #405372; font-weight: 600; }
    * 锚定必须关在会滚动的元素上，否则流式增高时浏览器和程序贴底对着拉。
    */
   overflow-anchor: none;
-  /* P1-6：默认撑满（--conv-max 未设）；用户拖拽收窄后居中限宽做聚焦阅读。
-     输入框在对话页里始终占满整页宽度，宽度把手不会挤掉输入控件。 */
+  /* 默认走 WorkBuddy 动态列宽（--cb-chat-max-content-width）。
+     用户拖过阅读列后 --conv-max 优先。
+     未拖拽时变量不存在，回退 none 会被下一行的动态列宽盖住。 */
   max-width: var(--conv-max, none);
+  max-width: var(--conv-max, var(--cb-chat-max-content-width, 832px));
   margin-inline: auto;
   /* 不用 scrollbar-gutter: stable —— 它会永久预留滚动条宽度，
      在内容不足一屏时右侧就是一条突兀的空白。滚动条改为 overlay，
      出现时才占位（见全局 ::-webkit-scrollbar）。 */
 }
-.conversation-page .composer-wrap { flex-shrink: 0; margin-bottom: 14px; }
+.conversation-page .composer-wrap {
+  flex-shrink: 0; margin-bottom: 14px;
+  /* 与消息列同一条阅读宽。拖窄时跟 --conv-max，否则跟动态列宽。 */
+  max-width: var(--conv-max, var(--cb-chat-max-content-width, 832px));
+  margin-left: auto; margin-right: auto;
+}
 
 /* P1-6 对话阅读宽度拖拽把手：绝对定位于对话页右缘，不随消息滚动。
  * 仅在 hover/拖拽时显形，避免常驻干扰阅读。 */
@@ -2494,24 +2520,30 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 
 /* ══════════════ Markdown 渲染 ══════════════
  * 对齐 WorkBuddy `.cb-markdown[data-md-theme=loose]`：
- * 根字号 17.143px，正文 0.875em = 15px / 行高 1.786，
- * 标题 1.25 / 1.125 / 1em（21.4 / 19.3 / 17.1px）、字重 600。
- * 只改阅读正文。侧栏、工具卡、按钮继续用 11–13px，不跟着放大。
+ * 容器才是根字号 var(--cb-md-root)，默认 17.143px。
+ * 正文 / 列表字号是 0.875em（第 2 档 = 15px）。
+ * 行高用 22px，不把 loose 主题的 1.786 套到 15px 上：
+ * 1.786em 会把一行撑到约 27px，截图里看起来就像字变大了。
+ * 标题相对根：1.25 / 1.125 / 1em，字重 600。
+ * 不能把 17.143 直接写成正文，否则没包进 p 的文字和 h3 都会偏大。
+ * 只改阅读正文。侧栏、工具卡、按钮继续用 11–13px。
  * 中文走系统苹方，不走 Inter/Noto：后两者在 15px 以下笔画偏淡。 */
 .md-body {
-  font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-size: 17.143px;
-  line-height: 1.786;
+  /* 跟 WorkBuddy 一样走系统字体。Noto Sans SC 在 15px 笔画更粗，看起来会大一号。 */
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+  font-size: var(--cb-md-root, 17.143px);
+  line-height: 22px;
   font-weight: 400;
+  font-synthesis: none;
   color: #1a1a1a;
   -webkit-font-smoothing: antialiased;
 }
 .md-body p,
 .md-body .md-p {
   font-size: 0.875em;
-  line-height: 1.786;
+  line-height: 22px;
   margin: 0;
-  padding: 0 0 12px;
+  padding: 0 0 8px;
 }
 .md-body p:last-child,
 .md-body .md-p:last-child { padding-bottom: 0; }
@@ -2520,11 +2552,11 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .md-body a:hover { text-decoration: underline; }
 .md-body ul, .md-body ol {
   margin: 0;
-  padding: 0 0 16px 2em;
+  padding: 0 0 8px 1.4em;
   font-size: 0.875em;
-  line-height: 1.786;
+  line-height: 22px;
 }
-.md-body li { margin: 0; padding-bottom: 4px; }
+.md-body li { margin: 0; padding-bottom: 2px; line-height: 22px; }
 .md-body li:last-child { padding-bottom: 0; }
 /* 嵌套列表不再按 0.875em 二次缩小 */
 .md-body li li,
@@ -3603,10 +3635,9 @@ body { min-width: 0; min-height: 560px; }
 .tool-result-toggle:hover { background: #f3f7fe; color: #2f5fd0; }
 
 /* ══════════════ 对话区撑满 ══════════════ */
-/* 消息卡片随容器宽度伸缩（原先 88% 的上限让宽屏下右侧空一截） */
-.conversation .message-content { max-width: min(100%, 1100px); }
-/* 用户消息本来就靠右，给个稍窄的上限避免超长单行 */
-.conversation .message.user .message-content { max-width: min(88%, 900px); }
+/* 阅读列已经限宽，消息不再各自再卡 1100/900。 */
+.conversation .message-content { max-width: 100%; }
+.conversation .message.user .message-content { max-width: 100%; }
 /* 工具卡 / 错误卡 / 说明卡一律撑满容器 */
 .conversation .tool-call,
 .conversation .error-note,
@@ -3617,12 +3648,8 @@ body { min-width: 0; min-height: 560px; }
 .message.assistant { gap: 0; }
 .message-content.plain {
   background: transparent; border: 0; box-shadow: none;
-  /*
-   * 阅读栏对齐 WorkBuddy `--cb-chat-max-content-width`（约 832px）。
-   * 整页仍可拖拽撑满（P1-6 的 --conv-max），这里只收助手正文：
-   * 一行超过约 70 个汉字，眼睛要横向找行首。工具卡不走这条。
-   */
-  max-width: min(100%, 832px);
+  /* 列宽由 .conversation 的 --cb-chat-max-content-width / --conv-max 决定。 */
+  max-width: 100%;
   padding: 2px 0;
   /*
    * 助手正文已经由 Markdown 渲染成块级元素。

@@ -44,6 +44,7 @@ await check(".conversation 应用 --conv-max 且默认撑满（var 回退 none�
   const m = cssCode.match(/\.conversation-page \.conversation\s*\{([\s\S]*?)\n\}/);
   assert.ok(m, "未匹配到 .conversation-page .conversation 规则");
   assert.ok(/max-width:\s*var\(--conv-max,\s*none\)/.test(m[1]), "缺少 max-width: var(--conv-max, none)");
+  assert.ok(/max-width:\s*var\(--conv-max,\s*var\(--cb-chat-max-content-width,\s*832px\)\)/.test(m[1]), "未拖拽时应回退动态阅读列宽");
   assert.ok(/margin-inline:\s*auto/.test(m[1]), "缺少 margin-inline: auto（收窄后应居中）");
   return true;
 });
