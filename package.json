@@ -127,6 +127,7 @@
     "verify:schedules": "node scripts/verify-schedules.mjs",
     "verify:memstrengthen": "node --experimental-strip-types --test scripts/verify-memory-strengthen.mjs",
     "verify:ctxbudget": "node scripts/verify-context-budget.mjs",
+    "verify:sessionbusy": "node --test scripts/verify-session-busy.mjs",
     "verify:sandbox:mounts": "node scripts/verify-sandbox-mounts.mjs",
     "verify:ctxpayoff": "node scripts/verify-compaction-payoff.mjs",
     "verify:seatbelt": "node scripts/verify-seatbelt.mjs",

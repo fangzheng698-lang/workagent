@@ -1,0 +1,100 @@
+/**
+ * 切走就断 / 压缩后续跑 / 窗口自适应：源码形态守卫。
+ *
+ * 真 Electron 门禁测不到「切走时 dispose 会 abort」——那要同时停住
+ * 压缩、bash、重试。这里按错误形态守：判定漏掉任何一种忙态，
+ * 或压缩成功后没有续跑，或窗口又写死 128k，守卫必须报红。
+ */
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const runtime = fs.readFileSync(path.join(root, "electron/pi-runtime.ts"), "utf8");
+const provider = fs.readFileSync(path.join(root, "electron/cerebro/custom-provider.ts"), "utf8");
+const models = JSON.parse(fs.readFileSync(path.join(root, "config/models.json"), "utf8"));
+
+function sliceFn(src, name) {
+  const start = src.indexOf(name);
+  assert.notEqual(start, -1, `找不到 ${name}`);
+  const brace = src.indexOf("{", start);
+  let depth = 0;
+  for (let i = brace; i < src.length; i++) {
+    if (src[i] === "{") depth++;
+    else if (src[i] === "}") {
+      depth--;
+      if (depth === 0) return src.slice(start, i + 1);
+    }
+  }
+  throw new Error(`函数没闭合：${name}`);
+}
+
+test("sessionBusy 覆盖压缩、bash、重试，不只看 isStreaming", () => {
+  const fn = sliceFn(runtime, "sessionBusy(): boolean");
+  const code = fn
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//"))
+    .join("\n");
+  for (const expr of [
+    "this.isStreaming",
+    "this.compacting",
+    "session?.isCompacting === true",
+    "session?.isBashRunning === true",
+    "session?.isRetrying === true",
+    "session?.hasPendingBashMessages === true",
+    "this.pendingApprovals.size > 0",
+    "this.pendingSkillDraft != null",
+  ]) {
+    assert.ok(code.includes(expr), `sessionBusy 判定漏了 ${expr}`);
+  }
+});
+
+test("窗口按模型走：端点优先，规格表其次，未知不猜", async () => {
+  const flash = models.providers.baizhi.models.find((m) => m.id === "deepseek-flash");
+  assert.equal(flash.contextWindow, 1_000_000);
+  assert.equal(flash.maxTokens, 384_000);
+  assert.doesNotMatch(runtime, /contextWindow:\s*128000/);
+  assert.match(runtime, /fetchModelWindow\(/);
+  assert.match(runtime, /writeBaizhiProvider\(/);
+  const { resolveContextWindow, endpointEntryForModel } = await import("../electron/cerebro/custom-provider.ts");
+  const body = {
+    data: [
+      { id: "vendor/qwen-plus", context_length: 262144, max_output_tokens: 8192 },
+      { id: "other", context_length: 32000 },
+    ],
+  };
+  const entry = endpointEntryForModel(body, "qwen-plus");
+  const fromEndpoint = resolveContextWindow("qwen-plus", entry);
+  assert.equal(fromEndpoint.source, "endpoint");
+  assert.equal(fromEndpoint.window, 262144);
+  assert.equal(fromEndpoint.maxTokens, 8192);
+  const fromCatalog = resolveContextWindow("glm-5.2");
+  assert.equal(fromCatalog.source, "catalog");
+  assert.equal(fromCatalog.window, 1_000_000);
+  assert.equal(resolveContextWindow("claude-opus-4-6").window, 1_000_000);
+  assert.equal(resolveContextWindow("claude-sonnet-4-5").window, 200_000);
+  assert.equal(resolveContextWindow("claude-sonnet-4-5[1m]").window, 1_000_000);
+  assert.equal(resolveContextWindow("grok-4.6").window, 500_000);
+  assert.equal(resolveContextWindow("grok-4-fast").window, 2_000_000);
+  assert.equal(resolveContextWindow("gemini-2.5-pro").window, 1_048_576);
+  assert.equal(resolveContextWindow("gemini-3-flash").window, 1_048_576);
+  const unknown = resolveContextWindow("some-private-model");
+  assert.equal(unknown.source, "unknown");
+  assert.equal(unknown.window, 128_000);
+});
+
+test("压缩成功且任务未收尾时会续跑，用户中止和手动压缩不续", () => {
+  const fn = sliceFn(runtime, "private async resumeAfterCompaction");
+  assert.match(fn, /willRetry/);
+  assert.match(fn, /suppressCompactResume/);
+  assert.match(fn, /turnAborted/);
+  assert.match(fn, /compactResumeCount >= 1/);
+  assert.match(fn, /this\.manualCompact/);
+  assert.match(runtime, /if \(userAsked\) this\.manualCompact = true/);
+  assert.match(fn, /session\.prompt\(/);
+  assert.match(runtime, /resumeAfterCompaction\(e\.reason, e\.willRetry === true\)/);
+  const prompt = sliceFn(runtime, "async prompt(text: string)");
+  assert.match(prompt, /suppressCompactResume = true/);
+});
