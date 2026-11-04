@@ -19,13 +19,15 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 export interface GatewayConfig {
-  /** OpenAI 兼容 base（不含 /chat/completions）。 */
+  /** 兼容接口的 base。OpenAI 不含 /chat/completions，Anthropic 不含 /messages。 */
   baseUrl: string;
   apiKey: string;
   /** 默认模型 id。 */
   model: string;
   /** Provider 在 Pi 里的标识。 */
   providerId: string;
+  /** 缺省 OpenAI 兼容。旧设置没有这个字段时不能猜成 Anthropic。 */
+  api?: "openai-completions" | "anthropic-messages";
 }
 
 /** 解析 .env.local（极简实现，不引依赖：只要 KEY=VALUE + # 注释）。 */

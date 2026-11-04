@@ -724,6 +724,9 @@ app.whenReady().then(async () => {
     if (typeof patch.workGraphEnabled === "boolean" && runtime) {
       await runtime.setWorkGraphEnabled(patch.workGraphEnabled);
     }
+    if (Array.isArray(patch.fallbackChain) && runtime) {
+      runtime.setFallbackChain(settings.fallbackChain ?? []);
+    }
     return settings;
   });
 
@@ -863,6 +866,8 @@ app.whenReady().then(async () => {
             projectId: opts.projectId,
             // 网关覆盖（设置页写入的优先于 .env.local / 环境变量）
             gateway: settings.gateway,
+            fallbackChain: settings.fallbackChain ?? [],
+            savedModels: settings.models ?? [],
             memoryEnabled: settings.memoryEnabled !== false,
             memoryAutoExtract: settings.memoryAutoExtract !== false,
             skillWriteApproval: settings.skillWriteApproval !== false,

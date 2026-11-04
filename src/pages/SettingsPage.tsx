@@ -154,6 +154,7 @@ export default function SettingsPage({
   const [gwModel, setGwModel] = useState(rt.settings?.gateway?.model ?? "");
   const [gwProvider, setGwProvider] = useState(rt.settings?.gateway?.providerId ?? "");
   const [gwKey, setGwKey] = useState(rt.settings?.gateway?.apiKey ?? "");
+  const [gwApi, setGwApi] = useState<"openai-completions" | "anthropic-messages">(rt.settings?.gateway?.api ?? "openai-completions");
   const [gwBusy, setGwBusy] = useState(false);
   const models = rt.settings?.models ?? [];
 
@@ -639,8 +640,17 @@ export default function SettingsPage({
                 保存后重启 Runtime 即生效。
               */}
               <div className="gateway-form">
-                <b>任意 OpenAI 兼容模型</b>
-                <small>百智只是默认端点。换成别的地址、模型和 Key 后，重启即用该端点，不必预先写进仓库。</small>
+                <b>自定义模型</b>
+                <small>可选 OpenAI 兼容或 Anthropic 兼容。换成别的地址、模型和 Key 后，重启即用该端点。</small>
+                <div className="field-row">
+                  <label>接口</label>
+                  <div className="mf-api">
+                    <button type="button" className={gwApi === "openai-completions" ? "on" : ""}
+                      onClick={() => setGwApi("openai-completions")}>OpenAI 兼容</button>
+                    <button type="button" className={gwApi === "anthropic-messages" ? "on" : ""}
+                      onClick={() => setGwApi("anthropic-messages")}>Anthropic 兼容</button>
+                  </div>
+                </div>
                 <div className="field-row">
                   <label>Base URL</label>
                   <input value={gwBase} placeholder="https://your-gateway.example.com/api/openai"
@@ -672,7 +682,7 @@ export default function SettingsPage({
                       }
                       setGwBusy(true);
                       await rt.saveSettings({
-                        gateway: { baseUrl: gwBase.trim(), apiKey: gwKey.trim(), model: gwModel.trim(), providerId: gwProvider.trim() },
+                        gateway: { baseUrl: gwBase.trim(), apiKey: gwKey.trim(), model: gwModel.trim(), providerId: gwProvider.trim(), api: gwApi },
                       });
                       const ok = await rt.start();
                       setGwBusy(false);

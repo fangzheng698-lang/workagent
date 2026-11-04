@@ -337,6 +337,7 @@ export interface Settings {
     apiKey: string;
     model: string;
     providerId: string;
+    api?: ProviderApi;
   };
   /** 长期记忆注入开关（记忆文件在租户工作区 memory/MEMORY.md）。 */
   memoryEnabled?: boolean;
@@ -346,6 +347,11 @@ export interface Settings {
   skillWriteApproval?: boolean;
   /** 用户自定义模型库（可多端点，一键切换）。 */
   models?: CustomModel[];
+  /**
+   * 用户写明的备用模型链（不含当前选中项）。
+   * 空 / 缺省 = 失败不换路。界面整份保存时必须带上，否则会把主进程里的链洗掉。
+   */
+  fallbackChain?: Array<{ providerId: string; model: string }>;
   /** 安全中心配置（与 electron/cerebro/security-center.ts 的 SecurityConfig 镜像）。 */
   security?: SecurityConfigView;
   ui: {
@@ -591,6 +597,8 @@ export interface MemoryInfo {
 }
 
 /** 用户自定义的模型条目（OpenAI 兼容端点）。 */
+export type ProviderApi = "openai-completions" | "anthropic-messages";
+
 export interface CustomModel {
   id: string;
   name: string;
@@ -598,6 +606,8 @@ export interface CustomModel {
   apiKey: string;
   model: string;
   providerId: string;
+  /** 缺省 OpenAI 兼容。 */
+  api?: ProviderApi;
 }
 
 export interface AppEnv {

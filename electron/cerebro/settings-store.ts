@@ -22,6 +22,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { DEFAULT_SECURITY_CONFIG, type SecurityConfig, type SecurityRule, type UnmatchedDelete } from "./security-center.js";
 import { DEFAULT_POLICY, sanitizePolicy, type SessionPolicy } from "./permission-hook.js";
+import { sanitizeFallbackChain, type ModelRouteRef } from "./model-route.js";
 import {
   DEFAULT_EGRESS_POLICY, DEFAULT_PROCESS_POLICY,
   type EgressPolicy, type MountRule, type ProcessPolicy,
@@ -58,7 +59,7 @@ export interface AgentPreset {
   tone: "blue" | "violet" | "green" | "amber";
 }
 
-/** 用户自定义的模型条目（OpenAI 兼容端点）。 */
+/** 用户自定义的模型条目。协议缺省是 OpenAI 兼容。 */
 export interface CustomModel {
   id: string;
   /** 展示名。 */
@@ -69,6 +70,8 @@ export interface CustomModel {
   model: string;
   /** provider 标识（决定 Pi 里注册的名字）。 */
   providerId: string;
+  /** openai-completions = OpenAI 兼容；anthropic-messages = Anthropic 兼容。 */
+  api?: "openai-completions" | "anthropic-messages";
 }
 
 export interface Settings {
@@ -116,6 +119,7 @@ export interface Settings {
     apiKey: string;
     model: string;
     providerId: string;
+    api?: "openai-completions" | "anthropic-messages";
   };
   /**
    * 用户自定义模型（可多个，界面"模型与凭据"增删）。
@@ -125,6 +129,8 @@ export interface Settings {
    * 任意一项切换时，把它写成 gateway 并重启 Runtime。
    */
   models?: CustomModel[];
+  /** 用户写明的备用链。空 / 缺省 = 失败不换路。 */
+  fallbackChain?: ModelRouteRef[];
   /**
    * 长期记忆注入开关（默认开）。
    * 记忆内容本身存在租户工作区 memory/MEMORY.md（用户可直接改文件），
@@ -542,7 +548,8 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
   if (raw.gateway && typeof raw.gateway === "object") {
     const g = raw.gateway as Record<string, unknown>;
     const s = (k: string) => (typeof g[k] === "string" ? (g[k] as string).trim() : "");
-    const candidate = { baseUrl: s("baseUrl"), apiKey: s("apiKey"), model: s("model"), providerId: s("providerId") };
+    const api: "openai-completions" | "anthropic-messages" = g.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions";
+    const candidate = { baseUrl: s("baseUrl"), apiKey: s("apiKey"), model: s("model"), providerId: s("providerId"), api };
     if (candidate.baseUrl && candidate.apiKey && candidate.model && candidate.providerId) {
       base.gateway = candidate;
     }
@@ -624,10 +631,18 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
         apiKey: str("apiKey"),
         model: str("model"),
         providerId: str("providerId"),
+        api: c.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
       };
       if (item.baseUrl && item.model && item.providerId) list.push(item);
     }
     base.models = list;
+  }
+
+  if (Array.isArray(raw.fallbackChain)) {
+    const selected = base.gateway
+      ? { providerId: base.gateway.providerId, model: base.gateway.model }
+      : undefined;
+    base.fallbackChain = sanitizeFallbackChain(raw.fallbackChain, selected);
   }
 
   const ids = new Set(base.agents.map((a) => a.id));
