@@ -232,8 +232,6 @@ import {
 } from "./cerebro/memory-provider.js";
 import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
 import { buildWebTools } from "./cerebro/web-tools.js";
-import { officeBypassReason } from "./cerebro/office-extract.js";
-import { buildDocxPagesTool, buildOfficeEditTool, buildOfficeOcrTool, buildOfficeRecalcTool, buildOfficeTool, buildPdfPageTool } from "./cerebro/office-tool.js";
 import { buildTaskListTool } from "./cerebro/task-list-tool.js";
 import { buildTaskTool } from "./cerebro/task-tool.js";
 import { decideShape } from "./agents/shape.js";
@@ -733,11 +731,6 @@ export class PiRuntime {
       "read", "write", "edit", "ls", "grep", "find",
       "bash", "powershell",
       "fetch", "web_search",
-      "read_office",
-      "office_edit",
-      "pdf_page",
-      "ocr_office",
-      "office_recalc",
       "task_list",
       "capability_search",
       "install_capability",
@@ -3451,28 +3444,6 @@ export class PiRuntime {
          */
         const input = event.input as Record<string, unknown>;
         const requested = typeof input.path === "string" ? input.path : "";
-        /**
-         * 办公文档不许绕路。放在路径守卫和信任档之前：完全信任也不能把
-         * docx 交给 read / bash 去切 txt。那条路在 task-1793698358118
-         * 上花了 309 轮，提示拦不住，只能在入口拒绝。
-         */
-        const officeBlock = officeBypassReason(event.toolName, input);
-        if (officeBlock) {
-          this.turnAudit.pathBlocked++;
-          this.emit({
-            type: "path-blocked",
-            tool: event.toolName,
-            requested: requested || summarizeArgs(input),
-            reason: officeBlock,
-          });
-          this.appendTrace({
-            type: "blocked", tool: event.toolName,
-            requested: requested || summarizeArgs(input),
-            blocked: true, reason: officeBlock,
-          });
-          this.pushSnapshot();
-          return { block: true, reason: officeBlock };
-        }
         const decision = decidePath(event.toolName, input, this.wctx);
 
         /**
@@ -9262,16 +9233,6 @@ export class PiRuntime {
      * 对 `!` 用户命令同样生效：用户敲了 `sudo`，不该因为"是他自己敲的"
      * 就把提权放过去 —— 提权之后所有规则都会失效，那不是他一个人的事。
      */
-    const officeBlock = officeBypassReason("bash", { command });
-    if (officeBlock) {
-      return {
-        ok: false,
-        output: `${officeBlock}\n命令未执行。`,
-        exitCode: null,
-        truncated: false,
-        durationMs: Date.now() - started,
-      };
-    }
     const sem = decideCommandSemantics(command, {
       workspace: cwd,
       relaxed: this.opts.trust === "full",
@@ -11700,7 +11661,7 @@ function readOnlyExtras(cwd: string, hooks?: Parameters<typeof buildWebTools>[0]
    * 实测确认（2026-10-22）：注册后 snapshot 显示 fetch(off)。
    */
   const web = buildWebTools(hooks);
-  return [...all.filter((t) => t.name !== "read"), ...web, buildOfficeTool(), buildOfficeEditTool(), buildPdfPageTool(), buildOfficeOcrTool(), buildOfficeRecalcTool(), buildDocxPagesTool()];
+  return [...all.filter((t) => t.name !== "read"), ...web];
 }
 
 /**
