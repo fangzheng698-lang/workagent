@@ -1062,6 +1062,35 @@ export interface CerebroBridge {
   skillCreate(payload: { name: string; description: string }):
     Promise<{ ok: boolean; file?: string; error?: string }>;
   shell(command: string): Promise<ShellResult>;
+  /**
+   * 目标模式验证命令（宿主代跑）。
+   *
+   * 结果三态：exitCode 非空 = 命令跑完（0 达标 / 非 0 未达标）；
+   * `errored: true` = 没跑起来（空命令/超时/工作区不可用），是"验不了"，
+   * **不得**当未达标处理（LobeHub verify.ts 的硬规则）。
+   */
+  goalCheck(command: string): Promise<{
+    exitCode: number | null;
+    errored: boolean;
+    reason: string;
+    stdout: string;
+    stderr: string;
+    durationMs: number;
+    rejected?: string;
+  }>;
+  /**
+   * 观察式续跑记录（observe-only）：追加"如果续跑会重发什么"的审计条目。
+   * **绝不触发执行**——真实续跑是下一步，要等这批记录证明判定可信。
+   */
+  goalObserveAppend(entry: {
+    conversationId: string;
+    objective: string;
+    wouldRerun: Array<{ key: string; text: string; check: string | null; status: string }>;
+    wouldRecheck: Array<{ key: string; text: string; check: string | null; status: string }>;
+  }): Promise<{ at: string }>;
+  goalObserveList(limit?: number): Promise<
+    Array<{ at: string; conversationId: string; objective: string; wouldRerun: unknown[]; wouldRecheck: unknown[] }>
+  >;
   chooseFiles(): Promise<string[]>;
   /**
    * 拖进来 / 粘进来的 `File` → 磁盘绝对路径。
