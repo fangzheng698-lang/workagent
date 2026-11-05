@@ -164,20 +164,26 @@ t = await text();
 check("右栏不再常驻 bash 未接入 sandbox", !t.includes("未接入 sandbox"));
 check("面板有证据链区块", t.includes("证据链") || t.includes("证据"));
 
-/* ⑨ 专家页·技能 tab：MCP 与技能都必须有真实空态，不能画假服务器 */
+/* ⑨ 专家页·技能 tab：技能必须有真实空态，不能画假条目 */
 await nav("专家·工具·技能");
 await page.locator(".experts-tab", { hasText: "技能" }).first().click();
 await page.waitForTimeout(260);
 t = await text();
-check("技能 tab 有 MCP 区块", t.includes("MCP"));
 check("技能 tab 有技能区块", t.includes("技能"));
-check("无桥接时 MCP 显示空态而非假条目", (await count(".mcp-item")) === 0 && (await count(".empty-state")) >= 1);
-check("技能 tab 说明配置文件位置", t.includes("mcp.json") || t.includes("未就绪"));
+/**
+ * MCP 区块已搬到「工具」tab（ExpertsPage 里注释写明"从技能 tab 搬来"：
+ * MCP 是工具的来源，不是与技能并列的另一件事）。断言跟着搬 ——
+ * 原来这里断在技能 tab，区块搬走后就成了恒红。
+ */
+check("技能 tab 不再重复画 MCP 区块", !t.includes("连接器（MCP）"));
 
 /* ⑨b 工具 tab：必须按来源分组，且能力标签可读（MCP 是工具的一种，不是另一个功能） */
 await page.locator(".experts-tab", { hasText: "工具" }).first().click();
 await page.waitForTimeout(300);
 const toolText = await page.locator(".content-page").innerText();
+check("工具 tab 有 MCP 区块", toolText.includes("MCP"));
+check("无桥接时 MCP 显示空态而非假条目", (await count(".mcp-item")) === 0 && (await count(".empty-state")) >= 1);
+check("MCP 区块说明配置文件位置", toolText.includes("mcp.json"));
 check("工具 tab 有来源分组容器", (await count(".tool-group")) >= 1);
 check("工具 tab 分组标注来源", toolText.includes("内置"));
 check("工具 tab 展示能力标签（只读/可写/破坏性）",

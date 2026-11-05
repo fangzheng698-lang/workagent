@@ -313,7 +313,18 @@ code { font-family: var(--mono); }
 
 /* ══════════════ 对话：首页 ══════════════ */
 .chat-page {
-  padding: 24px 28px 0; display: flex; flex-direction: column; overflow: auto; flex: 1;
+  padding: 24px 28px 0; display: flex; flex-direction: column; flex: 1;
+  /**
+   * 只纵向滚，横向必须裁。
+   *
+   * 原来是 `overflow: auto`（横竖都开），窄窗下输入区右侧的
+   * .composer-right / .send-button 是 flex-shrink:0，挤不下就把
+   * 内容撑宽 13px —— 底部于是常年挂一条水平滚动条（用户截图里
+   * "底部那条滑动条"）。对话流本身是纵向的，横向滚动没有任何
+   * 使用价值，反而把内容宽度挤掉。
+   */
+  overflow-y: auto;
+  overflow-x: hidden;
   /* 对话区单独铺白。外壳 #f7f9fd 是冷灰蓝，透出来会比 WorkBuddy 的纯白暗一截。 */
   background: #ffffff;
 }
@@ -378,6 +389,16 @@ code { font-family: var(--mono); }
 }
 .composer textarea::placeholder { color: #a1aec3; }
 .composer-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+/*
+ * 左侧工具区必须能收缩。
+ *
+ * 原来 `.composer-tools` 是默认的 `flex: 0 1 auto` + `flex-wrap: wrap`，
+ * 看着能折行，但它的子项都是 nowrap 的小按钮，最小内容宽度撑住不放，
+ * 于是窄窗下（≤820 宽、聊天区只剩 380px）它把右侧 `.composer-right`
+ * 顶出边界 2px —— 发送按钮右缘被裁掉，底部还会冒水平滚动条。
+ * `min-width: 0` 允许它真正让位，按钮再折到第二行。
+ */
+.composer-footer > .composer-tools { min-width: 0; }
 .composer-tools { display: flex; gap: 4px; flex-wrap: wrap; position: relative; }
 .composer-tools button {
   border: 0; background: transparent; color: #74839d; display: flex; align-items: center;
@@ -3608,19 +3629,50 @@ body { min-width: 0; min-height: 560px; }
 .ev-time { font-size: 9.5px; color: #9aa6bc; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ev-text { font-size: 10.5px; color: #43536f; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* ══════════════ 滚动条：细、圆、hover 才加深 ══════════════ */
+/* ══════════════ 滚动条：叠加式，静止后淡出 ══════════════ */
+/* ══════════════ 滚动条：滚动时才出现，停手 1 秒淡出 ══════════════ */
+/**
+ * 目标（用户 2026-11-05）：
+ *   「滚动条应该自动隐藏，用户滚到位置时才出现，停止后约 1 秒淡出。」
+ *
+ * ## 为什么不用原生滚动条
+ *
+ * 实测（Electron 40，本机）：`::-webkit-scrollbar` 系列规则在此环境
+ * **整体不生效** —— width:0 / display:none 都改不动 15px 的占位；
+ * 只有 `scrollbar-width: none` 能真正归零。也就是说原生滚动条要么
+ * 常驻 15px（丑且挤内容），要么彻底没有（用户不知道能滚）。
+ * macOS 的 AppleShowScrollBars=Automatic 还会在接鼠标时强制常显。
+ *
+ * 所以：原生滚动条一律关掉，滚动提示由我们自己的浮层画
+ * （见 .sb-thumb，由 scrollbar-auto-hide.ts 驱动）。
+ * 好处是它浮在内容之上、不占布局，表现形式完全可控。
+ */
 * {
-  scrollbar-width: thin;
-  scrollbar-color: #d3dcea transparent;
+  scrollbar-width: none;
 }
-*::-webkit-scrollbar { width: 7px; height: 7px; }
-*::-webkit-scrollbar-track { background: transparent; }
-*::-webkit-scrollbar-thumb {
-  background: #d9e1ee; border-radius: 999px;
-  border: 2px solid transparent; background-clip: content-box;
+*::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }
-*::-webkit-scrollbar-thumb:hover { background: #b9c6dc; background-clip: content-box; border: 2px solid transparent; }
-*::-webkit-scrollbar-corner { background: transparent; }
+
+/* 浮层指示器：贴在滚动容器右侧/底部的细条，不占布局 */
+.sb-thumb {
+  position: fixed;
+  z-index: 200;
+  border-radius: 999px;
+  background: #c2cee0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .28s ease;
+}
+.sb-thumb.visible { opacity: 1; }
+.sb-thumb.horizontal { height: 6px; }
+.sb-thumb.vertical { width: 6px; }
+
+/* 这条导航刻意不要滚动条（横向时间轴，靠拖拽/滚轮移动） */
+.history-nav-list { scrollbar-width: none; }
+.history-nav-list::-webkit-scrollbar { display: none; }
 
 /* ══════════════ 工具结果折叠 ══════════════ */
 .tool-result.folded pre {
