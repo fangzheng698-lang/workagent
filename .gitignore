@@ -8,6 +8,15 @@ dist-electron/
 release/
 *.tsbuildinfo
 
+# 误编译到源码目录的 JS。
+# src/ 与 electron/ 下**只有** .ts/.tsx/.cjs，没有任何 .js 源文件
+# （2026-11-05 用 git ls-files 核实过，计数为 0）。历史上有人直接对
+# 源码目录跑过一次 tsc，吐出 69 个 .js，一直挂在 git status 里，
+# 让"谁改了哪些文件"完全没法判断。这条规则是兜底：再犯也不会脏。
+# 只锁这两个目录，scripts/ 之类将来真要写 .js 不受影响。
+src/**/*.js
+electron/**/*.js
+
 # ── 模型网关凭据与运行期状态（不可入库）──
 # .env.local 里是真实 apiKey，config/models.json 里只存 $CEREBRO_LLM_API_KEY 引用
 .env.local
