@@ -250,12 +250,27 @@ export default function App() {
     if (ui) void rt.saveSettings({ ui: { ...ui, navOpen: next } });
   };
 
+  /**
+   * 点侧栏会话 = 「回到这条对话」。
+   *
+   * ★ 必须同时复位 page：之前只切了会话与 isHome，没动 page ——
+   * 用户先点「设置／专家／定时任务」进功能页，再点会话时，runtime
+   * 确实切过去了（还弹了「已切换到会话 …」），但主区仍按
+   * `page === "设置"` 渲染设置页，于是出现了"提示已切换、聊天窗
+   * 不出现"的假象。消息真发出去了用户也看不见。
+   *
+   * 失败时不能 setIsHome(false)：那会把一个没切成功的会话渲染成
+   * 空对话页，比留在原页面更迷惑。
+   */
   const switchConversation = async (id: string) => {
     setBusy(id);
     const ok = await rt.switchConversation(id);
+    if (ok) {
+      setIsHome(false);
+      setHomeByUser(false);
+      setPage("新建任务");
+    }
     notify(ok ? `已切换到会话 ${id}` : `切换失败：${rt.error || "未知错误"}`);
-    setIsHome(false);
-    setHomeByUser(false);
     setBusy("");
   };
 
@@ -552,9 +567,13 @@ export default function App() {
   const openProjectConversation = async (convId: string, projectId?: string) => {
     setBusy(convId);
     const ok = await rt.switchConversation(convId, projectId);
+    if (ok) {
+      setIsHome(false);
+      setHomeByUser(false);
+      /* 同 switchConversation：会话切过去了，视图也必须回到对话页 */
+      setPage("新建任务");
+    }
     notify(ok ? `已切换到会话 ${convId}` : "切换失败");
-    setIsHome(false);
-    setHomeByUser(false);
     setBusy("");
   };
 
