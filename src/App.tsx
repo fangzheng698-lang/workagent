@@ -36,6 +36,23 @@ import SettingsPage from "./pages/SettingsPage";
  * id 是给自动化用的稳定锚点（e2e 靠 [data-nav] 驱动导航）。
  * 中文 label 是给人看的，会随文案调整 —— 两者不能混用同一个字段。
  */
+/** 四角星。执行中靠光晕呼吸，不整圈转。 */
+function RunMark() {
+  return (
+    <svg className="run-spark" viewBox="0 0 16 16" aria-hidden>
+      <path
+        fill="currentColor"
+        d="M8 1.1c.3 2.2 1.1 3.6 2.6 4.3C9.1 6.1 8.3 7.5 8 9.7 7.7 7.5 6.9 6.1 5.4 5.4 6.9 4.7 7.7 3.3 8 1.1Z"
+      />
+      <path
+        fill="currentColor"
+        opacity=".55"
+        d="M12.2 9.2c.15 1.05.5 1.7 1.2 2-.7.3-1.05.95-1.2 2-.15-1.05-.5-1.7-1.2-2 .7-.3 1.05-.95 1.2-2Z"
+      />
+    </svg>
+  );
+}
+
 const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
   { id: "chat", label: "新建任务", icon: MessageSquare },
   /*
@@ -330,7 +347,12 @@ export default function App() {
   const rowTone = (id: string): "confirming" | "running" | "" => {
     if (id === activeConvId) {
       if (localConfirm) return "confirming";
-      if (rt.streaming) return "running";
+      /*
+       * streaming 在工具轮之间会掉。主区还写着「正在处理」时，
+       * 侧栏必须仍是执行中，不能只看这一拍的 streaming。
+       */
+      const toolOpen = rt.blocks.some((b) => b.kind === "tool" && b.call?.phase === "running");
+      if (rt.streaming || toolOpen) return "running";
     }
     const marked = rt.conversations.find((c) => c.id === id)?.activity;
     if (marked === "confirming" || marked === "running") return marked;
@@ -799,9 +821,9 @@ export default function App() {
                                   return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}>{ap.name}</span> : null;
                                 })()}
                                 {tone === "confirming"
-                                  ? <span className="recent-run confirm" title="需要确认" />
+                                  ? <span className="recent-run confirm" title="需要确认"><RunMark /></span>
                                   : tone === "running"
-                                    ? <span className="recent-run" title="运行中" />
+                                    ? <span className="recent-run" title="运行中"><RunMark /></span>
                                     : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
                                 {!batchMode && (
                                   <ConversationMenu
@@ -919,9 +941,9 @@ export default function App() {
                                 <img className="recent-agent-avatar" src={expertBadgeUrl} alt="" draggable={false} />
                                 <SidebarTitle text={conversationListLabel(c.id, c.title)} />
                                 {tone === "confirming"
-                                  ? <span className="recent-run confirm" title="需要确认" />
+                                  ? <span className="recent-run confirm" title="需要确认"><RunMark /></span>
                                   : tone === "running"
-                                    ? <span className="recent-run" title="运行中" />
+                                    ? <span className="recent-run" title="运行中"><RunMark /></span>
                                     : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
                                 {!batchMode && (
                                   <ConversationMenu
@@ -1060,9 +1082,9 @@ export default function App() {
                       {pinned && <Pin size={11} className="recent-pin-ic" />}
                       {archived && <span className="recent-tag">已归档</span>}
                       {tone === "confirming"
-                        ? <span className="recent-run confirm" title="需要确认" />
+                        ? <span className="recent-run confirm" title="需要确认"><RunMark /></span>
                         : tone === "running"
-                          ? <span className="recent-run" title="运行中" />
+                          ? <span className="recent-run" title="运行中"><RunMark /></span>
                           : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
                       {!batchMode && (
                         <ConversationMenu
@@ -1197,7 +1219,7 @@ export default function App() {
               }
             }}
           >
-            <span className="recent-run confirm" aria-hidden />
+            <span className="recent-run confirm"><RunMark /></span>
             <span className="confirm-copy">
               <b>会话需要你的确认</b>
               <small>{confirmLabel}</small>

@@ -118,7 +118,6 @@ import { compileProofReport } from "./cerebro/proof-export.js";
 import { flywheelState, listArchived, archiveSkillDir, reviveSkill } from "./cerebro/skill-flywheel.js";
 import { redactText } from "./cerebro/redact-proxy.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
-import { canReuseRuntime } from "./cerebro/session-reuse.js";
 import { readMcpCatalog, toolsVisibleToExpert } from "./cerebro/domain-binding.js";
 import {
   listSecurityAudit,
@@ -815,10 +814,13 @@ app.whenReady().then(async () => {
          */
         const parkedHit = takeParked(conversationId, opts.projectId);
         if (parkedHit) {
-          if (current && current !== parkedHit && current.sessionBusy()) {
+          if (current && current !== parkedHit) {
+            /*
+             * 切走时一律停放，不拆。
+             * sessionBusy 在工具轮间隙会漏。拆掉会 abort 还在跑的 bash，
+             * 用户看到的就是“停一会儿再慢慢续上”。空闲的停放不占模型请求。
+             */
             parkRuntime(current);
-          } else if (current && current !== parkedHit) {
-            current.dispose();
           }
           parkedHit.setEventSink((e) => pushFrom(parkedHit, e));
           runtime = parkedHit;
@@ -834,43 +836,17 @@ app.whenReady().then(async () => {
           };
         }
         /**
-         * 当前这条还在跑或还在等审批，不能改去另一条会话，也不能拆掉。
-         * 先停放，再为要看的那条另起一份。否则「查看会话」会把审批卡一起清掉。
+         * 切去另一条会话时，当前这条一律停放，不拆。
+         *
+         * 以前空闲才 adopt、忙才停放。工具轮之间 isStreaming 会先掉，
+         * adopt 把还在跑的 bash dispose 掉，于是任务停一会儿再续上。
+         * 切功能页本身不进这里；从功能页再点别的会话会进。
+         * 停放不占模型请求，切回来再接原实例。
          */
-        if (current?.sessionBusy()) {
+        if (current) {
           parkRuntime(current);
           runtime = null;
           linkPeers();
-        } else if (current && canReuseRuntime(
-          {
-            ready: current.isReady,
-            trust: current.currentTrust,
-            gatewaySignature: current.gatewaySignature(),
-          },
-          { ...opts, gatewaySignature: settings.gateway
-            ? `${settings.gateway.providerId}|${settings.gateway.model}|${settings.gateway.baseUrl}`
-            : "" },
-        )) {
-          await current.setWorkGraphMode(false);
-          const adopted = await current.adoptConversation({
-            tenantId,
-            conversationId,
-            projectId: opts.projectId,
-          });
-          if (adopted.ok) {
-            current.setMemoryBudget(settings.memoryBudgetBytes ?? 24 * 1024);
-            linkPeers();
-            current.replayPendingApprovals();
-            return {
-              ok: true as const,
-              workspace: adopted.workspace,
-              tenantId,
-              conversationId,
-              model: current.modelName,
-              reused: true as const,
-            };
-          }
-          /* not-ready / workspace-changed：身份可能已写进 opts，必须整段重建。 */
         }
 
         runtime?.dispose();
