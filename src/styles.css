@@ -3262,7 +3262,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .recent-more {
   position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
   width: 22px; height: 22px; border: 0; border-radius: 6px; padding: 0;
-  display: grid; place-items: center;
+  display: none; place-items: center;
   background: #fff; color: #7d8ba3; cursor: pointer;
   z-index: 2;
 }
@@ -3282,18 +3282,22 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   width: 20px; height: 20px; opacity: 1;
 }
 .recent-item.selected .recent-more { background: #e8efff; }
-/* 运行中蓝点占右侧时间位。悬停或菜单打开时让位，不盖住三点。 */
-.recent-run {
-  position: absolute; right: 12px; top: 50%; width: 6px; height: 6px;
-  margin-top: -3px; border-radius: 50%; background: #3b7cff;
-  box-shadow: 0 0 0 3px #3b7cff2e; pointer-events: none; z-index: 1;
-  animation: recent-run-pulse 1.4s ease-in-out infinite;
+/*
+ * 运行中是一枚星标，和日期占同一个槽。
+ * 悬停只让出三点，星标留在三点左边，不能藏起来。
+ */
+.recent-item .recent-run {
+  flex: 0 0 auto; margin-left: auto; margin-right: 22px;
+  width: 18px; height: 18px; display: grid; place-items: center;
+  color: #12b5c9; background: transparent;
 }
-.recent-run.confirm { background: #e5a341; box-shadow: 0 0 0 3px #e5a34133; animation: none; }
-.recent-run.done { background: #35a87c; box-shadow: 0 0 0 3px #35a87c2e; animation: none; }
-.recent-item.running:not(:hover):not([data-menu="open"]) .recent-title,
-.recent-item.confirming:not(:hover):not([data-menu="open"]) .recent-title,
-.recent-item.done:not(:hover):not([data-menu="open"]) .recent-title { margin-right: 16px; }
+.recent-item .recent-run svg { width: 15px; height: 15px; overflow: visible; }
+.recent-item .recent-run .run-spark {
+  transform-origin: 8px 8px;
+  animation: recent-run-glow 1.6s ease-in-out infinite;
+}
+.recent-item .recent-run.confirm { color: #e0a03a; }
+.recent-item .recent-run.confirm .run-spark { animation-duration: 2.2s; }
 .confirm-banner {
   position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
   z-index: 8; width: min(560px, calc(100% - 88px));
@@ -3302,7 +3306,9 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   box-shadow: 0 8px 24px #17284d14; padding: 8px 10px 8px 28px;
   color: #7a5a16; text-align: left;
 }
-.confirm-banner .recent-run { left: 12px; right: auto; }
+.confirm-banner .recent-run {
+  position: static; margin: 0; width: 18px; height: 18px; color: #e0a03a;
+}
 .confirm-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .confirm-copy b { font-size: 13px; color: #8a6418; }
 .confirm-copy small {
@@ -3314,11 +3320,9 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   display: grid; place-items: center; background: #fff; color: #8a6418;
   border: 1px solid #f0d59a; font-size: 12px;
 }
-.recent-item:hover .recent-run,
-.recent-item[data-menu="open"] .recent-run { visibility: hidden; }
-@keyframes recent-run-pulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: .4; }
+@keyframes recent-run-glow {
+  0%, 100% { opacity: .72; filter: drop-shadow(0 0 0 currentColor); }
+  50% { opacity: 1; filter: drop-shadow(0 0 3px currentColor); }
 }
 .recent-more:hover { background: #e7eefc; color: #315fcb; }
 .conv-menu-backdrop { z-index: 85; }

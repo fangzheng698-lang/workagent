@@ -39,6 +39,7 @@ test("sessionBusy 覆盖压缩、bash、重试，不只看 isStreaming", () => {
     .join("\n");
   for (const expr of [
     "this.isStreaming",
+    "this.taskLive",
     "this.compacting",
     "session?.isCompacting === true",
     "session?.isBashRunning === true",
@@ -49,6 +50,39 @@ test("sessionBusy 覆盖压缩、bash、重试，不只看 isStreaming", () => {
   ]) {
     assert.ok(code.includes(expr), `sessionBusy 判定漏了 ${expr}`);
   }
+});
+
+test("切会话不拆正在跑的运行时", () => {
+  const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
+  const start = main.indexOf("const handlePiStart");
+  assert.notEqual(start, -1);
+  const body = main.slice(start, start + 4500);
+  const code = body
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//") && !line.trim().startsWith("/*"))
+    .join("\n");
+  assert.match(code, /parkRuntime\(current\)/);
+  assert.doesNotMatch(code, /current\.dispose\(\)/);
+  assert.doesNotMatch(code, /adoptConversation\(/);
+  const adoptAt = runtime.indexOf("async adoptConversation");
+  assert.notEqual(adoptAt, -1);
+  const adoptCode = runtime.slice(adoptAt, adoptAt + 1800)
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//"))
+    .join("\n");
+  assert.match(adoptCode, /this\.sessionBusy\(\)/);
+  assert.doesNotMatch(adoptCode, /this\.session\.isStreaming \|\|/);
+});
+
+test("侧栏状态是文字，不是只有色点", () => {
+  const app = fs.readFileSync(path.join(root, "src/App.tsx"), "utf8");
+  const code = app
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//"))
+    .join("\n");
+  assert.equal(code.split("title=\"运行中\"").length - 1, 3);
+  assert.equal(code.split("title=\"需要确认\"").length - 1, 3);
+  assert.match(code, /<RunMark \/>/);
 });
 
 test("窗口按模型走：端点优先，规格表其次，未知不猜", async () => {

@@ -1026,6 +1026,14 @@ export class PiRuntime {
   /** 压缩调用进行中。冷却在结束后才写，挡不住同一毫秒的第二次调用。 */
   private compacting = false;
   /**
+   * 用户任务还没收尾。
+   *
+   * SDK 的 isStreaming 在工具轮之间、压缩、重试排队时会先掉。
+   * 只看它，切会话会把还在干活的运行时拆掉。prompt 置位，
+   * agent_settled / abort 清掉。压缩后续跑也算这条任务，不能在 agent_end 清。
+   */
+  private taskLive = false;
+  /**
    * 最近一次压缩的净收益。
    *
    * ## 为什么需要单独记账（而不是从 contextBreakdown 推）
@@ -1408,12 +1416,9 @@ export class PiRuntime {
    * ## 开发 vs 打包，两个位置
    *
    *   开发：app.getAppPath() 就是项目根，.env.local 在那儿。
-   *   打包：asar 内的 app 路径是只读的，凭据不能塞进去（也不该进构建产物），
-   *         所以 .env.local 通过 electron-builder 的 extraResources 放在
-   *         `<App>.app/Contents/Resources/` —— 即 process.resourcesPath。
-   *
-   * 只查 getAppPath() 的症状：开发一切正常，装完包提示"未配置模型网关"，
-   * 用户会以为打包版本坏了。所以两个位置都要探，谁先有 .env.local 用谁。
+   *   打包：分发包不带 .env.local。resourcesPath 仍要探，是为了拦住
+   *         「密钥被打进 Resources」——有文件就用，没有就显式未配置，
+   *         由对方在设置里自填。不要把开发机密钥打进安装包。
    */
   private projectRootForEnv(): string {
     const candidates: string[] = [];
@@ -1845,9 +1850,8 @@ export class PiRuntime {
     let pinnedModel: ResolvedModel | undefined;
     if (this.gateway) {
       /**
-       * 注意：models.json 走**另一个**根 —— 它随 `build.files` 打进 asar，
-       * 而 .env.local 走 extraResources（asar 外）。混用同一个根会导致
-       * 打包后一个找得到、另一个找不到。
+       * 注意：models.json 随 `build.files` 打进 asar。
+       * .env.local 不进安装包；开发时在项目根，运行时若 resourcesPath 里有才读。
        */
       this.probedWindow = await fetchModelWindow(
         this.gateway.baseUrl,
@@ -2272,7 +2276,12 @@ export class PiRuntime {
     if (!this.session || !this.resourceLoader || !this.modelRuntimeRef || !this.pinnedModelRef || !this.agentDirRef) {
       return { ok: false, error: "运行时未就绪，无法复用", reason: "not-ready" };
     }
-    if (this.session.isStreaming || this.pendingApprovals.size > 0 || this.pendingSkillDraft != null) {
+    /*
+     * 必须走 sessionBusy，不能只看 isStreaming。
+     * 工具刚结束、下一轮还没开始时 isStreaming 会先掉。
+     * 这时拆掉等于把还在跑的 bash / 压缩后续跑掐掉。
+     */
+    if (this.sessionBusy()) {
       return { ok: false, error: "当前会话还在执行或等待确认，不能改去另一条会话", reason: "streaming" };
     }
 
@@ -3301,6 +3310,11 @@ export class PiRuntime {
           this.appendTrace({ type: "tool", tool: "session", requested: "", ok: false, reason: "被用户中止" });
         }
         this.emit({ type: "settled", aborted: event.aborted });
+        /*
+         * settled 才是任务收尾。agent_end 只是一轮结束，
+         * 压缩后续跑还没发出去。这里清掉，切走才不会把空闲会话一直停放。
+         */
+        this.taskLive = false;
         writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "idle");
       });
 
@@ -4138,6 +4152,7 @@ export class PiRuntime {
       hasPendingBashMessages?: boolean;
     } | null;
     return this.isStreaming
+      || this.taskLive
       || this.compacting
       || session?.isCompacting === true
       || session?.isBashRunning === true
@@ -4637,7 +4652,8 @@ export class PiRuntime {
     const hit = peers.find((rt) => rt.conversationKey() === id || rt.conversationKey().endsWith(`::${id}`));
     if (!hit) return undefined;
     if (hit.pendingApprovalList().length > 0 || hit.pendingSkillDraft != null) return "confirming";
-    if (hit.isStreaming) return "running";
+    /* sessionBusy 含工具轮间隙。只看 isStreaming，切走后蓝点会灭一会儿。 */
+    if (hit.sessionBusy()) return "running";
     return undefined;
   }
 
@@ -11155,6 +11171,7 @@ export class PiRuntime {
     this.appendTrace({ type: "prompt", message: text.slice(0, 200) });
     /* 新的用户消息：上一轮的 L1 判定作废，下一跳请求重新算 */
     this.l1AppliedThisTurn = false;
+    this.taskLive = true;
     writeActivity(this.workspace, "running");
     // 开始新一轮记录（日记在 agent_end 时落盘）
     this.turnUserText = text;
@@ -11276,6 +11293,7 @@ export class PiRuntime {
 
   async abort(): Promise<void> {
     this.turnAborted = true;
+    this.taskLive = false;
     writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "done");
     await this.session?.abort();
   }
@@ -11287,8 +11305,10 @@ export class PiRuntime {
 
   /** 没有弹窗、也不在跑，就清掉标记，侧栏回到日期。 */
   private noteLiveActivity(): void {
-    const streaming = Boolean(this.session?.isStreaming);
-    writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : streaming ? "running" : "idle");
+    writeActivity(
+      this.workspace,
+      this.needsConfirmation() ? "confirming" : this.sessionBusy() ? "running" : "idle",
+    );
   }
 
   /**
