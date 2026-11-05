@@ -47,9 +47,9 @@ import {
   taskFloatYieldsToApproval,
 } from "../task-float";
 import {
-  criterionKey, formatGoalPrompt, goalProgress, isValidGoal,
-  loadCriteria, parseVerdicts, saveCriteria,
-  type CriterionStatus,
+  criterionKey, evaluateCriterion, formatGoalPrompt, goalProgress, isValidGoal,
+  loadCriteria, parseVerdicts, planObserveRerun, saveCriteria,
+  type CriterionDraft, type CriterionStatus,
 } from "../goal";
 import {
   DEFAULT_POLICY, classifyRequest, loadPolicy,
@@ -182,12 +182,16 @@ export default function ChatPage({
   /** 多 Agent 执行中（禁用重复发送）。 */
   const [agentsBusy, setAgentsBusy] = useState(false);
   /**
-   * 目标模式的验收标准。
+   * 目标模式的验收标准（text + 可选验证命令）。
    *
    * 目标正文就是 `prompt`（主输入框），不另设一份 —— 两个输入框放同一段
    * 话必然打架。这里只多存结构化标准，按会话持久化（见下方草稿 effect）。
+   *
+   * `check` 是每条标准可选的验证命令：宿主执行、退出码判定。空 = 这条
+   * 仍走"模型自评 + 用户终审"的老路。两种并存——判得了的机器判，
+   * 判不了的不装能判。
    */
-  const [goalCriteria, setGoalCriteria] = useState<string[]>([""]);
+  const [goalCriteria, setGoalCriteria] = useState<CriterionDraft[]>([{ text: "" }]);
   /**
    * 发送时读的是这一份，不是渲染闭包里的 `goalCriteria`。
    *
@@ -203,8 +207,110 @@ export default function ChatPage({
    * 与编辑器分开存：发送后用户可能继续改标准，但验收必须对照**发出去
    * 那一版**——否则改一个字，此前所有勾选的含义都变了。
    */
-  const [sentGoal, setSentGoal] = useState<{ objective: string; criteria: string[] } | null>(null);
+  const [sentGoal, setSentGoal] = useState<{ objective: string; criteria: CriterionDraft[] } | null>(null);
   const [goalOverrides, setGoalOverrides] = useState<Record<string, boolean>>({});
+  /**
+   * 验证命令的宿主执行结果（key → 结果）。
+   *
+   * 发送时对带 check 的标准发起执行；结果按标准 key 存放。
+   * 换会话/新目标时随 sentGoal 一起清空——判定对照的是"发出去那一版"。
+   */
+  const [checkResults, setCheckResults] = useState<
+    Record<string, { exitCode: number | null; errored: boolean; reason: string; stdout: string; stderr: string }>
+  >({});
+  /**
+   * 发送目标后：对所有带验证命令的标准发起宿主执行。
+   *
+   * 为什么在回合结束后触发而不是发送时：命令检查的是**工作成果**，
+   * 模型还在跑时就执行只会测到半成品，误报未达标。rt.settled（或
+   * blocks 出现 assistant 正文）说明本轮工作已经落地。
+   */
+  const checksFiredForRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!sentGoal) {
+      checksFiredForRef.current = null;
+      return;
+    }
+    const signature = `${sentGoal.objective}|${sentGoal.criteria.map((c) => c.check ?? "").join("|")}`;
+    if (checksFiredForRef.current === signature) return;
+    const hasChecks = sentGoal.criteria.some((c) => c.check);
+    if (!hasChecks) return;
+    /* 等本轮至少有一条 assistant 正文再开跑：说明模型已开始产出 */
+    const hasOutput = rt.blocks.some((b) => b.kind === "assistant" && b.text?.trim());
+    if (!hasOutput) return;
+    checksFiredForRef.current = signature;
+    sentGoal.criteria.forEach((c, i) => {
+      if (!c.check) return;
+      const key = criterionKey(i);
+      window.cerebro?.goalCheck(c.check)
+        .then((r) => setCheckResults((p) => ({
+          ...p,
+          [key]: { exitCode: r.exitCode, errored: r.errored, reason: r.reason, stdout: r.stdout, stderr: r.stderr },
+        })))
+        .catch((e) => setCheckResults((p) => ({
+          ...p,
+          [key]: { exitCode: null, errored: true, reason: String(e), stdout: "", stderr: "" },
+        })));
+    });
+  }, [sentGoal, rt.blocks]);
+
+  /**
+   * 观察式续跑记录（observe-only）。
+   *
+   * 时机：回合结束（不再 streaming）且带命令的标准全部出结果——
+   * 状态合成完毕的那一刻。planObserveRerun 返回 null（全达标）就
+   * **什么都不做**：零噪音，健康状态不产生任何记录。
+   *
+   * 去重按 sentGoal 对象身份：同一份目标只记一次；用户重发（新
+   * setSentGoal）视为新的一次运行，重新记录。
+   *
+   * ⚠️ 这里**严禁**调用 rt.send——观察层的全部输出是一条 JSONL，
+   * 任何"顺手帮忙重发一下"都会把 observe 变成 auto，那一步要等
+   * 这批记录证明判定可信之后才允许讨论（dsh 的 accept mode 纪律）。
+   *
+   * ⚠️ 会话 id 不能在这里读组件下方的任何 state/ref——`activeConvId`
+   * 声明在 471 行、`draftConvRef` 在 506 行，都在本 effect 之后。
+   * TDZ 不是理论风险：第一版读 activeConvId，构建后真实白屏（e2e 抓出）。
+   * 从 props 的 rt.conversations 现算——它就是 activeConvId 的同款推导，
+   * 无声明顺序问题。
+   */
+  const observedGoalRef = useRef<{ objective: string; criteria: CriterionDraft[] } | null>(null);
+  useEffect(() => {
+    if (!sentGoal) {
+      observedGoalRef.current = null;
+      return;
+    }
+    if (rt.streaming) return;
+    /* 带命令的标准还有没出结果的：等（无命令标准立即有 selfVerdict） */
+    const pending = sentGoal.criteria.some((c, i) => c.check && !checkResults[criterionKey(i)]);
+    if (pending) return;
+    if (observedGoalRef.current === sentGoal) return;
+    const statuses = sentGoal.criteria.map((_, i) => {
+      const c = sentGoal.criteria[i];
+      if (!c.check) {
+        const lastAsst = [...rt.blocks].reverse().find((b) => b.kind === "assistant" && b.text?.trim());
+        return lastAsst?.text ? parseVerdicts(lastAsst.text, [c.text])[0] : "unknown";
+      }
+      const r = checkResults[criterionKey(i)];
+      if (!r) return "running" as const;
+      return evaluateCriterion({
+        exitCode: r.exitCode, errored: r.errored, selfVerdict: "unknown",
+        manual: goalOverrides, key: criterionKey(i),
+      });
+    });
+    const plan = planObserveRerun(sentGoal.criteria, statuses, goalOverrides);
+    observedGoalRef.current = sentGoal;
+    if (!plan) return;
+    window.cerebro?.goalObserveAppend({
+      conversationId: rt.conversations.find((c) => c.active)?.id ?? "",
+      objective: sentGoal.objective,
+      wouldRerun: plan.wouldRerun,
+      wouldRecheck: plan.wouldRecheck,
+    }).catch(() => {
+      /* 记录失败不打扰用户——旁路数据，丢了不赔 */
+    });
+  }, [sentGoal, rt.streaming, rt.blocks, checkResults, goalOverrides]);
+
   /**
    * 会话自治度策略（Permission Layer 的决策输入）。
    *
@@ -419,9 +525,10 @@ export default function ChatPage({
       setAttachments(loadDraftFiles(activeConvId));
       /* 验收标准按会话换；发送中的目标与手动勾选不带过来 */
       const savedCriteria = loadCriteria(localStorage, activeConvId);
-      setGoalCriteria(savedCriteria.length > 0 ? savedCriteria : [""]);
+      setGoalCriteria(savedCriteria.length > 0 ? savedCriteria : [{ text: "" }]);
       setSentGoal(null);
       setGoalOverrides({});
+      setCheckResults({});
       /* 自治度策略同样按会话换——上个会话的"自主"不该带过来 */
       setPolicy(loadPolicy(localStorage, activeConvId));
       /* 模式不跨会话。换会话时丢掉规划暂存，避免把 A 的原档还原到 B。 */
@@ -540,18 +647,38 @@ export default function ChatPage({
   };
 
   /**
-   * 目标验收状态：对照发出去的标准，解析最后一条回复里的验收块。
+   * 目标验收状态：对照发出去的标准，两路合成。
    *
-   * 解析不出（模型没按格式输出）→ 全部"待定"，UI 显示"？"。
-   * **不把待定算成未达标**——那是两种完全不同的情况，混在一起会让
-   * 用户误判一次其实成功的运行。
+   * 路 1（老路）：解析最后一条回复里的验收块——只对**没有验证命令**
+   * 的标准生效。解析不出 → "待定"，不把待定算成未达标。
+   *
+   * 路 2（新路）：带验证命令的标准，发起宿主执行，退出码判定。
+   * 模型打的勾被完全忽略——它没有执行命令，它的勾只是猜测。
+   *
+   * 命令执行是异步的：发起时记 "running"，结果回来后覆盖。
+   * `errored`（验不了）是独立状态，不混进未达标。
    */
-  const goalStatuses = useMemo(() => {
-    if (!sentGoal) return [] as CriterionStatus[];
+  const goalStatuses = useMemo<(CriterionStatus | "running")[]>(() => {
+    if (!sentGoal) return [];
     const lastAsst = [...rt.blocks].reverse().find((b) => b.kind === "assistant" && b.text?.trim());
-    if (!lastAsst?.text) return sentGoal.criteria.map<CriterionStatus>(() => "unknown");
-    return parseVerdicts(lastAsst.text, sentGoal.criteria);
-  }, [sentGoal, rt.blocks]);
+    const selfVerdicts = lastAsst?.text
+      ? parseVerdicts(lastAsst.text, sentGoal.criteria.map((c) => c.text))
+      : sentGoal.criteria.map<CriterionStatus>(() => "unknown");
+
+    return sentGoal.criteria.map((c, i) => {
+      if (!c.check) return selfVerdicts[i];
+      const key = criterionKey(i);
+      const st = checkResults[key];
+      if (!st) return "running";
+      return evaluateCriterion({
+        exitCode: st.exitCode,
+        errored: st.errored,
+        selfVerdict: selfVerdicts[i],
+        manual: goalOverrides,
+        key,
+      });
+    });
+  }, [sentGoal, rt.blocks, checkResults, goalOverrides]);
 
   const goalProg = useMemo(
     () => goalProgress(goalStatuses, goalOverrides),
@@ -1116,10 +1243,13 @@ export default function ChatPage({
      * details/unfinished —— 这些塞不进一次 prompt 调用。
      */
     if (mode === "goal") {
-      const criteria = goalCriteriaRef.current.map((c) => c.trim()).filter(Boolean);
+      const criteria = goalCriteriaRef.current
+        .map((c) => (typeof c === "string" ? { text: c } : c))
+        .filter((c) => c.text.trim());
       /* 记下发出去的那一版：验收对照它，而不是对照编辑器里的当前值 */
       setSentGoal({ objective: clean, criteria });
       setGoalOverrides({});
+      setCheckResults({});
       await rt.send(
         formatGoalPrompt(
           clean,
@@ -1467,19 +1597,34 @@ export default function ChatPage({
             <Target size={12} />
             <b>验收标准</b>
             <span className="ge-hint">主输入框写目标，这里写怎么算达成 · 至少一条</span>
-            <button className="ge-add" onClick={() => setGoalCriteria((p) => [...p, ""])}>+ 添加</button>
+            <button className="ge-add" onClick={() => setGoalCriteria((p) => [...p, { text: "" }])}>+ 添加</button>
           </div>
           <ol className="ge-list">
             {goalCriteria.map((c, i) => (
               <li key={i}>
                 <input
                   className="ge-input"
-                  value={c}
+                  value={typeof c === "string" ? c : c.text}
                   placeholder={`标准 ${i + 1}`}
                   aria-label={`验收标准 ${i + 1}`}
                   onChange={(e) => {
                     const value = e.target.value;
-                    goalCriteriaRef.current = goalCriteriaRef.current.map((x, j) => (j === i ? value : x));
+                    goalCriteriaRef.current = goalCriteriaRef.current.map((x, j) =>
+                      j === i ? { text: value, check: typeof x === "string" ? undefined : x.check } : x,
+                    );
+                    setGoalCriteria(goalCriteriaRef.current);
+                  }}
+                />
+                <input
+                  className="ge-input ge-check"
+                  value={typeof c === "string" ? "" : c.check ?? ""}
+                  placeholder="验证命令，可空（退出码 0 = 达标）"
+                  aria-label={`标准 ${i + 1} 的验证命令`}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    goalCriteriaRef.current = goalCriteriaRef.current.map((x, j) =>
+                      j === i ? { text: typeof x === "string" ? x : x.text, check: value || undefined } : x,
+                    );
                     setGoalCriteria(goalCriteriaRef.current);
                   }}
                 />
@@ -1569,12 +1714,16 @@ export default function ChatPage({
             <span className="pd-prog">
               {goalProg.met}/{goalProg.total} 已达标
               {goalProg.pending > 0 && ` · ${goalProg.pending} 待定`}
+              {goalProg.errored > 0 && ` · ${goalProg.errored} 验不了`}
             </span>
           </div>
           <ol className="pd-list">
             {sentGoal.criteria.map((c, i) => {
               const key = criterionKey(i);
-              const checked = key in goalOverrides ? goalOverrides[key] : goalStatuses[i] === "met";
+              const text = c.text;
+              const hasCheck = !!c.check;
+              const st = goalStatuses[i];
+              const checked = key in goalOverrides ? goalOverrides[key] : st === "met";
               return (
                 <li key={key}>
                   <label className={checked ? "done" : ""}>
@@ -1582,10 +1731,29 @@ export default function ChatPage({
                       type="checkbox"
                       checked={checked}
                       onChange={() => setGoalOverrides((p) => ({ ...p, [key]: !checked }))}
-                      aria-label={c}
+                      aria-label={text}
                     />
-                    <span className="pd-text">{c}</span>
-                    {goalStatuses[i] === "unknown" && !(key in goalOverrides) && (
+                    <span className="pd-text">{text}</span>
+                    {hasCheck && st === "running" && (
+                      <em className="gd-run" title="宿主正在执行验证命令">在验…</em>
+                    )}
+                    {hasCheck && st === "errored" && !(key in goalOverrides) && (
+                      <em
+                        className="gd-q"
+                        title={checkResults[key]?.reason ?? "验证命令没能执行"}
+                      >
+                        验不了
+                      </em>
+                    )}
+                    {hasCheck && checkResults[key] && st !== "errored" && !(key in goalOverrides) && (
+                      <em
+                        className="gd-exit"
+                        title={`验证命令：${c.check}\n${checkResults[key]?.reason ?? ""}`}
+                      >
+                        exit {checkResults[key]?.exitCode}
+                      </em>
+                    )}
+                    {!hasCheck && st === "unknown" && !(key in goalOverrides) && (
                       <em className="gd-q" title="智能体未对这条给出结论，待你确认">?</em>
                     )}
                   </label>

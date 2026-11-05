@@ -128,6 +128,8 @@ import {
 import { backupRoot } from "./cerebro/auto-backup.js";
 import { probeDocker, probeImage, describeIsolation } from "./cerebro/sandbox-exec.js";
 import { DEFAULT_SANDBOX_CONFIG } from "./cerebro/sandbox-policy.js";
+import { runGoalCheck } from "./cerebro/goal-check.js";
+import { GoalObserveStore } from "./cerebro/goal-observe.js";
 
 /**
  * 是否加载开发服务器。
@@ -531,6 +533,18 @@ app.whenReady().then(async () => {
   );
   scheduleStore.start();
 
+  /* ── 目标模式观察式续跑记录（observe-only）──
+   * 只追加审计条目，绝不触发重发。真实续跑要有误判数据后才讨论。 */
+  const goalObserveStore = new GoalObserveStore(
+    path.join(app.getPath("userData"), "goal-observe.jsonl"),
+  );
+  ipcMain.handle("cerebro:goal-observe:append", (_e, entry) =>
+    goalObserveStore.append(entry ?? {}),
+  );
+  ipcMain.handle("cerebro:goal-observe:list", (_e, limit?: number) =>
+    goalObserveStore.list(Number(limit) || 50),
+  );
+
   ipcMain.handle("schedules:list", () => scheduleStore.list());
   ipcMain.handle(
     "schedules:add",
@@ -707,6 +721,17 @@ app.whenReady().then(async () => {
   });
 
   /* ─────────── Cerebro / Pi Runtime ─────────── */
+
+  /**
+   * 目标模式验证命令（宿主代跑）。
+   *
+   * 为什么走主进程而不是渲染层 spawn：Renderer 没有 Node 能力（隔离假设），
+   * 且退出码作为判定证据必须出自可信执行者——渲染层进程和模型同侧，
+   * 它"代跑"出来的退出码没有证据资格。
+   */
+  ipcMain.handle("cerebro:goal-check", async (_e, command: string) => {
+    return runGoalCheck(String(command ?? ""), runtime?.workspace ?? null);
+  });
 
   ipcMain.handle("cerebro:identity", () => identity);
 

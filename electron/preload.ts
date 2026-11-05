@@ -226,6 +226,17 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 执行用户敲的 shell 命令（`!` 前缀）。 */
   shell: (command: string) => ipcRenderer.invoke("cerebro:shell", command),
 
+  /** 目标模式验证命令（主进程在会话工作区内代跑，退出码作为验收判定）。 */
+  goalCheck: (command: string) => ipcRenderer.invoke("cerebro:goal-check", command),
+  /** 观察式续跑：追加"如果续跑会重发什么"的审计条目（绝不触发执行）。 */
+  goalObserveAppend: (entry: {
+    conversationId: string;
+    objective: string;
+    wouldRerun: Array<{ key: string; text: string; check: string | null; status: string }>;
+    wouldRecheck: Array<{ key: string; text: string; check: string | null; status: string }>;
+  }) => ipcRenderer.invoke("cerebro:goal-observe:append", entry),
+  goalObserveList: (limit?: number) => ipcRenderer.invoke("cerebro:goal-observe:list", limit),
+
   /** 选文件（附件）。 */
   chooseFiles: () => ipcRenderer.invoke("cerebro:choose-files"),
   /**
