@@ -65,8 +65,21 @@ const app = await electron.launch({
 
 const page = await app.firstWindow();
 await page.waitForLoadState("domcontentloaded");
-/** 冷启动时模块还没执行完，固定等 6 秒会量到空文档。等侧栏出现再量。 */
+/**
+ * 冷启动时模块还没执行完，固定等 6 秒会量到空文档。等侧栏出现再量。
+ *
+ * ★ 但 `.profile` 出现**不代表会话行已经渲染**：页脚是静态结构，
+ *   会话行要等主进程 conversations() 回来 + React 提交（实测约 360ms）。
+ *   只等 .profile 就在这里取 `.recent-item` 当模板，会拿到 null，
+ *   下面"注入 20 条"的循环一条都插不进去 —— 然后 scrollHeight 当然
+ *   等于 clientHeight，门禁报"不能滚动"。这是**空跑导致的假红**
+ *   （2026-11-05 实测：连续三次稳定复现，itemCount=0）。
+ *
+ *   所以必须显式等真会话行出现。干净环境下本来就有当前会话这一条，
+ *   等不到说明应用真的没起来，那才该红。
+ */
 await page.waitForSelector(".profile", { timeout: 30000 });
+await page.waitForSelector(".recent-scroll .recent-item", { timeout: 30000 });
 
 const m = await page.evaluate(() => {
   const scroll = document.querySelector(".recent-scroll");
@@ -85,6 +98,12 @@ const m = await page.evaluate(() => {
    */
   const proto = scroll.querySelector(".recent-item");
   const host = scroll.querySelector(".recent-list") || scroll;
+  /**
+   * 记下注入条数：模板拿不到（proto=null）时这里是 0。
+   * 少记这一笔，"没注入 → 不溢出"会被读成"产品不能滚"，
+   * 断言与根因就错位了（2026-11-05 踩过）。
+   */
+  let injected = 0;
   if (proto) {
     for (let i = 0; i < 20; i++) {
       const c = proto.cloneNode(true);
@@ -92,6 +111,7 @@ const m = await page.evaluate(() => {
       if (span) span.textContent = `layout-probe-${i}`;
       c.classList.remove("selected");
       host.appendChild(c);
+      injected++;
     }
   }
 
@@ -117,11 +137,33 @@ const m = await page.evaluate(() => {
     && hit.closest(".profile") == null
     && hit.closest(".app-footer") == null;
 
+  /**
+   * ★ 光看 scrollH > clientH 抓不住「overflow: visible」。
+   *
+   * overflow-y: visible 时内容照样撑出 scrollHeight（965 > 609），
+   * 但它**不可滚动**，而是直接画到身份行下面被裁掉 —— 正是这条门禁
+   * 要防的那个缺陷。实测变异验证：只改 overflow-y 时原断言仍绿。
+   *
+   * 所以必须真滚一下看 scrollTop 能不能动。
+   */
+  scroll.scrollTop = 0;
+  const topAt0 = scroll.scrollTop;
+  scroll.scrollTop = 99999;
+  const topAtMax = scroll.scrollTop;
+  const reallyScrollable = topAtMax > topAt0;
+  const overflowY = getComputedStyle(scroll).overflowY;
+  // 复位，别让后面的位置断言量在滚动过的状态上
+  scroll.scrollTop = 0;
+
   return {
     rowH: Math.round(rowH),
     listH: Math.round(listRect.height),
     clientH: scroll.clientHeight,
     scrollH: scroll.scrollHeight,
+    injected,
+    overflowY,
+    reallyScrollable,
+    topAtMax: Math.round(topAtMax),
     itemCount: scroll.querySelectorAll(".recent-item").length,
     visibleItems: Math.floor(scroll.clientHeight / rowH),
     /** 列表底 → 身份行顶 的空隙：死白高度 */
@@ -161,11 +203,32 @@ if (!m.error) {
     `可见 ${m.visibleItems} 条 / 共 ${m.itemCount} 条，listH=${m.listH}px`,
   );
 
-  /** 内容超出必须可滚动（而不是溢出到身份行下面被裁掉） */
+  /**
+   * 内容超出必须可滚动（而不是溢出到身份行下面被裁掉）。
+   *
+   * 先断言"探针真的注进去了"：injected=0 时 scrollH===clientH 是必然的，
+   * 那是**没测到**，不是"不能滚"。把它和真正的产品缺陷分开报，
+   * 否则看门禁的人会去翻 CSS，其实问题在数据准备。
+   */
+  check(
+    "滚动探针注入成功（有模板行可克隆）",
+    m.injected === 20,
+    `injected=${m.injected} itemCount=${m.itemCount}`,
+  );
   check(
     "内容超出时可滚动（scrollH > clientH 且 overflow 生效）",
-    m.scrollH > m.clientH,
-    `scrollH=${m.scrollH} clientH=${m.clientH}`,
+    m.injected > 0 && m.scrollH > m.clientH,
+    `scrollH=${m.scrollH} clientH=${m.clientH} injected=${m.injected}`,
+  );
+  /**
+   * 真滚一下：scrollTop 必须能离开 0。
+   * overflow-y:visible 时上一条仍然绿（内容撑高了），但这条会红 ——
+   * 那才是"溢出到身份行下面被裁掉"的真缺陷。
+   */
+  check(
+    "overflow 真的生效（scrollTop 可移动）",
+    m.reallyScrollable && m.overflowY !== "visible",
+    `overflowY=${m.overflowY} topAtMax=${m.topAtMax}px`,
   );
 
   /** spacer 不该再抢空间 */
