@@ -134,6 +134,13 @@ code { font-family: var(--mono); }
   display: flex; align-items: center; justify-content: space-between;
   margin: 27px 8px 9px; color: #8b98b2; font-size: 11px;
 }
+/* 置顶 / 运行中贴在滚动区顶部，间距比「项目」紧一档，避免空区块把列表顶下去。 */
+.section-label.lane {
+  margin-top: 14px;
+}
+.section-label .lane-count {
+  margin-left: 6px; color: #9aa6bc; font-variant-numeric: tabular-nums;
+}
 .recent-item {
   border: 0; background: transparent; color: #64738e; display: flex; align-items: center;
   gap: 8px; text-align: left; padding: 0 8px; height: 36px; border-radius: 8px;

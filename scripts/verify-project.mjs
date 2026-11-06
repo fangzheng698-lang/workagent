@@ -430,6 +430,7 @@ await check("★ 渲染层切换会话带 projectId（否则切到租户级同�
 await check("侧栏有项目区块，且「最近会话」只列未归属会话", () => {
   assert.ok(/section-label[^]{0,40}项目/s.test(app), "侧栏缺项目区块");
   assert.ok(/grouped\.loose/.test(app), "「最近会话」仍用全量列表（会与项目内会话重复）");
+  assert.ok(/lanes\.recent/.test(app), "最近会话没有改用未归属桶");
   assert.ok(/openProjectConversation/.test(app), "缺项目内会话的打开入口");
 });
 
@@ -443,6 +444,7 @@ await check("项目 UI 不出现重复的会话条目（同一会话只能在预
   assert.ok(iProj > 0 && iLoose > 0, "两处分组数据源缺一");
   assert.ok(!/orderConversations\(\s*rt\.conversations/.test(app),
     "最近会话仍在用 rt.conversations 全集（会重复显示项目内会话）");
+  assert.ok(/bucketSidebar\(/.test(app), "置顶没有从项目/最近里拆出去");
 });
 
 await check("★ 项目不占主导航（对齐 WorkBuddy：入口在首页工作空间弹层）", () => {
