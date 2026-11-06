@@ -414,9 +414,28 @@ await check("IPC 通道齐全（清单/建/改/删/新会话/记忆读写）", (
 });
 
 await check("pi:start 传递 projectId（只传 id，不传路径）", () => {
-  const i = main.indexOf('"pi:start"');
-  const seg = main.slice(i, i + 2200);
+  /**
+   * 不能再用 `main.indexOf('"pi:start"')` 往后切 2200 字：那是内联 handler
+   * 时代的定位法。现在注册写成 `ipcMain.handle("pi:start", handlePiStart)`，
+   * 处理函数体在注册点**之前**，往后只会切到 pi:prompt 等无关通道 ——
+   * 接线明明还在却恒报「未传 projectId」（2026-11-07 假红）。
+   * 改成：先锁住注册确实绑到 handlePiStart，再只在该函数体内找接线。
+   */
+  assert.ok(
+    /ipcMain\.handle\(\s*"pi:start"\s*,\s*handlePiStart\s*\)/.test(main),
+    "pi:start 的处理器不再是 handlePiStart，本门禁需要重新定位",
+  );
+  const start = main.indexOf("const handlePiStart = async");
+  assert.ok(start > 0, "找不到 handlePiStart 定义");
+  const reg = main.indexOf('ipcMain.handle("pi:start"', start);
+  assert.ok(reg > start, "handlePiStart 定义与注册顺序异常");
+  const seg = main.slice(start, reg);
   assert.ok(/projectId:\s*opts\.projectId/.test(seg), "pi:start 未传 projectId");
+  // 只传 id：项目根必须由主进程按清单推导，渲染层给路径等于绕开工作卷约束
+  assert.ok(
+    !/\b(?:projectRoot|projectPath|projectDir)\s*:\s*opts\./.test(seg),
+    "pi:start 把渲染层传来的项目路径塞进了构造参数",
+  );
 });
 
 await check("★ 渲染层切换会话带 projectId（否则切到租户级同名目录）", () => {

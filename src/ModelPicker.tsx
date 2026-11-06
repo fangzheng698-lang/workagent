@@ -58,10 +58,12 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
   const switchTo = async (m: CustomModel) => {
     setBusy(true);
     await rt.saveSettings({ gateway: { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, providerId: m.providerId, api: m.api ?? "openai-completions" } });
-    const ok = await rt.start();
+    const res = await rt.start();
     setBusy(false);
     setOpen(false);
-    notify(ok ? `已切换到 ${m.name || m.model}` : `切换失败：${rt.error}`);
+    /* "view" 是只读视图，不是切换成功 —— 不能当成 truthy 报假绿 */
+    notify(res === true ? `已切换到 ${m.name || m.model}`
+      : res === "view" ? "另一条会话还在执行，新 Key 已生效，模型稍后重建" : `切换失败：${rt.error}`);
   };
 
   const saveChain = async (next: Array<{ providerId: string; model: string }>) => {

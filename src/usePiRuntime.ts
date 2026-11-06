@@ -2232,13 +2232,26 @@ export function usePiRuntime(opts: {
     return b.sandboxProbe();
   }, []);
 
+  /** 网关测试连通：直接用表单当前值，不依赖 settings，也不触发 runtime 重启。 */
+  const testGateway = useCallback(async (cfg: {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    providerId: string;
+    api?: "openai-completions" | "anthropic-messages";
+  }) => {
+    const b = bridge();
+    if (!b) throw new Error("未在 Electron 窗口中运行，无法测试网关");
+    return b.testGateway(cfg);
+  }, []);
+
   /** 任务中心：全部由真实对话块派生，没有演示数据。 */
   const tasks = useMemo<DerivedTask[]>(() => deriveTasks(blocks, streaming, turnEndedAt), [blocks, streaming, turnEndedAt]);
 
   return {
     conn, error, workspace, blocks, ctx, stats, streaming, trust, viewingOnly,
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
-    start, send, steer, setThinkingLevel, abort, aborted, selfReview, gate, bypass, taskList, compact, undo, setTrust, setTools, applyPreset, saveSettings,
+    start, send, steer, setThinkingLevel, abort, aborted, selfReview, gate, bypass, taskList, compact, undo, setTrust, setTools, applyPreset, saveSettings, testGateway,
     listCheckpoints, rewind,
     policy, setPolicy, setWorkGraphMode, syncPolicy,
     showThinking, setShowThinking,

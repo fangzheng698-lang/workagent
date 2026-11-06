@@ -331,14 +331,14 @@ export interface Settings {
   skillFlywheel?: { enabled: boolean; budget?: number };
   /** 复杂任务工作图。默认关；开启后工作模式里才会出现「图」。 */
   workGraphEnabled?: boolean;
-  /** 模型网关覆盖（设置页写入；优先级高于 .env.local / 环境变量）。 */
+  /** 模型网关覆盖（设置页写入；优先级高于 .env.local / 环境变量）。null = 清空回落。 */
   gateway?: {
     baseUrl: string;
     apiKey: string;
     model: string;
     providerId: string;
     api?: ProviderApi;
-  };
+  } | null;
   /** 长期记忆注入开关（记忆文件在租户工作区 memory/MEMORY.md）。 */
   memoryEnabled?: boolean;
   /** 自动记忆萃取开关（默认关；开启后每轮结束异步萃取一次）。 */
@@ -770,6 +770,17 @@ export interface BrowserPanelState {
   active: BrowserTabSummary | null;
 }
 
+/** 网关测试连通结果：真实发过一次最小请求，额度不足（402）会在这里显式报出来。 */
+export interface GatewayProbeResult {
+  ok: boolean;
+  status: number | null;
+  latencyMs: number;
+  endpoint: string;
+  model: string;
+  message: string;
+  detail?: string;
+}
+
 export interface CerebroBridge {
   getAppVersion(): Promise<string>;
   env(): Promise<AppEnv>;
@@ -779,6 +790,14 @@ export interface CerebroBridge {
 
   settings(): Promise<Settings>;
   saveSettings(patch: Partial<Settings>): Promise<Settings>;
+  /** 用传入的当前值直连网关测一次，不写设置、不影响运行中的会话。 */
+  testGateway(cfg: {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    providerId: string;
+    api?: ProviderApi;
+  }): Promise<GatewayProbeResult>;
 
   /* ── 安全中心 ── */
   securityAuditList(limit?: number): Promise<SecurityAuditEntry[]>;

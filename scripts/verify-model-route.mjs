@@ -385,7 +385,12 @@ check("不同地址不能并进同一条 provider：拆开并记下对照", () =
   );
   assert.ok(built);
   assert.equal(built.file.providers.baizhi.baseUrl, "https://a.example/v1");
-  assert.equal(built.file.providers.baizhi.apiKey, "sk-a");
+  /*
+   * 选中端点改用 `$CEREBRO_LLM_API_KEY`：Pi 每次请求从 process.env 解析，
+   * 设置页换 key 才能即时生效。写死字面量时目录被 load 进内存后再也换不掉，
+   * 用户换了有额度的 key 仍会一直收到旧 key 的 402。
+   */
+  assert.equal(built.file.providers.baizhi.apiKey, "$CEREBRO_LLM_API_KEY");
   assert.equal(built.file.providers.baizhi.models.length, 1);
   const split = built.routes.find((row) => row.requested.model === "qwen-plus");
   assert.ok(split);

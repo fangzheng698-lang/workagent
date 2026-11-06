@@ -22,9 +22,14 @@ await runE2E("模型切换不丢会话", async (c) => {
     const before = await page.evaluate(async () => {
       const s = await window.cerebro.snapshot();
       const id = await window.cerebro.identity();
-      return { model: s?.model?.id, conv: id?.conversationId ?? "" };
+      return {
+        model: s?.model?.id,
+        provider: s?.model?.provider,
+        gatewayModel: s?.gateway?.model,
+        conv: id?.conversationId ?? "",
+      };
     });
-    c.ok("拿到切换前状态", Boolean(before.model && before.conv), `${before.model} @ ${before.conv.slice(0, 16)}`);
+    c.ok("拿到切换前状态", Boolean(before.model && before.conv), `${before.provider}/${before.model} @ ${before.conv.slice(0, 16)}`);
 
     /* 与 SettingsPage 相同的切换序列：写 gateway → start */
     await page.evaluate(async () => {
@@ -38,11 +43,32 @@ await runE2E("模型切换不丢会话", async (c) => {
     const after = await page.evaluate(async () => {
       const s = await window.cerebro.snapshot();
       const id = await window.cerebro.identity();
-      return { model: s?.model?.id, conv: id?.conversationId ?? "" };
+      return {
+        model: s?.model?.id,
+        provider: s?.model?.provider,
+        gatewayModel: s?.gateway?.model,
+        conv: id?.conversationId ?? "",
+      };
     });
-    c.ok("模型真实切换", after.model !== before.model, `${before.model} → ${after.model}`);
+    /*
+     * 判据必须是「只有重建才会变」的量。
+     *
+     * 以前比 snapshot.model.id —— 它恒为虚拟路由 id `cerebro-route`
+     * （installFallbackRouter 注册的就是这个名字），换任何模型都不变，
+     * 于是这条门禁永远红，且对真实缺陷毫无鉴别力。
+     *
+     * 真正能证明「新配置已经落到新 runtime」的是 session.model.provider：
+     * registerVirtualModel 用 pinnedModel.provider 注册，provider 只有重建
+     * ModelRuntime 才会换；setGateway() 热更只改 this.gateway，不会改它。
+     * 光看 snapshot.gateway 会假绿 —— 热更也会改那个字段。
+     */
+    c.ok("★ 新 provider 已注册（证明 runtime 真的重建过）",
+      after.provider === "custom" && after.provider !== before.provider,
+      `${before.provider} → ${after.provider}`);
+    c.ok("网关配置已生效", after.gatewayModel === "switch-e2e-model", `${before.gatewayModel} → ${after.gatewayModel}`);
     c.ok("会话保留（conversationId 不变）", after.conv === before.conv, after.conv.slice(0, 16));
-    c.ok("下一轮用新模型的上下文（SDK 恢复同一会话文件）", after.conv === before.conv && after.model !== before.model);
+    c.ok("下一轮用新模型的上下文（SDK 恢复同一会话文件）",
+      after.conv === before.conv && after.provider === "custom" && after.gatewayModel === "switch-e2e-model");
 
     /* 恢复网关设置，避免污染后续 */
     await page.evaluate(async () => {
