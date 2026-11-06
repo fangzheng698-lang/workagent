@@ -5,6 +5,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 import { loadLoginShellEnv } from "./cerebro/shell-env.js";
+import { CEREBRO_WORKSPACE } from "./cerebro/workspace.js";
+import { sanitizeStore } from "./cerebro/project-model.js";
 
 /**
  * 本文件编译成 ESM（package.json 是 type: module），而 **ESM 没有 `__dirname`**。
@@ -102,6 +104,7 @@ function migrateLegacyUserData(): void {
 }
 import {
   PiRuntime,
+  readConversationHistory,
   type RuntimeEvent,
   type TrustLevel,
   type RuntimeSnapshot,
@@ -209,6 +212,45 @@ const identity = {
   conversationId: process.env.CEREBRO_CONVERSATION_ID || `task-${Date.now()}`,
   projectRoot: process.env.CEREBRO_PROJECT_ROOT || undefined,
 };
+
+/**
+ * 任一活着的运行时还在跑或等确认，就不能再新建一份。
+ *
+ * 新建会走 SDK 的会话初始化。那一步会把进程里正在跑的脚本 abort 掉，
+ * 界面上就是「Script aborted: This operation was aborted」。
+ * 空闲时才允许新建；忙时只换正在看的那一条，或只读历史。
+ */
+/** 只读历史用的项目根。清单里没有这个项目就当未归属，不猜路径。 */
+function projectRootFor(projectId: string, tenantId: string): string | undefined {
+  const id = projectId.trim();
+  const tenant = tenantId.trim();
+  if (!id || !tenant) return undefined;
+  try {
+    const file = path.join(CEREBRO_WORKSPACE, tenant, "_projects.json");
+    if (!fs.existsSync(file)) return undefined;
+    const hit = sanitizeStore(JSON.parse(fs.readFileSync(file, "utf8"))).projects.find((p) => p.id === id);
+    return hit?.root;
+  } catch {
+    return undefined;
+  }
+}
+
+function anyRuntimeBusy(): boolean {
+  if (runtime?.sessionBusy()) return true;
+  for (const rt of parked.values()) {
+    if (rt.sessionBusy()) return true;
+  }
+  return false;
+}
+
+/**
+ * 忙时切换会把 runtime 置空（事件不能再推进只读视图），
+ * 但侧栏的会话列表还要每秒刷新。列表本身与「正在看哪条」无关，
+ * 用任意一条活着的运行时来算即可 —— 停放中的实例照样知道全部会话。
+ */
+function anyLiveRuntime(): PiRuntime | null {
+  return runtime ?? [...parked.values()][0] ?? null;
+}
 
 /** 只有当前正在看的运行时才能往界面推事件。停在一边的会话继续跑，但不改当前画面。 */
 function pushFrom(source: PiRuntime, e: RuntimeEvent) {
@@ -525,6 +567,14 @@ app.whenReady().then(async () => {
       if (!runtime || !identityOk) {
         const r = await handlePiStart(null, { tenantId: entry.tenantId, conversationId: entry.conversationId });
         if (!r.ok) throw new Error(r.error ?? "start failed");
+        /*
+         * 有任务在跑时 pi:start 只返回 viewedOnly（只换视图，不建 runtime）。
+         * 这时没有可投递 prompt 的实例 —— 硬抛错让调度器记成失败，
+         * 不能把消息打进别的会话，更不能在 null 上调 prompt。
+         */
+        if ("viewedOnly" in r && r.viewedOnly) {
+          throw new Error("另一条会话还在执行，定时任务已跳过本轮（未发送）");
+        }
       }
       await runtime!.prompt(entry.prompt);
       return "已发送";
@@ -849,6 +899,25 @@ app.whenReady().then(async () => {
           linkPeers();
         }
 
+        /*
+         * 还有任务在跑时，禁止新建 runtime。
+         *
+         * 停放只是不拆旧实例。后面的 new PiRuntime + start() 仍会初始化
+         * 一份新的 agent session，SDK 这一步会 abort 进程里正在跑的脚本。
+         * 用户看到的就是切走后「Script aborted: This operation was aborted」。
+         * 这里只换视图：目标会话的历史走只读，等那条跑完再切回来接原实例。
+         * 冷启动（一个活着的 runtime 都没有）不受这条限制。
+         */
+        if (anyRuntimeBusy()) {
+          return {
+            ok: true as const,
+            workspace: "",
+            tenantId,
+            conversationId,
+            viewedOnly: true as const,
+          };
+        }
+
         runtime?.dispose();
 
         let created!: PiRuntime;
@@ -969,7 +1038,14 @@ app.whenReady().then(async () => {
   ipcMain.handle("pi:start", handlePiStart);
 
   ipcMain.handle("pi:prompt", async (_e, text: string) => {
-    if (!runtime) return { ok: false, error: "Pi Runtime 未启动" };
+    if (!runtime) {
+      return {
+        ok: false,
+        error: anyRuntimeBusy()
+          ? "另一条会话还在执行，等它结束后再发送"
+          : "Pi Runtime 未启动",
+      };
+    }
     try {
       /**
        * 脱敏代理（ADR-0013 P0）：开关默认关，关=零开销早退。
@@ -1018,7 +1094,12 @@ app.whenReady().then(async () => {
   ipcMain.handle("pi:thinking:get", () => runtime?.thinkingLevel() ?? null);
 
   ipcMain.handle("pi:abort", async () => {
-    await runtime?.abort();
+    /*
+     * 只中止当前正在看的这一条。
+     * 没有 runtime 说明正在看的是只读历史，停靠中的任务不能被顺手 abort。
+     */
+    if (!runtime) return { ok: true as const, skipped: true as const };
+    await runtime.abort();
     return { ok: true as const };
   });
 
@@ -1317,7 +1398,20 @@ app.whenReady().then(async () => {
     },
   );
 
-  ipcMain.handle("cerebro:history", (): HistoryMessage[] => runtime?.history() ?? []);
+  ipcMain.handle("cerebro:history", (_e, req?: { conversationId?: string; projectId?: string }): HistoryMessage[] => {
+    const id = String(req?.conversationId ?? "").trim();
+    if (!id) return runtime?.history() ?? [];
+    const viewing = runtime?.conversationKey() === id || runtime?.conversationKey().endsWith(`::${id}`);
+    if (viewing) return runtime?.history() ?? [];
+    const parkedHit = [...parked.values()].find((rt) => rt.conversationKey() === id || rt.conversationKey().endsWith(`::${id}`));
+    if (parkedHit) return parkedHit.history();
+    const root = projectRootFor(String(req?.projectId ?? ""), identity.tenantId);
+    return readConversationHistory({
+      tenantId: identity.tenantId,
+      conversationId: id,
+      projectRoot: root,
+    });
+  });
 
   /**
    * 可用技能（skills）。输入框 `/` 补全的数据源。
@@ -2098,7 +2192,7 @@ app.whenReady().then(async () => {
   ipcMain.handle("pi:models", (): ModelSnapshot[] => runtime?.listModels() ?? []);
 
   /** 磁盘上真实存在的会话目录。 */
-  ipcMain.handle("cerebro:conversations", (): ConversationSnapshot[] => runtime?.listConversations() ?? []);
+  ipcMain.handle("cerebro:conversations", (): ConversationSnapshot[] => anyLiveRuntime()?.listConversations() ?? []);
 
   /* ─────────── 项目（Project） ─────────── */
 

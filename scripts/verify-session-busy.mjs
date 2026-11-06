@@ -62,8 +62,13 @@ test("切会话不拆正在跑的运行时", () => {
     .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//") && !line.trim().startsWith("/*"))
     .join("\n");
   assert.match(code, /parkRuntime\(current\)/);
+  assert.match(code, /anyRuntimeBusy\(\)/);
+  assert.match(code, /viewedOnly/);
   assert.doesNotMatch(code, /current\.dispose\(\)/);
   assert.doesNotMatch(code, /adoptConversation\(/);
+  const busyAt = code.indexOf("if (anyRuntimeBusy())");
+  const createAt = code.indexOf("new PiRuntime");
+  assert.ok(busyAt !== -1 && createAt !== -1 && busyAt < createAt, "忙时检查必须在新建 runtime 之前");
   const adoptAt = runtime.indexOf("async adoptConversation");
   assert.notEqual(adoptAt, -1);
   const adoptCode = runtime.slice(adoptAt, adoptAt + 1800)
@@ -72,6 +77,18 @@ test("切会话不拆正在跑的运行时", () => {
     .join("\n");
   assert.match(adoptCode, /this\.sessionBusy\(\)/);
   assert.doesNotMatch(adoptCode, /this\.session\.isStreaming \|\|/);
+});
+
+test("中止只打当前正在看的会话，历史可按会话只读", () => {
+  const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
+  const abortAt = main.indexOf('ipcMain.handle("pi:abort"');
+  assert.notEqual(abortAt, -1);
+  const abortBody = main.slice(abortAt, abortAt + 500);
+  assert.match(abortBody, /if \(!runtime\) return/);
+  assert.match(abortBody, /runtime\.abort\(\)/);
+  assert.match(main, /readConversationHistory\(/);
+  assert.match(runtime, /export function readConversationHistory/);
+  assert.doesNotMatch(sliceFn(runtime, "export function readConversationHistory"), /SessionManager/);
 });
 
 test("侧栏状态是文字，不是只有色点", () => {

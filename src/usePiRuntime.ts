@@ -196,6 +196,10 @@ export function usePiRuntime(opts: {
   const onAgentResolvedRef = useRef(opts.onAgentResolved);
   onAgentResolvedRef.current = opts.onAgentResolved;
   const [conn, setConn] = useState<ConnState>("idle");
+  /** 只读查看：目标会话没挂 runtime，主区显示的是它的历史。发消息必须被拦。 */
+  const [viewingOnly, setViewingOnly] = useState(false);
+  const viewingOnlyRef = useRef(false);
+  viewingOnlyRef.current = viewingOnly;
   /** 给 start() 读，避免把 conn 放进依赖导致每次切会话重建回调。 */
   const connRef = useRef<ConnState>("idle");
   connRef.current = conn;
@@ -407,10 +411,14 @@ export function usePiRuntime(opts: {
    * 本进程内新增的消息已经由事件流实时画出来了，再回填一次会重复。
    * 判据是"界面当前是否为空" —— 空则回填，非空说明事件流已在管。
    */
-  const hydrateHistory = useCallback(async (opts?: { force?: boolean }) => {
+  const hydrateHistory = useCallback(async (opts?: { force?: boolean; conversationId?: string; projectId?: string }) => {
     const b = bridge();
     if (!b) return 0;
-    const hist = await b.history();
+    const hist = await b.history(
+      opts?.conversationId
+        ? { conversationId: opts.conversationId, projectId: opts.projectId }
+        : undefined,
+    );
     if (!hist.length) return 0;
     let filled = 0;
     setBlocks((prev) => {
@@ -918,7 +926,7 @@ export function usePiRuntime(opts: {
     tenantId?: string;
     conversationId?: string;
     projectId?: string;
-  }) => {
+  }): Promise<boolean | "view"> => {
     const b = bridge();
     if (!b) {
       setConn("unavailable");
@@ -941,6 +949,15 @@ export function usePiRuntime(opts: {
      */
     await settingsLoaded.current?.catch(() => null);
     const r = await b.start({ ...opts, trust: trustRef.current });
+    if (r.ok && r.viewedOnly) {
+      /*
+       * 只读查看：另一条会话还在跑，主进程拒绝新建 runtime。
+       * 连接态不能动（当前挂着的那条还在工作），只提示用户这是历史视图。
+       */
+      setConn("ready");
+      setViewingOnly(true);
+      return "view";
+    }
     if (r.ok) {
       setWorkspace(r.workspace);
       setConn("ready");
@@ -1013,6 +1030,17 @@ export function usePiRuntime(opts: {
         const preset = (await bridge()?.settings?.())?.agents.find((a) => a.id === intent.agentId);
         if (preset) await applyPreset(preset);
       }
+    }
+    /**
+     * 只读查看时主区是另一条会话的历史。
+     * 这里必须拦下：发出的消息会打进正在挂着的另一条 runtime。
+     */
+    if (viewingOnlyRef.current) {
+      setBlocks((prev) => [...prev, {
+        id: nextId(), kind: "error", at: Date.now(),
+        text: "这条会话正在被只读查看（另一条任务还在执行），等它结束后再发送",
+      }]);
+      return;
     }
     const clean = text.trim();
     setBlocks((prev) => [...prev, { id: nextId(), kind: "user", text: clean, at: Date.now() }]);
@@ -1202,6 +1230,11 @@ export function usePiRuntime(opts: {
   }, [refresh]);
 
   const abort = useCallback(async () => {
+    /*
+     * 只读查看时主区是历史，不是正在执行的轮次。
+     * 中止按钮点下去必须打当前挂着的 runtime，而不是什么都没有。
+     */
+    if (viewingOnlyRef.current) return;
     await bridge()?.abort();
     setStreaming(false);
     setAborted(true);
@@ -1382,16 +1415,24 @@ export function usePiRuntime(opts: {
      * 切走时先清画面上的卡。目标会话如果还停着审批，
      * start() 会在历史回填之前把原来那张卡放回来。
      */
-    setApprovals([]);
-    approvalMeta.current.clear();
-    setStreaming(false);
     const b = bridge();
     if (b) await b.saveSettings({ conversationId });
-    const ok = await start({ conversationId, projectId });
-    if (ok) {
-      await refresh();
+    const started = await start({ conversationId, projectId });
+    if (started) {
+      const viewedOnly = started === "view";
+      setViewingOnly(viewedOnly);
+      if (!viewedOnly) {
+        setApprovals([]);
+        approvalMeta.current.clear();
+        setStreaming(false);
+        await refresh();
+      }
       // 切会话必须 force：界面刚被清空，历史是唯一内容来源
-      await hydrateHistory({ force: true });
+      await hydrateHistory(
+        viewedOnly
+          ? { force: true, conversationId, projectId }
+          : { force: true },
+      );
       /**
        * ★ 会话绑定专家：切进会话后自动应用它名下的专家。
        *
@@ -1401,9 +1442,11 @@ export function usePiRuntime(opts: {
        * onAgentResolved 由 App 层注入（读 SessionMeta + 当前专家表，
        * 返回要应用的 preset 或 null 表示保持现状）。
        */
-      const target = await onAgentResolvedRef.current?.(conversationId);
+      const target = viewedOnly ? null : await onAgentResolvedRef.current?.(conversationId);
       if (target) await applyPreset(target);
-      const pending = await b?.pendingApprovals().catch(() => []) ?? [];
+      const pending = viewedOnly
+        ? []
+        : await b?.pendingApprovals().catch(() => []) ?? [];
       if (pending.length) {
         setApprovals(pending.map((a) => ({
           id: a.id,
@@ -1425,7 +1468,7 @@ export function usePiRuntime(opts: {
         });
       }
     }
-    return ok;
+    return started === true;
   }, [start, refresh, hydrateHistory]);
   switchConversationRef.current = switchConversation;
 
@@ -1701,7 +1744,7 @@ export function usePiRuntime(opts: {
       const c = await b.newProjectConversation(r.project.id);
       if (c.ok) {
         const ok = await start({ conversationId: c.conversationId, projectId: r.project.id });
-        if (ok) {
+        if (ok === true) {
           await refresh();
           await hydrateHistory({ force: true });
         }
@@ -1739,7 +1782,7 @@ export function usePiRuntime(opts: {
     const c = await b.newProjectConversation(projectId);
     if (!c.ok) return c;
     const ok = await start({ conversationId: c.conversationId, projectId });
-    if (ok) {
+    if (ok === true) {
       await refresh();
       await hydrateHistory({ force: true });
     }
@@ -2159,7 +2202,7 @@ export function usePiRuntime(opts: {
   const tasks = useMemo<DerivedTask[]>(() => deriveTasks(blocks, streaming, turnEndedAt), [blocks, streaming, turnEndedAt]);
 
   return {
-    conn, error, workspace, blocks, ctx, stats, streaming, trust,
+    conn, error, workspace, blocks, ctx, stats, streaming, trust, viewingOnly,
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
     start, send, steer, setThinkingLevel, abort, aborted, selfReview, gate, bypass, taskList, compact, undo, setTrust, setTools, applyPreset, saveSettings,
     listCheckpoints, rewind,

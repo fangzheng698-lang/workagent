@@ -4491,120 +4491,7 @@ export class PiRuntime {
   history(): HistoryMessage[] {
     const sm = this.session?.sessionManager;
     if (!sm) return [];
-    const out: HistoryMessage[] = [];
-
-    for (const entry of sm.getEntries()) {
-      if (entry.type === "compaction") {
-        out.push({ kind: "notice", text: "（此处上下文已压缩）", at: entry.timestamp });
-        continue;
-      }
-      if (entry.type !== "message") continue;
-
-      const msg = entry.message as {
-        role?: string;
-        content?: unknown;
-        toolName?: string;
-        toolCallId?: string;
-        isError?: boolean;
-        command?: string;
-        output?: string;
-      };
-      const role = msg.role;
-      const at = entry.timestamp;
-
-      if (role === "user") {
-        const text = flattenContent(msg.content);
-        if (text) out.push({ kind: "user", text, at });
-        continue;
-      }
-
-      if (role === "assistant") {
-        /**
-         * assistant 的 content 是**内容块数组**，典型形态：
-         *   [{ type:"thinking", thinking:"..." },
-         *    { type:"text", text:"..." },
-         *    { type:"toolCall", name:"bash", arguments:{...} }]
-         *
-         * 之前只做 flatten 取 text，结果这套会话里 assistant 全是
-         * 纯 toolCall（没有 text 块）→ 一条都没被导出，
-         * 界面上只剩用户的提问和工具结果，看着像"模型从没回过话"。
-         * 实测（2026-10-21）：文件里 assistant 有 9 条，history() 返回 0 条。
-         *
-         * 现在按块类型分别处理：text 出 assistant 块、toolCall 出 tool 块
-         * （与实时事件流的视觉一致）、thinking 默认丢弃但保留可读提示。
-         */
-        const blocks = Array.isArray(msg.content) ? msg.content : [];
-        const texts: string[] = [];
-        /** 本轮 assistant 消息里的推理段（按出现顺序拼接）。 */
-        const thoughts: string[] = [];
-        for (const c of blocks) {
-          if (!c || typeof c !== "object") continue;
-          const o = c as { type?: string; thinking?: string; text?: string; name?: string; arguments?: unknown };
-          if (o.type === "text" && typeof o.text === "string" && o.text.trim()) {
-            texts.push(o.text);
-          } else if (o.type === "thinking" && typeof o.thinking === "string" && o.thinking.trim()) {
-            /**
-             * 推理段：**保留原文**，作为可折叠的 history 块回填。
-             *
-             * 这里改掉了原先"thinking 默认丢弃"的决定。原因是那条规则只
-             * 在"没有对应展示位"时才成立 —— 而对话正文早就有 ProcessBlock
-             * （可折叠、结束后自动收起），丢弃它反而造成：
-             * 切页/重开之后，用户明明记得模型想过一段，界面上却什么都没有，
-             * 与"后续可以展开看全文"的预期不符。
-             *
-             * 注意分工：
-             *   · 本地 session 文件（Pi 自己写的）本来就含 thinking —— 我们
-             *     只是不再把它过滤掉，**没有新增任何落盘**。
-             *   · trace.jsonl（我们的证据链）仍然只记元数据，不进原文。
-             * 两者是不同文件，别把这条当成"允许往 trace 里写原文"。
-             */
-            thoughts.push(o.thinking);
-          } else if (o.type === "toolCall" && o.name) {
-            // 工具调用：名字 + 参数摘要（参数是对象，取最有信息量的字段）
-            out.push({
-              kind: "tool",
-              at,
-              tool: { name: o.name, arg: summarizeArgs(o.arguments), ok: true },
-            });
-          }
-        }
-        /**
-         * 思考块放在本轮文本**之前** —— 与实时渲染顺序一致
-         * （过程在上、答复在下），否则回填后会看起来"先有答案后有思路"。
-         */
-        if (thoughts.length) {
-          out.push({ kind: "thinking", text: thoughts.join("\n\n"), at });
-        }
-        if (texts.length) out.push({ kind: "assistant", text: texts.join("\n\n"), at });
-        continue;
-      }
-
-      // 工具结果消息：Pi 用 role:"tool" 或 "toolResult"，两种都收
-      if (role === "tool" || role === "toolResult" || role === "tool_result") {
-        out.push({
-          kind: "tool",
-          at,
-          tool: {
-            name: msg.toolName ?? "tool",
-            arg: "",
-            ok: !msg.isError,
-            result: flattenContent(msg.content).slice(0, 600),
-          },
-        });
-        continue;
-      }
-
-      // `!` 命令的产物
-      if (role === "bashExecution" && msg.command) {
-        out.push({
-          kind: "tool",
-          at,
-          tool: { name: "bash", arg: msg.command, ok: true, result: (msg.output ?? "").slice(0, 600) },
-        });
-      }
-    }
-
-    return out;
+    return historyFromEntries(sm.getEntries() as Array<{ type?: string; timestamp?: string; message?: unknown }>);
   }
 
   /** Pi 的模型注册表。session 自带 modelRuntime，所以有无网关都能拿到。 */
@@ -12038,6 +11925,179 @@ function taskListToolFor(rt: { taskListState(): TaskListState; setTaskList(next:
     get: () => rt.taskListState(),
     set: (next) => rt.setTaskList(next),
   });
+}
+
+/**
+ * 只读一条还没挂上 runtime 的会话历史。
+ *
+ * 不能用 SessionManager.continueRecent：目录空时它会新建会话文件，
+ * 目录里已有文件时它还会改写。正在跑的会话文件只能读，不能打开成管理器。
+ * 读不到就返回空，调用方显示空白历史，不因此去新建 runtime。
+ */
+function newestSessionFile(dir: string): string {
+  try {
+    const files = fs.readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl"))
+      .map((name) => {
+        const full = path.join(dir, name);
+        return { full, mtime: fs.statSync(full).mtimeMs };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+    return files[0]?.full ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function readConversationHistory(input: {
+  tenantId: string;
+  conversationId: string;
+  projectRoot?: string;
+}): HistoryMessage[] {
+  const ws = sessionWorkspace({
+    tenantId: input.tenantId,
+    conversationId: input.conversationId,
+    projectRoot: input.projectRoot,
+  });
+  if (!ws) return [];
+  const sessionDir = path.join(ws, ".cerebro", "sessions");
+  if (!fs.existsSync(sessionDir)) return [];
+  const file = newestSessionFile(sessionDir);
+  if (!file) return [];
+  let text = "";
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return [];
+  }
+  const entries: Array<{ type?: string; timestamp?: string; message?: unknown }> = [];
+  for (const line of text.split("\n")) {
+    const raw = line.trim();
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as { type?: string; timestamp?: string; message?: unknown };
+      if (parsed && typeof parsed === "object") entries.push(parsed);
+    } catch {
+      /* 正在写入的最后一行可能不完整，跳过，不碰文件 */
+    }
+  }
+  return historyFromEntries(entries);
+}
+
+function historyFromEntries(entries: Array<{ type?: string; timestamp?: string; message?: unknown }>): HistoryMessage[] {
+  const out: HistoryMessage[] = [];
+  for (const entry of entries) {
+    if (entry.type === "compaction") {
+      out.push({ kind: "notice", text: "（此处上下文已压缩）", at: entry.timestamp });
+      continue;
+    }
+    if (entry.type !== "message") continue;
+
+    const msg = entry.message as {
+      role?: string;
+      content?: unknown;
+      toolName?: string;
+      toolCallId?: string;
+      isError?: boolean;
+      command?: string;
+      output?: string;
+    };
+    const role = msg.role;
+    const at = entry.timestamp;
+
+    if (role === "user") {
+      const text = flattenContent(msg.content);
+      if (text) out.push({ kind: "user", text, at });
+      continue;
+    }
+
+    if (role === "assistant") {
+      /**
+       * assistant 的 content 是**内容块数组**，典型形态：
+       *   [{ type:"thinking", thinking:"..." },
+       *    { type:"text", text:"..." },
+       *    { type:"toolCall", name:"bash", arguments:{...} }]
+       *
+       * 之前只做 flatten 取 text，结果这套会话里 assistant 全是
+       * 纯 toolCall（没有 text 块）→ 一条都没被导出，
+       * 界面上只剩用户的提问和工具结果，看着像"模型从没回过话"。
+       * 实测（2026-10-21）：文件里 assistant 有 9 条，history() 返回 0 条。
+       *
+       * 现在按块类型分别处理：text 出 assistant 块、toolCall 出 tool 块
+       * （与实时事件流的视觉一致）、thinking 默认丢弃但保留可读提示。
+       */
+      const blocks = Array.isArray(msg.content) ? msg.content : [];
+      const texts: string[] = [];
+      /** 本轮 assistant 消息里的推理段（按出现顺序拼接）。 */
+      const thoughts: string[] = [];
+      for (const c of blocks) {
+        if (!c || typeof c !== "object") continue;
+        const o = c as { type?: string; thinking?: string; text?: string; name?: string; arguments?: unknown };
+        if (o.type === "text" && typeof o.text === "string" && o.text.trim()) {
+          texts.push(o.text);
+        } else if (o.type === "thinking" && typeof o.thinking === "string" && o.thinking.trim()) {
+          /**
+           * 推理段：**保留原文**，作为可折叠的 history 块回填。
+           *
+           * 这里改掉了原先"thinking 默认丢弃"的决定。原因是那条规则只
+           * 在"没有对应展示位"时才成立 —— 而对话正文早就有 ProcessBlock
+           * （可折叠、结束后自动收起），丢弃它反而造成：
+           * 切页/重开之后，用户明明记得模型想过一段，界面上却什么都没有，
+           * 与"后续可以展开看全文"的预期不符。
+           *
+           * 注意分工：
+           *   · 本地 session 文件（Pi 自己写的）本来就含 thinking —— 我们
+           *     只是不再把它过滤掉，**没有新增任何落盘**。
+           *   · trace.jsonl（我们的证据链）仍然只记元数据，不进原文。
+           * 两者是不同文件，别把这条当成"允许往 trace 里写原文"。
+           */
+          thoughts.push(o.thinking);
+        } else if (o.type === "toolCall" && o.name) {
+          // 工具调用：名字 + 参数摘要（参数是对象，取最有信息量的字段）
+          out.push({
+            kind: "tool",
+            at,
+            tool: { name: o.name, arg: summarizeArgs(o.arguments), ok: true },
+          });
+        }
+      }
+      /**
+       * 思考块放在本轮文本**之前** —— 与实时渲染顺序一致
+       * （过程在上、答复在下），否则回填后会看起来"先有答案后有思路"。
+       */
+      if (thoughts.length) {
+        out.push({ kind: "thinking", text: thoughts.join("\n\n"), at });
+      }
+      if (texts.length) out.push({ kind: "assistant", text: texts.join("\n\n"), at });
+      continue;
+    }
+
+    // 工具结果消息：Pi 用 role:"tool" 或 "toolResult"，两种都收
+    if (role === "tool" || role === "toolResult" || role === "tool_result") {
+      out.push({
+        kind: "tool",
+        at,
+        tool: {
+          name: msg.toolName ?? "tool",
+          arg: "",
+          ok: !msg.isError,
+          result: flattenContent(msg.content).slice(0, 600),
+        },
+      });
+      continue;
+    }
+
+    // `!` 命令的产物
+    if (role === "bashExecution" && msg.command) {
+      out.push({
+        kind: "tool",
+        at,
+        tool: { name: "bash", arg: msg.command, ok: true, result: (msg.output ?? "").slice(0, 600) },
+      });
+    }
+  }
+
+  return out;
 }
 
 /** 参数摘要：只取最有信息量的一个字段，避免把整个 input 灌给 UI。 */

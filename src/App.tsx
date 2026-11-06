@@ -335,7 +335,8 @@ export default function App() {
     setSessionMeta(next);
     saveMeta(localStorage, sessionMetaKey(tenantId), next);
   };
-  const activeConv = rt.conversations.find((c) => c.active);
+  const viewedId = rt.settings?.conversationId || rt.snapshot?.conversationId || "";
+  const activeConv = rt.conversations.find((c) => c.id === viewedId) ?? rt.conversations.find((c) => c.active);
   const activeConvId = activeConv?.id ?? "";
   /** 右缘只列当前会话的用户消息。别的会话走侧栏，不进这个窗口。 */
   const historyItems = buildTurnNav(rt.blocks);
@@ -345,17 +346,16 @@ export default function App() {
    */
   const localConfirm = rt.approvals.length > 0 || rt.skillDraft != null;
   const rowTone = (id: string): "confirming" | "running" | "" => {
-    if (id === activeConvId) {
-      if (localConfirm) return "confirming";
-      /*
-       * streaming 在工具轮之间会掉。主区还写着「正在处理」时，
-       * 侧栏必须仍是执行中，不能只看这一拍的 streaming。
-       */
-      const toolOpen = rt.blocks.some((b) => b.kind === "tool" && b.call?.phase === "running");
-      if (rt.streaming || toolOpen) return "running";
-    }
     const marked = rt.conversations.find((c) => c.id === id)?.activity;
     if (marked === "confirming" || marked === "running") return marked;
+    /*
+     * 只读查看时，主区的历史块不是这条会话的执行态。
+     * 星标只跟主进程记下的 activity 走，避免看历史的那一行被标成正在跑。
+     */
+    if (id === activeConvId && rt.streaming) {
+      if (localConfirm) return "confirming";
+      return "running";
+    }
     return "";
   };
   /**

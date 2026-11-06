@@ -817,7 +817,7 @@ export interface CerebroBridge {
   expertsImport(dir: string): Promise<{ ok: boolean; preset?: unknown; error?: string }>;
 
   start(opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }): Promise<
-    | { ok: true; workspace: string; tenantId: string; conversationId: string; model?: string }
+    | { ok: true; workspace: string; tenantId: string; conversationId: string; model?: string; viewedOnly?: boolean }
     | { ok: false; error: string }
   >;
   prompt(text: string): Promise<{ ok: true } | { ok: false; error: string }>;
@@ -862,7 +862,7 @@ export interface CerebroBridge {
   snapshot(): Promise<RuntimeSnapshot | null>;
   /** 轨迹事件流（只读投影，回放/导出用）。 */
   trajectory(): Promise<TrajectoryView>;
-  history(): Promise<HistoryMessage[]>;
+  history(req?: { conversationId?: string; projectId?: string }): Promise<HistoryMessage[]>;
   skills(): Promise<SkillInfo[]>;
   /** 技能域过滤的真实结果（总数 / 保留 / 被隐去的条目 / 是否 fail-open）。 */
   skillFilterInfo(): Promise<{

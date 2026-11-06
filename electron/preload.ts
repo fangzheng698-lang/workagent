@@ -66,7 +66,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   exportTrajectory: () => ipcRenderer.invoke("cerebro:trajectory:export"),
 
   /** 历史消息（恢复的会话不回放事件，必须单独读）。 */
-  history: () => ipcRenderer.invoke("cerebro:history"),
+  history: (req?: { conversationId?: string; projectId?: string }) => ipcRenderer.invoke("cerebro:history", req),
 
   /** 可用技能（`/` 补全的数据源）。**已按智能体技能域过滤**。 */
   skills: () => ipcRenderer.invoke("cerebro:skills"),
