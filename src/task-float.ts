@@ -44,6 +44,15 @@ export function taskFloatDoneCount(items: TaskFloatItem[]): number {
 }
 
 /**
+ * 圆只在还有事可做时出现。
+ * 全部完成、或清单被清空，都不再占角落 —— 做完了再留一颗圆是噪声。
+ * 有一项还在 pending / doing，才继续显示。
+ */
+export function taskFloatVisible(items: TaskFloatItem[]): boolean {
+  return items.some((it) => it.status !== "done");
+}
+
+/**
  * 审批卡和任务卡都钉在输入框上方。
  * 审批是阻断操作（不点就超时拒绝），任务卡只是进度。两者同时出现时任务卡让位。
  */

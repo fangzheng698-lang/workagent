@@ -2237,8 +2237,12 @@ export function usePiRuntime(opts: {
 /**
  * 对话块 → 任务列表。
  *
- * 一次用户提问 = 一个任务。工具调用数、拦截数、失败与否都从块里数出来，
- * 起止时间取块本身的落块时间 —— 没有任何一项是估的。
+ * 一次用户提问 = 一个任务。工具调用数、拦截数从块里数出来。
+ *
+ * 一轮已经结束（下一条用户消息出现，或当前不在流式中）就是已完成。
+ * 工具报错只计入「失败次数」，不把整段对话打成失败 —— 中途一次工具
+ * 失败、后面照常答完，用户看到的是结束了的对话，不是失败任务。
+ * 只有整轮以 error 块收场、且之后没有助手正文，才标失败。
  */
 export function deriveTasks(blocks: ChatBlock[], streaming: boolean, turnEndedAt: number | null): DerivedTask[] {
   const out: DerivedTask[] = [];
@@ -2260,19 +2264,21 @@ export function deriveTasks(blocks: ChatBlock[], streaming: boolean, turnEndedAt
     if (b.kind === "tool" && b.call) {
       cur.tools += 1;
       if (b.call.blocked) cur.blocked += 1;
-      if (b.call.phase === "error" && !b.call.blocked) cur.status = "失败";
     }
     if (b.kind === "error") cur.status = "失败";
+    if (b.kind === "assistant" && b.text?.trim() && cur.status === "失败") {
+      cur.status = "运行中";
+    }
   }
-  // 收尾：最后一个任务的结束时间取真实 turn-end 时间
-  const last = out[out.length - 1];
-  if (last) {
-    if (turnEndedAt && turnEndedAt >= last.startedAt) {
-      last.endedAt = turnEndedAt;
-      if (last.status === "运行中") last.status = "已完成";
-    } else if (!streaming && last.status === "运行中") {
-      last.status = "已完成";
-      last.endedAt = last.startedAt;
+  if (!streaming) {
+    for (let i = 0; i < out.length; i++) {
+      const cur = out[i];
+      if (cur.status === "失败") continue;
+      const next = out[i + 1];
+      cur.status = "已完成";
+      cur.endedAt = next
+        ? next.startedAt
+        : (turnEndedAt != null && turnEndedAt >= cur.startedAt ? turnEndedAt : cur.startedAt);
     }
   }
   return out.reverse();
