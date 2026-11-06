@@ -227,9 +227,9 @@ export function usePiRuntime(opts: {
    * 闭包里直接调会拿到暂时性死区里的 const。用 ref 转发：
    * 两者定义完后立刻写入，send 执行时读到的就是最新的。
    */
-  const switchConversationRef = useRef<(id: string, projectId?: string) => Promise<boolean>>(
-    async () => false,
-  );
+  const switchConversationRef = useRef<
+    (id: string, projectId?: string) => Promise<boolean | "view">
+  >(async () => false);
   const newProjectConversationRef = useRef<
     (projectId: string) => Promise<{ ok: boolean }>
   >(async () => ({ ok: false }));
@@ -953,12 +953,19 @@ export function usePiRuntime(opts: {
       /*
        * 只读查看：另一条会话还在跑，主进程拒绝新建 runtime。
        * 连接态不能动（当前挂着的那条还在工作），只提示用户这是历史视图。
+       *
+       * ref 必须同步写：setViewingOnly 要等下一次渲染才更新 ref，
+       * 而 send() 可能在同一个事件循环里就被触发（点了会话立刻发消息），
+       * 晚一拍就会把消息打进另一条 runtime。
        */
       setConn("ready");
+      viewingOnlyRef.current = true;
       setViewingOnly(true);
       return "view";
     }
     if (r.ok) {
+      viewingOnlyRef.current = false;
+      setViewingOnly(false);
       setWorkspace(r.workspace);
       setConn("ready");
       /**
@@ -1009,10 +1016,14 @@ export function usePiRuntime(opts: {
     if (pendingNew.current) {
       const intent = pendingNew.current;
       pendingNew.current = null;
-      const ok = intent.projectId
+      const switched = intent.projectId
         ? (await newProjectConversationRef.current(intent.projectId)).ok
         : await switchConversationRef.current(`task-${Date.now()}`);
-      if (!ok) {
+      /**
+       * `"view"` 不等于新建成功：另一条会话还挂着审批/执行，主进程只给了
+       * 只读历史。这时候不能把消息发出去 —— 它会打进另一条 runtime。
+       */
+      if (switched !== true) {
         pendingNew.current = intent;
         setBlocks((prev) => [...prev, {
           id: nextId(), kind: "error", at: Date.now(),
@@ -1406,7 +1417,10 @@ export function usePiRuntime(opts: {
    * 于是"点开项目里的会话"实际切到另一个（可能不存在的）目录，
    * 表现为历史空白、文件工具写到错的地方。
    */
-  const switchConversation = useCallback(async (conversationId: string, projectId?: string) => {
+  const switchConversation = useCallback(async (
+    conversationId: string,
+    projectId?: string,
+  ): Promise<boolean | "view"> => {
     /* 用户主动去了别的会话 = 放弃那个还没开口的新任务 */
     pendingNew.current = null;
     setBlocks([]);
@@ -1416,17 +1430,33 @@ export function usePiRuntime(opts: {
      * start() 会在历史回填之前把原来那张卡放回来。
      */
     const b = bridge();
-    if (b) await b.saveSettings({ conversationId });
+    /**
+     * 写盘结果必须同步回本地 settings 镜像。
+     *
+     * App 的 activeConvId 读 rt.settings.conversationId。以前这里只调 bridge，
+     * 不 setSettings —— 切到 B 后界面仍认为"正在看 A"，于是「会话需要你的确认」
+     * 横幅被判成当前会话自己等确认而不渲染，侧栏高亮也留在 A。
+     */
+    if (b) {
+      const next = await b.saveSettings({ conversationId });
+      if (next) setSettings(next);
+    }
     const started = await start({ conversationId, projectId });
     if (started) {
       const viewedOnly = started === "view";
+      viewingOnlyRef.current = viewedOnly;
       setViewingOnly(viewedOnly);
-      if (!viewedOnly) {
-        setApprovals([]);
-        approvalMeta.current.clear();
-        setStreaming(false);
-        await refresh();
-      }
+      /**
+       * 只读视图的主区是 B 的历史，A 的审批卡不能画在这里：
+       * viewedOnly 时主进程 runtime 为 null，卡上的「允许/拒绝」根本递不到 A。
+       * 清掉卡片，改由顶部横幅把人带回 A 再恢复原卡。
+       */
+      setApprovals([]);
+      approvalMeta.current.clear();
+      setStreaming(false);
+      /** 列表刷新不能省：横幅的黄点数据来自 conversations[].activity。 */
+      if (viewedOnly) await refreshList();
+      else await refresh();
       // 切会话必须 force：界面刚被清空，历史是唯一内容来源
       await hydrateHistory(
         viewedOnly
@@ -1468,8 +1498,12 @@ export function usePiRuntime(opts: {
         });
       }
     }
-    return started === true;
-  }, [start, refresh, hydrateHistory]);
+    /**
+     * `"view"` 也是切换成功，只是只读查看。返回 false 会让上层弹
+     * 「切换失败：未知错误」（实测 2026-11-07：停在审批卡的会话切走必现）。
+     */
+    return started;
+  }, [start, refresh, refreshList, hydrateHistory]);
   switchConversationRef.current = switchConversation;
 
   /**
