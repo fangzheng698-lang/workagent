@@ -281,13 +281,23 @@ export default function App() {
    */
   const switchConversation = async (id: string) => {
     setBusy(id);
-    const ok = await rt.switchConversation(id);
+    const r = await rt.switchConversation(id);
+    const ok = r !== false;
     if (ok) {
       setIsHome(false);
       setHomeByUser(false);
       setPage("新建任务");
     }
-    notify(ok ? `已切换到会话 ${id}` : `切换失败：${rt.error || "未知错误"}`);
+    /**
+     * `"view"` 是切换成功，只是另一条会话还挂审批/执行，主区显示只读历史。
+     * 以前 usePiRuntime 把 view 当失败返回 false，于是弹「切换失败：未知错误」，
+     * 而且页面不复位，用户以为切会话功能坏了。
+     */
+    notify(!ok
+      ? `切换失败：${rt.error || "未知错误"}`
+      : r === "view"
+        ? `已查看会话 ${id}（只读：另一条会话仍在执行或等你确认）`
+        : `已切换到会话 ${id}`);
     setBusy("");
   };
 
@@ -377,10 +387,11 @@ export default function App() {
     const current = rt.snapshot?.conversationId ?? activeConvId;
     if (id === current) {
       const other = rt.conversations.find((c) => c.id !== id);
-      const ok = other
+      /** 只读查看不算"切走"：old runtime 还挂着这条会话，不能删。 */
+      const switched = other
         ? await rt.switchConversation(other.id, projectIdFromPath("", other.path) ?? undefined)
         : await rt.switchConversation(`task-${Date.now()}`);
-      if (!ok) {
+      if (switched !== true) {
         notify("先切走当前会话失败，未能删除");
         return;
       }
@@ -599,14 +610,19 @@ export default function App() {
 
   const openProjectConversation = async (convId: string, projectId?: string) => {
     setBusy(convId);
-    const ok = await rt.switchConversation(convId, projectId);
+    const r = await rt.switchConversation(convId, projectId);
+    const ok = r !== false;
     if (ok) {
       setIsHome(false);
       setHomeByUser(false);
       /* 同 switchConversation：会话切过去了，视图也必须回到对话页 */
       setPage("新建任务");
     }
-    notify(ok ? `已切换到会话 ${convId}` : "切换失败");
+    notify(!ok
+      ? "切换失败"
+      : r === "view"
+        ? `已查看会话 ${convId}（只读：另一条会话仍在执行或等你确认）`
+        : `已切换到会话 ${convId}`);
     setBusy("");
   };
 
@@ -642,7 +658,7 @@ export default function App() {
     return (
       <ConversationRow key={c.id}
         convId={c.id}
-        className={`recent-item ${opts.sub ? "sub" : ""} ${c.active ? "selected" : ""} ${busy === c.id ? "busy" : ""} ${archived ? "archived" : ""} ${batchSelected.includes(c.id) ? "batched" : ""} ${tone}`}
+        className={`recent-item ${opts.sub ? "sub" : ""} ${c.id === activeConvId ? "selected" : ""} ${busy === c.id ? "busy" : ""} ${archived ? "archived" : ""} ${batchSelected.includes(c.id) ? "batched" : ""} ${tone}`}
         title={conversationListLabel(c.id, c.title)}
         preview={c.preview}
         where={opts.where}

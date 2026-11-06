@@ -90,6 +90,11 @@ const DEFAULT_BATCH = [
    * 让两条会话都弹出审批，再看黄、蓝、绿三种状态。
    */
   { name: "verify-session-status-e2e",    est: 90,  what: "同应用多会话：查看会话恢复原审批卡 / 黄蓝 / 结束回日期" },
+  /**
+   * 待审批会话切走时 viewedOnly 不能报成失败，且横幅必须能带回原审批卡。
+   * 纯源码门禁证明不了 toast/横幅/审批卡三者的真实位置，必须起真窗口。
+   */
+  { name: "verify-session-switch-approval-e2e", est: 60, what: "待审批会话切走：只读查看不报错 + 横幅带回原审批卡" },
 { name: "verify-sidebar-menu-e2e",      est: 60,  what: "侧栏三点菜单不白屏 / 悬停卡片正常字重 / 摘要慢滚" },
 { name: "verify-schedules-nav-e2e",     est: 45,  what: "定时任务是主导航独立页，设置页不再有该标签" },
 { name: "verify-schedules-page-e2e",    est: 75,  what: "定时任务页：双列卡片/筛选/搜索/开关/倒计时/批量/运行记录" },

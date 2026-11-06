@@ -97,8 +97,14 @@ test("侧栏状态是文字，不是只有色点", () => {
     .split("\n")
     .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//"))
     .join("\n");
-  assert.equal(code.split("title=\"运行中\"").length - 1, 3);
-  assert.equal(code.split("title=\"需要确认\"").length - 1, 3);
+  /*
+   * 05c21f4 把项目/最近/置顶/运行中四处的行渲染收敛进 renderSidebarConv，
+   * 这两个 title 现在各只出现一次，但四种入口都走同一段代码。
+   * 断言的语义是「状态点必须带文字」，不是「必须复制三份」——
+   * 跟着收敛改成 1，否则门禁会在无关的侧栏重构之后一直假红。
+   */
+  assert.equal(code.split("title=\"运行中\"").length - 1, 1);
+  assert.equal(code.split("title=\"需要确认\"").length - 1, 1);
   assert.match(code, /<RunMark \/>/);
 });
 
@@ -134,6 +140,45 @@ test("窗口按模型走：端点优先，规格表其次，未知不猜", async
   const unknown = resolveContextWindow("some-private-model");
   assert.equal(unknown.source, "unknown");
   assert.equal(unknown.window, 128_000);
+});
+
+/**
+ * 源码级接线：忙时只换视图（viewedOnly）不能把「切换成功」报成失败。
+ *
+ * 2026-11-07 实测：一条会话停在审批卡时 sessionBusy() 为真，
+ * pi:start 返回 viewedOnly；旧代码 `return started === true` 把 "view"
+ * 变成 false，App 弹「切换失败：未知错误」且不复位移图，
+ * 于是「会话需要你的确认」横幅永远不出现（activeConvId 还停在 A）。
+ * 断言必须先剥注释，否则注释里写一遍修复说明就会恒真。
+ */
+test("只读查看算切换成功，且审批横幅的数据源跟着正在看的会话走", () => {
+  const strip = (s) => s
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, " ");
+  const hook = fs.readFileSync(path.join(root, "src/usePiRuntime.ts"), "utf8");
+  const app = fs.readFileSync(path.join(root, "src/App.tsx"), "utf8");
+  const hookCode = strip(hook);
+  const appCode = strip(app);
+
+  /* ① view 语义必须原样往上返回，不能被 === true 吞掉 */
+  assert.match(hookCode, /Promise<boolean \| "view">/);
+  assert.doesNotMatch(hookCode, /return started === true/);
+  const sw = hookCode.slice(hookCode.indexOf("const switchConversation = useCallback"));
+  assert.match(sw.slice(0, 4200), /return started;/);
+  assert.match(appCode, /const r = await rt\.switchConversation\(id\)/);
+  assert.match(appCode, /r === "view"/);
+
+  /* ② settings 镜像必须就地更新，否则 activeConvId 还指向旧会话 */
+  assert.match(sw.slice(0, 4200), /const next = await b\.saveSettings\(\{ conversationId \}\)/);
+  assert.match(sw.slice(0, 4200), /if \(next\) setSettings\(next\)/);
+  assert.match(appCode, /c\.id === activeConvId \? "selected"/);
+
+  /* ③ 只读视图不能画旧会话的审批卡，且列表要刷新（横幅读 activity） */
+  assert.match(sw.slice(0, 4200), /setApprovals\(\[\]\)/);
+  assert.match(sw.slice(0, 4200), /if \(viewedOnly\) await refreshList\(\)/);
+  assert.match(hookCode, /viewingOnlyRef\.current = true/);
+  assert.match(appCode, /conversations\.filter\(\(c\) => rowTone\(c\.id\) === "confirming"\)/);
+  assert.match(appCode, /className="confirm-banner"/);
 });
 
 test("压缩成功且任务未收尾时会续跑，用户中止和手动压缩不续", () => {
