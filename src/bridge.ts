@@ -1111,6 +1111,8 @@ export interface CerebroBridge {
   approve(id: string, decision: "allow" | "always" | "deny"): Promise<{ ok: boolean }>;
   pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string }>>;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
+  /** 门禁专用：把当前 runtime 标成真在跑，验证新建 runtime 的忙态保护。 */
+  e2eHoldExecution?(on: boolean): Promise<{ ok: boolean; error?: string }>;
   e2eSeedSkillDraft?(input: {
     task: string;
     steps: string[];

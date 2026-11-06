@@ -214,11 +214,10 @@ const identity = {
 };
 
 /**
- * 任一活着的运行时还在跑或等确认，就不能再新建一份。
+ * 还有没做完的事（含停在审批卡上）——用于**拆 runtime 之前**。
  *
- * 新建会走 SDK 的会话初始化。那一步会把进程里正在跑的脚本 abort 掉，
- * 界面上就是「Script aborted: This operation was aborted」。
- * 空闲时才允许新建；忙时只换正在看的那一条，或只读历史。
+ * 拆掉一份还挂着确认卡的实例，那张卡就永远回不来了；所以等确认也算忙。
+ * 但不要拿这个判定去拦「新建另一条会话」，见 anyRuntimeExecuting。
  */
 /** 只读历史用的项目根。清单里没有这个项目就当未归属，不猜路径。 */
 function projectRootFor(projectId: string, tenantId: string): string | undefined {
@@ -239,6 +238,27 @@ function anyRuntimeBusy(): boolean {
   if (runtime?.sessionBusy()) return true;
   for (const rt of parked.values()) {
     if (rt.sessionBusy()) return true;
+  }
+  return false;
+}
+
+/**
+ * 新建 runtime 之前的唯一门禁。
+ *
+ * 42e5d91 修的是：新建 PiRuntime 会走 SDK 的 createAgentSession，
+ * 那一步把进程里正在跑的 codemode 脚本 abort 掉（worker 池按进程共享），
+ * 界面上就是「Script aborted: This operation was aborted」。这条保护必须留。
+ *
+ * 但它当初用 sessionBusy() 判忙，把「只挂着一张等人点的确认卡」也算了进去。
+ * 那种会话没有脚本在跑、也没有未完成的模型流，新建另一条不会打断它，
+ * 却让 8808a1a 的多会话审批（两条各自等确认）整个退化成只读查看。
+ * 所以这里只看真正在跑的态：等确认的会话会被 parkRuntime 留着，
+ * 切回来 takeParked 接回原实例，原卡原样重放。
+ */
+function anyRuntimeExecuting(): boolean {
+  if (runtime?.sessionExecuting()) return true;
+  for (const rt of parked.values()) {
+    if (rt.sessionExecuting()) return true;
   }
   return false;
 }
@@ -900,15 +920,17 @@ app.whenReady().then(async () => {
         }
 
         /*
-         * 还有任务在跑时，禁止新建 runtime。
+         * 真有脚本在跑时，禁止新建 runtime（Script aborted 保护）。
          *
          * 停放只是不拆旧实例。后面的 new PiRuntime + start() 仍会初始化
          * 一份新的 agent session，SDK 这一步会 abort 进程里正在跑的脚本。
-         * 用户看到的就是切走后「Script aborted: This operation was aborted」。
          * 这里只换视图：目标会话的历史走只读，等那条跑完再切回来接原实例。
-         * 冷启动（一个活着的 runtime 都没有）不受这条限制。
+         *
+         * 只停在审批卡的会话不在拦截范围内：没有脚本可 abort，它被 parkRuntime
+         * 留着，切回来 takeParked 接回原实例并 replayPendingApprovals。
+         * 否则「A 等确认时切到 B」会变成只读，两条会话没法各自等确认。
          */
-        if (anyRuntimeBusy()) {
+        if (anyRuntimeExecuting()) {
           return {
             ok: true as const,
             workspace: "",
@@ -1041,9 +1063,11 @@ app.whenReady().then(async () => {
     if (!runtime) {
       return {
         ok: false,
-        error: anyRuntimeBusy()
+        error: anyRuntimeExecuting()
           ? "另一条会话还在执行，等它结束后再发送"
-          : "Pi Runtime 未启动",
+          : anyRuntimeBusy()
+            ? "另一条会话还在等你确认，切回它处理完再发送"
+            : "Pi Runtime 未启动",
       };
     }
     try {
@@ -2020,6 +2044,17 @@ app.whenReady().then(async () => {
     if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
     return { ok: true as const, ...runtime.holdApproval(String(command ?? "")) };
+  });
+
+  /**
+   * 门禁专用：把当前 runtime 标成「真在跑」，用来验证放宽审批判定之后
+   * 42e5d91 的 Script aborted 保护仍在（真跑时新建会话只能只读）。
+   */
+  ipcMain.handle("cerebro:e2e-hold-execution", (_e, on: boolean) => {
+    if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    runtime.__debugHoldExecution(Boolean(on));
+    return { ok: true as const };
   });
 
   /**

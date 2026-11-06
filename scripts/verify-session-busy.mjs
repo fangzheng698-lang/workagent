@@ -32,11 +32,14 @@ function sliceFn(src, name) {
 }
 
 test("sessionBusy 覆盖压缩、bash、重试，不只看 isStreaming", () => {
-  const fn = sliceFn(runtime, "sessionBusy(): boolean");
-  const code = fn
+  const execFn = sliceFn(runtime, "sessionExecuting(): boolean");
+  const busyFn = sliceFn(runtime, "sessionBusy(): boolean");
+  const strip = (fn) => fn
     .split("\n")
-    .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//"))
+    .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//") && !line.trim().startsWith("/*"))
     .join("\n");
+  const exec = strip(execFn);
+  const busy = strip(busyFn);
   for (const expr of [
     "this.isStreaming",
     "this.taskLive",
@@ -45,11 +48,21 @@ test("sessionBusy 覆盖压缩、bash、重试，不只看 isStreaming", () => {
     "session?.isBashRunning === true",
     "session?.isRetrying === true",
     "session?.hasPendingBashMessages === true",
+  ]) {
+    assert.ok(exec.includes(expr), `sessionExecuting 判定漏了 ${expr}`);
+  }
+  for (const expr of [
+    "this.sessionExecuting()",
     "this.pendingApprovals.size > 0",
     "this.pendingSkillDraft != null",
   ]) {
-    assert.ok(code.includes(expr), `sessionBusy 判定漏了 ${expr}`);
+    assert.ok(busy.includes(expr), `sessionBusy 判定漏了 ${expr}`);
   }
+  /*
+   * 「停在审批卡」不能算「真在跑」：否则新建另一条 runtime 又被拦回只读，
+   * 8808a1a 的双会话审批能力会整个退化。这是本次放宽的核心不变量。
+   */
+  assert.doesNotMatch(exec, /pendingApprovals|pendingSkillDraft/);
 });
 
 test("切会话不拆正在跑的运行时", () => {
@@ -62,13 +75,18 @@ test("切会话不拆正在跑的运行时", () => {
     .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//") && !line.trim().startsWith("/*"))
     .join("\n");
   assert.match(code, /parkRuntime\(current\)/);
+  /* 网关配置变更会 dispose 全部 parked，那里必须继续用含审批的完整忙态 */
   assert.match(code, /anyRuntimeBusy\(\)/);
+  /* 新建 runtime 的门禁只认「真在跑」，等确认的会话不拦 */
+  assert.match(code, /if \(anyRuntimeExecuting\(\)\)/);
   assert.match(code, /viewedOnly/);
   assert.doesNotMatch(code, /current\.dispose\(\)/);
   assert.doesNotMatch(code, /adoptConversation\(/);
-  const busyAt = code.indexOf("if (anyRuntimeBusy())");
+  const busyAt = code.indexOf("if (anyRuntimeExecuting())");
   const createAt = code.indexOf("new PiRuntime");
-  assert.ok(busyAt !== -1 && createAt !== -1 && busyAt < createAt, "忙时检查必须在新建 runtime 之前");
+  assert.ok(busyAt !== -1 && createAt !== -1 && busyAt < createAt, "执行态检查必须在新建 runtime 之前");
+  const viewAt = code.indexOf("viewedOnly: true as const");
+  assert.ok(viewAt > busyAt, "只读视图必须由执行态检查返回，不能提前绕过");
   const adoptAt = runtime.indexOf("async adoptConversation");
   assert.notEqual(adoptAt, -1);
   const adoptCode = runtime.slice(adoptAt, adoptAt + 1800)
@@ -77,6 +95,31 @@ test("切会话不拆正在跑的运行时", () => {
     .join("\n");
   assert.match(adoptCode, /this\.sessionBusy\(\)/);
   assert.doesNotMatch(adoptCode, /this\.session\.isStreaming \|\|/);
+});
+
+/**
+ * 2026-11-07：42e5d91 用 sessionBusy()（含等审批）拦新建 runtime，
+ * 直接把 8808a1a 的「两条会话各自等确认」关掉了。放宽后必须同时守住两头：
+ *   · 真在跑 → 仍只读（Script aborted 保护不回退）
+ *   · 只等审批 → 允许另一条建 runtime
+ */
+test("新建 runtime 只被真执行态拦住，等审批不算执行", () => {
+  const strip = (s) => s
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, " ");
+  const main = strip(fs.readFileSync(path.join(root, "electron/main.ts"), "utf8"));
+  const execFn = main.slice(main.indexOf("function anyRuntimeExecuting()"));
+  const execBody = execFn.slice(0, execFn.indexOf("\n}") + 2);
+  assert.match(execBody, /sessionExecuting\(\)/);
+  assert.doesNotMatch(execBody, /sessionBusy\(\)/, "新建门禁不能退回含审批的完整忙态");
+  const busyFn = main.slice(main.indexOf("function anyRuntimeBusy()"));
+  assert.match(busyFn.slice(0, busyFn.indexOf("\n}") + 2), /sessionBusy\(\)/);
+  /* 只读视图下发送要按「真在跑」给提示，等确认时给另一条提示 */
+  const prompt = main.slice(main.indexOf('ipcMain.handle("pi:prompt"'));
+  assert.match(prompt.slice(0, 700), /anyRuntimeExecuting\(\)/);
+  /* 门禁专用钩子：必须只在 E2E 环境下透出 */
+  assert.match(main, /"cerebro:e2e-hold-execution"/);
+  assert.match(main, /process\.env\.CEREBRO_E2E !== "1"/);
 });
 
 test("中止只打当前正在看的会话，历史可按会话只读", () => {
