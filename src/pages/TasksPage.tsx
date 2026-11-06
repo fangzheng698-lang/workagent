@@ -20,6 +20,19 @@ export default function TasksPage({ rt, notify }: { rt: Runtime; notify: (m: str
     () => (filter === "全部" ? tasks : tasks.filter((t) => t.status === filter)),
     [tasks, filter],
   );
+  /**
+   * 会话清单和「一次提问 = 一行」不是同一份数据。
+   * 模型用 task_list 拆开的多项，只存在 rt.taskList。
+   * 不画在这里，任务页在清单进行中也会显示「还没有任务」。
+   */
+  const listAll = rt.taskList;
+  const listDone = listAll.filter((it) => it.status === "done").length;
+  const listItems = listAll.filter((it) => {
+    if (filter === "全部") return true;
+    if (filter === "已完成") return it.status === "done";
+    if (filter === "运行中") return it.status === "doing";
+    return false;
+  });
 
   const exportSession = async () => {
     const r = await window.cerebro?.exportSession();
@@ -55,9 +68,10 @@ export default function TasksPage({ rt, notify }: { rt: Runtime; notify: (m: str
         ))}
       </div>
 
-      {filtered.length === 0 ? (
-        <EmptyState title="还没有任务" hint="在对话里发一条消息，它会作为第一个任务出现在这里。" />
+      {filtered.length === 0 && listItems.length === 0 && !(filter === "全部" && listAll.length > 0) ? (
+        <EmptyState title="还没有任务" hint="在对话里发一条消息，或让智能体用任务清单拆开多件事，都会出现在这里。" />
       ) : (
+        <>
         <div className="table-card">
           <table>
             <thead>
@@ -66,6 +80,20 @@ export default function TasksPage({ rt, notify }: { rt: Runtime; notify: (m: str
               </tr>
             </thead>
             <tbody>
+              {listItems.map((it) => (
+                <tr key={`list-${it.id}`}>
+                  <td><b>{it.text}</b><br /><code className="row-id">清单 · {listDone} / {listAll.length}</code></td>
+                  <td>
+                    <span className={`task-status ${it.status === "done" ? "已完成" : it.status === "doing" ? "运行中" : ""}`}>
+                      {it.status === "done" ? "已完成" : it.status === "doing" ? "进行中" : "待办"}
+                    </span>
+                  </td>
+                  <td>—</td>
+                  <td>—</td>
+                  <td>—</td>
+                  <td>—</td>
+                </tr>
+              ))}
               {filtered.map((t) => (
                 <tr key={t.id}>
                   <td><b>{t.title.slice(0, 80)}</b><br /><code className="row-id">{t.id} · {t.startedAt ? fmtTime(t.startedAt) : "—"}</code></td>
@@ -79,6 +107,7 @@ export default function TasksPage({ rt, notify }: { rt: Runtime; notify: (m: str
             </tbody>
           </table>
         </div>
+        </>
       )}
 
       <div className="pcard" style={{ marginTop: 14 }}>

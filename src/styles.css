@@ -976,38 +976,52 @@ code { font-family: var(--mono); }
  */
 /*
  * 浮在状态条上沿，不进文档流。
- * bottom: 100% 相对 dock-anchor：状态条在锚点里，卡片下沿停在它上面 8px。
- * 拖高只往上长，不盖状态条，也不把输入框顶上去。
+ * bottom: 100% 相对 dock-anchor：状态条在锚点里，圆的下沿停在它上面 8px。
+ * 收起只是一颗圆，不挡消息。点开后清单从圆的上方长出来，不进文档流。
  * 审批卡在场时整张不渲染（见 taskFloatYieldsToApproval）。
  */
 .dock-anchor { position: relative; flex-shrink: 0; }
+/* 首页没有状态条。圆贴在输入框左上角，不进文档流。 */
+.home-task-anchor { height: 0; margin: 0; }
 .task-float {
-  position: absolute; left: 0; right: 0; bottom: calc(100% + 8px);
+  position: absolute; left: 0; bottom: calc(100% + 8px);
   z-index: 12;
-  width: auto; margin: 0; padding: 0;
+  width: 32px; height: 32px; margin: 0; padding: 0;
+}
+.task-orb {
+  width: 32px; height: 32px; padding: 0; margin: 0;
+  border: 1px solid #d5e0f0; border-radius: 50%;
+  background: #fff; color: #4b77f5; cursor: pointer;
+  display: grid; place-items: center;
+  box-shadow: 0 4px 12px #1b2a4418;
+  position: relative;
+}
+.task-orb:hover { background: #f4f7fd; border-color: #b9cdf0; }
+.task-float[data-open="1"] .task-orb {
+  background: #eef3ff; border-color: #b9cdf0;
+}
+.task-float[data-live="1"] .task-orb { color: #4b77f5; }
+.task-orb-n {
+  position: absolute; top: -5px; right: -8px;
+  min-width: 16px; height: 14px; padding: 0 3px;
+  border-radius: 999px; background: #4b77f5; color: #fff;
+  font-size: 9px; font-weight: 600; line-height: 14px; text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 0 0 2px #fff;
+}
+.task-float-panel {
+  position: absolute; left: 0; bottom: calc(100% + 6px);
+  width: min(420px, 72vw);
   background: #fff; border: 1px solid #e6ebf4; border-radius: 12px;
   box-shadow: 0 8px 24px #1b2a4414;
 }
-.task-float-bar {
-  display: flex; align-items: center; gap: 8px;
-  width: 100%; margin: 0; padding: 7px 10px;
-  border: 0; background: transparent; cursor: pointer;
-  font: inherit; text-align: left; color: #3d4c66;
+.task-float-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 6px 10px 2px; font-size: 11px; color: #8b97ab;
 }
-.task-float-bar svg { flex-shrink: 0; color: #8b97ab; }
-.task-float-bar .doing { color: #4b77f5; }
-.task-float-title {
-  flex: 1; min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: 12px;
-}
-.task-float-count {
-  flex-shrink: 0; font-size: 11px; color: #8b97ab;
-  font-variant-numeric: tabular-nums;
-}
-.task-float-chev { color: #aeb8c9; }
+.task-float-head em { font-style: normal; font-variant-numeric: tabular-nums; }
 .task-float ol {
-  list-style: none; margin: 0; padding: 0 6px;
+  list-style: none; margin: 0; padding: 2px 6px 6px;
   display: grid; gap: 2px; overflow-y: auto;
 }
 .task-float-resize {

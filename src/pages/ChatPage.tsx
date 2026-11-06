@@ -44,7 +44,7 @@ import { formatAttachmentList } from "../attachment-note";
 import { extractPlan, looksLikePlan, planSummary, toggleStep, type PlanStep } from "../plan-steps";
 import {
   TASK_FLOAT_DEFAULT, clampTaskFloatHeight, taskFloatDoneCount, taskFloatHeadline,
-  taskFloatYieldsToApproval,
+  taskFloatVisible, taskFloatYieldsToApproval,
 } from "../task-float";
 import {
   criterionKey, evaluateCriterion, formatGoalPrompt, goalProgress, isValidGoal,
@@ -2193,6 +2193,16 @@ export default function ChatPage({
           return 的分支此前漏挂 approval-dock —— 用户在首页根本看不到
           还有一张卡在等（实测 2026-11-02：切页回来卡消失）。
         */}
+        {/*
+          首页也要能看到任务圆。空会话时模型若已写下清单（或预览注入），
+          只挂在会话页会让圆凭空消失。审批在场时仍让位。
+        */}
+        {taskFloatVisible(rt.taskList) && !taskFloatYieldsToApproval(askedApprovals.length > 0 || !!rt.skillDraft) ? (
+          <div className="dock-anchor home-task-anchor">
+            <TaskFloat items={rt.taskList} />
+          </div>
+        ) : null}
+
         {askedApprovals.length > 0 || rt.skillDraft ? (
           <div className="approval-dock" aria-label="待确认的操作">
             {rt.skillDraft ? (
@@ -2565,7 +2575,7 @@ export default function ChatPage({
         {rt.streaming && (
           <div className="streaming-line"><span className="run-dot" aria-hidden /> cortex正在处理…</div>
         )}
-        {rt.taskList.length > 0 && !taskFloatYieldsToApproval(askedApprovals.length > 0 || !!rt.skillDraft) ? (
+        {taskFloatVisible(rt.taskList) && !taskFloatYieldsToApproval(askedApprovals.length > 0 || !!rt.skillDraft) ? (
           <TaskFloat items={rt.taskList} />
         ) : null}
       </div>
@@ -2587,7 +2597,8 @@ function TaskMark({ status }: { status: "pending" | "doing" | "done" }) {
 }
 
 /**
- * 任务进度卡。默认一行，点开后清单向上长，顶边可拖高。
+ * 任务进度。收起是一颗小圆，点开才是清单。
+ * 圆只占角落，不挡消息；清单绝对定位向上长，不把输入框顶上去。
  * 高度只记在这次挂载里：换会话组件会卸载，不把上一次的拖拽带过去。
  */
 function TaskFloat({ items }: {
@@ -2596,8 +2607,10 @@ function TaskFloat({ items }: {
   const [open, setOpen] = useState(false);
   const [listH, setListH] = useState(TASK_FLOAT_DEFAULT);
   const drag = useRef<{ y: number; h: number } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const headline = taskFloatHeadline(items);
   const done = taskFloatDoneCount(items);
+  const live = items.some((it) => it.status === "doing");
 
   const onResizeDown = (e: PointerEvent<HTMLDivElement>) => {
     drag.current = { y: e.clientY, h: listH };
@@ -2610,10 +2623,40 @@ function TaskFloat({ items }: {
   };
   const onResizeUp = () => { drag.current = null; };
 
+  /* 点圆外收起。展开后的清单在圆的上方，仍算在这颗根节点里。 */
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  const label = `${done}/${items.length}`;
+
   return (
-    <div className="task-float" aria-label="任务进度" data-task-count={items.length} data-open={open ? "1" : "0"}>
+    <div
+      ref={rootRef}
+      className="task-float"
+      aria-label="任务进度"
+      data-task-count={items.length}
+      data-open={open ? "1" : "0"}
+      data-live={live ? "1" : "0"}
+    >
+      <button
+        type="button"
+        className="task-orb"
+        aria-expanded={open}
+        aria-label={open ? "收起任务" : `任务 ${label}`}
+        title={headline ? `${headline.text} · 完成 ${label}` : `完成 ${label}`}
+        onClick={() => setOpen((v) => !v)}
+      >
+        {live ? <Loader2 size={13} className="spin" /> : <ListChecks size={13} />}
+        <span className="task-orb-n">{label}</span>
+      </button>
       {open ? (
-        <>
+        <div className="task-float-panel">
           <div
             className="task-float-resize"
             role="separator"
@@ -2624,6 +2667,10 @@ function TaskFloat({ items }: {
             onPointerUp={onResizeUp}
             onPointerCancel={onResizeUp}
           />
+          <div className="task-float-head">
+            <span>任务</span>
+            <em>完成 {done} / {items.length}</em>
+          </div>
           <ol style={{ maxHeight: listH }}>
             {items.map((it) => (
               <li key={it.id} className={it.status} data-task-status={it.status}>
@@ -2632,19 +2679,8 @@ function TaskFloat({ items }: {
               </li>
             ))}
           </ol>
-        </>
+        </div>
       ) : null}
-      <button
-        type="button"
-        className="task-float-bar"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-      >
-        {headline ? <TaskMark status={headline.status} /> : <Circle size={14} />}
-        <span className="task-float-title">{headline?.text ?? "任务"}</span>
-        <span className="task-float-count">完成 {done} / {items.length}</span>
-        {open ? <ChevronDown size={14} className="task-float-chev" /> : <ChevronUp size={14} className="task-float-chev" />}
-      </button>
     </div>
   );
 }

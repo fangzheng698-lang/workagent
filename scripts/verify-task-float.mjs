@@ -86,6 +86,31 @@ check("样式是绝对定位且向上长，列表高度不再写死 220", () => 
   assert.match(css, /\.task-float-resize\s*\{[^}]*cursor:\s*ns-resize/);
 });
 
+check("全部完成后圆消失", () => {
+  assert.equal(m.taskFloatVisible([]), false);
+  assert.equal(m.taskFloatVisible([
+    { id: "a", text: "甲", status: "done" },
+    { id: "b", text: "乙", status: "done" },
+  ]), false);
+  assert.equal(m.taskFloatVisible([
+    { id: "a", text: "甲", status: "done" },
+    { id: "b", text: "乙", status: "pending" },
+  ]), true);
+  assert.match(page, /taskFloatVisible\(rt\.taskList\)/);
+  assert.doesNotMatch(page, /rt\.taskList\.length > 0 && !taskFloatYieldsToApproval/);
+});
+
+check("收起是圆，展开是浮层", () => {
+  const block = css.match(/\.task-float\s*\{[^}]*\}/)?.[0] ?? "";
+  assert.match(block, /width:\s*32px/);
+  assert.match(block, /height:\s*32px/);
+  assert.doesNotMatch(block, /right:\s*0/);
+  assert.match(css, /\.task-orb\s*\{[^}]*border-radius:\s*50%/);
+  assert.match(page, /className="task-orb"/);
+  assert.match(page, /className="task-float-panel"/);
+  assert.doesNotMatch(page, /task-float-bar/);
+});
+
 if (fails) {
   console.log(`\n${fails} 项失败`);
   process.exit(1);
