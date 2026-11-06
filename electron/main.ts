@@ -132,6 +132,8 @@ import { probeDocker, probeImage, describeIsolation } from "./cerebro/sandbox-ex
 import { DEFAULT_SANDBOX_CONFIG } from "./cerebro/sandbox-policy.js";
 import { runGoalCheck } from "./cerebro/goal-check.js";
 import { GoalObserveStore } from "./cerebro/goal-observe.js";
+import { gatewaySignature, type GatewayConfig } from "./cerebro/gateway.js";
+import { probeGateway } from "./cerebro/gateway-probe.js";
 
 /**
  * 是否加载开发服务器。
@@ -157,6 +159,15 @@ function conversationFromArgv(argv: string[]): string {
  */
 let runtime: PiRuntime | null = null;
 const parked = new Map<string, PiRuntime>();
+/**
+ * 当前所有活着的 runtime 是按哪一份网关配置建的。
+ *
+ * 设置页改 key / 地址 / 模型后，这份指纹会变。变了就必须把旧 runtime 全拆掉
+ * 重建：Pi 的 provider 目录与 pinnedModel 在 start() 时固化，热更只能换 key，
+ * 换不了模型与端点。不记录这份指纹，就会命中「复用 parked runtime」分支，
+ * 界面显示「已生效」而请求仍走旧配置 —— 静默失败是最难排查的那种。
+ */
+let appliedGatewaySignature = "";
 
 /** 每个活着的运行时都能看见其它会话，侧栏才不会只显示当前这一条的状态。 */
 function linkPeers(): void {
@@ -821,7 +832,43 @@ app.whenReady().then(async () => {
     if (Array.isArray(patch.fallbackChain) && runtime) {
       runtime.setFallbackChain(settings.fallbackChain ?? []);
     }
+    if (patch.gateway !== undefined) {
+      const effective = settings.gateway ?? null;
+      /*
+       * 所有活着的 runtime 都要换：parked 里的会话也在自己发请求，
+       * 只换当前这一条，切回另一条就又是旧 key。
+       */
+      for (const rt of [runtime, ...parked.values()]) {
+        if (rt) rt.setGateway(effective);
+      }
+      if (!effective) {
+        /* 清空自定义网关：撤掉灌进环境的覆盖，下一次启动重新读 .env.local */
+        for (const k of [
+          "CEREBRO_LLM_API_KEY", "CEREBRO_LLM_BASE_URL",
+          "CEREBRO_LLM_MODEL", "CEREBRO_LLM_PROVIDER_ID",
+        ]) delete process.env[k];
+      }
+    }
     return settings;
+  });
+
+  /**
+   * 网关连通性 / 额度测试。
+   *
+   * 刻意用渲染层表单里的当前值直连，不读 settings、不写盘、不动 process.env、
+   * 不通知 runtime：测的是「用户刚填的这组值能不能用」，不是「运行时现在在用什么」。
+   * 否则用户还没保存就得到一个「已连接」，反而更误导。
+   */
+  ipcMain.handle("cerebro:gateway:test", async (_e, cfg: Partial<GatewayConfig> | null) => {
+    const c = cfg ?? {};
+    const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+    return probeGateway({
+      baseUrl: text(c.baseUrl),
+      apiKey: text(c.apiKey),
+      model: text(c.model),
+      providerId: text(c.providerId) || "custom",
+      api: c.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
+    });
   });
 
   /* ─────────── 安全中心：审计与备份目录 ─────────── */
@@ -871,6 +918,36 @@ app.whenReady().then(async () => {
         const conversationId = opts.conversationId || identity.conversationId;
 
         /**
+         * ★ 网关配置变了就必须整段重建，不能复用任何旧 runtime。
+         *
+         * 实测故障：设置页换 key → saveSettings 落盘 → rt.start() → 命中
+         * takeParked 直接把旧实例接回来（或 anyRuntimeBusy 只换视图），
+         * 界面提示「已用新配置重启」，但旧实例里 provider / pinnedModel
+         * 仍是启动时固化的旧 key，下一轮请求继续 402 成员余额不足。
+         *
+         * 指纹含 key 与协议，只换 key 也会触发重建。settings:save 里的
+         * setGateway() 已经把 process.env 同步好（$ENV 引用每轮解析），
+         * 所以即使这里有任务在跑、暂时不能重建，新 key 也已即时生效。
+         */
+        const nextSig = gatewaySignature(settings.gateway ?? null);
+        const gatewayChanged = nextSig !== appliedGatewaySignature;
+        if (gatewayChanged) {
+          if (anyRuntimeBusy()) {
+            return {
+              ok: false as const,
+              error: "新配置已保存，新 Key 已即时生效；但还有会话在执行，模型 / 地址要等它结束后再点一次「保存并重启」",
+            };
+          }
+          for (const [key, rt] of [...parked.entries()]) {
+            rt.dispose();
+            parked.delete(key);
+          }
+          runtime?.dispose();
+          runtime = null;
+          linkPeers();
+        }
+
+        /**
          * 同工作区切会话：复用已加载的模型 / 技能 / MCP。
          *
          * 对齐 WorkBuddy：agent 进程按 cwd 常驻，切最近会话只 loadSession，
@@ -882,7 +959,8 @@ app.whenReady().then(async () => {
          * 这条会话如果还停在审批或执行里，直接把它接回来。
          * 不能新建一份：两份运行时写同一个会话目录会抢文件。
          */
-        const parkedHit = takeParked(conversationId, opts.projectId);
+        /* 网关换了配置时 parked 已全部拆掉，显式跳过复用，避免将来加回停放逻辑时又踩坑 */
+        const parkedHit = gatewayChanged ? undefined : takeParked(conversationId, opts.projectId);
         if (parkedHit) {
           if (current && current !== parkedHit) {
             /*
@@ -957,7 +1035,7 @@ app.whenReady().then(async () => {
              */
             projectId: opts.projectId,
             // 网关覆盖（设置页写入的优先于 .env.local / 环境变量）
-            gateway: settings.gateway,
+            gateway: settings.gateway ?? undefined,
             fallbackChain: settings.fallbackChain ?? [],
             savedModels: settings.models ?? [],
             memoryEnabled: settings.memoryEnabled !== false,
@@ -996,6 +1074,8 @@ app.whenReady().then(async () => {
         runtime = created;
         linkPeers();
         await runtime.start();
+        /* 只有真的用这份配置建起来了，才把它记成「已应用」 */
+        appliedGatewaySignature = nextSig;
         /**
          * 把 runtime 挂到 globalThis，**仅供门禁**（`verify:rewind`）。
          *

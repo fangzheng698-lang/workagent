@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   settings: () => ipcRenderer.invoke("cerebro:settings"),
   saveSettings: (patch: Record<string, unknown>) => ipcRenderer.invoke("cerebro:settings:save", patch),
+  /** 测试连通：拿表单当前值直连网关，不落盘、不改运行配置。 */
+  testGateway: (cfg: Record<string, unknown>) => ipcRenderer.invoke("cerebro:gateway:test", cfg),
 
   /* ── 安全中心：审计记录与备份目录 ── */
   securityAuditList: (limit?: number) => ipcRenderer.invoke("cerebro:security-audit:list", limit),

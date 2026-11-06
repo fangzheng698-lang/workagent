@@ -284,7 +284,7 @@ import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/
 import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./cerebro/bypass-audit.js";
 import { normalizeTrace, summarize, appendOutcomeEvents, type TrajectoryEvent, type TraceRow } from "./cerebro/trajectory.js";
 import { OutcomeStore } from "./cerebro/outcome-store.js";
-import { resolveGateway, type GatewayConfig } from "./cerebro/gateway.js";
+import { gatewaySignature, resolveGateway, type GatewayConfig } from "./cerebro/gateway.js";
 
 /**
  * Model 类型从 ModelRegistry.find 的返回推导。
@@ -965,7 +965,14 @@ export class PiRuntime {
    */
   private callArgs = new Map<string, string>();
   /** 本地网关配置；null 表示未配置（此时完全依赖 Pi 自带 provider）。 */
-  private readonly gateway: GatewayConfig | null;
+  /** 可热更：设置页保存新凭据后 setGateway() 会整体换掉，不能是 readonly。 */
+  private gateway: GatewayConfig | null;
+  /**
+   * 建 runtime 时的网关指纹。setGateway() 故意不改它：
+   * 已钉住的 pinnedModel / 目录是按旧配置建的，指纹必须如实说「旧」，
+   * 主进程才能据此强制重建。改了它就会误判成「无需重建」。
+   */
+  private readonly builtGatewaySignature: string;
   /** 备用链上的名字到目录里真实 provider 的对照。不同地址会拆开，不能按原名 find。 */
   private fallbackRoutes: FallbackCatalog["routes"] = [];
   /**
@@ -1383,7 +1390,15 @@ export class PiRuntime {
      * 项目根 = 会话目录上溯到含 package.json 的目录。
      * .env.local 放在那儿；打包后 process.cwd() 可能是任意位置，不能依赖它。
      */
-    this.gateway = resolveGateway(this.projectRootForEnv(), opts.gateway ?? null);
+    const gatewayOverride = opts.gateway ?? null;
+    this.gateway = resolveGateway(this.projectRootForEnv(), gatewayOverride);
+    this.builtGatewaySignature = gatewaySignature(this.gateway);
+    /*
+     * 模型目录里的 apiKey 写的是 `$CEREBRO_LLM_API_KEY`，Pi 只从 process.env 读。
+     * 设置页保存的 key 若只留在 override 里，请求仍会带上启动时灌进环境的旧 key。
+     * 这里在真正建模型运行时之前，用已生效的配置盖掉那把旧 key。
+     */
+    this.syncGatewayEnv(this.gateway);
     // 诊断：启动期必须能看到这条（gateway 为 null 会导致模型不被钉死）
     console.log("[cerebro] gateway:", this.gateway
       ? `${this.gateway.providerId}/${this.gateway.model} @ ${this.gateway.baseUrl}`
@@ -2945,7 +2960,14 @@ export class PiRuntime {
       if (gw) {
         pi.registerProvider(gw.providerId, {
           baseUrl: gw.baseUrl,
-          apiKey: gw.apiKey,
+          /**
+           * 走 env 引用而不是把 key 固化进 provider 对象。
+           * registerProvider 会覆盖目录里的 provider 配置，写死字面量的话
+           * 设置页换 key 后这条注册仍拿旧 key（实测就是 402 成员余额不足）。
+           * SDK 的 composeApiKeyAuth 每次请求解析该引用，配合
+           * setGateway() 同步 process.env 即可即时生效。
+           */
+          apiKey: "$CEREBRO_LLM_API_KEY",
           api: gw.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
           models: [
             {
@@ -6688,6 +6710,48 @@ export class PiRuntime {
     };
   }
 
+  /**
+   * 把生效中的网关写进 process.env。
+   *
+   * 模型目录与 registerProvider 都用 `$CEREBRO_LLM_API_KEY` 引用，SDK 每次
+   * 请求都从 process.env 重新解析。换 key 时不同步这里，请求就仍带旧 key。
+   */
+  private syncGatewayEnv(gateway: GatewayConfig | null): void {
+    if (!gateway) {
+      /*
+       * 用户清空自定义网关：删掉我们灌进去的值，下一次 resolveGateway 才会
+       * 重新读 .env.local / 父进程环境变量。留着旧值等于「清空」无效。
+       */
+      for (const k of [
+        "CEREBRO_LLM_API_KEY", "CEREBRO_LLM_BASE_URL",
+        "CEREBRO_LLM_MODEL", "CEREBRO_LLM_PROVIDER_ID",
+      ]) delete process.env[k];
+      return;
+    }
+    process.env.CEREBRO_LLM_API_KEY = gateway.apiKey;
+    process.env.CEREBRO_LLM_BASE_URL = gateway.baseUrl;
+    process.env.CEREBRO_LLM_MODEL = gateway.model;
+    process.env.CEREBRO_LLM_PROVIDER_ID = gateway.providerId;
+  }
+
+  /**
+   * 热更新网关配置：设置页保存后立即调用。
+   *
+   * 三件事都要做，缺一件就会出现「界面说已生效、请求仍旧」：
+   *   1. 换掉 this.gateway —— 记忆萃取 / 自评 / 快照 / 诊断都读它；
+   *   2. 同步 process.env —— 目录里的 $ENV 引用每次请求从这里解析；
+   *   3. 换掉 opts.gateway —— 下次 new PiRuntime 直接拿到新配置。
+   *
+   * 模型名 / 地址 / 协议变了仍需重建 runtime（已钉住的 pinnedModel 换不了），
+   * 由 main.ts 的 gateway 指纹比对负责强制重建；这里保证至少 key 立刻生效。
+   */
+  setGateway(gateway: GatewayConfig | null | undefined): void {
+    const next = gateway ?? null;
+    this.opts.gateway = next ?? undefined;
+    this.gateway = next;
+    this.syncGatewayEnv(next);
+  }
+
   /** 热更新备用链。下一轮 route() 读这里。换到新端点仍要重启，目录不会热加载。 */
   setFallbackChain(chain: ModelRouteRef[]): void {
     this.opts.fallbackChain = chain;
@@ -6766,6 +6830,8 @@ export class PiRuntime {
     if (!file) {
       throw new Error("自定义模型配置无效：需要 http(s) 地址、Key、模型名和 provider 标识");
     }
+    /* 与 fallbackCatalog 一致：选中端点用 env 引用，换 key 才能即时生效且不落盘明文 */
+    file.providers[gw.providerId.trim()].apiKey = "$CEREBRO_LLM_API_KEY";
     const dir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
     fs.mkdirSync(dir, { recursive: true });
     const out = path.join(dir, "custom-models.json");
@@ -9131,11 +9197,9 @@ export class PiRuntime {
   }
 
   /** 飞轮 IPC 用：技能根目录（只读暴露，不做路径拼接逸出防护——调用方在主进程内）。 */
-  /** 会话复用判定用：gateway 指纹（providerId/model/baseUrl），变了就必须重建。 */
+  /** 会话复用判定用：建 runtime 时的网关指纹（含 key 与协议），变了就必须重建。 */
   gatewaySignature(): string {
-    return this.gateway
-      ? `${this.gateway.providerId}|${this.gateway.model}|${this.gateway.baseUrl}`
-      : "";
+    return this.builtGatewaySignature;
   }
 
   skillsRootPublic(): string {

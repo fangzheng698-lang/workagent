@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles, Download, Eraser } from "lucide-react";
+import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles, Download, Eraser, Link2, Pencil, Loader2 } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
 import { DENSITY_META } from "../density";
@@ -204,6 +204,38 @@ export default function SettingsPage({
   const [gwApi, setGwApi] = useState<"openai-completions" | "anthropic-messages">(rt.settings?.gateway?.api ?? "openai-completions");
   const [gwBusy, setGwBusy] = useState(false);
   const models = rt.settings?.models ?? [];
+  /* 表单级测试结果；modelProbe 是「我的模型」里每一条各自的测试结论 */
+  const [gwProbe, setGwProbe] = useState<{ state: "testing" | "ok" | "fail"; text: string; endpoint?: string } | null>(null);
+  const [modelProbe, setModelProbe] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [modelTesting, setModelTesting] = useState<string | null>(null);
+
+  /**
+   * 测试连通：拿调用方给的那组值直连网关，不读 rt.settings。
+   * 用户还没点保存也能测，避免「保存了才知道这把 key 根本没额度」。
+   */
+  const runProbe = async (cfg: {
+    baseUrl: string; apiKey: string; model: string; providerId: string;
+    api?: "openai-completions" | "anthropic-messages";
+  }, modelId?: string) => {
+    if (modelId) setModelTesting(modelId);
+    else setGwProbe({ state: "testing", text: "正在测试连通与额度…" });
+    try {
+      const r = await rt.testGateway(cfg);
+      const text = `${r.ok ? "✓" : "✗"} ${r.message}`;
+      if (modelId) {
+        setModelProbe((prev) => ({ ...prev, [modelId]: { ok: r.ok, text } }));
+      } else {
+        setGwProbe({ state: r.ok ? "ok" : "fail", text, endpoint: r.endpoint });
+      }
+      if (!r.ok) notify(`测试失败：${r.message}`);
+    } catch (e) {
+      const text = `✗ ${(e as Error).message}`;
+      if (modelId) setModelProbe((prev) => ({ ...prev, [modelId]: { ok: false, text } }));
+      else setGwProbe({ state: "fail", text });
+    } finally {
+      if (modelId) setModelTesting(null);
+    }
+  };
 
   /* ── 记忆与进化 ── */
   const [memContent, setMemContent] = useState<string | null>(null);
@@ -724,19 +756,35 @@ export default function SettingsPage({
                 <div className="editor-actions">
                   <button className="primary-button" disabled={gwBusy}
                     onClick={() => void (async () => {
-                      if (!gwBase.trim() || !gwKey.trim() || !gwModel.trim() || !gwProvider.trim()) {
+                      const base = gwBase.trim(), key = gwKey.trim(), model = gwModel.trim(), provider = gwProvider.trim();
+                      const empty = !base && !key && !model && !provider;
+                      if (!empty && (!base || !key || !model || !provider)) {
                         notify("四项都要填：半截网关配置会让启动走「未配置」分支，更难排查");
                         return;
                       }
                       setGwBusy(true);
-                      await rt.saveSettings({
-                        gateway: { baseUrl: gwBase.trim(), apiKey: gwKey.trim(), model: gwModel.trim(), providerId: gwProvider.trim(), api: gwApi },
-                      });
-                      const ok = await rt.start();
+                      await rt.saveSettings(empty
+                        ? { gateway: null }
+                        : { gateway: { baseUrl: base, apiKey: key, model, providerId: provider, api: gwApi } });
+                      const res = await rt.start();
                       setGwBusy(false);
-                      notify(ok ? "网关已生效，Runtime 已用新配置重启" : `重启失败：${rt.error}`);
+                      /* "view" 是另一条会话在跑时的只读视图，不是重启成功 —— 以前当成 truthy 报了假绿 */
+                      notify(res === true
+                        ? (empty ? "已清空自定义网关，Runtime 已按 .env.local / 环境变量重建" : "网关已生效，Runtime 已用新配置重启")
+                        : res === "view"
+                          ? "另一条会话还在执行：新 Key 已即时生效，模型 / 地址要等它结束后再重启"
+                          : `重启失败：${rt.error}`);
                     })()}>
                     <RefreshCw size={14} /> {gwBusy ? "重启中…" : "保存并重启 Runtime"}
+                  </button>
+                  <button className="secondary-button" disabled={gwProbe?.state === "testing"}
+                    title="用表单当前值真发一次最小请求，检查连通性与额度"
+                    onClick={() => void runProbe({
+                      baseUrl: gwBase.trim(), apiKey: gwKey.trim(), model: gwModel.trim(),
+                      providerId: gwProvider.trim() || "custom", api: gwApi,
+                    })}>
+                    {gwProbe?.state === "testing" ? <Loader2 size={14} className="spin" /> : <Link2 size={14} />}
+                    {gwProbe?.state === "testing" ? "测试中…" : "测试连通"}
                   </button>
                   <button className="secondary-button" disabled={gwBusy}
                     onClick={() => void (async () => {
@@ -751,6 +799,7 @@ export default function SettingsPage({
                         apiKey: gwKey.trim(),
                         model: gwModel.trim(),
                         providerId: gwProvider.trim(),
+                        api: gwApi,
                       };
                       await rt.saveSettings({ models: [...(rt.settings?.models ?? []), entry] });
                       notify(`已保存到「我的模型」：${entry.name}`);
@@ -758,10 +807,17 @@ export default function SettingsPage({
                     <Plus size={14} /> 保存为我的模型
                   </button>
                 </div>
+                {gwProbe && gwProbe.state !== "testing" && (
+                  <div className={`gateway-probe ${gwProbe.state}`}>
+                    <span>{gwProbe.text}</span>
+                    {gwProbe.endpoint && <small>{gwProbe.endpoint}</small>}
+                  </div>
+                )}
                 <p className="muted-text">
+                  「测试连通」用表单当前值发一次最小请求，能查出 Key 无效、额度不足（402）、地址不对、超时；不会写入配置。
+                  保存后新 Key 立即生效，模型 / 地址 / 协议变化时 Runtime 会强制重建。
                   凭据保存在本机 userData 的设置文件里，不进 git、不随包分发。
-                  清空表单保存则回退到 .env.local / 环境变量。模型 ID 必须存在于该
-                  Provider 的模型列表（下表），否则启动会显式报错而不是静默回落。
+                  清空四项再保存则回退到 .env.local / 环境变量。
                 </p>
               </div>
 
@@ -793,30 +849,54 @@ export default function SettingsPage({
                       const isCurrent = rt.snapshot?.gateway?.providerId === m.providerId
                         && rt.snapshot?.gateway?.baseUrl === m.baseUrl;
                       return (
-                        <div className={`model-lib-row ${isCurrent ? "current" : ""}`} key={m.id}>
-                          <div className="model-lib-main">
-                            <b>{m.name || m.model}</b>
-                            <small>{m.providerId} · {m.model}</small>
-                          </div>
-                          {isCurrent ? (
-                            <span className="tag ok">当前</span>
-                          ) : (
-                            <button className="secondary-button small"
-                              onClick={() => void (async () => {
-                                await rt.saveSettings({ gateway: { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, providerId: m.providerId } });
-                                const ok = await rt.start();
-                                notify(ok ? `已切换到 ${m.name || m.model}` : `切换失败：${rt.error}`);
-                              })}>
-                              切换
+                        <div className="model-lib-item" key={m.id}>
+                          <div className={`model-lib-row ${isCurrent ? "current" : ""}`}>
+                            <div className="model-lib-main">
+                              <b>{m.name || m.model}</b>
+                              <small>{m.providerId} · {m.model}</small>
+                            </div>
+                            {isCurrent ? (
+                              <span className="tag ok">当前</span>
+                            ) : (
+                              <button className="secondary-button small"
+                                onClick={() => void (async () => {
+                                  await rt.saveSettings({ gateway: { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, providerId: m.providerId, api: m.api ?? "openai-completions" } });
+                                  const res = await rt.start();
+                                  notify(res === true ? `已切换到 ${m.name || m.model}`
+                                    : res === "view" ? "另一条会话还在执行，新 Key 已生效，模型稍后重建" : `切换失败：${rt.error}`);
+                                })}>
+                                切换
+                              </button>
+                            )}
+                            <button className="icon-button" title="编辑：把这条填进上方表单"
+                              onClick={() => {
+                                setGwBase(m.baseUrl); setGwKey(m.apiKey);
+                                setGwModel(m.model); setGwProvider(m.providerId);
+                                setGwApi(m.api ?? "openai-completions");
+                                notify(`已把「${m.name || m.model}」填进表单`);
+                              }}>
+                              <Pencil size={13} />
                             </button>
+                            <button className="icon-button" title="测试连通与额度" disabled={modelTesting === m.id}
+                              onClick={() => void runProbe({
+                                baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model,
+                                providerId: m.providerId, api: m.api ?? "openai-completions",
+                              }, m.id)}>
+                              {modelTesting === m.id ? <Loader2 size={13} className="spin" /> : <Link2 size={13} />}
+                            </button>
+                            <button className="icon-button danger" title="删除"
+                              onClick={() => void (async () => {
+                                await rt.saveSettings({ models: models.filter((x) => x.id !== m.id) });
+                                notify(`已删除模型：${m.name || m.model}`);
+                              })}>
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                          {modelProbe[m.id] && (
+                            <div className={`model-probe ${modelProbe[m.id].ok ? "ok" : "fail"}`}>
+                              {modelProbe[m.id].text}
+                            </div>
                           )}
-                          <button className="icon-button danger" title="删除"
-                            onClick={() => void (async () => {
-                              await rt.saveSettings({ models: models.filter((x) => x.id !== m.id) });
-                              notify(`已删除模型：${m.name || m.model}`);
-                            })}>
-                            <Trash2 size={13} />
-                          </button>
                         </div>
                       );
                     })}

@@ -114,13 +114,14 @@ export interface Settings {
    * 界面上改完重启 Runtime 就生效，才是"可配置"而不是"可黑客"。
    * apiKey 存在这里（userData 目录，不进 git、不进构建产物）。
    */
+  /** null = 显式清空自定义网关，回落 .env.local / 环境变量（normalize 会丢掉该字段）。 */
   gateway?: {
     baseUrl: string;
     apiKey: string;
     model: string;
     providerId: string;
     api?: "openai-completions" | "anthropic-messages";
-  };
+  } | null;
   /**
    * 用户自定义模型（可多个，界面"模型与凭据"增删）。
    *

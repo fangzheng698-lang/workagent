@@ -8,8 +8,12 @@
  *
  * ## 凭据来源（按优先级）
  *
- *   1. 进程环境变量 CEREBRO_LLM_BASE_URL / CEREBRO_LLM_API_KEY
- *   2. 项目根目录 .env.local（已在 .gitignore 排除）
+ *   1. 设置页保存的覆盖（用户刚换的 key 必须立刻生效）
+ *   2. 进程环境变量 CEREBRO_LLM_BASE_URL / CEREBRO_LLM_API_KEY
+ *   3. 项目根目录 .env.local（已在 .gitignore 排除）
+ *
+ * 设置不能排在环境变量后面。桌面端启动时会把 .env.local 写进
+ * process.env，旧 key 因此一直盖住界面里新保存的 key。
  *
  * 二者都没有时返回 null —— 调用方必须把"没有模型"当显式状态处理，
  * 不能静默回落到某个默认模型（那样用户会以为在用自己选的模型）。
@@ -75,6 +79,8 @@ export function resolveGateway(
    * 手动赋了 process.env），在 Electron 里不行，差异就在这里。
    *
    * 只补缺失的键，不覆盖进程已有值（显式传入的环境变量优先级更高）。
+   * 设置页的覆盖不从这里进 process.env：它由 pick() 直接取用，
+   * 避免把用户 key 写进进程环境后，下一个没带覆盖的调用又捡到它。
    */
   for (const [k, v] of Object.entries(fileEnv)) {
     if (!process.env[k]) process.env[k] = v;
@@ -88,10 +94,43 @@ export function resolveGateway(
 
   if (!baseUrl || !apiKey) return null;
 
+  /**
+   * api 必须跟着回传。以前这里漏了它，设置页选「Anthropic 兼容」也能保存成功，
+   * 但 downstream 拿到的 gw.api 恒为 undefined，注册 provider 时一律按 OpenAI 兼容处理，
+   * 请求发到 /chat/completions 而不是 /v1/messages —— 用户看到的就是「换了协议没生效」。
+   */
+  const apiRaw = (override?.api || process.env.CEREBRO_LLM_API || fileEnv.CEREBRO_LLM_API || "").trim();
+
   return {
     baseUrl: baseUrl.replace(/\/+$/, ""),
     apiKey,
     model: pick("CEREBRO_LLM_MODEL", "CEREBRO_LLM_MODEL", override?.model) || "deepseek-flash",
     providerId: pick("CEREBRO_LLM_PROVIDER_ID", "CEREBRO_LLM_PROVIDER_ID", override?.providerId) || "baizhi",
+    api: apiRaw === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
   };
+}
+
+/**
+ * 网关指纹：任何一项（含 API Key、协议）变了都必须重建运行时。
+ *
+ * 为什么不用 `providerId|model|baseUrl`：只换 Key 时这三项不变，旧 runtime
+ * 里固化着旧 key，界面显示「已生效」而请求仍旧被 402 拒。指纹必须覆盖 key。
+ *
+ * 返回的是散列，不含明文 key —— 这个值将来可能被写进日志/诊断文件。
+ */
+export function gatewaySignature(cfg: GatewayConfig | null | undefined): string {
+  if (!cfg) return "";
+  const raw = [
+    cfg.providerId.trim(),
+    cfg.model.trim(),
+    cfg.baseUrl.trim().replace(/\/+$/, ""),
+    cfg.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
+    cfg.apiKey.trim(),
+  ].join("\n");
+  let h = 2166136261;
+  for (let i = 0; i < raw.length; i += 1) {
+    h ^= raw.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
 }

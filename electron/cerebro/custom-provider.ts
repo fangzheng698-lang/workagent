@@ -315,6 +315,21 @@ export function fallbackCatalog(
   const file: CustomProviderFile = {
     providers: JSON.parse(JSON.stringify(primary.providers)) as CustomProviderFile["providers"],
   };
+  /**
+   * 选中端点的 key 写成环境变量引用，不写明文。
+   *
+   * Pi SDK 每次请求都会重新解析 `$CEREBRO_LLM_API_KEY`（见
+   * resolve-config-value.js 的 resolveEnvConfigValue → process.env），
+   * 所以设置页保存新 key 后，只要同步更新 process.env，**正在跑的会话**
+   * 下一轮请求就带新 key，不必等 runtime 重建。写死字面量的后果是：
+   * 目录在启动时被 load 进内存，之后改 env / 改文件都影响不到它，
+   * 用户换了 key 仍一直收到旧 key 的 402。
+   *
+   * 备用端点仍保留各自的字面量 key：它们与选中端点可能不是同一把凭据，
+   * 共用同一个环境变量会串号。endpointKey 的去重仍用字面量 selectedKey，
+   * 不受这里影响。
+   */
+  file.providers[selectedId].apiKey = "$CEREBRO_LLM_API_KEY";
   const routes: FallbackCatalog["routes"] = [{
     requested: { providerId: selectedId, model: selectedModel },
     registered: { providerId: selectedId, model: selectedModel },

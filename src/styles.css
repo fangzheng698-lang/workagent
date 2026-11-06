@@ -3117,6 +3117,18 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .gateway-form > b { display: block; font-size: 12px; color: #1b2837; margin-bottom: 4px; }
 .gateway-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+/* 测试连通结果：成功绿、失败红，结论要能一眼看到额度/401/超时 */
+.gateway-probe, .model-probe {
+  margin-top: 9px; padding: 7px 10px; border-radius: 8px; font-size: 10.5px;
+  line-height: 1.55; display: flex; flex-direction: column; gap: 2px;
+  word-break: break-word;
+}
+.gateway-probe.ok, .model-probe.ok { background: #eaf8f1; color: #1d7a55; border: 1px solid #bfe8d4; }
+.gateway-probe.fail, .model-probe.fail { background: #fff0ef; color: #a8322c; border: 1px solid #f6cdc9; }
+.gateway-probe small { color: #7b899f; font-size: 9.5px; font-family: var(--mono); }
+.model-probe { margin: -2px 0 3px; }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 
 .expert-card {
   border: 1px solid var(--line); border-radius: 10px; padding: 10px 11px;
@@ -3519,6 +3531,9 @@ body { min-width: 0; min-height: 560px; }
 .model-lib-row.current { border-color: #c7dafd; background: #f7faff; }
 .model-lib-row { transition: border-color .12s ease, box-shadow .12s ease; }
 .model-lib-row:hover { border-color: #c9dcfb; box-shadow: 0 4px 14px #3c6fef0a; }
+/* 对齐 WorkBuddy 自定义模型行：编辑 / 测试连通 / 删除三个图标动作 */
+.model-lib-row .icon-button { width: 26px; height: 26px; flex: none; }
+.model-lib-row .icon-button:disabled { opacity: .45; cursor: default; }
 .model-lib-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .model-lib-main b { font-size: 11px; color: #24385d; }
 .model-lib-main small { font-size: 9.5px; color: #9aa6bc;
