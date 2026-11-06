@@ -116,14 +116,21 @@ try {
   const backTone = await waitTone(page, convB, "confirm");
   check("切回 A 时，B 继续是黄点", backTone === "confirm", backTone);
 
-  const peek = await page.evaluate(async () => {
-    const arg = [...document.querySelectorAll(".tool-line-arg")].find((el) => (el.textContent || "").includes("line-3"));
+  /*
+   * CommandPeek 的 `code.tool-line-arg` 只渲染首行预览，全文在 hover 后
+   * portal 出来的 `.cmd-peek pre` 里。旧断言找「含 line-3 的代码行」，
+   * 在截断渲染之后永远找不到 —— 改成按首行定位、悬停后读 peek 全文。
+   */
+  const peek = await page.evaluate(async (needle) => {
+    const arg = [...document.querySelectorAll(".tool-line-arg")]
+      .find((el) => (el.textContent || "").includes(needle));
     if (!arg) return { ok: false, text: "没有被截断的命令行" };
+    /* 横幅会盖住这一行，playwright 的 hover 被拦截；React 的 onMouseEnter 由 mouseover 合成 */
     arg.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
-    await new Promise((r) => setTimeout(r, 80));
+    await new Promise((r) => setTimeout(r, 150));
     const card = document.querySelector(".cmd-peek");
     return { ok: Boolean(card), text: card?.innerText || "" };
-  });
+  }, `status-hold-${tag}`);
   check("截断命令悬停后显示全文", peek.ok && peek.text.includes("line-3-visible-only-on-hover"), peek.text.slice(0, 80));
 
   await page.evaluate((id) => window.cerebro.approve(id, "allow"), holdA.id);
@@ -139,7 +146,12 @@ try {
   const quiet = await waitTone(page, convA, "none");
   check("任务结束后回到日期，不再显示状态点", quiet === "none", quiet);
 
-  await page.locator(`.recent-item[data-conv="${convB}"]`).click();
+  /*
+   * 05c21f4 之后「运行中 / 等确认」是横切副本（session-meta.bucketSidebar
+   * 明确不从原分组摘走），同一会话在侧栏会有两行。旧脚本的单一定位器会
+   * 触发 playwright strict-mode，取第一行即可 —— 两行行为一致。
+   */
+  await page.locator(`.recent-item[data-conv="${convB}"]`).first().click();
   await page.evaluate((id) => window.cerebro.approve(id, "deny"), holdB.id);
   const quietB = await waitTone(page, convB, "none");
   check("拒绝审批后回到日期，不再显示黄点", quietB === "none", quietB);

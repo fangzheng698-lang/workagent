@@ -4143,9 +4143,18 @@ export class PiRuntime {
    * 压缩、以及 bash 还没结束时会先掉。只看它，切会话会把还在干活的
    * runtime 当成空闲拆掉，SDK dispose 接着 abort bash。
    */
-  sessionBusy(): boolean {
+  /**
+   * 真正在跑：SDK agent run / 工具 / bash / 压缩 / 重试。
+   *
+   * 与 sessionBusy 的区别是**不含「停在审批卡」**。新建一份 runtime 会走
+   * `createAgentSession`，那一步会 abort 进程里正在跑的 codemode 脚本
+   * （worker 池按进程共享，见 42e5d91）。但一条只挂着确认卡的会话既没有
+   * 脚本在跑、也没有未完成的模型流，另一条会话完全可以建自己的 runtime。
+   * 把两者混在一起算忙，结果是「A 等确认时 B 只能只读」，也就是
+   * 8808a1a 做的双会话审批能力被整个关掉。
+   */
+  sessionExecuting(): boolean {
     const session = this.session as {
-      isStreaming?: boolean;
       isCompacting?: boolean;
       isBashRunning?: boolean;
       isRetrying?: boolean;
@@ -4157,7 +4166,16 @@ export class PiRuntime {
       || session?.isCompacting === true
       || session?.isBashRunning === true
       || session?.isRetrying === true
-      || session?.hasPendingBashMessages === true
+      || session?.hasPendingBashMessages === true;
+  }
+
+  /**
+   * 还有没做完的事：真在跑，或停在一张等人点的卡上。
+   * 这个判定用于**拆 runtime 之前** —— 拆掉会丢掉原审批卡，
+   * 所以等确认也算忙；但不再用于「能不能新建另一条会话」。
+   */
+  sessionBusy(): boolean {
+    return this.sessionExecuting()
       || this.pendingApprovals.size > 0
       || this.pendingSkillDraft != null;
   }
@@ -11218,6 +11236,19 @@ export class PiRuntime {
       this.noteLiveActivity();
     });
     return { id };
+  }
+
+  /**
+   * 门禁专用：把当前 runtime 标成「真在跑」，不启模型、不跑 bash。
+   *
+   * 用来验证 42e5d91 的 Script aborted 保护没有跟着审批判定一起松掉：
+   * 一条真在执行的会话，仍然必须让新建会话只走只读视图。
+   * 写真实的 taskLive 字段（isStreaming 是只读 getter），判定链路与线上
+   * 完全一致，不另造一套测试专用开关。
+   */
+  __debugHoldExecution(on: boolean): void {
+    this.taskLive = on;
+    this.noteLiveActivity();
   }
 
   /**
