@@ -53,7 +53,7 @@ const load = (rel) => {
 
 const m = await load("src/session-meta.ts");
 const {
-  EMPTY_META, archiveSession, archivedCount, isArchived, isPinned,
+  EMPTY_META, archiveSession, archivedCount, bucketSidebar, isArchived, isPinned,
   loadMeta, orderConversations, saveMeta, sessionMetaKey, togglePin,
   unarchiveSession,
 } = m;
@@ -140,6 +140,37 @@ check("orderConversations：showArchived 时归档出现", () => {
   assert.ok(ids.includes("c"));
 });
 
+check("★ bucketSidebar：置顶从项目和最近里拿出来，不出现两次", () => {
+  const loose = [
+    { id: "loose-pin", updatedAt: "2026-01-01", path: "/ws/t/_conversations/loose-pin" },
+    { id: "loose-new", updatedAt: "2026-06-01" },
+  ];
+  const project = [
+    { id: "proj-pin", updatedAt: "2026-05-01", path: "/ws/t/_projects/p/_conversations/proj-pin" },
+    { id: "proj-live", updatedAt: "2026-07-01", activity: "running" },
+    { id: "proj-old", updatedAt: "2026-02-01" },
+  ];
+  const b = bucketSidebar(loose, project, { pinned: ["loose-pin", "proj-pin"], archived: [] });
+  assert.deepEqual(b.pinned.map((c) => c.id), ["proj-pin", "loose-pin"]);
+  assert.deepEqual(b.project.map((c) => c.id), ["proj-live", "proj-old"]);
+  assert.deepEqual(b.recent.map((c) => c.id), ["loose-new"]);
+  assert.deepEqual(b.live.map((c) => c.id), ["proj-live"]);
+  const seen = new Map();
+  for (const id of [...b.pinned, ...b.project, ...b.recent].map((c) => c.id)) {
+    seen.set(id, (seen.get(id) ?? 0) + 1);
+  }
+  for (const [id, n] of seen) assert.equal(n, 1, `${id} 在置顶/项目/最近里出现了 ${n} 次`);
+});
+
+check("bucketSidebar：归档默认不进任何区块，打开开关才回来", () => {
+  const loose = [{ id: "gone", updatedAt: "2026-08-01", activity: "running" }];
+  const hidden = bucketSidebar(loose, [], { pinned: ["gone"], archived: ["gone"] });
+  assert.equal(hidden.pinned.length + hidden.recent.length + hidden.live.length, 0);
+  const shown = bucketSidebar(loose, [], { pinned: ["gone"], archived: ["gone"] }, { showArchived: true });
+  assert.deepEqual(shown.pinned.map((c) => c.id), ["gone"]);
+  assert.deepEqual(shown.live.map((c) => c.id), ["gone"]);
+});
+
 check("orderConversations：固定组内部仍按时间倒序", () => {
   const many = [
     { id: "p1", updatedAt: "2026-01-01" },
@@ -168,7 +199,7 @@ const memStore = () => {
 
 check("saveMeta / loadMeta round-trip", () => {
   const s = memStore();
-  const meta = { pinned: ["a"], archived: ["b"] };
+  const meta = { pinned: ["a"], archived: ["b"], agents: {} };
   saveMeta(s, "k", meta);
   assert.deepEqual(loadMeta(s, "k"), meta);
 });
@@ -186,7 +217,7 @@ check("★ loadMeta：坏 JSON 回 EMPTY_META（不静默部分生效）", () =>
 check("★ loadMeta：类型不对 / 含非法项被消毒", () => {
   const s = memStore();
   s.setItem("k", '{"pinned":["a",1,null],"archived":"x"}');
-  assert.deepEqual(loadMeta(s, "k"), { pinned: ["a"], archived: [] });
+  assert.deepEqual(loadMeta(s, "k"), { pinned: ["a"], archived: [], agents: {} });
 });
 
 check("sessionMetaKey：按租户区分，空租户落 default", () => {
@@ -196,10 +227,10 @@ check("sessionMetaKey：按租户区分，空租户落 default", () => {
 
 check("★ 租户隔离：不同租户落不同键、互不串味", () => {
   const s = memStore();
-  saveMeta(s, sessionMetaKey("t1"), { pinned: ["a"], archived: [] });
-  saveMeta(s, sessionMetaKey("t2"), { pinned: ["b"], archived: [] });
-  assert.deepEqual(loadMeta(s, sessionMetaKey("t1")), { pinned: ["a"], archived: [] });
-  assert.deepEqual(loadMeta(s, sessionMetaKey("t2")), { pinned: ["b"], archived: [] });
+  saveMeta(s, sessionMetaKey("t1"), { pinned: ["a"], archived: [], agents: {} });
+  saveMeta(s, sessionMetaKey("t2"), { pinned: ["b"], archived: [], agents: {} });
+  assert.deepEqual(loadMeta(s, sessionMetaKey("t1")), { pinned: ["a"], archived: [], agents: {} });
+  assert.deepEqual(loadMeta(s, sessionMetaKey("t2")), { pinned: ["b"], archived: [], agents: {} });
 });
 
 /* ══════════════ ⑦ 源码级接线（App.tsx） ══════════════ */
@@ -213,15 +244,25 @@ check("App.tsx 接入 ./session-meta", () => {
 });
 
 check("★ 列表用 orderConversations（不是裸 slice）", () => {
-  assert.ok(/orderConversations\(rt\.conversations, sessionMeta/.test(src), "列表排序必须走 orderConversations（固定/归档）");
+  assert.ok(/orderConversations\(/.test(src), "列表排序必须走 orderConversations（固定/归档）");
+  assert.ok(!/orderConversations\(\s*rt\.conversations/.test(src), "不能再拿全集排序后平铺");
+});
+
+check("★ 侧栏把置顶和运行中拆成独立区块", () => {
+  assert.ok(/bucketSidebar\(/.test(src), "分区必须走 bucketSidebar，不能在 JSX 里各写一套");
+  assert.ok(/data-lane="pinned"/.test(src), "缺置顶区块");
+  assert.ok(/data-lane="live"/.test(src), "缺运行中区块");
+  assert.ok(/lanes\.recent\.filter/.test(src), "最近会话仍可能把置顶再列一次");
+  assert.ok(/lanes\.project\.filter/.test(src), "项目展开仍可能把置顶再列一次");
 });
 
 check("★ 归档按钮把当前会话 id 传进去（规则 1 的护栏）", () => {
-  assert.ok(/archiveSession\(sessionMeta, c\.id, activeConvId\)/.test(src), "归档必须传 activeConvId 做当前会话拒签");
+  assert.ok(/archiveSession\(sessionMeta, id, activeConvId\)/.test(src), "归档必须传 activeConvId 做当前会话拒签");
+  assert.ok(/onArchive=\{\(\) => archiveOne\(c\.id\)\}/.test(src), "行上的归档必须走到 archiveOne");
 });
 
 check("归档失败提示原因，不静默", () => {
-  assert.ok(/archiveSession\(sessionMeta, c\.id, activeConvId\);[\s\S]*?if \(!r\.ok\)/.test(src), "r.ok 为假应提示 r.reason 而非吞掉");
+  assert.ok(/const archiveOne = \(id: string\) => \{[\s\S]*?if \(!r\.ok\)/.test(src), "r.ok 为假应提示原因而非吞掉");
 });
 
 check("已归档开关仅在有归档时出现", () => {

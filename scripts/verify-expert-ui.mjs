@@ -222,7 +222,7 @@ try {
   check("⑤ 专家组下挂 >=2 个会话（原会话 + 子对话）", (bidGroup?.convCount ?? 0) >= 2, String(bidGroup?.convCount));
   /* ★ 去重：最近会话列表里不再有专家会话（兔子头像/专家徽标不应出现） */
   const recentDup = await win.evaluate(() => {
-    const lists = [...document.querySelectorAll(".recent-list")];
+    const lists = [...document.querySelectorAll(".recent-list")].filter((l) => !l.closest("[data-lane], .lane-pinned, .lane-live") && !l.classList.contains("lane-pinned") && !l.classList.contains("lane-live"));
     const rows = lists.flatMap((l) => [...l.querySelectorAll(":scope > .recent-item, :scope * > .recent-item")]);
     return {
       rabbit: rows.filter((r) => r.querySelector("img.recent-agent-avatar")).length,

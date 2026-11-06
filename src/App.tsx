@@ -17,7 +17,7 @@ import { shortenPath } from "./components";
 import { CortexAvatar } from "./CortexAvatar";
 import expertBadgeUrl from "./assets/expert-rabbit.png";
 import {
-  EMPTY_META, archiveSession, archivedCount, isArchived, isPinned, loadMeta,
+  EMPTY_META, archiveSession, archivedCount, bucketSidebar, isArchived, isPinned, loadMeta,
   orderConversations, saveMeta, sessionMetaKey, togglePin, unarchiveSession,
   type SessionMeta,
 } from "./session-meta";
@@ -524,6 +524,17 @@ export default function App() {
     }
     return { byProject: grouped.byProject, loose };
   }, [grouped, projects, projectsReady]);
+  /**
+   * 置顶从项目 / 最近里拿出来，单独成段。
+   * 运行中是横切：项目里那一行还在，上面再给一条「正在跑」的入口。
+   */
+  const lanes = useMemo(() => {
+    const inProject: typeof rt.conversations = [];
+    for (const p of projects) {
+      inProject.push(...(sidebarGroups.byProject.get(p.id) ?? []));
+    }
+    return bucketSidebar(sidebarGroups.loose, inProject, sessionMeta, { showArchived });
+  }, [sidebarGroups, projects, sessionMeta, showArchived, rt.conversations]);
 
   /** 展开状态：默认只展开第一个有会话的项目（避免侧栏一进来就很长）。 */
   const [openProjects, setOpenProjects] = useState<Record<string, boolean>>({});
@@ -605,6 +616,86 @@ export default function App() {
    * 选空间是"我要在这个文件夹里开始干活"，不是"回到上次没说完的那句"。
    * 续旧对话有自己的入口（侧栏最近会话、弹层里展开的会话列表）。
    */
+  /**
+   * 侧栏一行。项目 / 最近 / 置顶 / 运行中共用，避免四处各画一套菜单。
+   *
+   * 置顶钉是区块标题的事，行内不再重复画一枚钉子——
+   * 否则「置顶」段每一行都有钉，信息量为零。
+   */
+  const renderSidebarConv = (
+    c: (typeof rt.conversations)[number],
+    opts: {
+      where: string;
+      sub: boolean;
+      onOpen: () => void;
+      projectId: string;
+      movable: boolean;
+      expertName?: string;
+    },
+  ) => {
+    const pinned = isPinned(sessionMeta, c.id);
+    const archived = isArchived(sessionMeta, c.id);
+    const tone = rowTone(c.id);
+    const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
+    const agent = (rt.settings?.agents ?? []).find((a) => a.id === aid);
+    const showAgent = aid !== "coding";
+    return (
+      <ConversationRow key={c.id}
+        convId={c.id}
+        className={`recent-item ${opts.sub ? "sub" : ""} ${c.active ? "selected" : ""} ${busy === c.id ? "busy" : ""} ${archived ? "archived" : ""} ${batchSelected.includes(c.id) ? "batched" : ""} ${tone}`}
+        title={conversationListLabel(c.id, c.title)}
+        preview={c.preview}
+        where={opts.where}
+        files={c.files}
+        updatedAt={c.updatedAt}
+        onClick={() => batchMode ? toggleBatch(c.id) : opts.onOpen()}>
+        {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
+        {showAgent
+          ? <img className="recent-agent-avatar" src={expertBadgeUrl} alt="" draggable={false} title={agent?.name ?? opts.expertName ?? ""} />
+          : <CortexAvatar size={opts.sub ? 13 : 15} />}
+        <SidebarTitle text={conversationListLabel(c.id, c.title)} />
+        {showAgent && agent && !opts.sub
+          ? <span className="recent-agent-tag" title={`本会话使用「${agent.name}」专家`}>{agent.name}</span>
+          : null}
+        {archived && <span className="recent-tag">已归档</span>}
+        {tone === "confirming"
+          ? <span className="recent-run confirm" title="需要确认"><RunMark /></span>
+          : tone === "running"
+            ? <span className="recent-run" title="运行中"><RunMark /></span>
+            : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
+        {!batchMode && (
+          <ConversationMenu
+            id={c.id}
+            path={c.path}
+            label={conversationListLabel(c.id, c.title)}
+            active={c.active}
+            pinned={pinned}
+            archived={archived}
+            movable={opts.movable}
+            projects={projects}
+            onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
+            onArchive={() => archiveOne(c.id)}
+            onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
+            onDelete={() => void removeConversation(c.id)}
+            onRename={(title) => renameConversation(c.id, title)}
+            onShare={() => void shareConversation(c.id, conversationListLabel(c.id, c.title))}
+            onOpenWindow={() => void openConversationWindow(c.id)}
+            onMove={(projectId) => void moveConversation(c.id, projectId)}
+            onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
+            onViewTrace={() => { void viewTraceOf(c.id, opts.projectId); }}
+            onNewChild={showAgent ? () => {
+              rt.newConversation(undefined, aid);
+              setIsHome(true);
+              setHomeByUser(true);
+              setPage("新建任务");
+              notify(`新子对话已就绪：「${opts.expertName ?? agent?.name ?? aid}」专家`);
+            } : undefined}
+          />
+        )}
+      </ConversationRow>
+    );
+  };
+
   const pickProject = async (projectId: string) => {
     setBusy("proj");
     const r = await rt.newProjectConversation(projectId);
@@ -712,6 +803,68 @@ export default function App() {
               容器统一从 flex 拿到，内部自然流动、一起滚动。
             */}
             <div className="recent-scroll sidebar-unified">
+              {/*
+                运行中、置顶贴在滚动区最上面。
+                多会话同时跑时，人先要看到「哪几条还在跑」；
+                置顶是自己钉的，也不该被项目列表顶到下面才找得到。
+                没有条目时整段不渲染，不留空标题。
+              */}
+              {lanes.live.length > 0 && (
+                <>
+                  <div className="section-label lane">
+                    运行中
+                    <span className="lane-count">{lanes.live.length}</span>
+                  </div>
+                  <div className="recent-list lane-live" data-lane="live">
+                    {lanes.live.map((c) => {
+                      const pid = projectIdFromPath(tenantId, c.path);
+                      const where = pid
+                        ? (projects.find((p) => p.id === pid)?.name ?? "项目")
+                        : "最近会话";
+                      return renderSidebarConv(c, {
+                        where,
+                        sub: false,
+                        onOpen: () => pid
+                          ? void openProjectConversation(c.id, pid)
+                          : void switchConversation(c.id),
+                        projectId: pid ?? "",
+                        movable: !pid,
+                      });
+                    })}
+                  </div>
+                </>
+              )}
+
+              {lanes.pinned.length > 0 && (
+                <>
+                  <div className="section-label lane">
+                    置顶
+                    <span className="lane-count">{lanes.pinned.length}</span>
+                  </div>
+                  <div className="recent-list lane-pinned" data-lane="pinned">
+                    {lanes.pinned.map((c) => {
+                      const pid = projectIdFromPath(tenantId, c.path);
+                      const agentId = rt.settings?.conversationAgents?.[c.id] ?? "coding";
+                      const agentName = (rt.settings?.agents ?? []).find((a) => a.id === agentId)?.name;
+                      const where = pid
+                        ? (projects.find((p) => p.id === pid)?.name ?? "项目")
+                        : agentId !== "coding" && agentName
+                          ? agentName
+                          : "最近会话";
+                      return renderSidebarConv(c, {
+                        where,
+                        sub: false,
+                        onOpen: () => pid
+                          ? void openProjectConversation(c.id, pid)
+                          : void switchConversation(c.id),
+                        projectId: pid ?? "",
+                        movable: !pid,
+                      });
+                    })}
+                  </div>
+                </>
+              )}
+
               <div className="section-label">
                 项目
                 <button className="icon-button" title="新建项目（会在工作区 _projects/ 下建目录）"
@@ -728,7 +881,9 @@ export default function App() {
                 </div>
               ) : (
                 projects.map((p) => {
-                  const convs = grouped.byProject.get(p.id) ?? [];
+                  const convs = lanes.project.filter(
+                    (c) => projectIdFromPath(tenantId, c.path) === p.id,
+                  );
                   const open = openProjects[p.id] ?? false;
                   return (
                     <div key={p.id} className="proj-row">
@@ -790,76 +945,13 @@ export default function App() {
                                 )];
                               }
                               const items = row.kind === "empty-group" ? row.convs : [row.conv];
-                              return items.map((c) => {
-                              const tone = rowTone(c.id);
-                              return (
-                              <ConversationRow key={c.id}
-                                convId={c.id}
-                                className={`recent-item sub ${c.active ? "selected" : ""} ${batchSelected.includes(c.id) ? "batched" : ""} ${tone}`}
-                                title={conversationListLabel(c.id, c.title)}
-                                preview={c.preview}
-                                where={p.name}
-                                files={c.files}
-                                updatedAt={c.updatedAt}
-                                onClick={() => batchMode ? toggleBatch(c.id) : void openProjectConversation(c.id, p.id)}>
-                                {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
-                                {(() => {
-                                  /**
-                                   * 头像位 = 会话身份：绑了专家显示兔子头像
-                                   * （对齐 qclaw 会话卡），普通对话显示 Cortex 底座。
-                                   */
-                                  const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
-                                  return aid !== "coding"
-                                    ? <img className="recent-agent-avatar" src={expertBadgeUrl} alt="" draggable={false} title={(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? ""} />
-                                    : <CortexAvatar size={13} />;
-                                })()}
-                                <SidebarTitle text={conversationListLabel(c.id, c.title)} />
-                                {(() => {
-                                  /* 名字徽标仍保留：头像小，名字徽标给出可读的专家名 */
-                                  const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
-                                  const ap = (rt.settings?.agents ?? []).find((a) => a.id === aid);
-                                  return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}>{ap.name}</span> : null;
-                                })()}
-                                {tone === "confirming"
-                                  ? <span className="recent-run confirm" title="需要确认"><RunMark /></span>
-                                  : tone === "running"
-                                    ? <span className="recent-run" title="运行中"><RunMark /></span>
-                                    : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
-                                {!batchMode && (
-                                  <ConversationMenu
-                                    id={c.id}
-                                    path={c.path}
-                                    label={conversationListLabel(c.id, c.title)}
-                                    active={c.active}
-                                    pinned={isPinned(sessionMeta, c.id)}
-                                    archived={isArchived(sessionMeta, c.id)}
-                                    movable={false}
-                                    projects={projects}
-                                    onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
-                                    onArchive={() => archiveOne(c.id)}
-                                    onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
-                                    onDelete={() => void removeConversation(c.id)}
-                                    onRename={(title) => renameConversation(c.id, title)}
-                                    onShare={() => void shareConversation(c.id, conversationListLabel(c.id, c.title))}
-                                    onOpenWindow={() => void openConversationWindow(c.id)}
-                                    onMove={(projectId) => void moveConversation(c.id, projectId)}
-                                    onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
-                                    onViewTrace={() => { void viewTraceOf(c.id, p.id); }}
-                                    onNewChild={(() => {
-                                      const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
-                                      return aid !== "coding" ? () => {
-                                        rt.newConversation(undefined, aid);
-                                        setIsHome(true);
-                                        setHomeByUser(true);
-                                        setPage("新建任务");
-                                        notify(`新子对话已就绪：「${(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? aid}」专家`);
-                                      } : undefined;
-                                    })()}
-                                  />
-                                )}
-                              </ConversationRow>
-                              );
-                              });
+                              return items.map((c) => renderSidebarConv(c, {
+                                where: p.name,
+                                sub: true,
+                                onOpen: () => void openProjectConversation(c.id, p.id),
+                                projectId: p.id,
+                                movable: false,
+                              }));
                             })
                           )}
                         </div>
@@ -883,7 +975,7 @@ export default function App() {
                   .filter((a) => a.id !== "coding")
                   .map((a) => ({
                     agent: a,
-                    convs: sidebarGroups.loose.filter(
+                    convs: lanes.recent.filter(
                       (c) => (rt.settings?.conversationAgents?.[c.id] ?? "coding") === a.id,
                     ),
                   }))
@@ -925,61 +1017,14 @@ export default function App() {
                       </div>
                       {open && (
                         <div className="proj-convs">
-                          {orderConversations(convs, sessionMeta, { showArchived }).map((c) => {
-                            const tone = rowTone(c.id);
-                            return (
-                              <ConversationRow key={c.id}
-                                convId={c.id}
-                                className={`recent-item sub ${c.active ? "selected" : ""} ${batchSelected.includes(c.id) ? "batched" : ""} ${tone}`}
-                                title={conversationListLabel(c.id, c.title)}
-                                preview={c.preview}
-                                where={agent.name}
-                                files={c.files}
-                                updatedAt={c.updatedAt}
-                                onClick={() => batchMode ? toggleBatch(c.id) : void switchConversation(c.id)}>
-                                {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
-                                <img className="recent-agent-avatar" src={expertBadgeUrl} alt="" draggable={false} />
-                                <SidebarTitle text={conversationListLabel(c.id, c.title)} />
-                                {tone === "confirming"
-                                  ? <span className="recent-run confirm" title="需要确认"><RunMark /></span>
-                                  : tone === "running"
-                                    ? <span className="recent-run" title="运行中"><RunMark /></span>
-                                    : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
-                                {!batchMode && (
-                                  <ConversationMenu
-                                    id={c.id}
-                                    path={c.path}
-                                    label={conversationListLabel(c.id, c.title)}
-                                    active={c.active}
-                                    pinned={isPinned(sessionMeta, c.id)}
-                                    archived={isArchived(sessionMeta, c.id)}
-                                    movable={false}
-                                    projects={projects}
-                                    onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
-                                    onArchive={() => archiveOne(c.id)}
-                                    onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
-                                    onDelete={() => void removeConversation(c.id)}
-                                    onRename={(title) => renameConversation(c.id, title)}
-                                    onShare={() => void shareConversation(c.id, conversationListLabel(c.id, c.title))}
-                                    onOpenWindow={() => void openConversationWindow(c.id)}
-                                    onMove={(projectId) => void moveConversation(c.id, projectId)}
-                                    onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
-                                    onViewTrace={() => { void viewTraceOf(c.id, ""); }}
-                                    onNewChild={(() => {
-                                      const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
-                                      return aid !== "coding" ? () => {
-                                        rt.newConversation(undefined, aid);
-                                        setIsHome(true);
-                                        setHomeByUser(true);
-                                        setPage("新建任务");
-                                        notify(`新子对话已就绪：「${agent.name}」专家`);
-                                      } : undefined;
-                                    })()}
-                                  />
-                                )}
-                              </ConversationRow>
-                            );
-                          })}
+                          {orderConversations(convs, sessionMeta, { showArchived }).map((c) => renderSidebarConv(c, {
+                            where: agent.name,
+                            sub: true,
+                            onOpen: () => void switchConversation(c.id),
+                            projectId: "",
+                            movable: false,
+                            expertName: agent.name,
+                          }))}
                         </div>
                       )}
                     </div>
@@ -1025,8 +1070,12 @@ export default function App() {
                  */
                 collapseEmptySidebarConvs(
                   orderConversations(
-                    /* ★ 已归入专家分组的会话不在这里重复出现——专家的对话就住在专家块里 */
-                    sidebarGroups.loose.filter(
+                    /*
+                     * 只列未归属、未置顶、且不是专家会话的。
+                     * 置顶已在上面单独成段；专家会话住在专家块里。
+                     * 再列一次会出现两行，删一行另一行还在。
+                     */
+                    lanes.recent.filter(
                       (c) => (rt.settings?.conversationAgents?.[c.id] ?? "coding") === "coding",
                     ),
                     sessionMeta,
@@ -1051,76 +1100,13 @@ export default function App() {
                     )];
                   }
                   const items = row.kind === "empty-group" ? row.convs : [row.conv];
-                  return items.map((c) => {
-                  const pinned = isPinned(sessionMeta, c.id);
-                  const archived = isArchived(sessionMeta, c.id);
-                  const tone = rowTone(c.id);
-                  return (
-                    <ConversationRow key={c.id}
-                      convId={c.id}
-                      className={`recent-item ${c.active ? "selected" : ""} ${busy === c.id ? "busy" : ""} ${archived ? "archived" : ""} ${batchSelected.includes(c.id) ? "batched" : ""} ${tone}`}
-                      title={conversationListLabel(c.id, c.title)}
-                      preview={c.preview}
-                      where="最近会话"
-                      files={c.files}
-                      updatedAt={c.updatedAt}
-                      onClick={() => batchMode ? toggleBatch(c.id) : void switchConversation(c.id)}>
-                      {batchMode && <input type="checkbox" checked={batchSelected.includes(c.id)} readOnly />}
-                      {(() => {
-                        /** 头像位 = 会话身份（同项目块）：专家→兔子，底座→Cortex。 */
-                        const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
-                        return aid !== "coding"
-                          ? <img className="recent-agent-avatar" src={expertBadgeUrl} alt="" draggable={false} title={(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? ""} />
-                          : <CortexAvatar size={15} />;
-                      })()}
-                      <SidebarTitle text={conversationListLabel(c.id, c.title)} />
-                      {(() => {
-                        const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
-                        const ap = (rt.settings?.agents ?? []).find((a) => a.id === aid);
-                        return ap && aid !== "coding" ? <span className="recent-agent-tag" title={`本会话使用「${ap.name}」专家`}>{ap.name}</span> : null;
-                      })()}
-                      {pinned && <Pin size={11} className="recent-pin-ic" />}
-                      {archived && <span className="recent-tag">已归档</span>}
-                      {tone === "confirming"
-                        ? <span className="recent-run confirm" title="需要确认"><RunMark /></span>
-                        : tone === "running"
-                          ? <span className="recent-run" title="运行中"><RunMark /></span>
-                          : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
-                      {!batchMode && (
-                        <ConversationMenu
-                          id={c.id}
-                          path={c.path}
-                          label={conversationListLabel(c.id, c.title)}
-                          active={c.active}
-                          pinned={pinned}
-                          archived={archived}
-                          movable
-                          projects={projects}
-                          onPin={() => updateMeta(togglePin(sessionMeta, c.id))}
-                          onArchive={() => archiveOne(c.id)}
-                          onUnarchive={() => updateMeta(unarchiveSession(sessionMeta, c.id))}
-                          onDelete={() => void removeConversation(c.id)}
-                          onRename={(title) => renameConversation(c.id, title)}
-                          onShare={() => void shareConversation(c.id, conversationListLabel(c.id, c.title))}
-                          onOpenWindow={() => void openConversationWindow(c.id)}
-                          onMove={(projectId) => void moveConversation(c.id, projectId)}
-                          onBatch={() => { setBatchMode(true); setBatchSelected([c.id]); }}
-                          onViewTrace={() => { void viewTraceOf(c.id, ""); }}
-                          onNewChild={(() => {
-                            const aid = rt.settings?.conversationAgents?.[c.id] ?? "coding";
-                            return aid !== "coding" ? () => {
-                              rt.newConversation(undefined, aid);
-                              setIsHome(true);
-                              setHomeByUser(true);
-                              setPage("新建任务");
-                              notify(`新子对话已就绪：「${(rt.settings?.agents ?? []).find((a) => a.id === aid)?.name ?? aid}」专家`);
-                            } : undefined;
-                          })()}
-                        />
-                      )}
-                    </ConversationRow>
-                  );
-                  });
+                  return items.map((c) => renderSidebarConv(c, {
+                    where: "最近会话",
+                    sub: false,
+                    onOpen: () => void switchConversation(c.id),
+                    projectId: "",
+                    movable: true,
+                  }));
                 })
               )}
               </div>
