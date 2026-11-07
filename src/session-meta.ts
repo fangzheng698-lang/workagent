@@ -104,23 +104,24 @@ export interface OrderableConv {
 }
 
 /**
- * 侧栏三段互斥，外加一条「正在跑」的横切。
+ * 侧栏四段互斥：运行中 / 置顶 / 项目 / 最近，同一条会话只出现一次。
  *
  * 置顶是视图动作，不是项目归属。钉在项目里的会话如果还留在项目展开里，
  * 侧栏会同时出现两行——删一行另一行还在，用户会以为没删掉。
- * 所以置顶从项目 / 最近 / 专家分组里拿出来，只出现在「置顶」。
  *
- * 正在跑的会话不同：人要一眼看到「哪几条在同时跑」，也要能在项目里找到它。
- * 运行中区块是横切副本，不从原分组摘走。
+ * 运行中同理。曾经把它做成横切副本（原分组里还留一行），结果「运行中」
+ * 和「最近会话」出现两条同名、同高亮、同状态点的行，看起来像两条会话
+ * 在同时执行。运行中优先于置顶和归属分组：正在跑的会话只在「运行中」
+ * 出现，任务结束后自动回到原来的项目 / 最近位置。
  */
 export interface SidebarBuckets<T> {
-  /** 正在跑或等确认。按更新时间新的在前，不看是否置顶。 */
+  /** 正在跑或等确认。按更新时间新的在前，已从下面三段摘走。 */
   live: T[];
-  /** 用户钉住的。按更新时间新的在前。归档的不进这里。 */
+  /** 用户钉住的、且没在跑。按更新时间新的在前。归档的不进这里。 */
   pinned: T[];
-  /** 项目内、且没有被钉住的。 */
+  /** 项目内、没被钉住、没在跑的。 */
   project: T[];
-  /** 未归属项目、且没有被钉住的。 */
+  /** 未归属项目、没被钉住、没在跑的。 */
   recent: T[];
 }
 
@@ -132,7 +133,8 @@ export function isLiveActivity(activity: OrderableConv["activity"]): boolean {
  * 把已经按路径分好的会话再切成侧栏区块。
  *
  * 输入顺序不重要：各区块内部自己按更新时间倒序。
- * 置顶优先于项目归属——一条会话不能同时出现在「置顶」和「项目」。
+ * 优先级 运行中 > 置顶 > 项目归属——一条会话不能同时出现在两段里，
+ * 否则侧栏会有两行同名行，删一行另一行还在，状态点也看着像两条在跑。
  */
 export function bucketSidebar<T extends OrderableConv>(
   loose: T[],
@@ -145,11 +147,13 @@ export function bucketSidebar<T extends OrderableConv>(
   const visible = (c: T) => opts.showArchived || !archived.has(c.id);
   const byFresh = (a: T, b: T) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
   const all = [...projectConvs, ...loose].filter(visible);
+  const live = all.filter((c) => isLiveActivity(c.activity)).sort(byFresh);
+  const liveIds = new Set(live.map((c) => c.id));
   return {
-    live: all.filter((c) => isLiveActivity(c.activity)).sort(byFresh),
-    pinned: all.filter((c) => pinned.has(c.id)).sort(byFresh),
-    project: projectConvs.filter((c) => visible(c) && !pinned.has(c.id)),
-    recent: loose.filter((c) => visible(c) && !pinned.has(c.id)),
+    live,
+    pinned: all.filter((c) => pinned.has(c.id) && !liveIds.has(c.id)).sort(byFresh),
+    project: projectConvs.filter((c) => visible(c) && !pinned.has(c.id) && !liveIds.has(c.id)),
+    recent: loose.filter((c) => visible(c) && !pinned.has(c.id) && !liveIds.has(c.id)),
   };
 }
 

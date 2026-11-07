@@ -536,8 +536,9 @@ export default function App() {
     return { byProject: grouped.byProject, loose };
   }, [grouped, projects, projectsReady]);
   /**
-   * 置顶从项目 / 最近里拿出来，单独成段。
-   * 运行中是横切：项目里那一行还在，上面再给一条「正在跑」的入口。
+   * 置顶和运行中都从项目 / 最近里拿出来，单独成段。
+   * 四段互斥：同一条会话侧栏只有一行，不会再「运行中 + 最近会话」
+   * 各画一条同名、同高亮、同状态点的行。运行中结束后自动回到原分组。
    */
   const lanes = useMemo(() => {
     const inProject: typeof rt.conversations = [];
@@ -823,6 +824,8 @@ export default function App() {
                 运行中、置顶贴在滚动区最上面。
                 多会话同时跑时，人先要看到「哪几条还在跑」；
                 置顶是自己钉的，也不该被项目列表顶到下面才找得到。
+                这两段里的会话已从下面的项目 / 专家 / 最近里摘走，
+                所以是「挪上来」不是「再复制一份」。
                 没有条目时整段不渲染，不留空标题。
               */}
               {lanes.live.length > 0 && (

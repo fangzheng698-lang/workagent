@@ -140,35 +140,49 @@ check("orderConversations：showArchived 时归档出现", () => {
   assert.ok(ids.includes("c"));
 });
 
-check("★ bucketSidebar：置顶从项目和最近里拿出来，不出现两次", () => {
+check("★ bucketSidebar：四段互斥，运行中/等确认只在「运行中」出现一次", () => {
   const loose = [
     { id: "loose-pin", updatedAt: "2026-01-01", path: "/ws/t/_conversations/loose-pin" },
     { id: "loose-new", updatedAt: "2026-06-01" },
+    { id: "loose-live", updatedAt: "2026-09-01", activity: "confirming" },
+    /* 既钉住又在跑：运行中优先，置顶段不能再画一条同名行 */
+    { id: "pin-and-live", updatedAt: "2026-10-01", activity: "running" },
   ];
   const project = [
     { id: "proj-pin", updatedAt: "2026-05-01", path: "/ws/t/_projects/p/_conversations/proj-pin" },
     { id: "proj-live", updatedAt: "2026-07-01", activity: "running" },
     { id: "proj-old", updatedAt: "2026-02-01" },
   ];
-  const b = bucketSidebar(loose, project, { pinned: ["loose-pin", "proj-pin"], archived: [] });
+  const b = bucketSidebar(loose, project, {
+    pinned: ["loose-pin", "proj-pin", "pin-and-live"], archived: [],
+  });
+  assert.deepEqual(b.live.map((c) => c.id), ["pin-and-live", "loose-live", "proj-live"]);
   assert.deepEqual(b.pinned.map((c) => c.id), ["proj-pin", "loose-pin"]);
-  assert.deepEqual(b.project.map((c) => c.id), ["proj-live", "proj-old"]);
+  assert.deepEqual(b.project.map((c) => c.id), ["proj-old"]);
   assert.deepEqual(b.recent.map((c) => c.id), ["loose-new"]);
-  assert.deepEqual(b.live.map((c) => c.id), ["proj-live"]);
   const seen = new Map();
-  for (const id of [...b.pinned, ...b.project, ...b.recent].map((c) => c.id)) {
+  for (const id of [...b.live, ...b.pinned, ...b.project, ...b.recent].map((c) => c.id)) {
     seen.set(id, (seen.get(id) ?? 0) + 1);
   }
-  for (const [id, n] of seen) assert.equal(n, 1, `${id} 在置顶/项目/最近里出现了 ${n} 次`);
+  for (const [id, n] of seen) assert.equal(n, 1, `${id} 在侧栏出现了 ${n} 次`);
+  assert.equal(seen.size, 7, "有会话被四段丢掉了");
 });
 
 check("bucketSidebar：归档默认不进任何区块，打开开关才回来", () => {
-  const loose = [{ id: "gone", updatedAt: "2026-08-01", activity: "running" }];
+  const loose = [{ id: "gone", updatedAt: "2026-08-01" }];
   const hidden = bucketSidebar(loose, [], { pinned: ["gone"], archived: ["gone"] });
   assert.equal(hidden.pinned.length + hidden.recent.length + hidden.live.length, 0);
   const shown = bucketSidebar(loose, [], { pinned: ["gone"], archived: ["gone"] }, { showArchived: true });
   assert.deepEqual(shown.pinned.map((c) => c.id), ["gone"]);
-  assert.deepEqual(shown.live.map((c) => c.id), ["gone"]);
+  assert.equal(shown.live.length, 0);
+});
+
+check("★ 归档 + 运行中的会话也只出现在运行中，不在置顶再画一行", () => {
+  const loose = [{ id: "gone-live", updatedAt: "2026-08-01", activity: "running" }];
+  const shown = bucketSidebar(loose, [], { pinned: ["gone-live"], archived: ["gone-live"] }, { showArchived: true });
+  assert.deepEqual(shown.live.map((c) => c.id), ["gone-live"]);
+  assert.equal(shown.pinned.length, 0);
+  assert.equal(shown.recent.length, 0);
 });
 
 check("orderConversations：固定组内部仍按时间倒序", () => {
@@ -248,12 +262,22 @@ check("★ 列表用 orderConversations（不是裸 slice）", () => {
   assert.ok(!/orderConversations\(\s*rt\.conversations/.test(src), "不能再拿全集排序后平铺");
 });
 
-check("★ 侧栏把置顶和运行中拆成独立区块", () => {
+check("★ 侧栏把置顶和运行中拆成互斥的独立区块", () => {
   assert.ok(/bucketSidebar\(/.test(src), "分区必须走 bucketSidebar，不能在 JSX 里各写一套");
   assert.ok(/data-lane="pinned"/.test(src), "缺置顶区块");
   assert.ok(/data-lane="live"/.test(src), "缺运行中区块");
+  assert.ok(/lanes\.live\.map/.test(src), "运行中区块没有渲染会话行");
   assert.ok(/lanes\.recent\.filter/.test(src), "最近会话仍可能把置顶再列一次");
   assert.ok(/lanes\.project\.filter/.test(src), "项目展开仍可能把置顶再列一次");
+  /*
+   * 运行中必须真的从另外三段摘走。曾经做成横切副本：同一条会话在
+   * 「运行中」和「最近会话」各画一行，两行都带状态点和选中高亮，
+   * 看起来像两条会话在同时执行。
+   */
+  const meta = fs.readFileSync(path.resolve("src/session-meta.ts"), "utf8");
+  assert.match(meta, /const liveIds = new Set\(live\.map/);
+  const occurrences = meta.split("!liveIds.has(c.id)").length - 1;
+  assert.equal(occurrences, 3, "运行中必须从置顶/项目/最近三段都摘走");
 });
 
 check("★ 归档按钮把当前会话 id 传进去（规则 1 的护栏）", () => {
