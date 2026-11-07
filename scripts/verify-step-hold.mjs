@@ -100,6 +100,13 @@ check("计划校验会保留 dependsOn，不在入口丢掉", () => {
   assert.match(src, /dependsOn 必须是非空字符串数组/);
 });
 
+check("死代码 planToTopology 已移除，不得复活", () => {
+  const src = read("electron/agents/pi-runner.ts");
+  assert.doesNotMatch(src, /planToTopology/);
+  /* 真实链路只认计划里声明的拓扑；改判逻辑在 runner 里，不存在第二份。 */
+  assert.match(read("electron/agents/runner.ts"), /const topology = req\.forceTopology \?\? p\.topology/);
+});
+
 check("调度器只在真有依赖时走依赖门，无依赖仍走原队列", () => {
   const src = read("electron/agents/scheduler.ts");
   assert.match(src, /const hasDeps = subtasks\.some\(\(task\) => \(task\.dependsOn\?\.length \?\? 0\) > 0\)/);

@@ -185,26 +185,3 @@ export class PiAgentRunner {
     this.disposed = true;
   }
 }
-
-/**
- * 从 Orchestrator 的 JSON 计划构造可执行的调度输入。
- *
- * 拓扑映射规则写在 prompt 里，但**这里要做一次落地校验**：
- * 模型说 pipeline 却给了无依赖的子任务，或说 supervisor 却全都有
- * dependsOn —— 说明它的计划自相矛盾。此时按依赖关系**改判**为 pipeline，
- * 而不是照它说的 supervisor 跑（那会把有依赖的任务并行跑，产出一堆
- * 基于过时输入的结果）。
- */
-export function planToTopology(plan: {
-  topology: "supervisor" | "peer" | "pipeline";
-  subtasks: Array<{ title: string; dependsOn?: string[] }>;
-}): { topology: "supervisor" | "peer" | "pipeline"; reason: string } {
-  const hasDeps = plan.subtasks.some((s) => (s.dependsOn?.length ?? 0) > 0);
-  if (plan.topology === "supervisor" && hasDeps) {
-    return {
-      topology: "pipeline",
-      reason: "计划里存在 dependsOn 依赖，但标了 supervisor —— 依赖不能并行，改判为 pipeline",
-    };
-  }
-  return { topology: plan.topology, reason: "与计划一致" };
-}
