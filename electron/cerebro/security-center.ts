@@ -33,6 +33,34 @@ import { DEFAULT_SANDBOX_CONFIG, type SandboxConfig } from "./sandbox-policy.js"
 
 export type RuleAction = "allow" | "ask" | "deny";
 
+/**
+ * 出网路由：命中该域名后，走的到底是哪条路。
+ *
+ * ## 为什么路由挂在**规则**上，而不是策略上的一个开关
+ *
+ * 全局布尔只有两个极端：要么全不解密（只能看主机名），要么全解密
+ * （每个域名都要装 CA）。而真实需求是**按域名分流**：下载依赖只需知道
+ * 域名，看内容才需要解密。
+ *
+ * Codex 与 Claude 都是这么做的（逆向确认）：
+ *   · Codex `network.mitm_hooks[i]` 按 host + method + path 决定是否解密，
+ *     未命中就 `CONNECT tunnel forwarding` 直穿
+ *   · Claude `RELAY_MODE=selective` + `INCLUDE_HOSTS`，名单外 "normal networking"
+ *
+ * 所以 `route` 是**规则的属性**：同一条规则既表达"放行谁"，也表达"怎么放行"。
+ *
+ * ## inspect 目前是**未实现**的
+ *
+ * 没有 TLS 终结能力。选它必须**显式报错并拒绝**，绝不静默降级成 tunnel ——
+ * 那会让用户以为有内容检查，实际什么都没看（比拒绝更危险）。
+ * 这条与 `degraded` 的语义一致：宁可说"做不到"，不能假装做到。
+ */
+export type EgressRoute =
+  /** 加密隧道直穿：只看主机名，不解密。绝大多数域名该用这个。 */
+  | "tunnel"
+  /** 解密后按请求内容裁决（需要 TLS 终结能力，当前未实现）。 */
+  | "inspect";
+
 export interface SecurityRule {
   id: string;
   action: RuleAction;
@@ -40,6 +68,13 @@ export interface SecurityRule {
   pattern: string;
   /** 可选备注，审计与 UI 展示用。 */
   note?: string;
+  /**
+   * 出网路由，**仅网络规则表**有意义。
+   *
+   * 缺省按 `tunnel`（保守：不解密就不需要证书，失败面最小）。
+   * 命令/文件规则忽略此字段。
+   */
+  route?: EgressRoute;
 }
 
 /** 「未匹配文件规则的删除」处理方式（对齐 WorkBuddy 下拉：询问/允许/拒绝）。 */
