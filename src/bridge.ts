@@ -1130,6 +1130,13 @@ export interface CerebroBridge {
   approve(id: string, decision: "allow" | "always" | "deny"): Promise<{ ok: boolean }>;
   pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string }>>;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
+  /** 测试环境才可用：走真实审批卡，等点击后再回判定。 */
+  e2eGateAwait?(req: { tool: string; args: unknown }): Promise<{
+    ok: boolean;
+    outcome?: "allowed" | "blocked";
+    reason?: string;
+    mandates?: { live: number; revoked: number };
+  }>;
   /** 门禁专用：把当前 runtime 标成真在跑，验证新建 runtime 的忙态保护。 */
   e2eHoldExecution?(on: boolean): Promise<{ ok: boolean; error?: string }>;
   e2eSeedSkillDraft?(input: {

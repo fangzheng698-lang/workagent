@@ -9,6 +9,8 @@
  *   4. 工作图写回与 effect 同事务：record_fact 后 drain 才执行通知；
  *      崩溃重开库后 effect 仍在。
  *   5. 不传队列时 WorkGraphRuntime 行为不变（facts 照样写回）。
+ *   6. 审批卡经 resolveApproval("always") 才签发，不走调试签发。
+ *   7. 生产挂载自带队列：工具写回后 drain；重开挂载能补执行崩溃留下的 effect。
  */
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -68,6 +70,7 @@ export const screen = stub;
   fs.writeFileSync(probe, `import { register } from "node:module";
 import { pathToFileURL } from "node:url";
 register(${JSON.stringify(pathToFileURL(loader).href)});
+process.env.CEREBRO_E2E = "1";
 const mod = await import(pathToFileURL(${JSON.stringify(path.join(built, "pi-runtime.js"))}).href + "?t=" + Date.now());
 const events = [];
 const rt = new mod.PiRuntime({ userDataDir: ${JSON.stringify(userDataDir)}, workspaceDir: ${JSON.stringify(userDataDir)}, model: "test" }, (e) => events.push(e));
@@ -86,6 +89,32 @@ if (cmd === "gate") {
   rt.reloadApprovalRules();
   const after = await rt.__debugGate("bash", { command: arg });
   process.stdout.write("\\n__WIRE__" + JSON.stringify({ before: before.outcome, after: after.outcome, count: rt.__debugMandateCount() }) + "\\n");
+} else if (cmd === "card") {
+  const [prefix, command] = arg.split("||");
+  const pending = rt.__debugGateAwait("bash", { command: prefix });
+  const listed = [];
+  for (let i = 0; i < 40 && listed.length === 0; i++) {
+    await new Promise((r) => setTimeout(r, 25));
+    listed.push(...rt.pendingApprovalList());
+  }
+  if (listed.length === 0) {
+    process.stdout.write("\\n__WIRE__" + JSON.stringify({ error: "审批卡没有发出" }) + "\\n");
+  } else {
+    const card = listed[0];
+    const applied = rt.resolveApproval(card.id, "always");
+    const first = await pending;
+    const same = await rt.__debugGate("bash", { command });
+    const other = await rt.__debugGate("bash", { command: "git push origin main" });
+    process.stdout.write("\\n__WIRE__" + JSON.stringify({
+      applied,
+      cardTool: card.tool,
+      cardTarget: card.command,
+      first: first.outcome,
+      same: same.outcome,
+      other: other.outcome,
+      count: rt.__debugMandateCount(),
+    }) + "\\n");
+  }
 }
 `);
   const run = (args) => {
@@ -163,6 +192,69 @@ test("工作图写回与 effect 同事务：drain 才执行，崩溃可恢复", 
   assert.equal(queue2.drain(), 1, "恢复后 effect 仍在并执行");
   assert.equal(recovered.length, 1);
   assert.match(recovered[0], /^fact-for-/);
+});
+
+test("审批卡点总是允许才签发：同前缀放行，异前缀仍弹卡", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wire-card-"));
+  const { run } = await makeRuntime(dir);
+  const r = run(["card", "git status||git status --short"]);
+  assert.equal(r.error, undefined, r.error ?? "");
+  assert.equal(r.applied, true, "必须经 resolveApproval 回写");
+  assert.equal(r.cardTool, "bash");
+  assert.match(r.cardTarget, /git status/);
+  assert.equal(r.first, "allowed", "点总是允许后本次应放行");
+  assert.equal(r.same, "allowed", "同前缀后续命令应静默放行");
+  assert.equal(r.other, "pending", "异前缀不在授权范围");
+  assert.equal(r.count.live, 1);
+});
+
+test("生产挂载带队列：写回后 drain 执行，重开挂载能恢复未执行的 effect", async () => {
+  const { mountWorkGraph } = await load("electron/cerebro/workgraph/mount.ts");
+  const { WorkGraphStore } = await load("electron/cerebro/workgraph/store.ts");
+  const { EffectQueue } = await load("electron/cerebro/workgraph/effects.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wire-mount-"));
+
+  const mounted = mountWorkGraph(dir, "生产接线", "task-prod");
+  let role = "planner";
+  const tools = mounted.tools(() => role, (turn) => { role = turn.role; });
+  const add = tools.find((t) => t.name === "add_work");
+  const record = tools.find((t) => t.name === "record_fact");
+  assert.ok(add && record, "生产挂载应交出工作图工具");
+
+  const added = await add.execute("c1", { title: "写回一步" });
+  const workId = /已派工\s+([\w-]+)/.exec(added.details.text)?.[1];
+  assert.ok(workId, `派工应返回工作项编号，实际：${added.details.text}`);
+  assert.equal(role, "worker", "派工成功后应切到 worker 再写回");
+  const written = await record.execute("c2", { workId, body: "生产路径写回" });
+  assert.equal(written.details.ok, true);
+
+  const live = new EffectQueue(new WorkGraphStore(path.join(dir, "graph.sqlite")).queueAccessForTest());
+  assert.equal(live.list("pending").length, 0, "工具执行后应已 drain");
+  assert.equal(live.list("done").length, 1, "写回副作用应已执行");
+
+  /* 崩溃窗口：状态与 effect 已提交，drain 还没跑。重开生产挂载必须补执行。 */
+  const crashDir = fs.mkdtempSync(path.join(os.tmpdir(), "wire-mount-crash-"));
+  const store = new WorkGraphStore(path.join(crashDir, "graph.sqlite"));
+  const parked = new EffectQueue(store.queueAccessForTest());
+  const taskId = "task-crash";
+  store.openTask("崩溃恢复", taskId);
+  store.addNode({ taskId, kind: "goal", title: "目标", id: `${taskId}-goal` });
+  store.addNode({ taskId, kind: "work", title: "未通知", id: "work-1" });
+  parked.enqueue({ key: "written:task-crash", kind: "workgraph.written", payload: { taskId, factId: "fact-for-work-1" } });
+  assert.equal(parked.list("pending").length, 1);
+
+  const logs = [];
+  const orig = console.log;
+  console.log = (...args) => logs.push(args.join(" "));
+  try {
+    mountWorkGraph(crashDir, "崩溃恢复", taskId);
+  } finally {
+    console.log = orig;
+  }
+  const after = new EffectQueue(new WorkGraphStore(path.join(crashDir, "graph.sqlite")).queueAccessForTest());
+  assert.equal(after.list("pending").length, 0, "重开挂载应 drain 崩溃前的 effect");
+  assert.equal(after.list("done").length, 1);
+  assert.match(logs.join("\n"), /恢复执行 1 条/);
 });
 
 test("不传队列时 WorkGraphRuntime 行为不变", async () => {
