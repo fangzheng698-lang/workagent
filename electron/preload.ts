@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   prompt: (text: string) => ipcRenderer.invoke("pi:prompt", text),
   /** 执行中插话。空闲时主进程会拒绝，避免消息只排队不发送。 */
   steer: (text: string) => ipcRenderer.invoke("pi:steer", text),
+  taskHold: (id: string, action: "pause" | "resume") => ipcRenderer.invoke("pi:task-hold", id, action),
   abort: () => ipcRenderer.invoke("pi:abort"),
   setThinkingLevel: (level: string) => ipcRenderer.invoke("pi:thinking", level),
   thinkingLevel: () => ipcRenderer.invoke("pi:thinking:get"),

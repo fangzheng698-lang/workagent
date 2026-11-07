@@ -31,7 +31,7 @@ export type RuntimeEvent =
   /** 技能草案。只通知，不表示已安装。 */
   | { type: "skill-draft"; action: "update" | "create"; name: string; reason: "repeat-success" | "user-correction"; preview: string }
   /** 会话内任务清单（模型通过 task_list 工具维护，UI 只渲染）。 */
-  | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" }>; revision: number }
+  | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" | "paused" }>; revision: number }
   /** 绕过审计（仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
@@ -842,6 +842,7 @@ export interface CerebroBridge {
   prompt(text: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** 执行中插话。空闲时返回 ok:false，不会静默排队。 */
   steer(text: string): Promise<{ ok: true; queued: boolean } | { ok: false; error: string }>;
+  taskHold(id: string, action: "pause" | "resume"): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
   abort(): Promise<{ ok: true }>;
   setThinkingLevel(level: string): Promise<{ ok: true; level: string } | { ok: false; error: string }>;
   thinkingLevel(): Promise<string | null>;

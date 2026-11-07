@@ -6,7 +6,7 @@
  * 清单内容仍只来自模型的 task_list，用户不能在这张卡上改状态。
  */
 
-export type TaskFloatStatus = "pending" | "doing" | "done";
+export type TaskFloatStatus = "pending" | "doing" | "done" | "paused";
 
 export type TaskFloatItem = {
   id: string;
@@ -34,6 +34,7 @@ export function taskFloatHeadline(items: TaskFloatItem[]): TaskFloatItem | null 
   if (items.length === 0) return null;
   return (
     items.find((it) => it.status === "doing")
+    ?? items.find((it) => it.status === "paused")
     ?? items.find((it) => it.status === "pending")
     ?? items[0]
   );

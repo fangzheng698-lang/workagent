@@ -1183,6 +1183,11 @@ app.whenReady().then(async () => {
     }
   });
 
+  ipcMain.handle("pi:task-hold", (_e, id: string, action: "pause" | "resume") => {
+    if (!runtime) return { ok: false as const, error: "Pi Runtime 未启动" };
+    return runtime.holdTask(String(id ?? ""), action === "resume" ? "resume" : "pause");
+  });
+
   ipcMain.handle("pi:steer", async (_e, text: string) => {
     if (!runtime) return { ok: false as const, error: "Pi Runtime 未启动" };
     try {

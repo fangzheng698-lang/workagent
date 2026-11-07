@@ -37,7 +37,7 @@ const fmtAgo = (ms: number): string => {
   return `${Math.floor(m / 60)}h${m % 60 ? `${m % 60}m` : ""}`;
 };
 
-export function BackgroundTasks({ notify }: { notify: (m: string) => void }) {
+export function BackgroundTasks({ notify, onRunning }: { notify: (m: string) => void; onRunning?: (count: number) => void }) {
   const [tasks, setTasks] = useState<BgTask[]>([]);
   const [open, setOpen] = useState(false);
   const [, forceTick] = useState(0);
@@ -52,7 +52,9 @@ export function BackgroundTasks({ notify }: { notify: (m: string) => void }) {
       const list = (await window.cerebro?.bgList?.()) ?? [];
       if (!alive) return;
       setTasks(list as BgTask[]);
-      const hasRunning = (list as BgTask[]).some((t) => t.status === "running");
+      const runningCount = (list as BgTask[]).filter((t) => t.status === "running").length;
+      onRunning?.(runningCount);
+      const hasRunning = runningCount > 0;
       timer = window.setTimeout(poll, hasRunning ? 1500 : 6000);
     };
     void poll();
@@ -65,7 +67,7 @@ export function BackgroundTasks({ notify }: { notify: (m: string) => void }) {
       if (timer) window.clearTimeout(timer);
       window.clearInterval(ticker);
     };
-  }, []);
+  }, [onRunning]);
 
   /** 点外面关掉。 */
   useEffect(() => {

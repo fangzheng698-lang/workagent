@@ -476,6 +476,11 @@ export default function ChatPage({
    * 下一个 token 拽回底部 —— 那条判据已换成"看是否有真实手势"。
    */
   const activeConvId = rt.conversations.find((c) => c.active)?.id ?? "";
+  const [bgRunning, setBgRunning] = useState(0);
+  const holdTask = async (id: string, action: "pause" | "resume") => {
+    const r = await window.cerebro?.taskHold?.(id, action);
+    notify(r?.ok ? (action === "pause" ? `已暂停：${r.text}` : `已恢复：${r.text}`) : `未能${action === "pause" ? "暂停" : "恢复"}：${r?.error ?? "运行时未就绪"}`);
+  };
   const follower = useScrollFollower([rt.blocks, rt.streaming], activeConvId);
 
   /**
@@ -1987,7 +1992,7 @@ export default function ChatPage({
               <ShieldCheck size={15} />{trustLabel}<ChevronDown size={13} />
             </button>
             {shellOut && <span className="shell-running"><SquareTerminal size={13} /> 执行中…</span>}
-            <BackgroundTasks notify={notify} />
+            <BackgroundTasks notify={notify} onRunning={setBgRunning} />
             {/*
               模式徽标：切到非默认模式时必须**持续可见**。
               只看 `+` 菜单里的小字说明不够 —— 用户按发送时眼睛在输入框上，
@@ -2200,7 +2205,7 @@ export default function ChatPage({
         */}
         {taskFloatVisible(rt.taskList) && !taskFloatYieldsToApproval(askedApprovals.length > 0 || !!rt.skillDraft) ? (
           <div className="dock-anchor home-task-anchor">
-            <TaskFloat items={rt.taskList} />
+            <TaskFloat items={rt.taskList} onHold={(id, action) => void holdTask(id, action)} />
           </div>
         ) : null}
 
@@ -2573,15 +2578,17 @@ export default function ChatPage({
           锚点只包状态条和任务卡，不包输入框。
           卡片 bottom: 100% 因此停在状态条上沿，拖高只往上长。
         */}
-        {rt.streaming && (
+        {(rt.streaming || bgRunning > 0) && (
           <div className="streaming-line"><span className="run-dot" aria-hidden /> {streamingWaitLine({
             confirming: rt.approvals.length > 0 || !!rt.skillDraft,
             retrying: !!rt.retry,
             compacting: rt.compacting,
+            background: bgRunning,
+            streaming: rt.streaming,
           })}</div>
         )}
         {taskFloatVisible(rt.taskList) && !taskFloatYieldsToApproval(askedApprovals.length > 0 || !!rt.skillDraft) ? (
-          <TaskFloat items={rt.taskList} />
+          <TaskFloat items={rt.taskList} onHold={(id, action) => void holdTask(id, action)} />
         ) : null}
       </div>
       {composer}
@@ -2595,8 +2602,9 @@ export default function ChatPage({
  * 分组纯函数仍在 `edit-group.ts`，门禁 `verify:editgroup` 继续验它。
  */
 
-function TaskMark({ status }: { status: "pending" | "doing" | "done" }) {
+function TaskMark({ status }: { status: "pending" | "doing" | "done" | "paused" }) {
   if (status === "done") return <CheckCircle2 size={14} />;
+  if (status === "paused") return <Square size={14} />;
   if (status === "doing") return <Loader2 size={14} className="spin doing" />;
   return <Circle size={14} />;
 }
@@ -2606,8 +2614,9 @@ function TaskMark({ status }: { status: "pending" | "doing" | "done" }) {
  * 圆只占角落，不挡消息；清单绝对定位向上长，不把输入框顶上去。
  * 高度只记在这次挂载里：换会话组件会卸载，不把上一次的拖拽带过去。
  */
-function TaskFloat({ items }: {
-  items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" }>;
+function TaskFloat({ items, onHold }: {
+  items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" | "paused" }>;
+  onHold: (id: string, action: "pause" | "resume") => void;
 }) {
   const [open, setOpen] = useState(false);
   const [listH, setListH] = useState(TASK_FLOAT_DEFAULT);
@@ -2681,6 +2690,11 @@ function TaskFloat({ items }: {
               <li key={it.id} className={it.status} data-task-status={it.status}>
                 <TaskMark status={it.status} />
                 <span>{it.text}</span>
+                {it.status === "paused" ? (
+                  <button type="button" onClick={() => onHold(it.id, "resume")}>恢复</button>
+                ) : it.status !== "done" ? (
+                  <button type="button" onClick={() => onHold(it.id, "pause")}>暂停</button>
+                ) : null}
               </li>
             ))}
           </ol>

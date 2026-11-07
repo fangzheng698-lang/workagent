@@ -298,7 +298,7 @@ export function usePiRuntime(opts: {
   }>>([]);
   /** 当前对话的任务清单（模型用 task_list 工具维护；空数组 = 这次对话没有多项任务）。 */
   const [taskList, setTaskList] = useState<Array<{
-    id: string; text: string; status: "pending" | "doing" | "done";
+    id: string; text: string; status: "pending" | "doing" | "done" | "paused";
   }>>([]);
   const [trust, setTrustState] = useState<TrustLevel>("partial");
   /**
