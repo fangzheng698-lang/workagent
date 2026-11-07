@@ -974,6 +974,8 @@ app.whenReady().then(async () => {
           runtime = parkedHit;
           linkPeers();
           parkedHit.replayPendingApprovals();
+          /* 接回的是本会话的 runtime，把它的清单重新推给 UI（切回来不该空着）。 */
+          parkedHit.replayTaskList();
           return {
             ok: true as const,
             workspace: parkedHit.workspace,

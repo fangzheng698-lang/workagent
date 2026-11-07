@@ -41,6 +41,27 @@ export function emptyTaskList(): TaskListState {
   return { items: [], revision: 0 };
 }
 
+/**
+ * 按会话分桶存清单。
+ *
+ * 以前是 runtime 里单份 state：runtime 被 park 后接回、或 adopt 换了身份，
+ * 切到新会话仍带着上一条会话的任务圆（实测 2026-11-07）。分桶后：
+ * 切走不丢本会话进度、切回能原样恢复、切到别的会话拿到的一定是空
+ * 或它自己的清单。键用 conversationKey()（带项目前缀），同名会话
+ * 落在不同项目里也不会串。
+ */
+export class TaskListStore {
+  private readonly bySession = new Map<string, TaskListState>();
+
+  get(sessionKey: string): TaskListState {
+    return this.bySession.get(sessionKey) ?? emptyTaskList();
+  }
+
+  set(sessionKey: string, next: TaskListState): void {
+    this.bySession.set(sessionKey, next);
+  }
+}
+
 function clip(text: string): string {
   const t = text.replace(/\s+/g, " ").trim();
   return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT - 1)}…` : t;
@@ -107,5 +128,6 @@ export function taskListSummary(items: TaskItem[]): { done: number; total: numbe
 
 /** 给模型的使用说明。放进工具 description，不另开系统提示块。 */
 export const TASK_LIST_GUIDE =
-  "同一个对话里要完成多项任务时，先用 task_list 列出全部任务（status 省略即为待办），" +
+  "仅当用户明确提出多项独立诉求、或单个任务确实复杂到需要分阶段展示进度时才使用；" +
+  "不要把单一提问的执行步骤拆成清单，小事不要列。列出后（status 省略即为待办），" +
   "开始做某一项时把它标为 doing，做完立刻标为 done。不要在正文里再写一份进度清单。";
