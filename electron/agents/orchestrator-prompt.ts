@@ -214,6 +214,7 @@ export function validatePlan(raw: unknown): {
       instruction: string;
       acceptance: string[];
       boundary: { allowedTools?: string[]; allowedDirs?: string[] };
+      dependsOn?: string[];
     }>;
     concurrency: number;
   };
@@ -237,6 +238,7 @@ export function validatePlan(raw: unknown): {
     instruction: string;
     acceptance: string[];
     boundary: { allowedTools?: string[]; allowedDirs?: string[] };
+    dependsOn?: string[];
   }> = [];
 
   if (Array.isArray(list)) {
@@ -257,10 +259,20 @@ export function validatePlan(raw: unknown): {
       if (b !== undefined && (typeof b !== "object" || b === null)) {
         errors.push(`${at}.boundary 必须是对象`);
       }
+      const rawDeps = st.dependsOn;
+      let dependsOn: string[] | undefined;
+      if (rawDeps !== undefined) {
+        if (!Array.isArray(rawDeps) || rawDeps.some((title) => typeof title !== "string" || !title.trim())) {
+          errors.push(`${at}.dependsOn 必须是非空字符串数组`);
+        } else {
+          dependsOn = rawDeps.map((title) => title.trim());
+        }
+      }
       subtasks.push({
         title: String(st.title ?? ""),
         instruction: String(st.instruction ?? ""),
         acceptance: Array.isArray(acc) ? acc.map(String) : [],
+        ...(dependsOn && dependsOn.length > 0 ? { dependsOn } : {}),
         /**
          * ★ 必须原样保留模型声明的 boundary。
          *

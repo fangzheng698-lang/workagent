@@ -140,6 +140,18 @@ export function holdPaused(prev: TaskListState, next: TaskListState): TaskListSt
   return { revision: next.revision, items: [...kept, ...missing].slice(0, MAX_ITEMS) };
 }
 
+/**
+ * 暂停正在跑的那一步时，要停的是当前工具，不是整轮。
+ *
+ * 只有暂停项正是清单里标成进行中的那一项，才掐当前工具。
+ * 暂停一条还没开始的项，不碰正在跑的别的步骤。
+ */
+export function pauseStopsCurrentStep(items: readonly TaskItem[], id: string): boolean {
+  const target = items.find((it) => it.id === id);
+  if (!target || target.status === "done" || target.status === "paused") return false;
+  return items.some((it) => it.id === id && it.status === "doing");
+}
+
 /** 暂停只作用在还没完成的这一项。完成项没有可恢复的执行。 */
 export function pauseTask(state: TaskListState, id: string): TaskListState {
   const target = state.items.find((it) => it.id === id);

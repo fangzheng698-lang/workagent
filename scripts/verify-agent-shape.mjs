@@ -346,11 +346,15 @@ await test("looksUnderSplit 已废弃，不得再被调用", () => {
 /**
  * 打回机制仍然保留，但理由必须是"逻辑矛盾"，不是"拆得不够多"。
  */
-await test("打回理由只剩 dependsOn 与 supervisor 的矛盾", () => {
+await test("依赖不再打回，交给调度器等待前置", () => {
   const runnerSrc = strip(readFileSync(path.resolve("electron/agents/runner.ts"), "utf8"));
   assert.ok(
-    /parallelWithDeps\s*\(/.test(runnerSrc),
-    "应保留「并行却声明依赖」这一条真正矛盾的检查",
+    !/parallelWithDeps\s*\(/.test(runnerSrc),
+    "并行与依赖不再是矛盾：调度器会等前置完成",
+  );
+  assert.ok(
+    /dependsOn:\s*s\.dependsOn/.test(runnerSrc),
+    "计划里的 dependsOn 必须传到调度器",
   );
   assert.ok(
     !/lastErrors\s*=\s*\[under\.reason/.test(runnerSrc),
