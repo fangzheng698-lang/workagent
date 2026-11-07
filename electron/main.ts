@@ -891,11 +891,33 @@ app.whenReady().then(async () => {
    * 界面不能只看 mode 字段就显示"已隔离" —— docker 没装 / daemon 没起时
    * mode=docker 也是假的。这里返回真实探测结果，UI 据此显示可用性。
    */
-  ipcMain.handle("cerebro:sandbox:probe", () => {
+  ipcMain.handle("cerebro:sandbox:probe", async () => {
     const d = probeDocker();
     const cfg = settings.security?.sandbox ?? DEFAULT_SANDBOX_CONFIG;
+
+    /**
+     * seatbelt 探测必须**实际跑一次 `--check`**，不能靠"模式选了 seatbelt"
+     * 就认为可用：能不能 apply 取决于本进程是否已在某个沙箱里，
+     * 这个事实只有试了才知道（见 seatbelt-exec.ts 文件头）。
+     *
+     * 失败不抛：探测本身失败也是一种结论，UI 要能显示"为什么不可用"。
+     */
+    let seatbelt: { ok: boolean; error?: string } = { ok: false };
+    if (process.platform === "darwin") {
+      try {
+        const { probeSeatbelt } = await import("./cerebro/seatbelt-exec.js");
+        const p = probeSeatbelt();
+        seatbelt = p.ok ? { ok: true } : { ok: false, error: p.error };
+      } catch (e) {
+        seatbelt = { ok: false, error: (e as Error).message };
+      }
+    } else {
+      seatbelt = { ok: false, error: "seatbelt 仅 macOS 可用" };
+    }
+
     return {
       docker: d,
+      seatbelt,
       image: cfg.image,
       imagePresent: d.ok ? probeImage(cfg.image) : false,
       mode: cfg.mode,
@@ -1953,9 +1975,16 @@ app.whenReady().then(async () => {
    * 注意：**不**经过信任级别的模型侧阻断 —— 这是用户的知情操作，
    * 不是模型自主决定。边界仍由 cwd（会话目录）+ 超时保证。
    */
-  ipcMain.handle("cerebro:shell", async (_e, command: string) => {
+  ipcMain.handle("cerebro:shell", async (_e, command: string, opts?: { noEscalate?: boolean }) => {
     try {
-      return { ok: true as const, ...(await runtime?.runShell(command)) };
+      /**
+       * `opts` 只透传 `noEscalate`，不透传整个对象。
+       *
+       * 渲染层能构造任意字段，而 `excludeFromContext` 之类会改变**是否进
+       * 模型上下文**的语义。逐个白名单传递，避免将来新增选项时被前端
+       * 顺手改掉一个本不该由它决定的开关。
+       */
+      return { ok: true as const, ...(await runtime?.runShell(command, { noEscalate: opts?.noEscalate === true })) };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }

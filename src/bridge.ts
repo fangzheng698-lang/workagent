@@ -376,9 +376,12 @@ export interface SecurityRuleView {
   note?: string;
 }
 
+/** 沙箱模式。'seatbelt' 只在 macOS 上真正可用（主进程内探测）。 */
+export type SandboxMode = "off" | "docker" | "seatbelt";
+
 /** 沙箱配置（镜像 SandboxConfig）。 */
 export interface SandboxConfigView {
-  mode: "off" | "docker";
+  mode: SandboxMode;
   image: string;
   shell: "sh" | "bash";
   allowNetwork: boolean;
@@ -406,12 +409,20 @@ export interface SandboxConfigView {
   failClosed: boolean;
 }
 
-/** 沙箱真实探测结果（主进程实际跑 probeDocker + probeImage）。 */
+/** 沙箱真实探测结果（主进程实际跑 probeDocker + probeImage + seatbelt `--check`）。 */
 export interface SandboxProbe {
   docker: { ok: boolean; version?: string; error?: string };
+  /**
+   * seatbelt 可用性。
+   *
+   * 必须来自**实际 apply 探测**而不是"平台是 darwin 就算可用"：
+   * 能否 apply 取决于主进程是否已在别的沙箱里（实测从受限父进程
+   * 一律 126）。所以这是个运行时结论，`error` 里带的就是真实原因。
+   */
+  seatbelt: { ok: boolean; error?: string };
   image: string;
   imagePresent: boolean;
-  mode: "off" | "docker";
+  mode: SandboxMode;
   isolation: string;
 }
 

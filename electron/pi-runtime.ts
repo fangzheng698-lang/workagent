@@ -1343,6 +1343,25 @@ export class PiRuntime {
   /** 本会话内用户选择「总是允许」的工具集合。 */
   private alwaysAllow = new Set<string>();
   /**
+   * 本会话内用户批准过的「沙箱提权」（租约）。
+   *
+   * ## 为什么必须是会话级而不是只记在进程里
+   *
+   * 沙箱拒绝 → 提权批准，是**同一条命令的第二次机会**。如果批了却不记，
+   * 下一次同类命令（同一 `justification` 意图）还会再弹一次卡；用户很快
+   * 就会条件反射地点同意，那等于把提权变成常态 —— 比不提供提权更糟。
+   *
+   * ## 为什么键是 justification 而不是命令前缀
+   *
+   * 前缀（`git push:*`）解决的是"同一类命令"，而提权要回答的是
+   * "为什么需要越过沙箱"。用 `justification` 当键，语义正好对齐：
+   * 同样的理由问过一次就不再问；换了个理由说明目标变了，应该重新问。
+   *
+   * 只在本会话生命周期内有效，**不落盘** —— 提权是重活，跨会话复用等于
+   * 悄悄扩大了默认权限。
+   */
+  private sandboxLeases = new Set<string>();
+  /**
    * 「始终允许」的会话外**目录**前缀。
    *
    * 按目录而不是单文件记：用户一旦认可整个桌面目录，同目录下后续读写
@@ -9487,7 +9506,18 @@ export class PiRuntime {
    * `!!` 前缀（不带 `!`）表示结果不进模型上下文 —— 语义与 Pi 的 BashExecutionMessage
    * 保持一致，避免用户在两套工具间形成矛盾预期。
    */
-  async runShell(command: string, opts?: { excludeFromContext?: boolean }): Promise<{
+  async runShell(command: string, opts?: {
+    excludeFromContext?: boolean;
+    /**
+     * 禁用"被拒 → 提权"这一步，命令只在沙箱里试一次。
+     *
+     * 存在的理由是**门禁需要一条可对照的基准**：只有先证明"同一条命令
+     * 不带提权时确实被挡住"，后面"带提权后成功"才说明是提权生效了，
+     * 而不是本来就能跑通（那会让门禁假绿）。
+     * 生产路径不传它 —— 所以默认值必须是 false。
+     */
+    noEscalate?: boolean;
+  }): Promise<{
     ok: boolean;
     output: string;
     exitCode: number | null;
@@ -9705,10 +9735,82 @@ export class PiRuntime {
      * 不匹配只是走了 else 分支）。
      */
     if (effectiveSbx?.mode === "docker" || effectiveSbx?.mode === "seatbelt") {
-      const r = await runInSandbox(command, cwd, {
-        ...DEFAULT_SANDBOX_CONFIG,
-        ...effectiveSbx,
-      });
+      /**
+       * 是否处于少问/自主档 —— 决定被拒后的建议姿态。
+       *
+       * 与上面自动启用 seatbelt 的判据同源（`policy.exec === "allow"`），
+       * 不另立标准：两处判据不一致会出现"沙箱按少问档自动开了、提权建议
+       * 却按逐项确认档给"的错位。
+       */
+      const autonomous = this.policy.exec === "allow";
+
+      const base = { ...DEFAULT_SANDBOX_CONFIG, ...effectiveSbx };
+      let r = await runInSandbox(command, cwd, base, autonomous);
+
+      /**
+       * ★ 被拒 → 一次提权机会（这一步补的是"被挡住却说不清"的洞）。
+       *
+       * ## 之前的问题
+       *
+       * 沙箱拒绝只表现为 `Operation not permitted`：模型换写法重试
+       * （内核拒绝是确定性的，必然再失败），用户只看到命令莫名失败。
+       * 现在：识别为"被拒" → 弹审批卡 → 批准后用**同一条命令**在宿主重跑。
+       *
+       * ## 四条边界（都是硬约束，不是风格问题）
+       *
+       * 1. **只在 allow / always 时重跑**。deny / timeout 绝不重跑 ——
+       *    否则"拒绝"会变成"再执行一次"，比不弹卡更危险。
+       * 2. **一条命令只提一次**。提权后仍失败说明不是权限问题，
+       *    继续弹卡只是骚扰。
+       * 3. **always 写租约，不写 alwaysAllow**。后者是工具级授权
+       *    （批了 bash = bash 全放），而这里只批"这个理由需要越过沙箱"，
+       *    范围差太远，混用会让提权悄悄变成常态。
+       * 4. **提权结果必须标注"未经过隔离"**，并入安全审计。
+       */
+      if (r.denial?.denied && r.sandboxed && opts?.noEscalate !== true) {
+        const justification = this.denialJustification(r.denial.kind);
+        const leased = autonomous || this.sandboxLeases.has(justification);
+        let elevated: "allow" | "always" | "deny" | "timeout" | "skipped" = "skipped";
+
+        if (leased) {
+          elevated = "allow";
+        } else {
+          elevated = await this.requestApproval({
+            id: `escalate-${Date.now()}`,
+            tool: "bash",
+            command:
+              `【沙箱提权】${command}\n` +
+              `被拒原因：${r.denial.kind === "network" ? "网络" : "文件权限"}（${r.denial.marker ?? ""}）\n` +
+              `提权后在**宿主直接执行**，不再受 ${effectiveSbx.mode} 隔离。`,
+          });
+        }
+
+        if (elevated === "allow" || elevated === "always") {
+          if (elevated === "always") this.sandboxLeases.add(justification);
+          this.securityAudit({
+            ts: Date.now(), kind: "沙箱提权", action: "allowed", tool: "bash",
+            detail: `${command.slice(0, 140)}｜${r.denial.kind} 被拒后提权，宿主执行（${elevated === "always" ? "本会话租约" : "本次"}）`,
+          });
+          const host = await this.runOnHost(command, cwd);
+          return {
+            ...host,
+            output:
+              `[沙箱提权：本次在宿主执行，未经过 ${effectiveSbx.mode} 隔离]\n${host.output}`,
+          };
+        }
+
+        if (elevated === "deny" || elevated === "timeout") {
+          this.securityAudit({
+            ts: Date.now(), kind: "沙箱提权", action: "blocked", tool: "bash",
+            detail: `${command.slice(0, 140)}｜${elevated === "deny" ? "用户拒绝" : "审批超时"}提权`,
+          });
+          r = {
+            ...r,
+            output: `${r.output}\n\n[提权未获批准（${elevated === "deny" ? "用户拒绝" : "审批超时"}），命令只在沙箱内尝试过]`,
+          };
+        }
+      }
+
       if (!r.sandboxed && effectiveSbx.failClosed) {
        
         this.securityAudit({
@@ -9743,6 +9845,42 @@ export class PiRuntime {
       };
     }
 
+    return this.runOnHost(command, cwd);
+  }
+
+  /**
+   * 宿主直接执行一条命令（不经沙箱）。
+   *
+   * ## 为什么单独抽出来
+   *
+   * 有两条路径要它：沙箱 `mode=off` 时的正常执行，以及**沙箱提权**后重跑。
+   * 抽之前提权只能另写一份 spawn 逻辑，那样两处的超时、截断、事件、审计
+   * 迟早会漂移 —— 而"提权后的执行"恰恰是最不该和常规路径有差异的地方
+   * （差异意味着某些约束在提权后被悄悄绕过）。
+   *
+   * ## 它不做的事
+   *
+   * 不做审批、不做沙箱判定 —— 那些是调用方在调它**之前**必须做的事。
+   * 谁调它，谁负责"为什么可以裸跑"。
+   */
+  private runOnHost(command: string, cwd: string): Promise<{
+    ok: boolean;
+    output: string;
+    exitCode: number | null;
+    truncated: boolean;
+    durationMs: number;
+  }> {
+    const started = Date.now();
+    /**
+     * 与 `runShell` 里的局部常量取同一组值。
+     *
+     * 为什么不提到模块顶层共享：这两个值表达的是"**宿主执行**的命令超时
+     * 与输出上限"，而 `runShell` 里那份还兼着"用户 `!` 命令的硬上限"语义。
+     * 强行合并会让以后调其中一个时意外改动另一个 —— 集中定义反而更容易
+     * 出这种事故。这里显式重复 + 注释，比隐式共享安全。
+     */
+    const TIMEOUT_MS = 120_000;
+    const MAX_OUT = 60_000;
     return new Promise((resolve) => {
       // 不引 shell:true 之外任何东西；命令原样交给用户 shell 语义
       const child = spawn(command, {
@@ -9794,9 +9932,25 @@ export class PiRuntime {
           truncated,
           durationMs: Date.now() - started,
         });
-        void opts;
       });
     });
+  }
+
+  /**
+   * 被拒理由 → 租约键。
+   *
+   * 只按"缺哪类权限"分键（文件 / 网络），不把命令或路径编进去。
+   * 理由：租约回答的是"这类越界我允许过"，粒度再细就会退化成
+   * "每条命令问一次" —— 那等于没有租约；粒度再粗（不分文件/网络）
+   * 又会把"允许联网"顺带变成"允许读 ~/.ssh"。
+   *
+   * 提权范围本身仍靠**审批卡上的命令原文**约束：用户点"总是允许"时
+   * 看到的就是那条命令，他认可的是"这类操作"，不是"任意操作"。
+   */
+  private denialJustification(kind: "file-system" | "network" | null): string {
+    if (kind === "network") return "sandbox-escalate:network";
+    if (kind === "file-system") return "sandbox-escalate:fs";
+    return "sandbox-escalate:unknown";
   }
 
   /**

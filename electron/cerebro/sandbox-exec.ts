@@ -46,6 +46,14 @@ import {
   type EgressProxyHandle,
 } from "./egress-proxy.js";
 import { SANDBOX_WORKDIR, type MountRule, type ProcessPolicy, type SandboxConfig } from "./sandbox-policy.js";
+/**
+ * `denial` 类型来自 denial.ts（纯函数模块，零依赖、零 IO）。
+ * 运行时也要用它的 `classifyDenial`：被拒的判定必须和 seatbelt 通道
+ * 走**同一份**签名表，各写一套会导致"容器里被拦说可以提权、宿主上被拦
+ * 说环境不支持"这种自相矛盾的口径。
+ */
+import type { DenialDecision } from "./denial.js";
+import { classifyDenial, applyDenialRewrite } from "./denial.js";
 
 /**
  * 向后兼容再导出。
@@ -318,6 +326,14 @@ export interface SandboxRunResult {
   egress?: string[];
   /** 挂载授权降级说明（想要的语义 ≠ 实际给的语义）。 */
   degraded?: string[];
+  /**
+   * 判定为"被沙箱拒绝"时的结论（见 cerebro/denial.ts）。
+   *
+   * 与 `reason` 的区别：`reason` 是"命令**没被执行**"（沙箱没起来），
+   * 这里是"命令执行了但**被挡在路上**"（文件/网络权限）。两者都需要
+   * 模型换动作，但换的是不同的动作。
+   */
+  denial?: DenialDecision;
 }
 
 const MAX_OUT = 60_000;
@@ -367,6 +383,8 @@ export async function runInSandbox(
   command: string,
   hostWorkspace: string,
   cfg: SandboxConfig,
+  /** 会话是否处于少问/自主档 —— 决定被拒后建议"直接提权"还是"申请附加权限"。 */
+  autonomous = false,
 ): Promise<SandboxRunResult> {
   const started = Date.now();
 
@@ -382,7 +400,7 @@ export async function runInSandbox(
    */
   if (cfg.mode === "seatbelt") {
     const { runInSeatbelt } = await import("./seatbelt-exec.js");
-    return runInSeatbelt(command, hostWorkspace, cfg);
+    return runInSeatbelt(command, hostWorkspace, cfg, [], autonomous);
   }
 
   if (!hostWorkspace || !fs.existsSync(hostWorkspace)) {
@@ -580,14 +598,35 @@ export async function runInSandbox(
        * "镜像不存在"被报成 sandboxed:true，verify-sandbox 实测抓到。
        */
       const infraFail = code !== 0 && isInfraError(body);
+
+      /**
+       * ★ 被拒检测（与 seatbelt 同一条判据，见 cerebro/denial.ts）。
+       *
+       * 容器里被拒的形态与宿主机不同 —— 内核给的是
+       * `Read-only file system`（只读 rootfs）或 `Permission denied`
+       * （cap-drop / 非挂载路径），断网则是 `getaddrinfo` / `EAI_AGAIN`。
+       * 这些对模型同样"看起来像普通报错"，不翻译它就会反复换写法重试。
+       *
+       * infraFail 时不判：容器压根没起来，谈不上"被策略拒绝"。
+       */
+      const policyView = {
+        mode: "docker" as const,
+        allowNetwork: cfg.allowNetwork === true,
+        autonomous,
+      };
+      const decision = infraFail
+        ? null
+        : classifyDenial(body, code, policyView);
+
       done({
         ok: !infraFail && code === 0,
-        output: body,
+        output: decision ? applyDenialRewrite(body, decision) : body,
         exitCode: code,
         sandboxed: !infraFail,
         reason: infraFail ? "docker-error" : undefined,
         durationMs: Date.now() - started,
         truncated,
+        denial: decision?.denied ? decision : undefined,
       });
     });
   });

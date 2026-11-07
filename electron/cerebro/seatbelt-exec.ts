@@ -36,6 +36,7 @@ import * as path from "node:path";
 import { buildProfileFromConfig } from "./seatbelt-profile.js";
 import type { SandboxConfig } from "./sandbox-policy.js";
 import type { SandboxRunResult } from "./sandbox-exec.js";
+import { classifyDenial, applyDenialRewrite, type DenialPolicyView } from "./denial.js";
 
 /** 二进制路径。打包后位于 resources 下，开发时在 out/seatbelt/。 */
 export function resolveSeatbeltBin(): string {
@@ -121,6 +122,8 @@ export async function runInSeatbelt(
   hostWorkspace: string,
   cfg: SandboxConfig,
   forbidden: string[] = [],
+  /** 会话是否处于少问/自主档 —— 决定被拒后建议"直接提权"还是"申请附加权限"。 */
+  autonomous = false,
 ): Promise<SandboxRunResult> {
   const started = Date.now();
 
@@ -242,14 +245,34 @@ export async function runInSeatbelt(
 
       const all = out + err;
       const truncated = all.length > MAX_OUT;
+
+      /**
+       * ★ 被拒检测：把"沙箱挡了"翻译成模型能据以行动的话。
+       *
+       * 为什么必须在**这一层**做：seccomp/seatbelt 的拒绝只表现为
+       * `Operation not permitted` + 退出码非 0，与"命令自己写错"完全同形。
+       * 模型看不到区别就只会换写法重试，而内核拒绝是确定性的 —— 重试
+       * 必然再失败，整轮就耗在死循环里（这正是 Codex 用
+       * `is_likely_sandbox_denied` 要解决的问题）。
+       */
+      const policyView: DenialPolicyView = {
+        mode: "seatbelt",
+        allowNetwork: cfg.allowNetwork === true,
+        autonomous,
+      };
+      const decision = classifyDenial(truncated ? all.slice(0, MAX_OUT) : all, code, policyView);
+
       done({
+        // 判定为"被拒"时 ok 保持 false（命令确实没成功），
+        // 但输出改写成可行动的版本；denial 字段供门禁/UI 单独取用。
         ok: code === 0,
-        output: truncated ? all.slice(0, MAX_OUT) : all,
+        output: applyDenialRewrite(truncated ? all.slice(0, MAX_OUT) : all, decision),
         exitCode: code,
         // 走到这里说明沙盒真的应用了（126/125 已在上方拦掉）
         sandboxed: true,
         durationMs: Date.now() - started,
         truncated,
+        denial: decision.denied ? decision : undefined,
       });
     });
   });

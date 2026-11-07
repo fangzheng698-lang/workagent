@@ -227,7 +227,8 @@ contextBridge.exposeInMainWorld("cerebro", {
     ipcRenderer.invoke("cerebro:skill:confirm-draft", confirmed),
 
   /** 执行用户敲的 shell 命令（`!` 前缀）。 */
-  shell: (command: string) => ipcRenderer.invoke("cerebro:shell", command),
+  shell: (command: string, opts?: { noEscalate?: boolean }) =>
+    ipcRenderer.invoke("cerebro:shell", command, opts),
 
   /** 目标模式验证命令（主进程在会话工作区内代跑，退出码作为验收判定）。 */
   goalCheck: (command: string) => ipcRenderer.invoke("cerebro:goal-check", command),
