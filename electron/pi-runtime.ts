@@ -245,7 +245,7 @@ import { buildWebTools } from "./cerebro/web-tools.js";
 import { buildTaskListTool } from "./cerebro/task-list-tool.js";
 import { buildTaskTool } from "./cerebro/task-tool.js";
 import { decideShape } from "./agents/shape.js";
-import { pauseTask, resumeTask, TaskListStore, type TaskListState } from "./cerebro/task-list.js";
+import { pauseStopsCurrentStep, pauseTask, resumeTask, TaskListStore, type TaskListState } from "./cerebro/task-list.js";
 import {
   gateSecurityCall,
   detectInjection,
@@ -902,14 +902,49 @@ export class PiRuntime {
    * 不中止整轮：别的项照常做。暂停项的状态留在主进程，
    * 模型下一轮把它标回 doing 时会被 holdPaused 盖住。
    */
-  holdTask(id: string, action: "pause" | "resume"): { ok: true; text: string } | { ok: false; error: string } {
+  async holdTask(id: string, action: "pause" | "resume"): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
     const current = this.taskListState();
     const item = current.items.find((it) => it.id === id);
     if (!item) return { ok: false, error: "这项不在当前清单里" };
+    const stopStep = action === "pause" && pauseStopsCurrentStep(current.items, id);
+    const last = this.turnToolCalls.at(-1);
     const next = action === "pause" ? pauseTask(current, id) : resumeTask(current, id);
     if (next === current) return { ok: false, error: action === "pause" ? "这项不能暂停" : "这项没有暂停" };
     this.setTaskList(next);
+    if (stopStep) {
+      this.stepHoldTaskId = id;
+      await this.stopCurrentStep(item.text, last);
+    }
+    if (action === "resume" && (!this.stepHold || this.stepHoldTaskId === id)) {
+      this.stepHoldTaskId = "";
+      await this.resumePausedStep(item.text, last);
+    }
     return { ok: true, text: item.text };
+  }
+
+  /**
+   * 停当前步骤，不停整轮。
+   *
+   * bash 能单独掐掉。其他工具没有单独中止口，只能拦住下一次调用，
+   * 并让模型在当前调用返回后停住。整轮 abort 不走这里。
+   * 暂停记在 stepHold，不复用 repeatStop：工具结束事件会清掉重复失败标记，
+   * 不能把用户刚按下的暂停一起清掉。
+   */
+  private async stopCurrentStep(text: string, last?: { tool: string; arg: string }): Promise<void> {
+    const where = last ? `${last.tool} ${last.arg}`.trim() : "当前步骤";
+    this.stepHold = `用户暂停了「${text}」。停在：${where}。不要继续这项，也不要重做已完成的部分。`;
+    if (this.session?.isBashRunning) this.session.abortBash();
+    if (this.session?.isStreaming) {
+      await this.steer(`用户暂停了「${text}」。立刻停止这项的后续工具调用。已完成的部分保留。断点：${where}。等用户恢复后再从这里继续。`);
+    }
+  }
+
+  private async resumePausedStep(text: string, last?: { tool: string; arg: string }): Promise<void> {
+    this.stepHold = null;
+    const where = last ? `${last.tool} ${last.arg}`.trim() : "暂停前的位置";
+    const note = `恢复「${text}」。从断点继续，不要重做已完成的部分。上次停在：${where}`;
+    if (this.session?.isStreaming) await this.steer(note);
+    else await this.prompt(note);
   }
 
   /**
@@ -1324,6 +1359,13 @@ export class PiRuntime {
   private lastUndo: UndoEntry[] = [];
   /** 同一调用已连续失败三次。下一次同样的调用在执行前拦住。 */
   private repeatStopReason = "";
+  /**
+   * 用户暂停当前步骤后的拦截原因。
+   * 非空时拦住后续工具调用；恢复时清空。不参与重复失败的清场。
+   */
+  private stepHold: string | null = null;
+  /** 被暂停拦住的那一项。恢复别的项不能把这一项的拦截清掉。 */
+  private stepHoldTaskId = "";
   /** 工具开始时的原始参数。摘要会被截断，不能拿来定位文件。 */
   private rawCallArgs = new Map<string, unknown>();
   /** 改文件前读到的原文，按 callId 暂存，结束后才决定能不能撤销。 */
@@ -2470,6 +2512,8 @@ export class PiRuntime {
     this.skillUsage = new SkillUsageStore(ws, this.opts.userDataDir);
     this.turnUserText = "";
     this.turnToolCalls = [];
+    this.stepHold = null;
+    this.stepHoldTaskId = "";
     this.turnSkillHits = [];
     this.turnAssistantText = "";
     this.turnAborted = false;
@@ -3581,6 +3625,14 @@ export class PiRuntime {
       });
 
       pi.on("tool_call", async (event) => {
+        if (this.stepHold) {
+          return {
+            block: true,
+            reason:
+              `${this.stepHold}\n` +
+              "这项已暂停。不要继续调用工具，等用户恢复后再从断点继续。",
+          };
+        }
         const repeatKey = `${event.toolName}\0${summarizeArgs(event.input)}`;
         if (this.repeatStopReason && this.repeatStopKey === repeatKey) {
           return {
@@ -11425,6 +11477,8 @@ export class PiRuntime {
 
   async abort(): Promise<void> {
     this.turnAborted = true;
+    this.stepHold = null;
+    this.stepHoldTaskId = "";
     this.taskLive = false;
     writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "done");
     await this.session?.abort();

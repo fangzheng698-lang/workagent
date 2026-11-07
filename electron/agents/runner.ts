@@ -235,54 +235,17 @@ export async function runMultiAgent(
        * 同一件事的两个阶段，也可能是同一个答案的两面。强制打回会让
        * 模型为了满足机制而制造碎片化子任务，交接丢上下文。
        *
-       * 现在只保留一条真正有价值的打回理由：**声明可并行但存在 dependsOn**。
-       * 那是逻辑矛盾（并行与依赖不能共存），必须让模型说清楚。
+       * 声明可并行但又标了 dependsOn 不再打回。
+       * 调度器会等前置完成再放行，没有依赖的项仍并行。
        * 至于"拆得够不够细"，交由形态判定（`decideShape`）在进入本函数前
        * 决定要不要进多智能体 —— 进来了就说明值得拆，拆几个由模型按
        * "可独立验收"原则自己定。
        */
-      if (attempt === 1) {
-        const conflict = parallelWithDeps(parsed.plan);
-        if (conflict) {
-          lastErrors = [conflict];
-          continue;
-        }
-      }
       plan = parsed;
       break;
     }
     lastErrors = parsed.errors;
   }
-
-/**
- * 检测「声明 supervisor（并行）但子任务间有 dependsOn」的逻辑矛盾。
- *
- * ## 为什么只保留这一条打回理由
- *
- * 这一个是**不可调和的矛盾**：supervisor 的语义就是并行执行，
- * 而 dependsOn 的语义是"后一个要用前一个的产出"。两条同时成立时，
- * 调度器无论怎么做都错 —— 按并行跑会让下游基于过时输入干活，
- * 按串行跑又与声明的拓扑不符。
- *
- * 相比之下"拆得够不够细"是**口味问题**，没有唯一正确答案，
- * 不该由机制强制。
- *
- * 返回 null 表示没有矛盾。
- */
-function parallelWithDeps(plan: {
-  topology: string;
-  subtasks: Array<{ title: string; dependsOn?: string[] }>;
-}): string | null {
-  if (plan.topology !== "supervisor") return null;
-  const dependent = plan.subtasks.filter((s) => (s.dependsOn?.length ?? 0) > 0);
-  if (dependent.length === 0) return null;
-  return (
-    `你声明 topology="supervisor"（并行），但这些子任务标了 dependsOn：` +
-    `${dependent.map((s) => s.title).join("、")}。` +
-    `并行与依赖不能共存 —— 要么改成 "pipeline"（按依赖链串行），` +
-    `要么去掉 dependsOn 并把依赖信息写进子任务的 instruction 里。`
-  );
-}
 
   if (!plan?.ok || !plan.plan) {
     return {
@@ -303,6 +266,7 @@ function parallelWithDeps(plan: {
         instruction: `${WORKER_TOPOLOGY_HINTS.supervisor}\n\n---\n\n${s.instruction}`,
         acceptance: s.acceptance,
         boundary: (s.boundary ?? {}) as BoundarySpec,
+        dependsOn: s.dependsOn,
       }));
       const workers = Array.from({ length: Math.min(workerCount, subtasks.length) }, (_, i) => deps.makeWorker(i));
       /**

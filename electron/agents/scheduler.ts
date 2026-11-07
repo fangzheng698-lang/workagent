@@ -143,6 +143,62 @@ export interface Subtask {
   acceptance: string[];
   /** 该子任务的边界（工具/目录/预算）。 */
   boundary: BoundarySpec;
+  /**
+   * 前置标题。空或不传 = 没有依赖，按原来的并行队列走。
+   * 有依赖时，前置没完成就不能启动。
+   */
+  dependsOn?: string[];
+}
+
+export interface ReleaseDecision {
+  ready: Subtask[];
+  waiting: Array<{ subtask: Subtask; reason: string }>;
+}
+
+/**
+ * 依赖门只拦「前置还没完成」的项。
+ *
+ * 没有 dependsOn 的任务全部立刻可跑，和旧的并行队列一样。
+ * 前置标题对不上任何任务时不当成已完成，显式留在 waiting，
+ * 不能把悬空依赖悄悄放行。
+ */
+export function releaseReady(
+  subtasks: readonly Subtask[],
+  doneTitles: readonly string[],
+  failedTitles: readonly string[] = [],
+): ReleaseDecision {
+  const done = new Set(doneTitles);
+  const failed = new Set(failedTitles);
+  const known = new Set([
+    ...subtasks.map((task) => task.title),
+    ...doneTitles,
+    ...failedTitles,
+  ]);
+  const ready: Subtask[] = [];
+  const waiting: ReleaseDecision["waiting"] = [];
+  for (const task of subtasks) {
+    const deps = (task.dependsOn ?? []).filter((title) => title.trim());
+    if (deps.length === 0) {
+      ready.push(task);
+      continue;
+    }
+    const missing = deps.filter((title) => !done.has(title));
+    if (missing.length === 0) {
+      ready.push(task);
+      continue;
+    }
+    const unknown = missing.filter((title) => !known.has(title));
+    const failedMissing = missing.filter((title) => failed.has(title));
+    waiting.push({
+      subtask: task,
+      reason: unknown.length > 0
+        ? `依赖不存在：${unknown.join("、")}`
+        : failedMissing.length > 0
+          ? `前置失败：${failedMissing.join("、")}`
+          : `等待前置完成：${missing.join("、")}`,
+    });
+  }
+  return { ready, waiting };
 }
 
 export interface SupervisorOutcome {
@@ -268,16 +324,43 @@ export async function runSupervisor(
     }
   };
 
-  /* 起 N 个并发槽，各自从队列取任务 —— 比"分批"更能压缩总时长。 */
-  await Promise.all(
-    Array.from({ length: Math.min(maxConc, taskQueue.length) }, async () => {
-      for (;;) {
-        const next = taskQueue.shift();
-        if (!next) return;
-        await runOne(next);
+  const hasDeps = subtasks.some((task) => (task.dependsOn?.length ?? 0) > 0);
+  if (!hasDeps) {
+    /* 起 N 个并发槽，各自从队列取任务 —— 比"分批"更能压缩总时长。 */
+    await Promise.all(
+      Array.from({ length: Math.min(maxConc, taskQueue.length) }, async () => {
+        for (;;) {
+          const next = taskQueue.shift();
+          if (!next) return;
+          await runOne(next);
+        }
+      }),
+    );
+  } else {
+    const pending = [...subtasks];
+    const doneTitles: string[] = [];
+    const failedTitles: string[] = [];
+    while (pending.length > 0) {
+      const gate = releaseReady(pending, doneTitles, failedTitles);
+      if (gate.ready.length === 0) {
+        for (const held of gate.waiting) {
+          skipped.push({ subtask: held.subtask, reason: held.reason });
+        }
+        break;
       }
-    }),
-  );
+      const batch = gate.ready.slice(0, maxConc);
+      const batchTitles = new Set(batch.map((task) => task.title));
+      for (let i = pending.length - 1; i >= 0; i -= 1) {
+        if (batchTitles.has(pending[i].title)) pending.splice(i, 1);
+      }
+      const before = results.length;
+      await Promise.all(batch.map((task) => runOne(task)));
+      for (const row of results.slice(before)) {
+        if (row.result.ok) doneTitles.push(row.subtask.title);
+        else failedTitles.push(row.subtask.title);
+      }
+    }
+  }
 
   const ok = skipped.length === 0 && results.every((r) => r.result.ok);
   return { results, skipped, ok };
