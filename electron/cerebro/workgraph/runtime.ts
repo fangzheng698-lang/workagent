@@ -5,6 +5,7 @@
  * 下一轮只许读这段文本，不许另查图。队列里还有未完成工作项时，拒绝再派工。
  */
 
+import type { EffectQueue } from "./effects.js";
 import type { GraphNode, WorkGraphStore } from "./store.js";
 
 export type LoopRole = "planner" | "worker";
@@ -59,9 +60,17 @@ export function namesForRole(
 
 export class WorkGraphRuntime {
   private readonly store: WorkGraphStore;
+  /**
+   * 副作用队列（可选）。传入后，每次成功写回都会把一条
+   * `workgraph.written` effect 与状态变更绑进同一事务 ——
+   * 崩溃恢复后这条意图仍在，drain 时才真正通知/导出。
+   * 不传 = 行为与加这个功能之前完全一致。
+   */
+  private readonly effects: EffectQueue | null;
 
-  constructor(store: WorkGraphStore) {
+  constructor(store: WorkGraphStore, effects: EffectQueue | null = null) {
     this.store = store;
+    this.effects = effects;
   }
 
   open(title: string, id?: string): string {
@@ -189,15 +198,24 @@ export class WorkGraphRuntime {
     if (!depsMet(work, nodes)) return fail("依赖未满足，拒绝写回");
     const body = text(args.body);
     if (!body) return fail("事实正文不能为空");
-    this.store.setStatus(work.id, "done");
-    this.store.addNode({
-      taskId,
-      kind: "fact",
-      title: text(args.title) || work.title,
-      body,
-      status: "done",
-      id: `fact-for-${work.id}`,
-    });
+    const factTitle = text(args.title) || work.title;
+    const factId = `fact-for-${work.id}`;
+    /*
+     * 有队列时走原子路径：状态变更与 effect 同事务提交。
+     * 没有队列时保持原有的两次写入（行为不变）。
+     */
+    if (this.effects) {
+      this.effects.enqueueAtomic(
+        (w) => {
+          w.setStatus(work.id, "done");
+          w.addNode({ taskId, kind: "fact", title: factTitle, body, status: "done", id: factId });
+        },
+        { key: `written:${taskId}`, kind: "workgraph.written", payload: { taskId, factId, title: factTitle } },
+      );
+    } else {
+      this.store.setStatus(work.id, "done");
+      this.store.addNode({ taskId, kind: "fact", title: factTitle, body, status: "done", id: factId });
+    }
     return { ok: true, text: this.wakeText(taskId), stopped: false };
   }
 

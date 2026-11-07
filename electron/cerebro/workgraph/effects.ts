@@ -296,6 +296,10 @@ export class AtomicWriter {
       .run(id, title, new Date().toISOString());
   }
 
+  setStatus(id: string, status: string): void {
+    this.db.prepare("UPDATE nodes SET status = ? WHERE id = ?").run(status, id);
+  }
+
   addNode(input: {
     id: string;
     taskId: string;
