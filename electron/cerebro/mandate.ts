@@ -156,19 +156,13 @@ export class MandateLedger {
       scopeMatches: (scope: MandateScope, tool: string, value: string | null) => boolean;
     },
   ): RevalidateResult {
-    const m = this.mandates.get(mandateId);
-    if (!m) return { ok: false, reason: "no_such_mandate", mandateId };
-    if (this.revoked.has(mandateId)) return { ok: false, reason: "revoked", mandateId };
-    if (m.expiresAt !== null && this.clock() >= m.expiresAt) {
-      return { ok: false, reason: "expired", mandateId };
-    }
-    if (m.policyVersion !== env.policyVersion) {
-      return { ok: false, reason: "policy_changed", mandateId };
-    }
-    if (env.rulesDenyHit) return { ok: false, reason: "denied_by_rule", mandateId };
-    if (!env.scopeMatches(m.scope, op.tool, op.value)) {
-      return { ok: false, reason: "scope_mismatch", mandateId };
-    }
+    const verdict = checkMandate(this.mandates.get(mandateId) ?? null, this.revoked.has(mandateId), {
+      ...env,
+      tool: op.tool,
+      value: op.value,
+      nowMs: this.clock(),
+    });
+    if (!verdict.ok) return { ...verdict, mandateId };
     const decision: MandateDecision = { at: this.clock(), ok: true, mandateId };
     this.decisions.push(decision);
     return { ok: true, mandateId };
@@ -195,6 +189,50 @@ export class MandateLedger {
       (m) => !this.revoked.has(m.id) && (m.expiresAt === null || nowMs < m.expiresAt),
     );
   }
+}
+
+/** 一次操作与 Mandate 的对照输入。 */
+export interface MandateCheckInput {
+  /** 操作的工具名。 */
+  tool: string;
+  /** 用于匹配的载荷（命令串 / 路径）；没有可匹配值时传 null。 */
+  value: string | null;
+  /** 当前规则表版本（内容哈希）。 */
+  policyVersion: string;
+  /** `decideByRules` 的 deny 是否命中 —— deny 恒赢，Mandate 翻不了。 */
+  rulesDenyHit: boolean;
+  /**
+   * scope 匹配函数（注入 `matchesRule` 的粘合版，避免本模块反向依赖
+   * 调用方的匹配实现）。
+   */
+  scopeMatches: (scope: MandateScope, tool: string, value: string | null) => boolean;
+  nowMs: number;
+}
+
+/**
+ * 复核判定的纯函数版本 —— 接线层与账本共用同一份判定。
+ *
+ * 顺序不可颠倒：不存在 → 撤销 → 过期 → 规则表变更 → deny 命中 → scope 不覆盖。
+ * 越靠前的否决越"便宜"，且语义更明确（审计时能直接回答为什么没放行）。
+ */
+export function checkMandate(
+  mandate: Mandate | null,
+  revoked: boolean,
+  op: MandateCheckInput,
+): { ok: true } | { ok: false; reason: RejectionReason } {
+  if (!mandate) return { ok: false, reason: "no_such_mandate" };
+  if (revoked) return { ok: false, reason: "revoked" };
+  if (mandate.expiresAt !== null && op.nowMs >= mandate.expiresAt) {
+    return { ok: false, reason: "expired" };
+  }
+  if (mandate.policyVersion !== op.policyVersion) {
+    return { ok: false, reason: "policy_changed" };
+  }
+  if (op.rulesDenyHit) return { ok: false, reason: "denied_by_rule" };
+  if (!op.scopeMatches(mandate.scope, op.tool, op.value)) {
+    return { ok: false, reason: "scope_mismatch" };
+  }
+  return { ok: true };
 }
 
 /**

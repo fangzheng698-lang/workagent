@@ -31,6 +31,7 @@
     "verify:package": "node scripts/verify-package.mjs",
     "verify:effects": "node scripts/verify-effects.mjs",
     "verify:mandate": "node scripts/verify-mandate.mjs",
+    "verify:wiring": "node scripts/verify-wiring.mjs",
     "verify:gateway": "node scripts/probe-compat.mjs && node scripts/e2e-gateway.mjs",
     "verify:gateway-probe": "node scripts/verify-gateway-probe.mjs",
     "e2e:gateway": "node scripts/e2e-gateway.mjs",

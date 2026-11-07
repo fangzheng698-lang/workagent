@@ -80,10 +80,12 @@ import {
 import {
   decideByRules,
   extractRuleValue,
+  matchesRule,
   parseRules,
   type ParsedRule,
 } from "./cerebro/approval-rules.js";
-import { ensureRulesFile, loadRules, rulesPath } from "./cerebro/approval-rules-store.js";
+import { ensureRulesFile, loadRules, rulesPath, rulesVersion } from "./cerebro/approval-rules-store.js";
+import { checkMandate, makeScopeMatcher, type Mandate } from "./cerebro/mandate.js";
 import { hookMatches, type HookParseResult } from "./cerebro/user-hooks.js";
 import {
   ensureHooksFile,
@@ -939,6 +941,17 @@ export class PiRuntime {
    */
   private approvalRules: ParsedRule[] = [];
   /**
+   * 本会话的 Mandate 账本 —— 「本会话总是允许」不再是一条裸工具名白名单，
+   * 而是带 scope + 规则表版本的授权对象（mandate.ts）。
+   *
+   * 为什么要它：`alwaysAllow` 只记工具名，于是批了 `git status` 等于
+   * 批了这个工具的**所有**命令。Mandate 把授权收窄到当次命令的前缀，
+   * 并且规则文件一改就失效（`rulesVersion` 对不上即拒绝）。
+   */
+  private mandates = new Map<string, Mandate>();
+  /** 已撤销的 Mandate（规则热更时整批失效）。 */
+  private revokedMandates = new Set<string>();
+  /**
    * 用户 hooks（来自 `<userData>/policy-hooks.json`）。
    *
    * 默认 `enabled: false` —— hooks 执行任意命令，必须用户显式开启。
@@ -1632,6 +1645,11 @@ export class PiRuntime {
    */
   reloadApprovalRules(): number {
     this.approvalRules = loadRules(this.opts.userDataDir);
+    /*
+     * 规则表变了，旧 Mandate 不再续命 —— 与 mandate.ts 的 policy_changed
+     * 语义一致，只是这里在热更时一次性撤销，省得每次调用都比对。
+     */
+    for (const id of this.mandates.keys()) this.revokedMandates.add(id);
     this.pushSnapshot();
     return this.approvalRules.length;
   }
@@ -1681,6 +1699,21 @@ export class PiRuntime {
       this.debugNoApproval = prev;
       this.debugGatePending = false;
     }
+  }
+
+  /**
+   * 测试出口：签发一条会话授权（与审批卡「本会话总是允许」同一路径）。
+   * 门禁用它配合 `__debugGate` 证明 mandate 接进了真实判定链路。
+   */
+  __debugIssueMandate(tool: string, value: string | null): string {
+    return this.issueMandate(tool, value).id;
+  }
+
+  /** 测试出口：当前会话的 Mandate 数量（含已撤销）。 */
+  __debugMandateCount(): { live: number; revoked: number } {
+    let live = 0;
+    for (const id of this.mandates.keys()) if (!this.revokedMandates.has(id)) live += 1;
+    return { live, revoked: this.revokedMandates.size };
   }
 
   /** 策略在本会话静默放行过的工具与次数（审计用，不参与授权）。 */
@@ -3937,6 +3970,22 @@ export class PiRuntime {
           `若确实需要执行，请编辑该文件移除或调整这条规则。`,
       };
     }
+    /**
+     * ★ Mandate 复核 —— 「本会话总是允许」的结构化版本。
+     *
+     * 必须排在 deny 规则**之后**：批过 `git` 不等于能 `git push --force`，
+     * 用户写的禁止规则恒赢。复核失败不短路，落到原有链路，
+     * 行为与加这个功能之前完全一致。
+     */
+    const mandateHit = this.matchMandate(tool, ruleValue);
+    if (mandateHit) {
+      this.appendTrace({
+        type: "tool", tool, requested: summarizeArgs(input) || "(无参数)",
+        ok: true, reason: `命中会话授权 ${mandateHit}（mandate）`,
+      });
+      return undefined;
+    }
+
     if (byRule && byRule.action === "allow") {
       /**
        * 规则放行要留痕。decideGate 本来就 allow 的不必刷屏，但如果
@@ -4074,9 +4123,10 @@ export class PiRuntime {
 
     if (reply === "always") {
       this.alwaysAllow.add(tool);
+      this.issueMandate(tool, ruleValue);
       this.turnAudit.shellApproved++;
       this.emit({ type: "approval-resolved", id, allowed: true, scope: "session" });
-      this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "本会话已授权" });
+      this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "本会话已授权（mandate 已签发）" });
       return undefined;
     }
 
@@ -4107,6 +4157,53 @@ export class PiRuntime {
     this.appendTrace({ type: "blocked", tool, requested: cmd, blocked: true, reason: reason.split("\n")[0] });
     this.pushSnapshot();
     return { block: true, reason };
+  }
+
+  /**
+   * 签发一条会话授权（「本会话总是允许」的结构化版本）。
+   *
+   * scope 取当次命令的前缀：批了 `git status` 只覆盖 `git status …`，
+   * 不覆盖 `git push`。没有可匹配的载荷时（如纯工具名调用）退化为
+   * 工具级授权 —— 与 alwaysAllow 的原语义相同，不收窄也不放宽。
+   */
+  private issueMandate(tool: string, value: string | null): Mandate {
+    const nowMs = Date.now();
+    const m: Mandate = {
+      id: `md-${++this.toolSeq}-${nowMs.toString(36)}`,
+      basis: { via: "human", note: "审批卡「本会话总是允许」" },
+      scope: {
+        tool: tool.toLowerCase(),
+        pattern: value ? value.trim().replace(/\s+/g, " ") : null,
+        prefix: value !== null,
+      },
+      policyVersion: rulesVersion(this.opts.userDataDir),
+      issuedAt: nowMs,
+      expiresAt: null,
+    };
+    this.mandates.set(m.id, m);
+    return m;
+  }
+
+  /**
+   * 找一条覆盖本次操作的 Mandate。没有或复核失败返回 null ——
+   * 调用方继续走原有链路，绝不因为 Mandate 缺失而改变行为。
+   */
+  private matchMandate(tool: string, value: string | null): string | null {
+    if (this.mandates.size === 0) return null;
+    const scopeMatches = makeScopeMatcher(matchesRule);
+    const version = rulesVersion(this.opts.userDataDir);
+    for (const m of this.mandates.values()) {
+      const verdict = checkMandate(m, this.revokedMandates.has(m.id), {
+        tool,
+        value,
+        policyVersion: version,
+        rulesDenyHit: false,
+        scopeMatches,
+        nowMs: Date.now(),
+      });
+      if (verdict.ok) return m.id;
+    }
+    return null;
   }
 
   /**

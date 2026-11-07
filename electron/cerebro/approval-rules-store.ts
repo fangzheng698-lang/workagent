@@ -22,6 +22,7 @@
  * 在不同租户下匹配到的实际文件不同 —— 这是有意的：
  * 用户写 `read(./.env)` 想表达的是"当前项目里的 .env"，不是绝对路径。
  */
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { parseRules, type ParsedRule } from "./approval-rules.js";
@@ -73,6 +74,31 @@ export function loadRules(userDataDir: string | undefined): ParsedRule[] {
     return parseRules(JSON.parse(raw));
   } catch {
     return [];
+  }
+}
+
+/**
+ * 规则表版本 —— 规则文件原文的短哈希。
+ *
+ * ## 为什么要它
+ *
+ * Mandate 签发时记下这个版本，之后每次复核比对：文件被改过（哪怕只改了
+ * 一条无关规则），旧授权不再自动续命，宁可重新问人。这是
+ * "授权不随规则漂移"的实现点。
+ *
+ * 哈希的是**原文**而不是解析结果：解析会丢掉注释与非法条目，
+ * 而用户改注释也是一次"我动过这个文件"的事实，值得让授权失效一次。
+ * 文件不存在或读不了时返回固定值 —— 版本必须稳定，否则每次复核都
+ * 会误判 policy_changed。
+ */
+export function rulesVersion(userDataDir: string | undefined): string {
+  const p = rulesPath(userDataDir);
+  if (!p) return "none";
+  try {
+    const raw = fs.readFileSync(p);
+    return crypto.createHash("sha256").update(raw).digest("hex").slice(0, 12);
+  } catch {
+    return "none";
   }
 }
 
