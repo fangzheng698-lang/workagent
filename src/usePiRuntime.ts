@@ -927,6 +927,13 @@ export function usePiRuntime(opts: {
     conversationId?: string;
     projectId?: string;
   }): Promise<boolean | "view"> => {
+    /*
+     * 每次 start 都先清任务圆：目标会话的清单由主进程在「接回 parked
+     * runtime / adopt 换身份」时整份重放，新建的 runtime 则本来就是空的。
+     * 主进程不反过来发空清单事件 —— 启动是异步的，那会在启动窗口里
+     * 覆盖掉刚到达的真实清单（实测真窗口门禁 2026-11-07）。
+     */
+    setTaskList([]);
     const b = bridge();
     if (!b) {
       setConn("unavailable");
@@ -1425,6 +1432,12 @@ export function usePiRuntime(opts: {
     pendingNew.current = null;
     setBlocks([]);
     setTurnEndedAt(null);
+    /*
+     * 先清任务圆：目标会话的清单由主进程在 ready / 接回 parked runtime 时
+     * 整份重放。不清的话 start() 的异步窗口里，用户会看到上一条会话的
+     * 任务清单挂在新会话上（实测 2026-11-07）。
+     */
+    setTaskList([]);
     /*
      * 切走时先清画面上的卡。目标会话如果还停着审批，
      * start() 会在历史回填之前把原来那张卡放回来。

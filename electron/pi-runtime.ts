@@ -243,7 +243,7 @@ import { buildWebTools } from "./cerebro/web-tools.js";
 import { buildTaskListTool } from "./cerebro/task-list-tool.js";
 import { buildTaskTool } from "./cerebro/task-tool.js";
 import { decideShape } from "./agents/shape.js";
-import { emptyTaskList, type TaskListState } from "./cerebro/task-list.js";
+import { TaskListStore, type TaskListState } from "./cerebro/task-list.js";
 import {
   gateSecurityCall,
   detectInjection,
@@ -883,15 +883,28 @@ export class PiRuntime {
   private opts: RuntimeOptions;
   private emit: (e: RuntimeEvent) => void;
 
-  /** 供 task_list 工具读取当前清单（工具执行在扩展闭包里，不能直接碰字段）。 */
+  /** 供 task_list 工具读取**当前会话**的清单（工具执行在扩展闭包里，不能直接碰字段）。 */
   taskListState(): TaskListState {
-    return this.taskList;
+    return this.taskLists.get(this.conversationKey());
   }
 
-  /** 工具更新清单后推给渲染层。revision 变了才发，避免重复事件。 */
+  /** 工具更新清单后推给渲染层。只写当前会话这一桶，不碰别人的进度。 */
   setTaskList(next: TaskListState): void {
-    this.taskList = next;
-    this.emit({ type: "task-list", items: next.items, revision: next.revision });
+    this.taskLists.set(this.conversationKey(), next);
+    this.replayTaskList();
+  }
+
+  /**
+   * 把当前会话的清单整份重放给渲染层。
+   *
+   * 三处入口：工具更新清单（setTaskList）、adoptConversation 换完身份、
+   * parked runtime 被接回来（main.ts:takeParked）——恢复本会话进度。
+   * 新建 runtime 的 start() **不**重放：UI 已在 start 开头主动清过，而启动
+   * 是异步的，晚到的空事件会覆盖启动窗口里刚产生的真实清单。
+   */
+  replayTaskList(): void {
+    const state = this.taskListState();
+    this.emit({ type: "task-list", items: state.items, revision: state.revision });
   }
   /**
    * 会话自治度策略（主进程侧的唯一真相）。
@@ -1190,10 +1203,11 @@ export class PiRuntime {
    */
   private lastCapabilityNotice: string | null = null;
   /**
-   * 当前对话的任务清单。模型通过 task_list 工具维护，UI 只渲染这份状态。
-   * 不落盘：它描述的是这一轮对话的进度，换会话就该清空。
+   * 任务清单按会话分桶。模型通过 task_list 工具维护，UI 只渲染这份状态。
+   * 不落盘：它描述的是这一轮对话的进度；换会话必须拿不到上一条的清单，
+   * 但切回本会话仍要能恢复（runtime 会被 park / adopt 复用）。
    */
-  private taskList: TaskListState = emptyTaskList();
+  private readonly taskLists = new TaskListStore();
   /** 本会话是否从已有 transcript 恢复（恢复的会话更可能带陈旧能力断言）。 */
   private resumedWithHistory = false;
   /* ── 检查点 / 回退 ── */
@@ -2255,6 +2269,11 @@ export class PiRuntime {
       cwd: ws,
       model: this.modelName ?? modelInfo?.name ?? modelInfo?.id,
     });
+    /*
+     * 这里**不要**重放空清单：UI 在每次 start 开头已经主动清过，
+     * 而启动是异步的，晚到的空事件会覆盖启动窗口里刚产生的真实清单。
+     * 只有接回 parked runtime / adopt 换身份时才由调用方显式重放。
+     */
     this.pushContext();
     this.pushStats();
     // 快照里含启动前就已存在的会话（历史 trace 会被读回来）
@@ -2391,6 +2410,8 @@ export class PiRuntime {
       cwd: ws,
       model: this.modelName,
     });
+    /* 身份已换成 next.conversationId，重放它自己的清单（没有就是空）。 */
+    this.replayTaskList();
     this.pushContext();
     this.pushStats();
     this.pushSnapshot();
