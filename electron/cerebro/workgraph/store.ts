@@ -46,6 +46,17 @@ export class WorkGraphStore {
     `);
   }
 
+  /**
+   * 把本 store 的 sqlite 连接交给同库的 EffectQueue。
+   *
+   * 为什么要一个显式方法而不是让 effects.ts 直接挖私有字段：
+   * 访问意图写在名字里 —— 只有"共享同一连接以获得事务一致性"这一个
+   * 合法用途。返回类型收窄成 DatabaseSync，调用方拿不到 store 本体。
+   */
+  queueAccessForTest(): DatabaseSync {
+    return this.db;
+  }
+
   openTask(title: string, id = randomId("task")): string {
     this.db.prepare(
       "INSERT INTO tasks (id, title, created_at) VALUES (?, ?, ?)",

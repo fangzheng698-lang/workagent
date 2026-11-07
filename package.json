@@ -29,6 +29,8 @@
     "test:avatar": "node --experimental-strip-types --test scripts/avatar-state.test.mjs",
     "pack:dmg": "npm run pack:app && node scripts/make-dmg.mjs",
     "verify:package": "node scripts/verify-package.mjs",
+    "verify:effects": "node scripts/verify-effects.mjs",
+    "verify:mandate": "node scripts/verify-mandate.mjs",
     "verify:gateway": "node scripts/probe-compat.mjs && node scripts/e2e-gateway.mjs",
     "verify:gateway-probe": "node scripts/verify-gateway-probe.mjs",
     "e2e:gateway": "node scripts/e2e-gateway.mjs",
