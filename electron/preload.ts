@@ -277,6 +277,8 @@ contextBridge.exposeInMainWorld("cerebro", {
   pendingApprovals: () => ipcRenderer.invoke("cerebro:pending-approvals"),
   /** 测试环境才可用：弹出审批卡但不执行。 */
   e2eHoldApproval: (command: string) => ipcRenderer.invoke("cerebro:e2e-hold-approval", command),
+  /** 测试环境才可用：走真实审批卡，等点击后再回判定与授权计数。 */
+  e2eGateAwait: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate-await", req),
   /** 测试环境才可用：把当前 runtime 标成真在跑（验证 Script aborted 保护）。 */
   e2eHoldExecution: (on: boolean) => ipcRenderer.invoke("cerebro:e2e-hold-execution", on),
   e2eSeedSkillDraft: (input: {

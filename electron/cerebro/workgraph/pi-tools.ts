@@ -9,6 +9,8 @@ export interface WorkGraphToolHost {
   runtime: WorkGraphRuntime;
   /** 写回或派工成功后，由宿主按下一轮角色刷新工具面。 */
   afterWrite?: (reply: { ok: boolean; text: string; stopped: boolean }) => void;
+  /** 事务提交后执行已落库的副作用。没有队列时不传。 */
+  drainEffects?: () => number;
 }
 
 export function buildWorkGraphTools(
@@ -44,6 +46,8 @@ function tool(name: string, role: () => LoopRole, host: WorkGraphToolHost): Tool
         args: params && typeof params === "object" ? params as Record<string, unknown> : {},
       });
       if (name === "record_fact" || name === "add_work" || name === "complete_work") host.afterWrite?.(reply);
+      /* 写回已随状态提交。这里才执行副作用，失败留在队列里重试。 */
+      if (name === "record_fact" && reply.ok) host.drainEffects?.();
       return {
         content: [{ type: "text", text: reply.text }],
         details: reply,

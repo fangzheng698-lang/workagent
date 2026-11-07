@@ -1709,6 +1709,27 @@ export class PiRuntime {
     return this.issueMandate(tool, value).id;
   }
 
+  /**
+   * 测试出口：走真实审批卡，不走调试签发。
+   *
+   * 与 `__debugGate` 的差别：那里在弹卡前就返回，用来问「会不会问」。
+   * 这里必须真的发出 approval-request，等 Renderer 经 IPC 回 always/allow/deny，
+   * 再回到 gateShell 的签发分支。门禁用它证明「点了总是允许」之后，
+   * 同前缀静默放行、异前缀仍弹卡、deny 仍压过授权。
+   */
+  __debugGateAwait(
+    tool: string,
+    args: unknown,
+  ): Promise<{ outcome: "allowed" | "blocked"; reason: string }> {
+    if (process.env.CEREBRO_E2E !== "1") {
+      return Promise.resolve({ outcome: "blocked", reason: "非测试环境" });
+    }
+    return this.gateShell(tool, args, `e2e-${Date.now()}`, undefined).then((r) => {
+      if (r?.block) return { outcome: "blocked" as const, reason: r.reason ?? "" };
+      return { outcome: "allowed" as const, reason: "" };
+    });
+  }
+
   /** 测试出口：当前会话的 Mandate 数量（含已撤销）。 */
   __debugMandateCount(): { live: number; revoked: number } {
     let live = 0;
@@ -4122,8 +4143,16 @@ export class PiRuntime {
     }
 
     if (reply === "always") {
-      this.alwaysAllow.add(tool);
-      this.issueMandate(tool, ruleValue);
+      /*
+       * 有命令前缀时只签发 Mandate，不写工具级 alwaysAllow。
+       * 否则批了 `git status` 之后，`git push` 会在前缀复核之前被整工具放行。
+       * 没有可匹配载荷时才退回工具级授权，保持旧语义。
+       */
+      if (ruleValue) this.issueMandate(tool, ruleValue);
+      else {
+        this.alwaysAllow.add(tool);
+        this.issueMandate(tool, null);
+      }
       this.turnAudit.shellApproved++;
       this.emit({ type: "approval-resolved", id, allowed: true, scope: "session" });
       this.appendTrace({ type: "tool", tool, requested: cmd, ok: true, reason: "本会话已授权（mandate 已签发）" });
@@ -11407,6 +11436,11 @@ export class PiRuntime {
   holdApproval(command: string): { id: string } {
     const id = `hold-${Date.now()}-${++this.toolSeq}`;
     this.emit({ type: "tool-start", callId: id, tool: "bash", arg: command });
+    /*
+     * 这张卡只证明「能弹出、能点掉」。点「总是允许」不能在这里签发：
+     * 签发必须走 gateShell 里用户点完之后的那一支，否则门禁会把
+     * 「发卡」误当成「授权已进判定链路」。
+     */
     void this.requestApproval({ id, tool: "bash", command }).then((decision) => {
       this.emit({
         type: "approval-resolved",

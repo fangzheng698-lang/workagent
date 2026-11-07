@@ -2129,6 +2129,24 @@ app.whenReady().then(async () => {
   });
 
   /**
+   * 门禁专用：走真实审批卡，等用户点完再回判定。
+   * 与 e2e-gate 不同：那个在弹卡前就返回 pending，证明不了签发。
+   */
+  ipcMain.handle(
+    "cerebro:e2e-gate-await",
+    async (_e, req: { tool: string; args: unknown }) => {
+      if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, reason: "非测试环境" };
+      if (!runtime) return { ok: false as const, reason: "运行时未启动" };
+      try {
+        const r = await runtime.__debugGateAwait(req.tool, req.args);
+        return { ok: true as const, ...r, mandates: runtime.__debugMandateCount() };
+      } catch (e) {
+        return { ok: false as const, reason: (e as Error).message };
+      }
+    },
+  );
+
+  /**
    * 门禁专用：把当前 runtime 标成「真在跑」，用来验证放宽审批判定之后
    * 42e5d91 的 Script aborted 保护仍在（真跑时新建会话只能只读）。
    */
