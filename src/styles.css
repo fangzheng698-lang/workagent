@@ -134,7 +134,7 @@ code { font-family: var(--mono); }
   display: flex; align-items: center; justify-content: space-between;
   margin: 27px 8px 9px; color: #8b98b2; font-size: 11px;
 }
-/* 置顶 / 运行中贴在滚动区顶部，间距比「项目」紧一档，避免空区块把列表顶下去。 */
+/* 置顶贴在滚动区顶部，间距比「项目」紧一档，避免空区块把列表顶下去。 */
 .section-label.lane {
   margin-top: 14px;
 }

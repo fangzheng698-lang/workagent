@@ -91,27 +91,31 @@ try {
   check("切走后会话 A 仍是黄点", stillA === "confirm", stillA);
 
   /*
-   * 侧栏四段互斥：运行中 / 等确认的会话只在「运行中」出现一行。
-   * 05c21f4 曾把它做成横切副本（原分组里还留一行），于是同一条会话
-   * 在「运行中」和「最近会话」各画一行，两行都是黄点 + 选中高亮，
-   * 看起来像两条会话在同时执行。
+   * 运行中 / 等确认不是分组：会话留在原来的项目 / 最近里，靠行内状态点表达。
+   * 曾经单列「运行中」区块还做横切副本，同一条会话画成两行同名、
+   * 同高亮、同状态点的行。删掉分组后，状态点仍必须看得见。
    */
-  await page.waitForFunction(([a, b]) => {
-    const live = [...document.querySelectorAll('[data-lane="live"] .recent-item[data-conv]')]
-      .map((el) => el.getAttribute("data-conv"));
-    return live.includes(a) && live.includes(b);
-  }, [convA, convB], { timeout: 12000 }).catch(() => null);
   const dup = await page.evaluate(([a, b]) => {
     const rows = [...document.querySelectorAll(".recent-item[data-conv]")];
     const count = (id) => rows.filter((el) => el.getAttribute("data-conv") === id).length;
-    const live = [...document.querySelectorAll('[data-lane="live"] .recent-item[data-conv]')]
-      .map((el) => el.getAttribute("data-conv"));
-    return { a: count(a), b: count(b), live };
+    const laneLive = document.querySelectorAll('[data-lane="live"]').length;
+    const laneLabels = [...document.querySelectorAll(".section-label.lane")]
+      .map((el) => el.textContent || "");
+    const plainWithDot = (id) => {
+      const row = rows.find((el) => el.getAttribute("data-conv") === id);
+      return Boolean(row && !row.closest("[data-lane]") && row.querySelector(".recent-run.confirm"));
+    };
+    return {
+      a: count(a), b: count(b), laneLive, laneLabels,
+      plainA: plainWithDot(a), plainB: plainWithDot(b),
+    };
   }, [convA, convB]);
-  check("★ 等确认的会话在侧栏只出现一行，没有横切副本",
-    dup.a === 1 && dup.b === 1, `A=${dup.a} 行 B=${dup.b} 行`);
-  check("★ 两条等确认会话都归在「运行中」段",
-    dup.live.includes(convA) && dup.live.includes(convB), dup.live.join(","));
+  check("★ 等确认的会话在侧栏只出现一行", dup.a === 1 && dup.b === 1, `A=${dup.a} 行 B=${dup.b} 行`);
+  check("★ 没有「运行中」独立分组",
+    dup.laneLive === 0 && !dup.laneLabels.some((t) => t.includes("运行中")),
+    JSON.stringify(dup.laneLabels));
+  check("★ 两条等确认会话留在普通列表里，行内黄点可见",
+    dup.plainA && dup.plainB, `A=${dup.plainA} B=${dup.plainB}`);
 
   await page.locator(".profile.as-btn, .profile-mini").first().click();
   await page.getByRole("menuitem", { name: "通用" }).click();

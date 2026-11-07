@@ -536,9 +536,8 @@ export default function App() {
     return { byProject: grouped.byProject, loose };
   }, [grouped, projects, projectsReady]);
   /**
-   * 置顶和运行中都从项目 / 最近里拿出来，单独成段。
-   * 四段互斥：同一条会话侧栏只有一行，不会再「运行中 + 最近会话」
-   * 各画一条同名、同高亮、同状态点的行。运行中结束后自动回到原分组。
+   * 置顶从项目 / 最近里拿出来，单独成段（三段互斥，一条会话只有一行）。
+   * 运行中 / 等确认不是分组：会话留在原分组，靠行内状态点表达。
    */
   const lanes = useMemo(() => {
     const inProject: typeof rt.conversations = [];
@@ -634,7 +633,7 @@ export default function App() {
    * 续旧对话有自己的入口（侧栏最近会话、弹层里展开的会话列表）。
    */
   /**
-   * 侧栏一行。项目 / 最近 / 置顶 / 运行中共用，避免四处各画一套菜单。
+   * 侧栏一行。项目 / 最近 / 置顶共用，避免三处各画一套菜单。
    *
    * 置顶钉是区块标题的事，行内不再重复画一枚钉子——
    * 否则「置顶」段每一行都有钉，信息量为零。
@@ -821,39 +820,11 @@ export default function App() {
             */}
             <div className="recent-scroll sidebar-unified">
               {/*
-                运行中、置顶贴在滚动区最上面。
-                多会话同时跑时，人先要看到「哪几条还在跑」；
-                置顶是自己钉的，也不该被项目列表顶到下面才找得到。
-                这两段里的会话已从下面的项目 / 专家 / 最近里摘走，
-                所以是「挪上来」不是「再复制一份」。
-                没有条目时整段不渲染，不留空标题。
+                置顶贴在滚动区最上面：自己钉的不该被项目列表顶到下面才找得到。
+                运行中 / 等确认不再单列分组——会话留在项目 / 最近里，
+                行上的状态点和选中高亮已经足够醒目，单独成段只会让
+                同一条会话重复出现。没有条目时整段不渲染，不留空标题。
               */}
-              {lanes.live.length > 0 && (
-                <>
-                  <div className="section-label lane">
-                    运行中
-                    <span className="lane-count">{lanes.live.length}</span>
-                  </div>
-                  <div className="recent-list lane-live" data-lane="live">
-                    {lanes.live.map((c) => {
-                      const pid = projectIdFromPath(tenantId, c.path);
-                      const where = pid
-                        ? (projects.find((p) => p.id === pid)?.name ?? "项目")
-                        : "最近会话";
-                      return renderSidebarConv(c, {
-                        where,
-                        sub: false,
-                        onOpen: () => pid
-                          ? void openProjectConversation(c.id, pid)
-                          : void switchConversation(c.id),
-                        projectId: pid ?? "",
-                        movable: !pid,
-                      });
-                    })}
-                  </div>
-                </>
-              )}
-
               {lanes.pinned.length > 0 && (
                 <>
                   <div className="section-label lane">
