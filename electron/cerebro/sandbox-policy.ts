@@ -17,7 +17,7 @@
  *   egress-proxy → security-center → sandbox-policy（叶子）
  */
 
-import type { SecurityRule } from "./security-center.js";
+import type { EgressRoute, SecurityRule } from "./security-center.js";
 
 /** 沙箱执行模式。 */
 export type SandboxMode =
@@ -38,15 +38,33 @@ export type SandboxMode =
 
 /** 域名级出网策略。 */
 export interface EgressPolicy {
-  /** 是否启用域名级出网裁决。关掉时容器出网不受域名管控。 */
+  /**
+   * 域名单级出网裁决总开关。
+   *
+   * ⚠️ 它**不**决定"要不要解密"。解密与否由规则上的 `route` 逐条决定
+   * （见 SecurityRule.route）。这个开关只管"启不启用域名裁决这一层"：
+   * 关掉时容器出网全通且无域名管控（`--network` 仍然生效）。
+   */
   enabled: boolean;
   /** 未命中任何规则时的默认姿态。deny = 不在名单里就不通（fail-closed）。 */
   default: "deny" | "allow";
+  /**
+   * 未命中任何规则时的默认**路由**。
+   *
+   * 缺省 `tunnel`：默认姿态下只做域名裁决，不解密 —— 解密必须是被
+   * 某条规则显式要求的，不能靠"没配置"就悄悄发生。
+   */
+  defaultRoute?: EgressRoute;
   /** 允许/拒绝的域名条目（复用安全中心的网络规则表，action 用 allow/deny）。 */
   rules: SecurityRule[];
 }
 
-export const DEFAULT_EGRESS_POLICY: EgressPolicy = { enabled: false, default: "deny", rules: [] };
+export const DEFAULT_EGRESS_POLICY: EgressPolicy = {
+  enabled: false,
+  default: "deny",
+  defaultRoute: "tunnel",
+  rules: [],
+};
 
 /**
  * 挂载授权 —— 对齐 WorkBuddy `tsbx_rules.json` 的 per-op 语义。

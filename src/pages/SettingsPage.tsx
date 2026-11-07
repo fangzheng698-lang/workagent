@@ -6,7 +6,7 @@ import { DENSITY_META } from "../density";
 import {
   applyFontSize, FONT_SIZE_LEVELS, readFontSizeLevel, type FontSizeLevel,
 } from "../font-size";
-import type { SecurityRuleView } from "../bridge";
+import type { EgressRouteView, SecurityRuleView } from "../bridge";
 
 /**
  * 设置页分区 —— 对齐 WorkBuddy 的分组结构：
@@ -137,6 +137,13 @@ function RuleEditor({
   /** 未填完 pattern 的新行（只在本组件存活，不提交）。 */
   const [extra, setExtra] = useState<SecurityRuleView[]>([]);
   const rows = [...rules, ...extra];
+  /**
+   * 是否显示"出网路由"列。
+   *
+   * 只有网络规则有路由可言：命令/文件规则不出网，给它们显示一个
+   * 永远不起作用的下拉框，会让人以为那个选项有效。
+   */
+  const showRoute = title === "网络安全";
 
   /** pattern 非空才提交；空行留在本地草稿。 */
   const commit = (next: SecurityRuleView[]) => {
@@ -165,6 +172,25 @@ function RuleEditor({
             <option value="ask">{ACTION_LABEL.ask}</option>
             <option value="allow">{ACTION_LABEL.allow}</option>
           </select>
+          {showRoute && (
+            /**
+             * 出网路由。只在放行时才有意义，所以 deny 行仍然可编辑但
+             * 不会生效 —— 不在此处联动隐藏：联动会让用户改 action 时
+             * 丢掉已选的路由，白改一遍。
+             */
+            <select
+              className="form-select"
+              value={r.route ?? "tunnel"}
+              title={r.route === "inspect"
+                ? "解密检查：需要 TLS 终结能力，当前版本未实现 —— 该域名的请求会被明确拒绝"
+                : "隧道直穿：只看主机名，不解密"}
+              style={{ width: 104 }}
+              onChange={(e) => commit(rows.map((x, j) => (j === i ? { ...x, route: e.target.value as EgressRouteView } : x)))}
+            >
+              <option value="tunnel">隧道直穿</option>
+              <option value="inspect">解密检查（未实现）</option>
+            </select>
+          )}
           <button className="icon-button" title="删除规则" style={{ flex: "none" }}
             onClick={() => commit(rows.filter((_, j) => j !== i))}>
             <Trash2 size={13} />
@@ -172,7 +198,13 @@ function RuleEditor({
         </div>
       ))}
       <button className="secondary-button small"
-        onClick={() => setExtra((e) => [...e, { id: `rule-${Date.now()}`, action: "ask", pattern: "" }])}>
+        onClick={() => setExtra((e) => [...e, {
+          id: `rule-${Date.now()}`,
+          action: "ask",
+          pattern: "",
+          /* 新行默认隧道：解密必须是显式选择，不能靠默认落到"未实现即拒绝" */
+          ...(showRoute ? { route: "tunnel" as EgressRouteView } : {}),
+        }])}>
         <Plus size={12} /> 添加规则
       </button>
     </div>

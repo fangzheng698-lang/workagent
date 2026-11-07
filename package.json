@@ -149,6 +149,7 @@
     "verify:seatbelt:profile": "node scripts/verify-seatbelt-profile.mjs",
     "verify:seatbelt:exec": "node scripts/verify-seatbelt-exec.mjs",
     "verify:denial": "node scripts/verify-denial.mjs",
+    "verify:egress:route": "node scripts/verify-egress-route.mjs",
     "verify:command-semantics": "node scripts/verify-command-semantics.mjs",
     "verify:command-readonly": "node scripts/verify-command-readonly.mjs",
     "verify:plan-tools": "node scripts/verify-plan-tools.mjs",

@@ -34,21 +34,32 @@ import * as http from "node:http";
 import * as net from "node:net";
 import { matchNetworkRule } from "./security-center.js";
 import type { EgressPolicy } from "./sandbox-policy.js";
+import type { EgressRoute } from "./security-center.js";
 
 // EgressPolicy / DEFAULT_EGRESS_POLICY 定义在 sandbox-policy.ts（叶子模块，切断循环依赖）
 export type { EgressPolicy } from "./sandbox-policy.js";
+export type { EgressRoute } from "./security-center.js";
 
 export type EgressDecision =
-  | { action: "allow"; reason: string }
-  | { action: "deny"; reason: string };
+  /** `route` 只在 allow 时有意义：deny 的请求没有"走哪条路"可言。 */
+  | { action: "allow"; route: EgressRoute; reason: string }
+  | { action: "deny"; route?: never; reason: string };
 
 /**
  * 域名裁决（纯函数，可单测）。
  *
  * 判定顺序：
- *   1. 命中 deny 规则 → 拒绝（规则优先于默认姿态，用户明说了就不通）
- *   2. 命中 allow 规则 → 放行
- *   3. 未命中 → 按 default 处理
+ *   1. 拿不到主机名 → 拒绝（没有主机名就没有域名策略可言）
+ *   2. 命中 deny 规则 → 拒绝（规则优先于默认姿态，用户明说了就不通）
+ *   3. 命中 allow 规则 → 放行，并给出**该规则要求的路由**
+ *   4. 未命中 → 按 default 处理，路由取 defaultRoute
+ *
+ * ## 为什么路由要跟着一起返回
+ *
+ * "放不放行"和"走哪条路"是同一个决策的两半：放行但走错路，要么
+ * 该检查的没检查（tunnel 冒充 inspect），要么白白解密了不该碰的流量。
+ * 拆成两次判定就会出现"放行规则说 inspect、实际走了 tunnel"的漂移，
+ * 所以必须在一次判定里出结论。
  *
  * 端口与大小写不参与裁决：CONNECT 带来的是 `host:port`，取主机部分。
  */
@@ -65,11 +76,17 @@ export function decideEgress(target: string, policy: EgressPolicy): EgressDecisi
       return { action: "deny", reason: `域名命中拒绝规则「${hit.rule.pattern}」` };
     }
     if (hit.rule.action === "allow") {
-      return { action: "allow", reason: `域名命中放行规则「${hit.rule.pattern}」` };
+      const route = hit.rule.route ?? policy.defaultRoute ?? "tunnel";
+      return {
+        action: "allow",
+        route,
+        reason: `域名命中放行规则「${hit.rule.pattern}」（路由 ${route}）`,
+      };
     }
   }
+  const route = policy.defaultRoute ?? "tunnel";
   if (policy.default === "allow") {
-    return { action: "allow", reason: "默认允许（未命中任何规则）" };
+    return { action: "allow", route, reason: `默认允许（未命中任何规则，路由 ${route}）` };
   }
   return { action: "deny", reason: `域名 ${host} 不在放行名单内（默认拒绝）` };
 }
@@ -100,8 +117,14 @@ export interface EgressProxyHandle {
   /** 代理地址（容器内用这个）。 */
   url: string;
   close: () => Promise<void>;
-  /** 已裁决记录（供审计/验证读取）。 */
-  decisions: Array<{ target: string; action: "allow" | "deny"; reason: string; at: number }>;
+  /** 已裁决记录（供审计/验证读取）。`route` 只在放行时有值。 */
+  decisions: Array<{
+    target: string;
+    action: "allow" | "deny";
+    route?: EgressRoute;
+    reason: string;
+    at: number;
+  }>;
 }
 
 /**
@@ -112,7 +135,7 @@ export interface EgressProxyHandle {
  */
 export function startEgressProxy(
   policy: EgressPolicy,
-  onDecision?: (d: { target: string; action: "allow" | "deny"; reason: string }) => void,
+  onDecision?: (d: { target: string; action: "allow" | "deny"; route?: EgressRoute; reason: string }) => void,
 ): Promise<EgressProxyHandle> {
   const decisions: EgressProxyHandle["decisions"] = [];
   const sockets = new Set<net.Socket>();
@@ -175,10 +198,18 @@ export function startEgressProxy(
    */
   server.on("connect", (req, clientSocket, head) => {
     const target = req.url ?? "";
+    /**
+     * ★ 先判路由，再决定记什么。
+     *
+     * 早先的实现是"先 record(allow) 再补一条 record(deny)"，结果同一个
+     * 请求在裁决流水里出现两条**互相矛盾**的记录 —— 事后排查"这个域名
+     * 为什么不通"会看到一条 allow，把真正的原因（inspect 未实现）盖住。
+     * 一次请求只能有一个结论。
+     */
     const d = decideEgress(target, policy);
-    record(target, d);
 
     if (d.action === "deny") {
+      record(target, d);
       clientSocket.write(
         "HTTP/1.1 403 Forbidden\r\n" +
           "Content-Type: text/plain; charset=utf-8\r\n" +
@@ -188,6 +219,42 @@ export function startEgressProxy(
       clientSocket.end();
       return;
     }
+
+    /**
+     * ★ `inspect` 路由**必须拒绝**，不能降级成隧道。
+     *
+     * 用户给某个域名选了 inspect，意思是"这个域名我要看到内容再放行"。
+     * 若因为没有 TLS 终结能力就悄悄走 tunnel，结果就是：**用户以为在
+     * 检查，实际什么都没看** —— 比明确报错危险得多（`degraded` 那条
+     * 不变量的同一逻辑：宁可说做不到）。
+     *
+     * 拒绝理由要写清"怎么改回来"，否则用户会以为是他配错了域名。
+     */
+    if (d.route === "inspect") {
+      /**
+       * 记录的 **action 是 deny** —— 因为实际发生的就是拒绝。
+       * 但要保留 `route: "inspect"`，让流水能回答"为什么拒"（缺能力），
+       * 而不是让人误以为是域名不在白名单里。
+       */
+      const refused: EgressDecision = {
+        action: "deny",
+        reason: "inspect 路由未实现（无 TLS 终结能力），已拒绝，未降级成隧道",
+      };
+      record(target, refused, "inspect");
+      clientSocket.write(
+        "HTTP/1.1 501 Not Implemented\r\n" +
+          "Content-Type: text/plain; charset=utf-8\r\n" +
+          "Connection: close\r\n\r\n" +
+          `Cortex 出网拦截：域名 ${normalizeHost(target)} 配置为「解密检查」，` +
+          `但当前版本还没有 TLS 终结能力，因此**不放行**（绝不静默降级成隧道路由）。\n` +
+          `如需放行，请把该规则的出网路由改回「隧道直穿」。\n`,
+      );
+      clientSocket.end();
+      return;
+    }
+
+    /** 到这里才是真正放行：记一条 allow（含路由），后面只补建链失败的事实。 */
+    record(target, d);
 
     const m = /^(.+):(\d+)$/.exec(target.trim());
     const host = m?.[1];
@@ -224,9 +291,17 @@ export function startEgressProxy(
     });
   });
 
-  function record(target: string, d: EgressDecision) {
-    decisions.push({ target, action: d.action, reason: d.reason, at: Date.now() });
-    onDecision?.({ target, action: d.action, reason: d.reason });
+  /**
+   * 记账。
+   *
+   * `routeOverride` 用于"结论与决策的 route 不一致"的唯一场景：
+   * inspect 未实现 → 决策是 allow+inspect，实际结论是 deny，
+   * 但流水里必须留下 `route: inspect` 才能解释清楚拒绝原因。
+   */
+  function record(target: string, d: EgressDecision, routeOverride?: EgressRoute) {
+    const route = routeOverride ?? d.route;
+    decisions.push({ target, action: d.action, route, reason: d.reason, at: Date.now() });
+    onDecision?.({ target, action: d.action, route, reason: d.reason });
   }
 
   return new Promise((resolve, reject) => {

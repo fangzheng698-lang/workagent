@@ -369,11 +369,22 @@ export interface Settings {
 }
 
 /** 安全规则（镜像 SecurityRule）。 */
+/**
+ * 出网路由（镜像主进程的 EgressRoute）。
+ *
+ * `inspect` 需要 TLS 终结能力，当前**未实现**：选中它的规则会被
+ * 明确拒绝而不是静默降级 —— 界面文案必须如实写"未实现"，不能让
+ * 用户以为勾上就有内容检查。
+ */
+export type EgressRouteView = "tunnel" | "inspect";
+
 export interface SecurityRuleView {
   id: string;
   action: "allow" | "ask" | "deny";
   pattern: string;
   note?: string;
+  /** 仅网络规则有意义；缺省按 tunnel（不解密）。 */
+  route?: EgressRouteView;
 }
 
 /** 沙箱模式。'seatbelt' 只在 macOS 上真正可用（主进程内探测）。 */

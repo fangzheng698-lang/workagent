@@ -700,6 +700,15 @@ function cleanRules(list: unknown): SecurityRule[] {
       action: r.action,
       pattern: r.pattern,
       note: typeof r.note === "string" ? r.note : undefined,
+      /**
+       * 路由：只认 `inspect`，其余一律落回 `tunnel`。
+       *
+       * 方向上"认不出就当 tunnel"：拼错的 `inspect` 不会变成"以为在
+       * 检查其实没检查"；而 tunnel 本身是能跑通的那条路，不会把用户
+       * 的网络整个卡死。反过来（认不出当 inspect）会让所有合法配置都
+       * 因为拒绝而断网 —— 那不是安全，那是故障。
+       */
+      route: r.route === "inspect" ? "inspect" : "tunnel",
     });
   }
   return out;
@@ -790,6 +799,14 @@ function normalizeEgress(raw: unknown): EgressPolicy {
   if (typeof e.enabled === "boolean") base.enabled = e.enabled;
   // 只认 deny / allow，认不出的一律 deny —— 拼错不会变成"全放行"
   base.default = e.default === "allow" ? "allow" : "deny";
+  /**
+   * 默认路由：只认 `inspect`。
+   *
+   * 与规则上的 route 同一取向 —— 默认姿态不需要解密，解密必须是被
+   * 某条规则**显式**要求的。默认就解密的配置一旦被工厂重置写回，
+   * 用户会在毫不知情的情况下给所有出网装上 CA。
+   */
+  base.defaultRoute = e.defaultRoute === "inspect" ? "inspect" : "tunnel";
   base.rules = cleanRules(e.rules).filter(
     (r) => r.action === "allow" || r.action === "deny",
   );
