@@ -86,11 +86,40 @@ function place(bar: Bar, host: Element, horizontal: boolean) {
   }
 }
 
+/** 亚像素/边框会让 scrollWidth 比 clientWidth 多 1～2px，不当成可横滚。 */
+const H_SLOP = 8;
+
 function needsH(host: Element): boolean {
-  return host.scrollWidth > host.clientWidth + 1;
+  const cs = getComputedStyle(host);
+  if (cs.overflowX === "hidden" || cs.overflowX === "clip") return false;
+  return host.scrollWidth > host.clientWidth + H_SLOP;
 }
 function needsV(host: Element): boolean {
   return host.scrollHeight > host.clientHeight + 1;
+}
+
+/**
+ * 这次滚动有没有真的改到这个方向。
+ *
+ * scroll 事件不带轴向。思考正文只在长高，但 scrollWidth 偶发多 1px，
+ * 旧逻辑会把同一次纵向滚动也画成底边横条，然后 1 秒淡出 ——
+ * 就是「思考时底部拖动条一会出现一会消失」。
+ */
+function axisMoved(host: Element, horizontal: boolean): boolean {
+  const el = host as HTMLElement;
+  const key = horizontal ? "sbScrollLeft" : "sbScrollTop";
+  const now = horizontal ? el.scrollLeft : el.scrollTop;
+  const raw = el.dataset[key];
+  el.dataset[key] = String(now);
+  if (raw === undefined) {
+    /*
+     * 第一次见到这个容器时，位置已经是滚动后的值，没有「之前」。
+     * 纵向必须当成滚过 —— 门禁只滚一次轮子，不出条就是回归。
+     * 横向 scrollLeft 仍是 0，说明这次不是横滚，不要画底边条。
+     */
+    return horizontal ? now !== 0 : true;
+  }
+  return Math.abs(now - Number(raw)) > 0.5;
 }
 
 function onScroll(e: Event) {
@@ -98,8 +127,8 @@ function onScroll(e: Event) {
   if (!(host instanceof Element)) return;
 
   const dirs: boolean[] = [];
-  if (needsV(host)) dirs.push(false);
-  if (needsH(host)) dirs.push(true);
+  if (needsV(host) && axisMoved(host, false)) dirs.push(false);
+  if (needsH(host) && axisMoved(host, true)) dirs.push(true);
   if (dirs.length === 0) return;
 
   for (const horizontal of dirs) {

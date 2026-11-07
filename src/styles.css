@@ -1865,7 +1865,7 @@ td b { color: #405372; font-weight: 600; }
    滚动容器，composer 永远贴底。 */
 .conversation-page { overflow: hidden; }
 .conversation-page .conversation {
-  flex: 1; min-height: 0; overflow-y: auto; padding-bottom: 14px;
+  flex: 1; min-height: 0; min-width: 0; overflow-y: auto; overflow-x: hidden; padding-bottom: 14px;
   /*
    * 真实滚动容器是这一层，不是外层 .chat-page。
    * 锚定必须关在会滚动的元素上，否则流式增高时浏览器和程序贴底对着拉。
@@ -3779,8 +3779,15 @@ body { min-width: 0; min-height: 560px; }
 .process-head span { flex-shrink: 0; }
 .process-body {
   margin: 2px 0 4px; font-family: var(--mono); font-size: 10.5px; line-height: 1.6;
-  color: #6a7a94; white-space: pre-wrap; word-break: break-word;
-  max-height: 220px; overflow-y: auto;
+  color: #6a7a94; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 220px; overflow-x: hidden; overflow-y: auto;
+  /*
+   * 只纵向滚。只写 overflow-y:auto 时，规范会把 overflow-x 也算成 auto。
+   * 思考里全是长路径，pre 的最小宽度按最长行算，流式重排时 scrollWidth
+   * 常比容器多 1px —— 自定义横条就会在底边闪一下再淡出。
+   * min-width:0 让它在 flex 行里真能收缩，长词靠 overflow-wrap 折行。
+   */
+  min-width: 0;
 }
 .process-block.live .process-body {
   /* 流式中：底部渐隐，暗示"还在增长" */

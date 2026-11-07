@@ -131,6 +131,37 @@ await runE2E("滚动条自动隐藏", async (c) => {
       Boolean(horiz) && horiz.overflowX === "hidden" && horiz.sbH === 0,
       JSON.stringify(horiz),
     );
+
+    /*
+     * ⑤ 思考正文只纵向滚。
+     * 只写 overflow-y:auto 时规范会把 overflow-x 算成 auto，长路径会让
+     * scrollWidth 多 1px，自定义横条就在底边闪一下再淡出。
+     */
+    const thinking = await page.evaluate(() => {
+      const el = document.createElement("pre");
+      el.className = "process-body";
+      el.textContent = "internal/plugins/very-long-identifier-that-must-wrap " + "x".repeat(240);
+      el.style.width = "280px";
+      document.body.appendChild(el);
+      const cs = getComputedStyle(el);
+      const out = {
+        overflowX: cs.overflowX,
+        overflowY: cs.overflowY,
+        wider: el.scrollWidth > el.clientWidth + 1,
+      };
+      el.scrollTop = 4;
+      el.dispatchEvent(new Event("scroll", { bubbles: true }));
+      return out;
+    });
+    c.ok(
+      "思考正文横向裁切、只纵向滚动",
+      thinking.overflowX === "hidden" && thinking.overflowY === "auto" && thinking.wider === false,
+      JSON.stringify(thinking),
+    );
+    const hBar = await page.evaluate(() =>
+      [...document.querySelectorAll(".sb-thumb")].some((t) => t.classList.contains("horizontal") && t.classList.contains("visible")),
+    );
+    c.ok("思考正文的纵向滚动不画出横向浮条", hBar === false, `横条=${hBar}`);
   } finally {
     await close();
   }
