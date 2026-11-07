@@ -17,6 +17,7 @@ import { ModelPicker } from "../ModelPicker";
 import { TraceFullscreen } from "../InspectorPanels";
 import { PlusMenu } from "../PlusMenu";
 import { BackgroundTasks } from "../BackgroundTasks";
+import { streamingWaitLine } from "../wait-stage";
 import { groupTurns } from "../turn-group";
 import { hideStaleRunningCompaction } from "../compaction";
 import { disclosureKey, emptyDisclosureState, setReading, type DisclosureState } from "../disclosure-choice";
@@ -2573,7 +2574,11 @@ export default function ChatPage({
           卡片 bottom: 100% 因此停在状态条上沿，拖高只往上长。
         */}
         {rt.streaming && (
-          <div className="streaming-line"><span className="run-dot" aria-hidden /> cortex正在处理…</div>
+          <div className="streaming-line"><span className="run-dot" aria-hidden /> {streamingWaitLine({
+            confirming: rt.approvals.length > 0 || !!rt.skillDraft,
+            retrying: !!rt.retry,
+            compacting: rt.compacting,
+          })}</div>
         )}
         {taskFloatVisible(rt.taskList) && !taskFloatYieldsToApproval(askedApprovals.length > 0 || !!rt.skillDraft) ? (
           <TaskFloat items={rt.taskList} />
