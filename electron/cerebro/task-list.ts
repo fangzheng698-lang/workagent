@@ -19,7 +19,7 @@
  * UI 只渲染这份报告。
  */
 
-export type TaskStatus = "pending" | "doing" | "done";
+export type TaskStatus = "pending" | "doing" | "done" | "paused";
 
 export type TaskItem = {
   /** 稳定键。模型用 content 更新时按文本匹配，匹配不上就追加。 */
@@ -119,6 +119,45 @@ export function markTask(
   }
   const items = state.items.map((it, i) => (i === idx ? { ...it, status } : it));
   return { items, revision: state.revision + 1 };
+}
+
+/**
+ * 用户暂停的项不能被模型标回进行中。
+ *
+ * 清单仍只是展示，不改工具执行。但模型下一轮重发「doing」时，
+ * 如果把暂停项盖回去，用户刚点的暂停会立刻消失。
+ * 恢复必须由用户显式调用，不由模型推断。
+ */
+export function holdPaused(prev: TaskListState, next: TaskListState): TaskListState {
+  const paused = prev.items.filter((it) => it.status === "paused");
+  if (paused.length === 0) return next;
+  const kept = next.items.map((it) => {
+    const held = paused.find((item) => item.text === it.text);
+    if (!held || it.status !== "doing") return it;
+    return { ...it, id: held.id, status: "paused" as const };
+  });
+  const missing = paused.filter((item) => !kept.some((it) => it.text === item.text));
+  return { revision: next.revision, items: [...kept, ...missing].slice(0, MAX_ITEMS) };
+}
+
+/** 暂停只作用在还没完成的这一项。完成项没有可恢复的执行。 */
+export function pauseTask(state: TaskListState, id: string): TaskListState {
+  const target = state.items.find((it) => it.id === id);
+  if (!target || target.status === "done" || target.status === "paused") return state;
+  return {
+    revision: state.revision + 1,
+    items: state.items.map((it) => (it.id === id ? { ...it, status: "paused" } : it)),
+  };
+}
+
+/** 恢复回到待办，不直接标成进行中：进行中只能由模型真正开始做时报告。 */
+export function resumeTask(state: TaskListState, id: string): TaskListState {
+  const target = state.items.find((it) => it.id === id);
+  if (!target || target.status !== "paused") return state;
+  return {
+    revision: state.revision + 1,
+    items: state.items.map((it) => (it.id === id ? { ...it, status: "pending" } : it)),
+  };
 }
 
 export function taskListSummary(items: TaskItem[]): { done: number; total: number; label: string } {

@@ -1046,7 +1046,16 @@ code { font-family: var(--mono); }
 .task-float li.doing svg { color: #4b77f5; }
 .task-float li.done { color: #8b97ab; }
 .task-float li.done svg { color: #2ea36a; }
+.task-float li.paused { color: #8a6420; }
 .task-float li span { min-width: 0; overflow-wrap: anywhere; }
+.task-float li button {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
 
 .plan-dock {
   margin: 0 0 6px; padding: 7px 10px 8px;

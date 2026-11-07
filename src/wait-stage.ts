@@ -36,7 +36,11 @@ export function classifyWait(signals: WaitSignals): WaitStage | null {
   if (signals.confirming) return "confirming";
   if (signals.retrying) return "retrying";
   if (signals.compacting) return "compacting";
-  if ((signals.background ?? 0) > 0) return "background";
+  /*
+   * 后台任务不挡住模型继续写。只有前台已经停了、后台还在跑，
+   * 才说「在等后台」。否则人会以为整轮卡住了。
+   */
+  if ((signals.background ?? 0) > 0 && !signals.streaming) return "background";
   if (signals.streaming) return "working";
   return null;
 }
@@ -48,7 +52,7 @@ export function waitStageLabel(stage: WaitStage, background = 0): string {
 
 /** 状态行文案。没有可区分的等待时保持旧句，避免空转时多出一行。 */
 export function streamingWaitLine(signals: WaitSignals): string {
-  const stage = classifyWait({ ...signals, streaming: true });
+  const stage = classifyWait(signals);
   if (!stage || stage === "working") return "cortex正在处理…";
   return `cortex${waitStageLabel(stage, signals.background ?? 0)}…`;
 }

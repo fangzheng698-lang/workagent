@@ -6,6 +6,7 @@
  */
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
+  holdPaused,
   markTask,
   replaceTasks,
   TASK_LIST_GUIDE,
@@ -84,6 +85,7 @@ export function buildTaskListTool(hooks: TaskListHooks): ToolDefinition {
       }
       if (typeof p.doing === "string" && p.doing.trim()) next = markTask(next, p.doing, "doing");
       if (typeof p.done === "string" && p.done.trim()) next = markTask(next, p.done, "done");
+      next = holdPaused(hooks.get(), next);
       hooks.set(next);
       const done = next.items.filter((it) => it.status === "done").length;
       const lines = next.items.map((it) => {

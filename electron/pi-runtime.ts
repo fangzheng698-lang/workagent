@@ -245,7 +245,7 @@ import { buildWebTools } from "./cerebro/web-tools.js";
 import { buildTaskListTool } from "./cerebro/task-list-tool.js";
 import { buildTaskTool } from "./cerebro/task-tool.js";
 import { decideShape } from "./agents/shape.js";
-import { TaskListStore, type TaskListState } from "./cerebro/task-list.js";
+import { pauseTask, resumeTask, TaskListStore, type TaskListState } from "./cerebro/task-list.js";
 import {
   gateSecurityCall,
   detectInjection,
@@ -511,7 +511,7 @@ export type RuntimeEvent =
   /** 技能草案。只通知，不表示已安装。preview 是步骤摘要，不是已写入的技能。 */
   | { type: "skill-draft"; action: "update" | "create"; name: string; reason: "repeat-success" | "user-correction"; preview: string }
   /** 会话内任务清单（模型通过 task_list 工具维护，UI 只渲染）。 */
-  | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" }>; revision: number }
+  | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" | "paused" }>; revision: number }
   /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   /**
@@ -894,6 +894,22 @@ export class PiRuntime {
   setTaskList(next: TaskListState): void {
     this.taskLists.set(this.conversationKey(), next);
     this.replayTaskList();
+  }
+
+  /**
+   * 暂停或恢复清单里的一项。
+   *
+   * 不中止整轮：别的项照常做。暂停项的状态留在主进程，
+   * 模型下一轮把它标回 doing 时会被 holdPaused 盖住。
+   */
+  holdTask(id: string, action: "pause" | "resume"): { ok: true; text: string } | { ok: false; error: string } {
+    const current = this.taskListState();
+    const item = current.items.find((it) => it.id === id);
+    if (!item) return { ok: false, error: "这项不在当前清单里" };
+    const next = action === "pause" ? pauseTask(current, id) : resumeTask(current, id);
+    if (next === current) return { ok: false, error: action === "pause" ? "这项不能暂停" : "这项没有暂停" };
+    this.setTaskList(next);
+    return { ok: true, text: item.text };
   }
 
   /**
