@@ -347,6 +347,8 @@ export function usePiRuntime(opts: {
   const [skillDraftBusy, setSkillDraftBusy] = useState(false);
   /** 自动重试状态（null = 没在重试）。 */
   const [retry, setRetry] = useState<{ attempt: number; max: number; delayMs: number; message: string } | null>(null);
+  /** 上下文压缩进行中。结束或失败就清掉，不拿来推断执行是否还在跑。 */
+  const [compacting, setCompacting] = useState(false);
 
   /* ── 二级页面的真实数据源 ── */
   const [snapshot, setSnapshot] = useState<RuntimeSnapshot | null>(null);
@@ -879,6 +881,7 @@ export function usePiRuntime(opts: {
           return;
 
         case "compaction":
+          setCompacting(e.phase === "start");
           setBlocks((prev) => {
             const closed = closeOpenThinking(prev);
             const text = e.phase === "start"
@@ -1467,6 +1470,8 @@ export function usePiRuntime(opts: {
       setApprovals([]);
       approvalMeta.current.clear();
       setStreaming(false);
+      setRetry(null);
+      setCompacting(false);
       /** 列表刷新不能省：横幅的黄点数据来自 conversations[].activity。 */
       if (viewedOnly) await refreshList();
       else await refresh();
@@ -2274,7 +2279,7 @@ export function usePiRuntime(opts: {
     projects, createProject, updateProject, deleteProject, newProjectConversation,
     projectMemory, saveProjectMemory,
     filetree, skills, chooseFiles, savePastedImage, runShell, pushShellResult,
-    approvals, approvalBusy, decideApproval, retry,
+    approvals, approvalBusy, decideApproval, retry, compacting,
     workspaceChanges,
     secretInput, setSecretInput,
     skillDraft, skillDraftBusy, confirmSkillDraft,

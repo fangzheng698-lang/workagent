@@ -23,6 +23,7 @@ import {
 } from "./session-meta";
 import { groupByProjectPath, projectIdFromPath } from "./project-group";
 import { collapseEmptySidebarConvs, conversationDateLabel, conversationHoverSnippet, conversationListLabel, conversationUpdatedLabel } from "./conversation-label";
+import { classifyWait, waitStageLabel, type WaitStage } from "./wait-stage";
 import { placeConversationMenu } from "./menu-place";
 import { HistoryNav } from "./HistoryNav";
 import { buildTurnNav, historyNavVisible } from "./history-nav";
@@ -355,6 +356,16 @@ export default function App() {
    * 结束后回到日期，不留绿点。
    */
   const localConfirm = rt.approvals.length > 0 || rt.skillDraft != null;
+  const rowWaitTitle = (id: string, fallback: WaitStage): string => {
+    if (id !== activeConvId) return fallback === "confirming" ? "需要确认" : "运行中";
+    const stage = classifyWait({
+      confirming: localConfirm,
+      retrying: !!rt.retry,
+      compacting: rt.compacting,
+      streaming: rt.streaming,
+    }) ?? fallback;
+    return waitStageLabel(stage);
+  };
   const rowTone = (id: string): "confirming" | "running" | "" => {
     const marked = rt.conversations.find((c) => c.id === id)?.activity;
     if (marked === "confirming" || marked === "running") return marked;
@@ -675,9 +686,9 @@ export default function App() {
           : null}
         {archived && <span className="recent-tag">已归档</span>}
         {tone === "confirming"
-          ? <span className="recent-run confirm" title="需要确认"><RunMark /></span>
+          ? <span className="recent-run confirm" title={rowWaitTitle(c.id, "confirming")}><RunMark /></span>
           : tone === "running"
-            ? <span className="recent-run" title="运行中"><RunMark /></span>
+            ? <span className="recent-run" title={rowWaitTitle(c.id, "working")}><RunMark /></span>
             : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
         {!batchMode && (
           <ConversationMenu
