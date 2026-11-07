@@ -140,12 +140,12 @@ check("orderConversations：showArchived 时归档出现", () => {
   assert.ok(ids.includes("c"));
 });
 
-check("★ bucketSidebar：四段互斥，运行中/等确认只在「运行中」出现一次", () => {
+check("★ bucketSidebar：三段互斥，运行中/等确认留在原分组", () => {
   const loose = [
     { id: "loose-pin", updatedAt: "2026-01-01", path: "/ws/t/_conversations/loose-pin" },
     { id: "loose-new", updatedAt: "2026-06-01" },
     { id: "loose-live", updatedAt: "2026-09-01", activity: "confirming" },
-    /* 既钉住又在跑：运行中优先，置顶段不能再画一条同名行 */
+    /* 既钉住又在跑：归置顶，状态点由行内渲染，不另起分组 */
     { id: "pin-and-live", updatedAt: "2026-10-01", activity: "running" },
   ];
   const project = [
@@ -156,33 +156,33 @@ check("★ bucketSidebar：四段互斥，运行中/等确认只在「运行中�
   const b = bucketSidebar(loose, project, {
     pinned: ["loose-pin", "proj-pin", "pin-and-live"], archived: [],
   });
-  assert.deepEqual(b.live.map((c) => c.id), ["pin-and-live", "loose-live", "proj-live"]);
-  assert.deepEqual(b.pinned.map((c) => c.id), ["proj-pin", "loose-pin"]);
-  assert.deepEqual(b.project.map((c) => c.id), ["proj-old"]);
-  assert.deepEqual(b.recent.map((c) => c.id), ["loose-new"]);
+  assert.equal(b.live, undefined, "运行中不该再是独立分组");
+  assert.deepEqual(b.pinned.map((c) => c.id), ["pin-and-live", "proj-pin", "loose-pin"]);
+  assert.deepEqual(b.project.map((c) => c.id), ["proj-live", "proj-old"]);
+  assert.deepEqual(b.recent.map((c) => c.id), ["loose-new", "loose-live"]);
   const seen = new Map();
-  for (const id of [...b.live, ...b.pinned, ...b.project, ...b.recent].map((c) => c.id)) {
+  for (const id of [...b.pinned, ...b.project, ...b.recent].map((c) => c.id)) {
     seen.set(id, (seen.get(id) ?? 0) + 1);
   }
   for (const [id, n] of seen) assert.equal(n, 1, `${id} 在侧栏出现了 ${n} 次`);
-  assert.equal(seen.size, 7, "有会话被四段丢掉了");
+  assert.equal(seen.size, 7, "有会话被三段丢掉了");
 });
 
 check("bucketSidebar：归档默认不进任何区块，打开开关才回来", () => {
   const loose = [{ id: "gone", updatedAt: "2026-08-01" }];
   const hidden = bucketSidebar(loose, [], { pinned: ["gone"], archived: ["gone"] });
-  assert.equal(hidden.pinned.length + hidden.recent.length + hidden.live.length, 0);
+  assert.equal(hidden.pinned.length + hidden.recent.length, 0);
   const shown = bucketSidebar(loose, [], { pinned: ["gone"], archived: ["gone"] }, { showArchived: true });
   assert.deepEqual(shown.pinned.map((c) => c.id), ["gone"]);
-  assert.equal(shown.live.length, 0);
+  assert.equal(shown.recent.length, 0);
 });
 
-check("★ 归档 + 运行中的会话也只出现在运行中，不在置顶再画一行", () => {
+check("★ 归档 + 运行中的会话同样只出现一次，且不另起分组", () => {
   const loose = [{ id: "gone-live", updatedAt: "2026-08-01", activity: "running" }];
   const shown = bucketSidebar(loose, [], { pinned: ["gone-live"], archived: ["gone-live"] }, { showArchived: true });
-  assert.deepEqual(shown.live.map((c) => c.id), ["gone-live"]);
-  assert.equal(shown.pinned.length, 0);
+  assert.deepEqual(shown.pinned.map((c) => c.id), ["gone-live"]);
   assert.equal(shown.recent.length, 0);
+  assert.equal(shown.live, undefined);
 });
 
 check("orderConversations：固定组内部仍按时间倒序", () => {
@@ -262,22 +262,28 @@ check("★ 列表用 orderConversations（不是裸 slice）", () => {
   assert.ok(!/orderConversations\(\s*rt\.conversations/.test(src), "不能再拿全集排序后平铺");
 });
 
-check("★ 侧栏把置顶和运行中拆成互斥的独立区块", () => {
+check("★ 侧栏三段互斥，运行中不再单独成组", () => {
   assert.ok(/bucketSidebar\(/.test(src), "分区必须走 bucketSidebar，不能在 JSX 里各写一套");
   assert.ok(/data-lane="pinned"/.test(src), "缺置顶区块");
-  assert.ok(/data-lane="live"/.test(src), "缺运行中区块");
-  assert.ok(/lanes\.live\.map/.test(src), "运行中区块没有渲染会话行");
   assert.ok(/lanes\.recent\.filter/.test(src), "最近会话仍可能把置顶再列一次");
   assert.ok(/lanes\.project\.filter/.test(src), "项目展开仍可能把置顶再列一次");
   /*
-   * 运行中必须真的从另外三段摘走。曾经做成横切副本：同一条会话在
-   * 「运行中」和「最近会话」各画一行，两行都带状态点和选中高亮，
-   * 看起来像两条会话在同时执行。
+   * 运行中 / 等确认是行内状态，不是分组。单列区块（尤其还做横切副本）
+   * 会让同一条会话画成两行同名、同高亮、同状态点的行。
    */
+  assert.doesNotMatch(src, /data-lane="live"/, "运行中独立分组没删干净");
+  assert.doesNotMatch(src, /lanes\.live/, "仍在渲染运行中区块");
+  assert.match(src, /title="运行中"/, "行内运行中状态点不能丢");
+  assert.match(src, /title="需要确认"/, "行内等确认状态点不能丢");
+  /*
+   * 回到原分组后，运行中会话不能被「同一天的空会话」折叠成
+   * 「展开 N 个」按钮藏起来 —— 那样用户就看不到状态点了。
+   */
+  const label = fs.readFileSync(path.resolve("src/conversation-label.ts"), "utf8");
+  assert.match(label, /c\.activity === "running"/);
+  assert.match(label, /c\.activity === "confirming"/);
   const meta = fs.readFileSync(path.resolve("src/session-meta.ts"), "utf8");
-  assert.match(meta, /const liveIds = new Set\(live\.map/);
-  const occurrences = meta.split("!liveIds.has(c.id)").length - 1;
-  assert.equal(occurrences, 3, "运行中必须从置顶/项目/最近三段都摘走");
+  assert.doesNotMatch(meta, /isLiveActivity|liveIds/, "运行中摘走逻辑应一并删掉");
 });
 
 check("★ 归档按钮把当前会话 id 传进去（规则 1 的护栏）", () => {
