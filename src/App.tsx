@@ -1155,7 +1155,7 @@ export default function App() {
               <div className="avatar-menu-head">
                 <CortexAvatar size={36} variant="welcome" />
                 <div className="avatar-menu-id">
-                  <b>{rt.settings?.tenantId || "未设置租户"}</b>
+                  <b>{rt.settings?.tenantId || "个人版"}</b>
                   <small title={rt.workspace || ""}>{rt.workspace ? shortenPath(rt.workspace) : "工作区未就绪"}</small>
                 </div>
               </div>

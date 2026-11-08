@@ -1926,8 +1926,13 @@ export class PiRuntime {
   async start(): Promise<void> {
     const ws = sessionWorkspace(this.wctx);
     if (!ws) {
+      // personal profile 下 workspace 只缺会话 id（tenantId 可空）；
+      // 企业语义（显式传了租户）才要求两者齐备。
+      const enterpriseLike = String(this.opts.tenantId || "").trim().length > 0;
       throw new Error(
-        "Cerebro 会话工作区未配置：需要 tenantId + conversationId。已拒绝启动（fail-closed）。",
+        enterpriseLike
+          ? "Cerebro 会话工作区未配置：需要 tenantId + conversationId。已拒绝启动（fail-closed）。"
+          : "会话 id 缺失：无法确定会话工作区。已拒绝启动（fail-closed）。",
       );
     }
 

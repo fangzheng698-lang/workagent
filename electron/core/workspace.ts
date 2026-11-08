@@ -102,6 +102,14 @@ export function sessionWorkspace(ctx: WorkspaceContext): string {
 	const tenant = String(ctx.tenantId || "").trim();
 	const conv = safeConversationComponent(ctx.conversationId);
 
+	// ⓪ personal profile：无租户概念，落到卷根的 local/ 隔离区。
+	//    会话边界仍然保留（_conversations/{conv}），只是不再要求租户在场。
+	//    路径形状与租户路径同构，企业数据（{tenant}/）不会被个人会话触碰。
+	if (!tenant) {
+		if (!conv) return "";
+		return path.join(CEREBRO_WORKSPACE, "local", IMPLICIT_SUBDIR, conv);
+	}
+
 	// ① 显式项目根（对应 Python 的会话绑定优先级）
 	if (ctx.projectRoot && tenant) {
 		const resolved = path.resolve(CEREBRO_WORKSPACE, ctx.projectRoot);
@@ -118,7 +126,9 @@ export function sessionWorkspace(ctx: WorkspaceContext): string {
 		}
 	}
 
-	// ② 无租户：无法确定隔离边界 → fail-closed
+	// ② 无租户 + 无会话：personal 已在上面处理；这里只剩「企业模式缺会话 id」
+	//    —— 企业语义下 fail-closed 保留（上一步 ⓪ 已经接走 personal 分支，
+	//    走到这里必然 tenantId 非空，不会误伤个人用户）。
 	if (!tenant) return "";
 
 	const tenantRoot = path.join(CEREBRO_WORKSPACE, tenant);
