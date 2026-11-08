@@ -23,7 +23,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
-import { auditContent, mergeAudits, type AuditResult } from "../cerebro/tool-audit.js";
+import { auditContent, mergeAudits, type AuditResult } from "./tool-audit.js";
 
 /** 技能清单（SKILL.md 的 frontmatter 解析结果）。 */
 export interface SkillMeta {
