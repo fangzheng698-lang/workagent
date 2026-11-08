@@ -21,6 +21,7 @@
  * 否则"所有请求都被拒"也能让上一条通过 —— 那是把功能做没了冒充安全。
  */
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
 import * as net from "node:net";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -175,6 +176,34 @@ expect("IPv6 方括号形式正确取主机名", () => {
 
 expect("host:port 去端口且小写", () => {
   assert.equal(normalizeHost("Example.COM:8443"), "example.com");
+});
+
+/* ───────────── 4. 源码级：inspect 分支的存在与位置（ADR-0014） ───────────── */
+
+/**
+ * 上面几条是**行为**断言，它们能抓住"被降级成隧道"。这里再补一条
+ * **结构**断言，锁住"必须有这条显式拒绝分支"。
+ *
+ * 为什么行为断言不够：如果有人把 `if (d.route === "inspect")` 整段删掉，
+ * 请求会落进后面的 tunnel 放行路径 —— 行为断言确实会红（拿到 200 而非
+ * 501）。但如果同时把 inspect 的测试用例也删了（或改了域名），门禁就
+ * 静默变绿。结构断言让"这条分支存在"本身成为可检查的事实。
+ *
+ * 这条对应 ADR-0014：`inspect` 明确不实现，且**绝不静默降级**。
+ */
+expect("★ 源码里保留 inspect 的显式拒绝分支（ADR-0014 不可回退）", () => {
+  const src = fs.readFileSync(
+    path.resolve("electron/cerebro/egress-proxy.ts"),
+    "utf8",
+  );
+  assert.match(
+    src,
+    /if\s*\(\s*d\.route\s*===\s*"inspect"\s*\)/,
+    "egress-proxy.ts 里找不到 inspect 的显式分支 —— 是不是被删掉/降级了？见 ADR-0014",
+  );
+  /* 501 而不是 403：403 会被读成"域名不在白名单"，掩盖真正原因（缺能力） */
+  assert.match(src, /501 Not Implemented/, "inspect 分支必须回 501 而不是 403");
+  return "分支在，且回 501";
 });
 
 console.log(
