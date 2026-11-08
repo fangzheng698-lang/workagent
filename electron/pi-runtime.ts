@@ -95,7 +95,7 @@ import {
   runHooks,
   summarizeHookRun,
 } from "./cerebro/user-hooks-runner.js";
-import { listPlugins, pluginsRoot } from "./core/plugin-manifest.js";
+import { collectPluginMcpEntries, listPlugins, mergePluginMcpEntries, pluginsRoot, type LoadedPlugin } from "./core/plugin-manifest.js";
 import type { HookEvent } from "./cerebro/user-hooks.js";
 import { DEFAULT_HOOK_TIMEOUT_MS } from "./cerebro/user-hooks.js";
 import {
@@ -1016,6 +1016,8 @@ export class PiRuntime {
   private userHooks: HookParseResult = { enabled: false, hooks: [], errors: [] };
   /** 插件 manifest（P0）装载出的技能目录 —— 资源重扫时并入扫描范围。 */
   private pluginSkillDirs: string[] = [];
+  /** P1：本轮成功装载的插件（供 collectPluginMcpEntries 收集 MCP 声明）。 */
+  private pluginMcpSource: LoadedPlugin[] = [];
   /**
    * 慢工具聚合（工具名 → 次数 / 总耗时 / 最大耗时）。
    *
@@ -1506,6 +1508,7 @@ export class PiRuntime {
      * 整个应用打不开。技能目录进 this.pluginSkillDirs，供资源重扫并入。
      */
     this.pluginSkillDirs = [];
+    this.pluginMcpSource = [];
     try {
       const proot = pluginsRoot(opts.userDataDir);
       const { loaded, failed } = listPlugins(proot ?? undefined);
@@ -1514,6 +1517,7 @@ export class PiRuntime {
       }
       for (const p of loaded) {
         this.pluginSkillDirs.push(...p.skillDirs);
+        this.pluginMcpSource.push(p);
         if (p.hooksEnabled && p.hooks.length > 0) {
           this.userHooks.enabled = true;
           this.userHooks.hooks.push(
@@ -1532,6 +1536,27 @@ export class PiRuntime {
       }
     } catch (e) {
       console.warn(`[cerebro] 插件装载失败（不挡启动）：${(e as Error).message}`);
+    }
+    /**
+     * 插件 MCP 并入 mcp.json（P1）：`plugin/` 前缀键以本次收集为准
+     * （插件删了声明，幽灵配置随之清掉），用户手装的非 plugin/ 键不碰。
+     * 必须在 MCP 扩展 bind 之前落盘，否则本轮连接看不到插件服务器。
+     * 写失败只 warn：MCP 不可用不挡主流程。
+     */
+    try {
+      const proot = pluginsRoot(opts.userDataDir);
+      if (proot) {
+        const collected = collectPluginMcpEntries(this.pluginMcpSource);
+        const cfgPath = this.mcpConfigPath();
+        const r = mergePluginMcpEntries(cfgPath, collected);
+        if (r.ok && (r.merged > 0 || r.removed > 0)) {
+          console.log(`[cerebro] 插件 MCP 并入：${r.merged} 个（清理幽灵 ${r.removed} 个）`);
+        } else if (!r.ok) {
+          console.warn(`[cerebro] 插件 MCP 并入失败：${r.error}`);
+        }
+      }
+    } catch (e) {
+      console.warn(`[cerebro] 插件 MCP 并入异常（不挡启动）：${(e as Error).message}`);
     }
     this.securityCfg = opts.security ?? structuredClone(DEFAULT_SECURITY_CONFIG);
     /**
