@@ -4,9 +4,9 @@ import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { fileURLToPath } from "node:url";
-import { loadLoginShellEnv } from "./cerebro/shell-env.js";
-import { CEREBRO_WORKSPACE } from "./cerebro/workspace.js";
-import { sanitizeStore } from "./cerebro/project-model.js";
+import { loadLoginShellEnv } from "./core/shell-env.js";
+import { CEREBRO_WORKSPACE } from "./core/workspace.js";
+import { sanitizeStore } from "./core/project-model.js";
 
 /**
  * 本文件编译成 ESM（package.json 是 type: module），而 **ESM 没有 `__dirname`**。
@@ -115,25 +115,25 @@ import {
   type TraceRecord,
 } from "./pi-runtime.js";
 import { initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
-import { ScheduleStore, type ScheduleEntry } from "./cerebro/schedule-store.js";
-import { scanLocalExperts, expertPersonaMaterial } from "./cerebro/expert-scanner.js";
-import { compileProofReport } from "./cerebro/proof-export.js";
-import { flywheelState, listArchived, archiveSkillDir, reviveSkill } from "./cerebro/skill-flywheel.js";
-import { redactText } from "./cerebro/redact-proxy.js";
-import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./cerebro/settings-store.js";
-import { readMcpCatalog, toolsVisibleToExpert } from "./cerebro/domain-binding.js";
+import { ScheduleStore, type ScheduleEntry } from "./core/schedule-store.js";
+import { scanLocalExperts, expertPersonaMaterial } from "./plugins/enterprise/expert-scanner.js";
+import { compileProofReport } from "./plugins/enterprise/proof-export.js";
+import { flywheelState, listArchived, archiveSkillDir, reviveSkill } from "./core/skill-flywheel.js";
+import { redactText } from "./plugins/enterprise/redact-proxy.js";
+import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./core/settings-store.js";
+import { readMcpCatalog, toolsVisibleToExpert } from "./plugins/enterprise/domain-binding.js";
 import {
   listSecurityAudit,
   clearSecurityAudit,
   exportSecurityAudit,
-} from "./cerebro/security-audit.js";
-import { backupRoot } from "./cerebro/auto-backup.js";
-import { probeDocker, probeImage, describeIsolation } from "./cerebro/sandbox-exec.js";
-import { DEFAULT_SANDBOX_CONFIG } from "./cerebro/sandbox-policy.js";
-import { runGoalCheck } from "./cerebro/goal-check.js";
-import { GoalObserveStore } from "./cerebro/goal-observe.js";
-import { gatewaySignature, type GatewayConfig } from "./cerebro/gateway.js";
-import { probeGateway } from "./cerebro/gateway-probe.js";
+} from "./plugins/enterprise/security-audit.js";
+import { backupRoot } from "./core/auto-backup.js";
+import { probeDocker, probeImage, describeIsolation } from "./core/sandbox-exec.js";
+import { DEFAULT_SANDBOX_CONFIG } from "./core/sandbox-policy.js";
+import { runGoalCheck } from "./plugins/enterprise/goal-check.js";
+import { GoalObserveStore } from "./plugins/enterprise/goal-observe.js";
+import { gatewaySignature, type GatewayConfig } from "./core/gateway.js";
+import { probeGateway } from "./core/gateway-probe.js";
 
 /**
  * 是否加载开发服务器。
@@ -916,7 +916,7 @@ app.whenReady().then(async () => {
     let seatbelt: { ok: boolean; error?: string } = { ok: false };
     if (process.platform === "darwin") {
       try {
-        const { probeSeatbelt } = await import("./cerebro/seatbelt-exec.js");
+        const { probeSeatbelt } = await import("./core/seatbelt-exec.js");
         const p = probeSeatbelt();
         seatbelt = p.ok ? { ok: true } : { ok: false, error: p.error };
       } catch (e) {
@@ -936,7 +936,7 @@ app.whenReady().then(async () => {
     let bwrap: { ok: boolean; error?: string } = { ok: false };
     if (process.platform === "linux") {
       try {
-        const { probeBwrap } = await import("./cerebro/linux-sandbox.js");
+        const { probeBwrap } = await import("./core/linux-sandbox.js");
         const p = probeBwrap();
         bwrap = p.ok ? { ok: true } : { ok: false, error: p.error };
       } catch (e) {
@@ -1492,7 +1492,7 @@ app.whenReady().then(async () => {
    * （同一个 `loadUserHooks`），所以两边不会给出不同答案。
    */
   ipcMain.handle("cerebro:hooks-info", async () => {
-    const { loadUserHooks, hooksPath } = await import("./cerebro/user-hooks-runner.js");
+    const { loadUserHooks, hooksPath } = await import("./core/user-hooks-runner.js");
     const dir = process.env.CEREBRO_USER_DATA ?? app.getPath("userData");
     const cfg = loadUserHooks(dir);
     return { enabled: cfg.enabled, count: cfg.hooks.length, errors: cfg.errors, path: hooksPath(dir) };
@@ -1544,7 +1544,7 @@ app.whenReady().then(async () => {
       if (process.env.CEREBRO_E2E !== "1") return { ok: false, reason: "非测试环境" };
       try {
         if (!runtime) return { ok: false, reason: "运行时未启动" };
-        const { normalizeTaskArgs } = await import("./cerebro/task-tool.js");
+        const { normalizeTaskArgs } = await import("./core/task-tool.js");
         const norm = normalizeTaskArgs({ goal: req?.goal });
         if (!norm.ok) return { ok: false, rejectedBy: "args", error: norm.error };
         /**
