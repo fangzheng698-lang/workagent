@@ -35,6 +35,7 @@ import { createBashTool, type BashOperations } from "@earendil-works/pi-coding-a
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { SandboxConfig } from "./sandbox-policy.js";
 import { runInSandbox } from "./sandbox-exec.js";
+import { resolveBashTimeoutSec, toolTimeoutNotice } from "./bash-timeout.js";
 
 /** 执行上下文：沙箱配置怎么来、当前是不是自主档。 */
 export interface SandboxedBashDeps {
@@ -71,6 +72,28 @@ export function createSandboxedBashOperations(deps: SandboxedBashDeps): BashOper
       const cfg = deps.sandboxConfig();
 
       /**
+       * ★ 超时策略（bash-timeout.ts，借鉴 DSH timeout-policy）：
+       *
+       * Pi 的 bash schema 向模型承诺了 `timeout` 参数，但此前这条链
+       * 把它**丢掉了**——模型自报 600s 不生效，实际永远跑
+       * cfg.timeoutSec（120s）。承诺不生效比没有承诺更糟：模型的
+       * 重试策略建立在假参数上。
+       *
+       * 现在用 resolveBashTimeoutSec 统一裁决：模型自报生效（钳到
+       * [1, min(3600, 配置上限)]），未自报用默认 120s，配置上限永不
+       * 被模型突破（超时是治理参数，模型只能在范围内调宽）。
+       */
+      const effectiveTimeoutSec = resolveBashTimeoutSec(
+        options.timeout,
+        cfg.timeoutSec,
+      );
+      const timeoutSource: "model" | "config" | "default" =
+        typeof options.timeout === "number" && Number.isFinite(options.timeout) && options.timeout > 0
+          ? "model"
+          : "config";
+      const effectiveCfg: SandboxConfig = { ...cfg, timeoutSec: effectiveTimeoutSec };
+
+      /**
        * 流式只在此处桥接：执行层的 `onOutput(string)` → SDK 的
        * `onData(Buffer)`。不在这里做去重或缓冲 —— 那会引入"界面显示
        * 与最终结果不一致"的可能，而最终结果以返回的 output 为准。
@@ -81,7 +104,7 @@ export function createSandboxedBashOperations(deps: SandboxedBashDeps): BashOper
       const r = await runInSandbox(
         command,
         cwd || deps.workspace(),
-        cfg,
+        effectiveCfg,
         deps.isAutonomous(),
         (chunk) => options.onData(Buffer.from(chunk, "utf8")),
         /**
@@ -95,6 +118,22 @@ export function createSandboxedBashOperations(deps: SandboxedBashDeps): BashOper
          */
         options.signal,
       );
+
+      /**
+       * 超时结构化提示（TOOL_TIMEOUT）：exitCode=null 且执行层报超时
+       * 时，给模型一段可路由的错误文本（知道跑了多久、该减负还是提
+       * 上限）。沙箱层原有的"[沙箱超时（Ns）]"文本保留 —— 这里追加
+       * 的是机器可路由的结构化行，不是重复。
+       */
+      const timedOut = r.exitCode === null && /超时/.test(r.output ?? "");
+      if (timedOut) {
+        const notice = toolTimeoutNotice(effectiveTimeoutSec, timeoutSource);
+        options.onData(Buffer.from(`\n${notice}\n`, "utf8"));
+        if (!r.streamed && r.output) {
+          options.onData(Buffer.from(`${r.output}\n${notice}\n`, "utf8"));
+          return { exitCode: r.exitCode ?? 1 };
+        }
+      }
 
       /**
        * 中止/超时都已由执行层处理并写进 output（含"[命令被用户中止…]"）。
