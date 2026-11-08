@@ -13,7 +13,7 @@
 
 import * as os from "node:os";
 import * as nodePath from "node:path";
-import { resolvePathStrict, sessionWorkspace, type WorkspaceContext } from "../../cerebro/workspace.js";
+import { resolvePathStrict, sessionWorkspace, type WorkspaceContext } from "../../core/workspace.js";
 
 /** 带 `path` 参数的内置工具（Pi 8 个工具里，文件类全部用这个字段名）。 */
 export const PATH_TOOLS = new Set(["read", "write", "edit", "ls", "grep", "find"]);
