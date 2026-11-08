@@ -173,6 +173,34 @@ check("不存在的挂载源 → 跳过并记 degraded（不静默）", () => {
   }));
   assert.equal(args.includes(ghost), false);
   assert.ok(degraded.some((d) => d.includes("不存在")), JSON.stringify(degraded));
+
+});
+
+/* ─────────── 4b. 资源上限：做不到就要说出来 ─────────── */
+
+/**
+ * ★ bwrap 没有资源限制参数（实测 0.12.0 的 --help 里没有任何
+ * rlimit / memory / cpu 项），所以 memoryMB/cpus/pidsLimit 不生效。
+ *
+ * 静默忽略是最坏的处理：用户在配置里填了 1024MB、界面写着"资源上限"，
+ * 就会相信有个 1G 护栏；真跑一个吃 8G 的构建时内存直接打满，那时才发现
+ * 护栏不存在。所以必须写进 degraded，让调用方把这句话带到输出里。
+ */
+check("★ 改过资源上限 → degraded 里明确说明 bwrap 不生效", () => {
+  const { degraded } = buildBwrapArgs("x", ws, cfg({
+    memoryMB: 2048, cpus: 4, pidsLimit: 512,
+  }));
+  assert.ok(
+    degraded.some((d) => /资源上限/.test(d) && /不生效/.test(d)),
+    `degraded 没有说明资源上限不生效：${JSON.stringify(degraded)}`,
+  );
+  return degraded.find((d) => /资源上限/.test(d))?.slice(0, 60);
+});
+
+check("用默认资源值时**不**刷这条提示（避免噪声训练人忽略）", () => {
+  const { degraded } = buildBwrapArgs("x", ws, cfg());
+  assert.equal(degraded.some((d) => /资源上限/.test(d)), false, JSON.stringify(degraded));
+  return "默认值安静";
 });
 
 /* ─────────── 5. 平台探测与 fail-closed ─────────── */

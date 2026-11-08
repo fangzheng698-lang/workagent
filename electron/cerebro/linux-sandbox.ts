@@ -38,7 +38,12 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { MountRule, SandboxConfig } from "./sandbox-policy.js";
+/**
+ * `DEFAULT_SANDBOX_CONFIG` 必须是**值导入**（不是 import type）：
+ * 要读它的 `memoryMB`/`cpus`/`pidsLimit` 来判断"用户是否改过默认值"。
+ * `MountRule` 在实现里没用到（只用 SandboxConfig 的 shapes），保留 type 即可。
+ */
+import { DEFAULT_SANDBOX_CONFIG, type SandboxConfig } from "./sandbox-policy.js";
 
 /** bwrap 在常见发行版里的落点。PATH 里没有时按此顺序探测。 */
 const BWRAP_CANDIDATES = [
@@ -222,13 +227,36 @@ export function buildBwrapArgs(
   }
 
   /**
+   * ★ 资源上限：bwrap **做不到**，必须如实告知而不是静默忽略。
+   *
+   * 实测（bwrap 0.12.0）：`--help` 里没有任何 rlimit / memory / cpu 参数，
+   * 只有 `--unshare-cgroup`（那是**命名空间**，不是限制）。bwrap 的设计
+   * 目标就是"建命名空间隔离"，资源限额属于容器运行时（cgroup）的职责。
+   *
+   * 为什么不静默忽略：用户在设置页填了 1024MB / 2 CPU / 256 pids，
+   * 界面又显示"资源上限"，于是他会相信有个 1G 的护栏。真跑一个吃 8G 的
+   * 构建时内存直接打满 —— 那时才发现护栏不存在，而"以为有"比"知道没有"
+   * 危险得多。
+   *
+   * 只在用户**真的设了非默认值**时提示：默认配置下每次都刷一句
+   * "不支持"属于噪声，会训练人忽略这类提示。
+   */
+  const wantsLimits =
+    (cfg.memoryMB != null && cfg.memoryMB !== DEFAULT_SANDBOX_CONFIG.memoryMB)
+    || (cfg.cpus != null && cfg.cpus !== DEFAULT_SANDBOX_CONFIG.cpus)
+    || (cfg.pidsLimit != null && cfg.pidsLimit !== DEFAULT_SANDBOX_CONFIG.pidsLimit);
+  if (wantsLimits) {
+    degraded.push(
+      `资源上限（${cfg.memoryMB}MB / ${cfg.cpus} CPU / ${cfg.pidsLimit} pids）在 bwrap 下不生效`
+      + "：bwrap 没有 rlimit/cgroup 参数，需要资源限额请改用 Docker 沙箱",
+    );
+  }
+
+  /**
    * 断网。
    *
    * 只在**不给网**时 unshare net —— 见上方命名空间那段的实测说明。
    * 给网时共用宿主网络栈，域名裁决由宿主上的出网代理承担。
-   *
-   * 注意顺序：`--unshare-net` 必须在 `--ro-bind` 之类的 mount 参数之后
-   * 也无所谓（bwrap 不要求），但保持与其它 unshare 项聚在一起，读起来一致。
    */
   if (!cfg.allowNetwork) {
     args.push("--unshare-net");
