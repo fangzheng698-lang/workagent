@@ -6,7 +6,7 @@
  * 一律不进入安装器。
  */
 
-export type InstallKind = "skill" | "mcp";
+export type InstallKind = "skill" | "mcp" | "plugin";
 
 export interface InstallRequest {
   kind?: unknown;
@@ -34,14 +34,16 @@ export type InstallPlan =
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{1,48}$/;
 const MCP_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,48}$/;
 const PKG = /^(@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*(@[A-Za-z0-9._+-]+)?$/;
+/** 插件 id 与 manifest 的 ID_RE 同规则（小写字母数字连字符，2-64 位）。 */
+const PLUGIN_ID = /^[a-z0-9][a-z0-9-]{1,63}$/;
 
 export function planCapabilityInstall(raw: InstallRequest, confirmedByUser: boolean): InstallPlan {
   if (!confirmedByUser) {
     return { ok: false, error: "未经用户确认，拒绝安装。请先弹出审批卡。" };
   }
 
-  const kind = raw.kind === "skill" || raw.kind === "mcp" ? raw.kind : null;
-  if (!kind) return { ok: false, error: "kind 只能是 skill 或 mcp。内置工具不能靠安装获得。" };
+  const kind = raw.kind === "skill" || raw.kind === "mcp" || raw.kind === "plugin" ? raw.kind : null;
+  if (!kind) return { ok: false, error: "kind 只能是 skill、mcp 或 plugin。内置工具不能靠安装获得。" };
 
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
   if (kind === "skill" && !SKILL_NAME.test(name)) {
@@ -49,6 +51,9 @@ export function planCapabilityInstall(raw: InstallRequest, confirmedByUser: bool
   }
   if (kind === "mcp" && !MCP_NAME.test(name)) {
     return { ok: false, error: "MCP 名只能用字母、数字、连字符和下划线。" };
+  }
+  if (kind === "plugin" && !PLUGIN_ID.test(name)) {
+    return { ok: false, error: "插件 id 只能用小写字母、数字和连字符（2-64 位），须与 plugin.json 的 id 一致。" };
   }
 
   const reason = typeof raw.reason === "string" ? raw.reason.trim().slice(0, 240) : "";
@@ -62,9 +67,13 @@ export function planCapabilityInstall(raw: InstallRequest, confirmedByUser: bool
     return { ok: true, kind, name, source: "npx", packageSpec: spec, reason };
   }
 
+  // skill 与 plugin 同源：都从 https git 仓库来
   const repo = typeof raw.repoUrl === "string" ? raw.repoUrl.trim() : "";
   if (!/^https:\/\/[^\s]+$/.test(repo)) {
-    return { ok: false, error: "技能只接受 https 仓库地址。模型现写的正文不从这条工具落盘。" };
+    return {
+      ok: false,
+      error: kind === "plugin" ? "插件只接受 https 仓库地址（仓库根须含 plugin.json）。" : "技能只接受 https 仓库地址。模型现写的正文不从这条工具落盘。",
+    };
   }
   return { ok: true, kind, name, source: "git", repoUrl: repo, reason };
 }
