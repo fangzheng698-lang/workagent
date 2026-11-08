@@ -402,6 +402,13 @@ export async function runInSandbox(
     const { runInSeatbelt } = await import("./seatbelt-exec.js");
     return runInSeatbelt(command, hostWorkspace, cfg, [], autonomous);
   }
+  /**
+   * Linux：bwrap 通道。动态 import 的理由同上（非 Linux 不应把这份代码拉进打包）。
+   */
+  if (cfg.mode === "bwrap") {
+    const { runInBwrap } = await import("./linux-sandbox.js");
+    return runInBwrap(command, hostWorkspace, cfg, autonomous);
+  }
 
   if (!hostWorkspace || !fs.existsSync(hostWorkspace)) {
     return {

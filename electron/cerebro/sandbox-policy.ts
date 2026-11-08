@@ -34,7 +34,17 @@ export type SandboxMode =
    *   · docker 隔离更强（独立进程空间/文件系统/资源上限）
    * 两者不是替代关系，用户按场景选。
    */
-  | "seatbelt";
+  | "seatbelt"
+  /**
+   * Linux bubblewrap 执行：命名空间级隔离（PID/IPC/UTS/网络 + 只读 rootfs）。
+   *
+   * 与 docker 的取舍：bwrap 零 daemon、一次 exec 就起（~10ms），适合"每敲
+   * 一条命令"；docker 启动 ~1s 且要求镜像。但 bwrap **必须预装**，且
+   * 做不到"可写不可删"与进程白名单拦截（见 linux-sandbox.ts 文件头）。
+   *
+   * 不可用时同样 fail-closed —— 绝不回落宿主。
+   */
+  | "bwrap";
 
 /** 域名级出网策略。 */
 export interface EgressPolicy {

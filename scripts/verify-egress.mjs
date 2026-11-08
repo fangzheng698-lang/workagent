@@ -139,9 +139,51 @@ await h.close();
 
 /* ── 3. 真实容器：端到端 ── */
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-egress-"));
-const ws = path.join(root, "ws");
-fs.mkdirSync(ws, { recursive: true });
+/**
+ * Docker 不可用时**整段 SKIP**，而不是让 4 条断言变红。
+ *
+ * ## 为什么这不是"降低标准"
+ *
+ * 这些用例验的是"容器内真的走代理"，前提是容器能起。daemon 没起时它们是
+ * 环境不满足，不是代码缺陷 —— 把它们标红会让这条门禁**长期是红的**，
+ * 而长期红 == 没有门禁：人看到红色就开始习惯性忽略，等到真出回归也看不出来。
+ *
+ * 对照 `verify-seatbelt.mjs` 的做法（apply 不了就 SKIP 并打印原因）：
+ * SKIP 必须**打印原因**，不能静默通过 —— 否则"永远跳过"和"永远通过"
+ * 长得一模一样。
+ *
+ * 纯逻辑与代理层（上面两段）**不受影响**，照常断言：它们本来就不需要容器，
+ * 是这条门禁里最有价值的部分。
+ */
+let dockerOk = false;
+let dockerWhy = "";
+try {
+  const { execFileSync } = await import("node:child_process");
+  execFileSync("docker", ["version", "--format", "{{.Server.Version}}"], {
+    stdio: ["ignore", "pipe", "pipe"], timeout: 8000,
+  });
+  dockerOk = true;
+} catch (e) {
+  dockerWhy = String(e.stderr ?? e.message ?? "").split("\n")[0].slice(0, 120);
+}
+
+let skipped = 0;
+if (!dockerOk) {
+  const why = dockerWhy || "docker 不可用";
+  for (const label of [
+    "★ 容器内：放行域名真的拿到 HTTP 200",
+    "★ 容器内：拒绝域名被 403 拦住",
+    "★ 容器内：默认 deny 下未列域名全拒（baidu 也不通）",
+    "网络断开时不注入代理（--network none 优先）",
+    "已知边界：裸 socket 直连不走代理（记录不粉饰）",
+  ]) {
+    console.log(`⏭  ${label}  （SKIP：${why}）`);
+    skipped++;
+  }
+} else {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-egress-"));
+  const ws = path.join(root, "ws");
+  fs.mkdirSync(ws, { recursive: true });
 /** 容器内探针：走代理做 CONNECT + TLS，输出最终状态。 */
 const PROBE = `
 const net=require('net'), tls=require('tls');
@@ -212,6 +254,11 @@ try {
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
+}
 
-console.log(`\n${fails === 0 ? "✅ 出网裁决门禁全部通过" : `❌ ${fails} 项失败`}`);
+console.log(
+  fails > 0
+    ? `\n❌ ${fails} 项失败`
+    : `\n✅ 出网裁决门禁全部通过${skipped > 0 ? `（跳过 ${skipped} 项：需要容器）` : ""}`,
+);
 process.exit(fails === 0 ? 0 : 1);

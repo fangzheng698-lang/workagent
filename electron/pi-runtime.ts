@@ -9665,6 +9665,28 @@ export class PiRuntime {
       sbx?.mode !== "docker" &&   // 显式选了 docker 就尊重它
       sbx?.mode !== "seatbelt";   // 已经是 seatbelt 就别重复
 
+    /**
+     * Linux 的对应逻辑：少问档下自动用 bwrap。
+     *
+     * ## 为什么与 seatbelt 分开两个变量
+     *
+     * 两者的探测方式完全不同（seatbelt 要试 apply，bwrap 要试 user namespace），
+     * 且**平台互斥**。合成一个变量会让代码在一个分支里塞两种探测，
+     * 平台判断和探测失败处理纠缠在一起 —— 这类纠缠出过事。
+     *
+     * ## 为什么不在 Linux 上自动选 docker
+     *
+     * docker 要 daemon + 镜像，启动 ~1s。"少问档"是每条命令都要过的路径，
+     * 拿一个需要 1s 且可能没装镜头的通道当默认，结果是"每条命令都卡一下
+     * 或者直接失败"。bwrap 零依赖、一次 exec（~10ms），才是这一档的形态。
+     * 用户要强隔离可以显式选 docker。
+     */
+    const wantBwrapAuto =
+      autonomousMode &&
+      process.platform === "linux" &&
+      sbx?.mode !== "docker" &&   // 显式选了 docker 就尊重它
+      sbx?.mode !== "bwrap";      // 已经是 bwrap 就别重复
+
     let effectiveSbx = sbx;
     if (wantSeatbeltAuto) {
       /**
@@ -9726,6 +9748,58 @@ export class PiRuntime {
     }
 
     /**
+     * Linux 的自动启用：与上面逐条同构，只是探测对象换成 bwrap。
+     *
+     * 为什么不复用上面那段（抽成一个函数）：两段的失败文案、探测符号、
+     * 可选建议都不同（这里是"装 bubblewrap"而不是"换 docker"）。
+     * 强行复用会让文案变成"沙箱 $NAME 不可用"这种没有可操作性的话。
+     */
+    if (wantBwrapAuto) {
+      let probeOk = false;
+      let probeErr = "";
+      try {
+        const { probeBwrap } = await import("./cerebro/linux-sandbox.js");
+        const p = probeBwrap();
+        probeOk = p.ok;
+        probeErr = p.error ?? "";
+      } catch (e) {
+        probeErr = (e as Error).message;
+      }
+
+      if (!probeOk) {
+        this.securityAudit({
+          ts: Date.now(), kind: "沙箱执行", action: "blocked", tool: "bash",
+          detail: `${command.slice(0, 140)}｜少问档要求 bwrap 但不可用，退回询问：${probeErr.slice(0, 120)}`,
+        });
+        return {
+          ok: false,
+          output:
+            `「少问」档下 bash 应走 bwrap 沙箱，但当前环境无法建立沙盒，命令**未执行**。\n\n` +
+            `原因：${probeErr || "未知"}\n\n` +
+            `这不是"命令跑挂了"，而是隔离没能建立 —— 在无隔离的前提下执行命令，\n` +
+            `正是「少问」档最不该发生的事。\n\n` +
+            `可选：\n` +
+            `  · 安装 bubblewrap 后重试（Debian/Ubuntu：apt install bubblewrap）\n` +
+            `  · 切换到「工作区自主」或更严的档（会有审批卡兜底）\n` +
+            `  · 或在设置 → 安全中心 → 沙箱执行里显式选择 docker / off`,
+          exitCode: null, truncated: false, durationMs: Date.now() - started,
+        };
+      }
+
+      effectiveSbx = {
+        ...DEFAULT_SANDBOX_CONFIG,
+        ...sbx,
+        mode: "bwrap",
+        allowNetwork: sbx?.allowNetwork === true,
+        failClosed: true,
+      };
+      this.securityAudit({
+        ts: Date.now(), kind: "沙箱执行", action: "allowed", tool: "bash",
+        detail: `${command.slice(0, 140)}｜少问档自动启用 bwrap`,
+      });
+    }
+
+    /**
      * 两种沙箱模式都走 runInSandbox：docker（容器隔离）与 seatbelt
      * （macOS 原生沙盒）。具体实现由 runInSandbox 按 cfg.mode 分发。
      *
@@ -9734,7 +9808,7 @@ export class PiRuntime {
      * 加新模式时必须同步这一行（类型检查不会报错，因为 mode 是联合类型，
      * 不匹配只是走了 else 分支）。
      */
-    if (effectiveSbx?.mode === "docker" || effectiveSbx?.mode === "seatbelt") {
+    if (effectiveSbx?.mode === "docker" || effectiveSbx?.mode === "seatbelt" || effectiveSbx?.mode === "bwrap") {
       /**
        * 是否处于少问/自主档 —— 决定被拒后的建议姿态。
        *
