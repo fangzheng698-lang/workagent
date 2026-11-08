@@ -192,7 +192,25 @@ export function buildBwrapArgs(
     }
   }
 
-  /* 断网：--unshare-all 已含 net，这里显式补一次以防将来拆开 */
+  /**
+   * 断网。
+   *
+   * ## 为什么这里必须显式 `--unshare-net` 而**不能**只靠 `--unshare-all`
+   *
+   * 实测（2026-11-08，node:22-alpine + bubblewrap）：
+   *   · `--unshare-all`        → NO_DNS（断了）
+   *   · 只 `--unshare-net`     → NO_DNS（断了）
+   *   · 两者都不加             → 解析成功（没断）
+   *
+   * 也就是说 `--unshare-all` **当前**已经包含 net，这行是冗余的。但冗余
+   * 不等于可以删：`--unshare-all` 是一个"我全都要"的聚合开关，bwrap 将来
+   * 完全可能调整它的组成（它历史上就是把 net 加进去的）。一旦它的净效果
+   * 不再覆盖网络，只写 `--unshare-all` 的代码会**静默变成能上网** ——
+   * 而这种失效在容器里看不出来（照样跑通），只在审计时才暴露。
+   *
+   * 显式写 `--unshare-net` 让"断网"这个意图不依赖别处开关的组成，
+   * 新增参数也不会改变它。代价只有一行。
+   */
   if (!cfg.allowNetwork) {
     args.push("--unshare-net");
   }
