@@ -44,7 +44,7 @@ import * as os from "node:os";
 import {
   startEgressProxy,
   type EgressProxyHandle,
-} from "../cerebro/egress-proxy.js";
+} from "../plugins/enterprise/egress-proxy.js";
 import { SANDBOX_WORKDIR, type MountRule, type ProcessPolicy, type SandboxConfig } from "./sandbox-policy.js";
 /**
  * `denial` 类型来自 denial.ts（纯函数模块，零依赖、零 IO）。
