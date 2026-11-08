@@ -118,6 +118,50 @@ test("listPlugins：目录不存在 → 空装载不报错（没装插件是正�
 	assert.deepEqual(failed, []);
 });
 
+test("collectPluginMcpEntries：key 三层防跨插件冲突 + deferred + managedBy", () => {
+	// manifest 必须走 validateManifestShape 产出的形态（mcp 在 manifest.mcp 上）
+	const a = pm.validateManifestShape({ id: "pack-a", mcp: { github: { command: "npx", args: ["-y", "gh-a"] } } }).manifest;
+	const b = pm.validateManifestShape({ id: "pack-b", mcp: { github: { url: "https://mcp.example/sse", description: "d" } } }).manifest;
+	const loaded = [
+		{ ok: true, id: "pack-a", root: "/x/a", manifest: a, skillDirs: [], hooksEnabled: false, hooks: [] },
+		{ ok: true, id: "pack-b", root: "/x/b", manifest: b, skillDirs: [], hooksEnabled: false, hooks: [] },
+	];
+	const out = pm.collectPluginMcpEntries(loaded);
+	assert.equal(out.length, 2);
+	assert.deepEqual(out.map((e) => e.key).sort(), ["plugin/pack-a/github", "plugin/pack-b/github"], "同名服务器不冲突");
+	assert.ok(out.every((e) => e.entry.exposure === "deferred"), "一律 deferred");
+	assert.ok(out.every((e) => e.entry.enabled === true), "声明即启用");
+	assert.ok(out.every((e) => e.entry.managedBy.startsWith("plugin:")), "来源标记可审计");
+});
+
+test("mergePluginMcpEntries：并入 + 幽灵清理 + 用户手装键不碰", async () => {
+	const { writeFileSync, readFileSync } = await import("node:fs");
+	const cfg = path.join(dir, "mcp.json");
+	writeFileSync(cfg, JSON.stringify({ mcpServers: {
+		"my-handmade": { command: "foo", enabled: true },
+		"plugin/old-pack/x": { command: "gone", enabled: true },
+	} }));
+	const manifest = pm.validateManifestShape({ id: "new-pack", mcp: { tools: { command: "npx", args: ["x"] } } }).manifest;
+	const a = { ok: true, id: "new-pack", root: "/x", manifest, skillDirs: [], hooksEnabled: false, hooks: [] };
+	const r = pm.mergePluginMcpEntries(cfg, pm.collectPluginMcpEntries([a]));
+	assert.ok(r.ok, JSON.stringify(r));
+	assert.equal(r.merged, 1);
+	assert.equal(r.removed, 1, "上次有这次没有的 plugin/ 键要清");
+	const doc = JSON.parse(readFileSync(cfg, "utf8"));
+	assert.ok(doc.mcpServers["my-handmade"], "用户手装键必须保留");
+	assert.ok(!doc.mcpServers["plugin/old-pack/x"], "幽灵键已清");
+	assert.equal(doc.mcpServers["plugin/new-pack/tools"].managedBy, "plugin:new-pack");
+});
+
+test("mergePluginMcpEntries：mcp.json 损坏时报错不写盘", async () => {
+	const { writeFileSync } = await import("node:fs");
+	const cfg = path.join(dir, "broken-mcp.json");
+	writeFileSync(cfg, "{not json");
+	const r = pm.mergePluginMcpEntries(cfg, []);
+	assert.equal(r.ok, false);
+	assert.match(r.error, /解析失败/);
+});
+
 test("源码级：plugin-manifest 不引入进程内代码执行入口（剥注释后断言）", async () => {
 	const { readFileSync } = await import("node:fs");
 	const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");

@@ -271,3 +271,105 @@ export function pluginsRoot(userDataDir: string | undefined): string | null {
 	if (!userDataDir) return null;
 	return path.join(userDataDir, PLUGINS_DIRNAME);
 }
+
+/* ─────────── P1：MCP 通道接线 ─────────── */
+
+/** 一个待并入 mcp.json 的插件 MCP 服务器。 */
+export interface PluginMcpEntry {
+	/** mcp.json 里的键：`plugin/<插件id>/<服务器名>`，三层结构天然防跨插件冲突。 */
+	key: string;
+	/** 归属插件 id。 */
+	pluginId: string;
+	/** mcp.json 条目字段（与 writeMcpEntry 产物同构）。 */
+	entry: {
+		command?: string;
+		args?: string[];
+		env?: Record<string, string>;
+		url?: string;
+		description?: string;
+		enabled: boolean;
+		exposure: "deferred";
+		/** 来源标记 —— 工具页/审计按这个字段识别插件注入。 */
+		managedBy: string;
+	};
+}
+
+/**
+ * 从已装载插件收集 MCP 条目（纯函数，不写盘）。
+ *
+ * 为什么 key 用 `plugin/<id>/<server>` 三层：直接用服务器名会跨插件冲突
+ * （两个插件都声明 `github` 时后者静默覆盖前者）；`/` 分层让冲突域锁定
+ * 在单个插件内。`validateServerName` 的约束（安全标识符）只对最内层生效。
+ *
+ * 一律 deferred：与手装 MCP 同语义 —— 不默认占据模型上下文，
+ * tool_search 按需声明。enabled 跟随 manifest（声明即启用，没有禁用态；
+ * 禁用 = 用户删掉这行声明，配置即代码）。
+ */
+export function collectPluginMcpEntries(loaded: readonly LoadedPlugin[]): PluginMcpEntry[] {
+	const out: PluginMcpEntry[] = [];
+	for (const p of loaded) {
+		for (const [name, srv] of Object.entries(p.manifest.mcp ?? {})) {
+			out.push({
+				key: `plugin/${p.id}/${name}`,
+				pluginId: p.id,
+				entry: {
+					...(srv.command ? { command: srv.command } : {}),
+					...(srv.args?.length ? { args: srv.args } : {}),
+					...(srv.env && Object.keys(srv.env).length ? { env: srv.env } : {}),
+					...(srv.url ? { url: srv.url } : {}),
+					...(srv.description ? { description: srv.description } : {}),
+					enabled: true,
+					exposure: "deferred",
+					managedBy: `plugin:${p.id}`,
+				},
+			});
+		}
+	}
+	return out;
+}
+
+/**
+ * 把插件 MCP 条目并入 mcp.json（读-改-原子写，与 writeMcpEntry 同纪律）。
+ *
+ * 同步规则：`plugin/` 前缀的键**以本次收集结果为准**——上次有、这次没有
+ * 的键会被清掉（插件删了声明，残留配置就是幽灵服务器）。非 `plugin/`
+ * 键（用户手装的）一律不碰。
+ */
+export function mergePluginMcpEntries(
+	configPath: string,
+	entries: readonly PluginMcpEntry[],
+): { ok: true; merged: number; removed: number } | { ok: false; error: string } {
+	let doc: { mcpServers?: Record<string, unknown> } = {};
+	if (fs.existsSync(configPath)) {
+		try {
+			const raw = fs.readFileSync(configPath, "utf-8");
+			doc = raw.trim() ? (JSON.parse(raw) as { mcpServers?: Record<string, unknown> }) : {};
+		} catch (e) {
+			return { ok: false, error: `mcp.json 解析失败：${(e as Error).message}` };
+		}
+	}
+	if (!doc.mcpServers || typeof doc.mcpServers !== "object") doc.mcpServers = {};
+	const servers = doc.mcpServers as Record<string, unknown>;
+
+	let removed = 0;
+	for (const key of Object.keys(servers)) {
+		if (key.startsWith("plugin/") && !entries.some((e) => e.key === key)) {
+			delete servers[key];
+			removed += 1;
+		}
+	}
+	for (const e of entries) {
+		servers[e.key] = e.entry;
+	}
+	if (entries.length === 0 && removed === 0) return { ok: true, merged: 0, removed: 0 };
+
+	try {
+		fs.mkdirSync(path.dirname(configPath), { recursive: true });
+		const tmp = `${configPath}.tmp-${process.pid}`;
+		fs.writeFileSync(tmp, JSON.stringify(doc, null, 2), "utf-8");
+		fs.renameSync(tmp, configPath);
+		return { ok: true, merged: entries.length, removed };
+	} catch (e) {
+		return { ok: false, error: `写入失败：${(e as Error).message}` };
+	}
+}
