@@ -124,6 +124,23 @@ export async function runInSeatbelt(
   forbidden: string[] = [],
   /** 会话是否处于少问/自主档 —— 决定被拒后建议"直接提权"还是"申请附加权限"。 */
   autonomous = false,
+  /**
+   * 出网代理地址（`http://127.0.0.1:PORT`），有值才注入。
+   *
+   * ## 为什么必须注入而不是"放开 network*"
+   *
+   * seatbelt 的策略里没有"只允许这个域名"的表达 —— 要么断网
+   * （`deny network*`），要么放开。所以"允许出网 + 域名裁决"这一档
+   * 只能靠**代理**实现：策略放开 network* 时，同时把 http_proxy 指到
+   * 本地代理，让域名裁决发生在代理而不是内核。
+   *
+   * 早先没传这个参数，于是 allowNetwork=true 时就等于**直连全网**，
+   * egress 里配的规则一条不生效（正是"以为管了、其实没管"）。
+   *
+   * 诚实的边界：不认 http_proxy 的程序（裸 socket）仍会直连。
+   * 这跟 docker 通道同一个已知缺口，不在这一层解决。
+   */
+  proxyUrl?: string,
 ): Promise<SandboxRunResult> {
   const started = Date.now();
 
@@ -178,7 +195,23 @@ export async function runInSeatbelt(
       child = spawn(
         probe.bin,
         ["--profile-file", profPath, "--", cfg.shell === "bash" ? "/bin/bash" : "/bin/sh", "-c", command],
-        { cwd: hostWorkspace, stdio: ["ignore", "pipe", "pipe"], env: process.env },
+        {
+          cwd: hostWorkspace, stdio: ["ignore", "pipe", "pipe"],
+          /**
+           * 注入代理变量：大小写两套都要（curl/git 读小写，部分 Go/Rust 读大写）。
+           * `no_proxy` 放本地回环，否则访问 127.0.0.1 的服务会绕进代理。
+           */
+          env: proxyUrl
+            ? {
+              ...process.env,
+              http_proxy: proxyUrl, HTTP_PROXY: proxyUrl,
+              https_proxy: proxyUrl, HTTPS_PROXY: proxyUrl,
+              no_proxy: "localhost,127.0.0.1",
+              NO_PROXY: "localhost,127.0.0.1",
+              CORTEX_EGRESS_PROXY_PORT: new URL(proxyUrl).port,
+            }
+            : process.env,
+        },
       );
     } catch (e) {
       done({

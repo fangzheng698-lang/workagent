@@ -144,8 +144,57 @@ await t("★ 断网是显式声明的（不靠 --unshare-all 聚合）", async (
 await t("allowNetwork=true 时不断网（但仍隔离其他命名空间）", async () => {
   const { args } = buildBwrapArgs("echo hi", ws, { ...cfg, allowNetwork: true });
   assert(args.includes("--unshare-net") === false, "给了网还断网");
-  assert(args.includes("--unshare-all"), "给网不该放弃 PID/IPC 等隔离");
+  assert(args.includes("--unshare-pid"), "给网不该放弃 PID 隔离");
   return "仅放开网络";
+});
+
+/**
+ * ★ 端到端：给网时命令**真的**经代理出网，而不是直连。
+ *
+ * ## 为什么这条必须真跑
+ *
+ * 参数层断言只能证明"http_proxy 写进了 argv"。但真正决定是否走代理的
+ * 是**跑起来的那个进程**有没有认这个变量 —— 而 bwrap 会清空继承的环境，
+ * 只有 --setenv 写进去的才存在。这两件事之间隔着一整条链路，
+ * 任何一处断了都是"以为走代理、实际直连"。
+ *
+ * 做法：容器内起一个真 HTTP 代理（记录 CONNECT 次数），让 bwrap 里的
+ * wget 走它（node:22-alpine **没有 curl**，只有 wget —— 用 curl 会静默
+ * 变成 "command not found"，测不出任何东西）。断言"代理记录到了这次请求"—— 直连的话代理一次记录都没有。
+ */
+await t("★ 端到端：命令真的经代理出网（不是直连）", async () => {
+  const http = await import("node:http");
+  const seen = [];
+  const proxy = http.createServer((req, res) => {
+    seen.push("HTTP " + req.url);
+    res.writeHead(403); res.end();
+  });
+  proxy.on("connect", (req, sock) => {
+    seen.push("CONNECT " + req.url);
+    sock.end("HTTP/1.1 403 Forbidden\\r\\n\\r\\n");
+  });
+  await new Promise((r) => proxy.listen(0, "127.0.0.1", r));
+  const port = proxy.address().port;
+  try {
+    /**
+     * 目标用一个**必然解析失败**的域名：容器通常没有外网/DNS，
+     * 而我们要证明的是"流量交给代理了"，不是"外网通"。
+     * 代理先拒绝（403），所以 wget 拿到的是代理的拒绝 —— 那正是证据。
+     *
+     * 用 http 而不是 https：https 会走 CONNECT，也支持，但 http 的
+     * 明文请求更容易在代理侧观察到完整 URL。
+     */
+    const r = await runInBwrap(
+      "wget -q -T 5 -O /dev/null http://probe.invalid/ ; echo FETCH_DONE",
+      ws, { ...cfg, allowNetwork: true, timeoutSec: 20 },
+      false, "http://127.0.0.1:" + port,
+    );
+    assert(seen.length > 0,
+      "代理一次请求都没收到 —— bwrap 内的命令是直连的！（args 里有 http_proxy 但进程没认）");
+    return "代理收到：" + seen[0];
+  } finally {
+    await new Promise((r) => proxy.close(r));
+  }
 });
 
 await t("★ /dev/null 可写（缺 --dev 时构建工具会莫名失败）", async () => {

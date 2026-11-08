@@ -69,9 +69,18 @@ check("★ 必须有 `--ro-bind / /`（否则整个宿主可写 = 零隔离）",
   assert.equal(args[i + 2], "/");
 });
 
-check("★ 必须有 `--unshare-all`（PID/IPC/用户等命名空间）", () => {
+check("★ 必须逐项 unshare（PID/IPC/UTS），不能用 --unshare-all", () => {
   const { args } = buildBwrapArgs("echo hi", ws, cfg());
-  assert.ok(args.includes("--unshare-all"));
+  for (const k of ["--unshare-pid", "--unshare-ipc", "--unshare-uts"]) {
+    assert.ok(args.includes(k), `缺少 ${k}`);
+  }
+  /**
+   * `--unshare-all` 含 --unshare-net，会新建独立网络命名空间，那里面
+   * 的回环**不是宿主的** —— 给网时就连不到宿主上的出网代理（实测：
+   * 不 unshare-net 能打到宿主服务，unshare-all 则 Connection refused）。
+   */
+  assert.equal(args.includes("--unshare-all"), false,
+    "--unshare-all 会连带隔离网络命名空间，导致无法访问宿主代理");
 });
 
 check("有 `--die-with-parent` 与 `--new-session`（防孤儿 / 防 TIOCSTI）", () => {
@@ -118,9 +127,12 @@ check("默认（allowNetwork=false）断网", () => {
   assert.ok(args.includes("--unshare-net"));
 });
 
-check("allowNetwork=true 时不断网", () => {
+check("★ allowNetwork=true 时**必须**保留宿主网络栈（否则访问不到宿主代理）", () => {
   const { args } = buildBwrapArgs("echo hi", ws, cfg({ allowNetwork: true }));
-  assert.equal(args.includes("--unshare-net"), false);
+  assert.equal(args.includes("--unshare-net"), false, "给了网还 unshare-net，代理不可达");
+  assert.equal(args.includes("--unshare-all"), false, "unshare-all 隐含 unshare-net");
+  /** 但其它命名空间仍要隔离，不能因为给网就整体放松 */
+  assert.ok(args.includes("--unshare-pid"), "给网时丢了 PID 隔离");
 });
 
 /* ─────────── 4. 挂载授权：可写不可删必须如实降级 ─────────── */
