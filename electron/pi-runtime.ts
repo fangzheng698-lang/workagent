@@ -10567,7 +10567,20 @@ export class PiRuntime {
       content = content.slice(0, MAX);
       truncated = true;
     }
-    if (content.includes("")) {
+    /**
+     * 二进制探测：看前 8KB 里有没有 NUL 字节。
+     *
+     * ## 这里原来是 `includes("")` —— 静默恒真的活化石
+     *
+     * 本意是 `includes("\0")`，某次编辑把参数里的 NUL 字符弄丢了，
+     * 变成空串。空串是任何字符串的子串 → 判断恒真 → **所有文件都被
+     * 判成二进制**，预览功能整体失效。不报错、只在 e2e 里以
+     * 「读不回刚写入的文件」显形（2026-11-08 定位）。
+     *
+     * 防回归三件套：字面量改成显式转义 `\u0000`（编辑器里看得见），
+     * 限量前 8KB（读 256KB 全文只为找 NUL 太浪费），外加 e2e 断言。
+     */
+    if (content.slice(0, 8192).includes("\u0000")) {
       return { ok: false, error: `二进制文件，不提供预览：${relPath}` };
     }
     return { ok: true, path: abs, content, size: st.size, truncated };
