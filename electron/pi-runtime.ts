@@ -280,7 +280,8 @@ import {
   pruneOldCheckpoints,
   type RewindOutcome,
 } from "./cerebro/checkpoint-store.js";
-import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation } from "./cerebro/sandbox-exec.js";
+import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation, type SandboxConfig } from "./cerebro/sandbox-exec.js";
+import { createSandboxedBashTool } from "./cerebro/sandboxed-bash.js";
 import { selfReview } from "./cerebro/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
 import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./cerebro/bypass-audit.js";
@@ -1704,6 +1705,17 @@ export class PiRuntime {
   /** 当前策略（快照/门禁/UI 回读用）。 */
   currentPolicy(): SessionPolicy {
     return this.policy;
+  }
+
+  /**
+   * 当前沙箱配置（每次执行时读，用户改设置立刻生效）。
+   *
+   * 为什么给访问器而不是让调用方拿 `this.securityCfg`：沙箱配置在
+   * sessionToolsFor 里需要，而那里是模块级函数、拿不到 private 字段。
+   * 用一个只读取值的方法把边界说清楚，也避免把整个 securityCfg 暴露出去。
+   */
+  currentSandboxConfig(): ReturnType<() => SandboxConfig> {
+    return this.securityCfg.sandbox ?? DEFAULT_SANDBOX_CONFIG;
   }
 
   /** 当前策略下每个档位的一句话摘要。 */
@@ -12261,7 +12273,24 @@ function readOnlyExtras(cwd: string, hooks?: Parameters<typeof buildWebTools>[0]
  * 它需要拿到运行时实例的 get/set，不能在模块级闭包里造。
  */
 async function sessionToolsFor(rt: PiRuntime, cwd: string): Promise<ToolDefinition[]> {
+  /**
+   * ★ 用走沙箱的同名 bash **覆盖** SDK 内建的 bash。
+   *
+   * 为什么放在 customTools 里就能覆盖：SDK 的 `_refreshToolRegistry`
+   * 先建内建工具表，随后 `for (const tool of allCustomTools) set(...)`
+   * —— 同名后者胜。所以这里放一个 name==="bash" 的工具即生效。
+   *
+   * 不覆盖的后果（真实漏洞）：模型调 bash 工具的命令**裸跑在宿主**，
+   * 只有用户自己敲 `!` 命令才隔离。前者恰恰是最需要约束的那条。
+   */
+  const sandboxedBash = createSandboxedBashTool({
+    sandboxConfig: () => rt.currentSandboxConfig(),
+    isAutonomous: () => rt.currentPolicy().exec === "allow",
+    workspace: () => cwd,
+  });
+
   return [
+    sandboxedBash,
     ...readOnlyExtras(cwd, rt.securityContentHooks()),
     taskListToolFor(rt),
     taskToolFor(rt),
