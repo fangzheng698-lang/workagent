@@ -150,6 +150,7 @@
     "verify:seatbelt:exec": "node scripts/verify-seatbelt-exec.mjs",
     "verify:denial": "node scripts/verify-denial.mjs",
     "verify:egress:route": "node scripts/verify-egress-route.mjs",
+    "verify:egress:wiring": "node scripts/verify-egress-wiring.mjs",
     "verify:bwrap": "node scripts/verify-bwrap.mjs",
     "verify:bwrap:linux": "node scripts/verify-bwrap-linux.mjs",
     "verify:command-semantics": "node scripts/verify-command-semantics.mjs",

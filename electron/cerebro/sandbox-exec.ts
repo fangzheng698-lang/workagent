@@ -371,6 +371,87 @@ export function isInfraError(output: string): boolean {
 }
 
 /**
+ * 起出网代理并返回收尾函数（三条通道共用）。
+ *
+ * ## 为什么要抽出来
+ *
+ * 早先代理只在 docker 分支里起（在分流 return 之后）。seatbelt 与 bwrap
+ * 在更前面就 return 了，**永远走不到那段** —— 于是这两种模式下
+ * "允许出网"等于"直连整个互联网"，`egress` 里配的域名规则一条都不生效。
+ * 而 `egress.enabled` 默认是 false，用户只有主动开启后才以为有管控，
+ * 恰恰是"以为管了、其实没管"的最坏形态。
+ *
+ * 抽成函数后放在分流**之前**，任何新模式只要调它就不会再漏。
+ *
+ * ## 三家的代理地址不一样
+ *
+ *   · docker：容器内的 127.0.0.1 是它自己 → 必须用 host.docker.internal
+ *   · bwrap / seatbelt：与宿主共享网络栈 → 127.0.0.1 就是宿主
+ * 所以 `hostFor(mode)` 交给调用方决定，这里不猜。
+ */
+async function openEgress(
+  cfg: SandboxConfig,
+  onLog: (line: string) => void,
+): Promise<{ proxy: EgressProxyHandle | null; url?: string; error?: string }> {
+  /**
+   * 只有"给网 + 开启 egress"时才起代理。
+   * 断网时起了也没人用，白占端口与 socket。
+   */
+  const need = cfg.allowNetwork && cfg.egress?.enabled === true;
+  if (!need) return { proxy: null };
+  try {
+    const proxy = await startEgressProxy(cfg.egress, (d) => {
+      onLog(`${d.action === "allow" ? "放行" : "拦截"} ${d.target}｜${d.reason}`);
+    });
+    return { proxy, url: `http://127.0.0.1:${proxy.port}` };
+  } catch (e) {
+    /**
+     * 代理起不来 → 由调用方**拒绝执行**（fail-closed）。
+     * 否则命令会在"以为有域名管控"的情况下裸奔出网。
+     */
+    return { proxy: null, error: (e as Error).message };
+  }
+}
+
+/**
+ * 在宿主上执行一条命令（未经沙箱）。
+ *
+ * 与 `PiRuntime.runOnHost` 是**两处不同用途**的宿主执行：
+ * 那个给用户 `!` 命令与提权重跑用（有事件/审计），这个给"沙箱不可用时的
+ * fail-open 回落"用。不合并：合并会把事件与审计语义带进纯执行层。
+ */
+function spawnOnHost(command: string, cwd: string, timeoutMs: number): Promise<SandboxRunResult> {
+  const started = Date.now();
+  return new Promise((resolve) => {
+    const child = spawn(command, {
+      cwd, shell: true, env: { ...process.env, CEREBRO_SESSION_DIR: cwd },
+    });
+    let out = "";
+    let killed = false;
+    const timer = setTimeout(() => {
+      killed = true;
+      try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
+    }, timeoutMs);
+    child.stdout?.on("data", (d) => { out += String(d); });
+    child.stderr?.on("data", (d) => { out += String(d); });
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      resolve({ ok: false, output: String(e.message), exitCode: null, sandboxed: false, reason: "spawn-error", durationMs: Date.now() - started, truncated: false });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const truncated = out.length > MAX_OUT;
+      resolve({
+        ok: !killed && code === 0,
+        output: truncated ? out.slice(0, MAX_OUT) : out,
+        exitCode: code, sandboxed: false,
+        durationMs: Date.now() - started, truncated,
+      });
+    });
+  });
+}
+
+/**
  * 在容器里执行一条命令。
  *
  * 失败语义（重要）：
@@ -389,6 +470,36 @@ export async function runInSandbox(
   const started = Date.now();
 
   /**
+   * ★ 出网代理必须在**分流之前**起。
+   *
+   * 早先它在 docker 分支内部（分流 return 之后），于是 seatbelt / bwrap
+   * 永远走不到 —— 那两种模式下"允许出网"就是直连全网，域名规则一条不生效。
+   * 提到这里之后，三条通道共用同一份裁决，新模式只要不绕开这段就不会漏。
+   */
+  const egressLog: string[] = [];
+  const egress = await openEgress(cfg, (line) => egressLog.push(line));
+  if (egress.error) {
+    return {
+      ok: false,
+      output: `出网代理启动失败，未执行命令：${egress.error}`,
+      exitCode: null, sandboxed: false, reason: "egress-proxy-failed",
+      durationMs: Date.now() - started, truncated: false,
+    };
+  }
+  /**
+   * 收尾：关代理 + 附裁决流水。三种模式都要调，漏一次就泄漏一个监听端口。
+   */
+  const closeEgress = (r: SandboxRunResult): SandboxRunResult => {
+    if (egress.proxy) void egress.proxy.close();
+    if (egressLog.length > 0) {
+      r.egress = egressLog;
+      // 输出里附裁决流水，让"为什么这个域名不通"有据可查
+      r.output = `${r.output}\n\n[出网裁决] ${egressLog.join("；")}`.trim();
+    }
+    return r;
+  };
+
+  /**
    * ★ seatbelt 模式在这里分发出去。
    *
    * 为什么不改 `pi-runtime.ts` 的调用点：那个文件是多会话共享的，
@@ -400,14 +511,19 @@ export async function runInSandbox(
    */
   if (cfg.mode === "seatbelt") {
     const { runInSeatbelt } = await import("./seatbelt-exec.js");
-    return runInSeatbelt(command, hostWorkspace, cfg, [], autonomous);
+    /** 与宿主共享网络栈 → 代理地址就是 127.0.0.1。 */
+    return closeEgress(
+      await runInSeatbelt(command, hostWorkspace, cfg, [], autonomous, egress.url),
+    );
   }
   /**
    * Linux：bwrap 通道。动态 import 的理由同上（非 Linux 不应把这份代码拉进打包）。
    */
   if (cfg.mode === "bwrap") {
     const { runInBwrap } = await import("./linux-sandbox.js");
-    return runInBwrap(command, hostWorkspace, cfg, autonomous);
+    return closeEgress(
+      await runInBwrap(command, hostWorkspace, cfg, autonomous, egress.url),
+    );
   }
 
   if (!hostWorkspace || !fs.existsSync(hostWorkspace)) {
@@ -466,51 +582,28 @@ export async function runInSandbox(
   const timeoutMs = Math.max(1, cfg.timeoutSec) * 1000;
 
   /**
-   * 出网策略：只有"给网 + 开启 egress"时才起代理。
-   * 网络断开（--network none）时不需要域名裁决，起了也是浪费。
+   * 出网代理已在分流前统一起好（见 openEgress）。这里只负责把
+   * **容器视角**的地址交给 docker：容器内的 127.0.0.1 是它自己，
+   * 必须换成 host.docker.internal 才能打到宿主上的代理。
    */
-  const needEgress = cfg.allowNetwork && cfg.egress?.enabled === true;
-  let proxy: EgressProxyHandle | null = null;
-  const egressLog: string[] = [];
-  if (needEgress) {
-    try {
-      proxy = await startEgressProxy(cfg.egress, (d) => {
-        egressLog.push(`${d.action === "allow" ? "放行" : "拦截"} ${d.target}｜${d.reason}`);
-      });
-    } catch (e) {
-      /**
-       * 代理起不来 → 拒绝执行（fail-closed）。
-       * 否则命令会在"以为有域名管控"的情况下裸奔出网。
-       */
-      return {
-        ok: false,
-        output: `出网代理启动失败，未执行命令：${(e as Error).message}`,
-        exitCode: null, sandboxed: false, reason: "egress-proxy-failed",
-        durationMs: Date.now() - started, truncated: false,
-      };
-    }
-  }
-  const proxyUrl = proxy ? `http://host.docker.internal:${proxy.port}` : undefined;
+  const proxyUrl = egress.proxy
+    ? `http://host.docker.internal:${egress.proxy.port}`
+    : undefined;
   const args = buildDockerArgs(command, hostWorkspace, cfg, name, proxyUrl);
   /** 挂载降级要能被调用方看见（否则用户以为设了只读其实没生效）。 */
   const mountInfo = buildMountArgs(cfg.mounts ?? [], os.homedir());
 
-  /** 收尾：容器结束必须先关代理，避免端口与 socket 泄漏。 */
+  /**
+   * 收尾：先关代理（避免端口与 socket 泄漏），再补降级说明，
+   * 最后把裁决流水接上（closeEgress 负责那一段）。
+   */
   const finish = (r: SandboxRunResult): SandboxRunResult => {
-    if (proxy) void proxy.close();
     const notes = [...(mountInfo.degraded ?? []), ...proc.warnings];
     if (notes.length > 0) {
       r.degraded = notes;
       r.output = `${r.output}\n\n[策略说明] ${notes.join("；")}`.trim();
     }
-    if (needEgress) {
-      r.egress = egressLog;
-      // 输出里附上裁决流水，让"为什么连不上"有据可查
-      if (egressLog.length > 0) {
-        r.output = `${r.output}\n\n[出网裁决] ${egressLog.join("；")}`.trim();
-      }
-    }
-    return r;
+    return closeEgress(r);
   };
 
   return new Promise<SandboxRunResult>((resolve) => {
@@ -563,9 +656,8 @@ export async function runInSandbox(
       }
     }, timeoutMs);
 
-    /** 超时结论（幂等：done 本身也会去重）。 */
+    /** 超时结论（幂等：done 本身也会去重，关代理统一在 finish→closeEgress 里做）。 */
     const finishTimeout = (body: string) => {
-      if (proxy) void proxy.close();
       const truncated = body.length > MAX_OUT;
       done({
         ok: false,

@@ -88,6 +88,14 @@ export function probeBwrap(): BwrapProbe {
   try {
     const out = execFileSync(bin, [
       "--ro-bind", "/", "/",
+      /**
+       * 自检这里用 `--unshare-all` 是**对的**，与 buildBwrapArgs 里
+       * 刻意不用它并不矛盾：
+       *   · 自检只要证明"能建命名空间"（含 net，条件更苛刻 → 更可信）
+       *   · 真正执行时给网就不能隔离 net，否则访问不到宿主上的出网代理
+       *     （实测见 buildBwrapArgs 里的说明）
+       * 两处意图不同，所以写法不同。
+       */
       "--unshare-all",
       "--die-with-parent",
       "--", "/bin/sh", "-c", "echo BWRAP_PROBE_OK",
@@ -151,8 +159,29 @@ export function buildBwrapArgs(
     "--proc", "/proc",
     /* 私有临时区：不映射宿主 /tmp（否则等于给了一个可写面） */
     "--tmpfs", "/tmp",
-    /* 彻底断掉宿主环境：PID/IPC/UTS/用户/网络命名空间 */
-    "--unshare-all",
+    /**
+     * ★ 命名空间隔离**不能用 `--unshare-all`**，必须逐项列。
+     *
+     * ## 为什么（实测，2026-11-08）
+     *
+     * `--unshare-all` 含 `--unshare-net`，会新建**独立的网络命名空间**。
+     * 那里面有自己的回环，**不是宿主的** —— 实测：
+     *
+     *   · 不 unshare-net  → bwrap 内 `wget 127.0.0.1:18099` 打到宿主服务，HIT
+     *   · --unshare-all   → `Connection refused`（连的是它自己的空回环）
+     *
+     * 后果很直接：给网时要让流量经**宿主上的出网代理**做域名裁决，而
+     * unshare-all 下根本连不到那个代理 —— 于是"允许出网"要么完全不通，
+     * 要么只能绕开代理直连（等于没有域名管控）。
+     *
+     * 所以按需分开：PID / IPC / UTS / 用户 始终独立（互不窥探、互不干扰），
+     * 网络命名空间只在**确实不需要网络**时才独立。给网时共用宿主网络栈，
+     * 由代理承担域名裁决 —— 与 seatbelt 通道同一思路。
+     */
+    "--unshare-pid",
+    "--unshare-ipc",
+    "--unshare-uts",
+    "--unshare-cgroup-try",
     /* 父进程死了就一起死，不留孤儿 */
     "--die-with-parent",
     /* 新会话：防 TIOCSTI 把按键注入父终端 */
@@ -195,21 +224,11 @@ export function buildBwrapArgs(
   /**
    * 断网。
    *
-   * ## 为什么这里必须显式 `--unshare-net` 而**不能**只靠 `--unshare-all`
+   * 只在**不给网**时 unshare net —— 见上方命名空间那段的实测说明。
+   * 给网时共用宿主网络栈，域名裁决由宿主上的出网代理承担。
    *
-   * 实测（2026-11-08，node:22-alpine + bubblewrap）：
-   *   · `--unshare-all`        → NO_DNS（断了）
-   *   · 只 `--unshare-net`     → NO_DNS（断了）
-   *   · 两者都不加             → 解析成功（没断）
-   *
-   * 也就是说 `--unshare-all` **当前**已经包含 net，这行是冗余的。但冗余
-   * 不等于可以删：`--unshare-all` 是一个"我全都要"的聚合开关，bwrap 将来
-   * 完全可能调整它的组成（它历史上就是把 net 加进去的）。一旦它的净效果
-   * 不再覆盖网络，只写 `--unshare-all` 的代码会**静默变成能上网** ——
-   * 而这种失效在容器里看不出来（照样跑通），只在审计时才暴露。
-   *
-   * 显式写 `--unshare-net` 让"断网"这个意图不依赖别处开关的组成，
-   * 新增参数也不会改变它。代价只有一行。
+   * 注意顺序：`--unshare-net` 必须在 `--ro-bind` 之类的 mount 参数之后
+   * 也无所谓（bwrap 不要求），但保持与其它 unshare 项聚在一起，读起来一致。
    */
   if (!cfg.allowNetwork) {
     args.push("--unshare-net");
@@ -224,6 +243,17 @@ export function buildBwrapArgs(
     for (const k of ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY"]) {
       args.push("--setenv", k, proxyEnv.url);
     }
+    /**
+     * `no_proxy` 必须放本地回环。
+     *
+     * 不放的话，程序访问 127.0.0.1 上的本地服务（开发服务器、数据库）
+     * 也会被塞进代理 —— 而代理只做域名裁决与转发，本地端口根本不通，
+     * 表现为"本地服务突然连不上"。这与 seatbelt 通道保持同一组变量。
+     */
+    for (const k of ["no_proxy", "NO_PROXY"]) {
+      args.push("--setenv", k, "localhost,127.0.0.1");
+    }
+    args.push("--setenv", "CORTEX_EGRESS_PROXY_PORT", new URL(proxyEnv.url).port);
   }
 
   args.push("--", cfg.shell === "bash" ? "/bin/bash" : "/bin/sh", "-c", command);
@@ -246,6 +276,16 @@ export async function runInBwrap(
   hostWorkspace: string,
   cfg: SandboxConfig,
   autonomous = false,
+  /**
+   * 出网代理地址（`http://127.0.0.1:PORT`），有值才注入。
+   *
+   * bwrap 在未 `--unshare-net` 时共享宿主网络栈，所以 127.0.0.1 就是宿主，
+   * 代理地址可直接用 —— 与 docker 的 host.docker.internal 不同。
+   *
+   * 不传它的后果：allowNetwork=true 等于**直连全网**，egress 规则一条不生效。
+   * 已知缺口：不认 http_proxy 的裸 socket 程序仍会直连（与 docker 通道一致）。
+   */
+  proxyUrl?: string,
 ): Promise<import("./sandbox-exec.js").SandboxRunResult> {
   const { spawn } = await import("node:child_process");
   const { classifyDenial, applyDenialRewrite } = await import("./denial.js");
@@ -275,7 +315,7 @@ export async function runInBwrap(
     };
   }
 
-  const { args, degraded } = buildBwrapArgs(command, hostWorkspace, cfg);
+  const { args, degraded } = buildBwrapArgs(command, hostWorkspace, cfg, proxyUrl ? { url: proxyUrl } : undefined);
   const timeoutMs = Math.max(1, cfg.timeoutSec) * 1000;
 
   return new Promise((resolve) => {
@@ -307,6 +347,11 @@ export async function runInBwrap(
           PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
           LANG: process.env.LANG ?? "C.UTF-8",
           TERM: process.env.TERM ?? "dumb",
+          /**
+           * 代理变量已在 buildBwrapArgs 里用 --setenv 写进 bwrap 参数
+           * （bwrap 会清空继承的环境），这里不再重复加 —— 加了两处容易
+           * 出现"改了其中一处以为生效"的漂移。
+           */
         },
       });
     } catch (e) {
