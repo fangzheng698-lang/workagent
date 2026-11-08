@@ -78,7 +78,7 @@ export function buildInstallCapabilityTool(hooks: CapabilityHooks): ToolDefiniti
   return {
     name: "install_capability",
     label: "安装能力",
-    description: "安装一个缺失的技能或 MCP 服务器，并让它在当前会话可用。调用后会先弹出审批卡；用户拒绝则什么都不写。不能用来放宽自治策略，也不能安装新的内置工具。技能只接受 https 仓库；MCP 只接受 npm 包名，并固定为延迟暴露。",
+    description: "安装一个缺失的技能、MCP 服务器或插件包，并让它在当前会话可用。调用后会先弹出审批卡；用户拒绝则什么都不写。不能用来放宽自治策略，也不能安装新的内置工具。技能与插件只接受 https 仓库（插件仓库根须含 plugin.json）；MCP 只接受 npm 包名，并固定为延迟暴露。插件安装后重启 Cortex 生效。",
     promptSnippet: "install_capability: 用户确认后安装技能或 MCP，并在当前会话热加载",
     exposure: "direct" as const,
     defaultActive: true,
@@ -91,11 +91,11 @@ export function buildInstallCapabilityTool(hooks: CapabilityHooks): ToolDefiniti
     parameters: {
       type: "object",
       properties: {
-        kind: { type: "string", enum: ["skill", "mcp"] },
-        name: { type: "string", description: "技能名或 MCP 服务器名" },
+        kind: { type: "string", enum: ["skill", "mcp", "plugin"], description: "plugin=装一个插件包（https 仓库，根含 plugin.json）" },
+        name: { type: "string", description: "技能名 / MCP 服务器名 / 插件 id（须与 plugin.json 的 id 一致）" },
         reason: { type: "string", description: "现有工具为什么做不到" },
         packageSpec: { type: "string", description: "kind=mcp 时的 npm 包，例如 @playwright/mcp@latest" },
-        repoUrl: { type: "string", description: "kind=skill 时的 https 仓库地址" },
+        repoUrl: { type: "string", description: "kind=skill 或 plugin 时的 https 仓库地址" },
       },
       required: ["kind", "name", "reason"],
     },

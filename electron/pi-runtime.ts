@@ -95,7 +95,7 @@ import {
   runHooks,
   summarizeHookRun,
 } from "./core/user-hooks-runner.js";
-import { collectPluginMcpEntries, listPlugins, mergePluginMcpEntries, pluginsRoot, type LoadedPlugin } from "./core/plugin-manifest.js";
+import { collectPluginMcpEntries, listPlugins, mergePluginMcpEntries, pluginsRoot, loadPlugin, PLUGIN_MANIFEST_FILENAME, type LoadedPlugin } from "./core/plugin-manifest.js";
 import type { HookEvent } from "./core/user-hooks.js";
 import { DEFAULT_HOOK_TIMEOUT_MS } from "./core/user-hooks.js";
 import {
@@ -136,7 +136,6 @@ import {
 } from "./plugins/enterprise/permission-dryrun.js";
 import {
   installSkill,
-  auditSkillDirectory,
   auditSkillContent,
   cloneSkillRepo,
   findSkillDirs,
@@ -148,6 +147,7 @@ import {
   skillCapabilities,
   renderSkillSkeleton,
   skillStandardCompact,
+  auditSkillDirectory,
   type SkillMeta,
 } from "./core/skill-installer.js";
 import { filterSkillsByDomain } from "./core/skill-domains.js";
@@ -6255,13 +6255,16 @@ export class PiRuntime {
 
   /** 对话安装：审批卡通过后才调用。安装器本身仍会再审一遍。 */
   async installFromConversation(plan: {
-    kind: "skill" | "mcp";
+    kind: "skill" | "mcp" | "plugin";
     name: string;
     source: "git" | "npx";
     packageSpec?: string;
     repoUrl?: string;
     reason: string;
   }): Promise<{ ok: boolean; error?: string; detail?: string }> {
+    if (plan.kind === "plugin") {
+      return this.installPluginFrom(plan.repoUrl ?? "", plan.name);
+    }
     if (plan.kind === "mcp") {
       const r = await this.installMcpServer({
         name: plan.name,
@@ -6284,6 +6287,83 @@ export class PiRuntime {
     });
     if (!r.ok) return { ok: false, error: r.error ?? "技能安装失败" };
     return { ok: true, detail: `技能 ${plan.name} 已安装。用 capability_search 找到文件后再 read，不要凭名字猜步骤。` };
+  }
+
+  /**
+   * 对话安装插件（kind=plugin）：git 克隆到临时目录 → manifest 校验 →
+   * 静态审查附属脚本 → 原子落盘 userData/plugins/<id>/。
+   *
+   * ## 安全立场（与技能安装同构，多两道插件专属闸）
+   *
+   *   · id 对账：仓库里 plugin.json 的 id 必须与审批卡上用户看到的
+   *     name 一致 —— 防"审批的是 A、装进来的 manifest 自称 B"的偷换。
+   *   · hooks 默认关：克隆来的 manifest 若 enabled:true，落盘时改写为
+   *     false —— 随包分发的 shell 命令必须由用户二次显式开启，不能
+   *     "装完即自动执行"。
+   *   · 审查走 tool-audit（与技能同一套静态审查）。
+   *
+   * 装完不热加载：插件装载发生在 runtime 构造期，热插拔是 P2 的事。
+   * 返回文案明确告知"重启生效"。
+   */
+  async installPluginFrom(repoUrl: string, expectedId: string): Promise<{ ok: boolean; error?: string; detail?: string }> {
+    if (!repoUrl || !/^https:\/\//.test(repoUrl)) {
+      return { ok: false, error: "插件只接受 https 仓库地址" };
+    }
+    const tmp = path.join(app.getPath("temp"), `cerebro-plugin-install-${Date.now()}`);
+    try {
+      const c = cloneSkillRepo(repoUrl.trim(), tmp);
+      if (!c.ok) return { ok: false, error: `克隆失败：${c.error}` };
+
+      // manifest 校验 + id 对账
+      const loaded = loadPlugin(tmp);
+      if (!loaded.ok) {
+        return { ok: false, error: `manifest 校验失败：${loaded.issues.map((i) => i.message).join("；")}` };
+      }
+      if (loaded.manifest.id !== expectedId) {
+        return { ok: false, error: `id 不一致：审批卡上是 ${expectedId}，仓库 manifest 自称 ${loaded.manifest.id}。拒绝安装（防偷换）。` };
+      }
+
+      // 附属脚本静态审查（manifest/技能 md 之外的脚本文件）：
+      // verdict=blocked 一票否决；needs-confirm 只提示不拦（与技能安装同语义）
+      const scriptAudit = auditSkillDirectory(tmp);
+      if (scriptAudit.verdict === "blocked") {
+        const msgs = scriptAudit.findings.map((f) => f.message).join("；");
+        return { ok: false, error: `静态审查未通过：${msgs.slice(0, 300)}` };
+      }
+
+      // 落盘：pluginsRoot/<id>/，hooks 强制改写为默认关
+      const destRoot = pluginsRoot(app.getPath("userData"));
+      if (!destRoot) return { ok: false, error: "userData 未就绪，插件无处落盘" };
+      const dest = path.join(destRoot, expectedId);
+      fs.rmSync(dest, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.cpSync(tmp, dest, { recursive: true });
+
+      if (loaded.hooksEnabled) {
+        const mfPath = path.join(dest, PLUGIN_MANIFEST_FILENAME);
+        try {
+          const mf = JSON.parse(fs.readFileSync(mfPath, "utf-8"));
+          mf.hooks = { ...mf.hooks, enabled: false };
+          const tmpFile = `${mfPath}.tmp-${process.pid}`;
+          fs.writeFileSync(tmpFile, JSON.stringify(mf, null, 2), "utf-8");
+          fs.renameSync(tmpFile, mfPath);
+        } catch {
+          /* 改写失败不致命：装载侧 loadPlugin 也会因 hooksEnabled 而保持关 */
+        }
+      }
+
+      const counts = [
+        loaded.skillDirs.length ? `${loaded.skillDirs.length} 个技能目录` : "",
+        loaded.manifest.mcp ? `${Object.keys(loaded.manifest.mcp).length} 台 MCP` : "",
+        loaded.hooksEnabled ? `${loaded.hooks.length} 个 hooks（已改回默认关，需手动启用）` : "",
+      ].filter(Boolean).join("、");
+      return {
+        ok: true,
+        detail: `插件 ${expectedId} 已安装（${counts || "空声明"}）。重启 Cortex 后生效——插件在启动时装载，热插拔待 P2。`,
+      };
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   }
 
   capabilitySkillList(): CatalogSkill[] {
