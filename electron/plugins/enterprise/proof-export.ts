@@ -23,6 +23,7 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readJournal } from "../../core/context-journal.js";
 
 export interface ProofEvent {
   at: string;
@@ -48,6 +49,8 @@ export interface ProofCompileResult {
   headHash?: string;
   tailHash?: string;
   events?: number;
+  /** 注入 journal 摘要文件（存在时）。审计方据此对账"模型当时看到的注入"。 */
+  journalPath?: string;
   error?: string;
 }
 
@@ -171,7 +174,27 @@ export function compileProofReport(input: ProofCompileInput): ProofCompileResult
 
     const file = path.join(outDir, `cortex-proof-${input.conversationId.slice(0, 24)}-${Date.now().toString(36)}.html`);
     fs.writeFileSync(file, html, "utf-8");
-    return { ok: true, reportPath: file, headHash: head, tailHash: tail, events: events.length };
+
+    /**
+     * 注入 journal 摘要（context-journal）：随报告附一份 JSON——
+     * 每轮注入的块名/字节量/内容哈希。审计方可用它对账源头文件
+     * （MEMORY.md 等）的哈希，证明"当时模型看到的注入就是这份内容"。
+     * 这是"模型可见即已记录"不变量在审计侧的出口。文件不存在时
+     * 跳过（老会话没有 journal，不构成失败）。
+     */
+    let journalPath: string | undefined;
+    try {
+      const entries = readJournal(input.workspace);
+      if (entries.length > 0) {
+        const jf = path.join(outDir, `cortex-journal-${input.conversationId.slice(0, 24)}.json`);
+        fs.writeFileSync(jf, JSON.stringify({ conversationId: input.conversationId, entries }, null, 2), "utf-8");
+        journalPath = jf;
+      }
+    } catch {
+      /* journal 摘要失败不影响报告本体 */
+    }
+
+    return { ok: true, reportPath: file, headHash: head, tailHash: tail, events: events.length, journalPath };
   } catch (e) {
     return { ok: false, error: (e as Error).message };
   }
