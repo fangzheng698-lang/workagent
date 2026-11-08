@@ -314,6 +314,11 @@ export async function runInBwrap(
    * 已知缺口：不认 http_proxy 的裸 socket 程序仍会直连（与 docker 通道一致）。
    */
   proxyUrl?: string,
+  /**
+   * 增量输出回调（可选）。同 seatbelt 通道：只在 bwrap **确认可用之后**
+   * 才会被调用，不会用来传递"沙箱没起来"的错误。
+   */
+  onOutput?: (chunk: string) => void,
 ): Promise<import("./sandbox-exec.js").SandboxRunResult> {
   const { spawn } = await import("node:child_process");
   const { classifyDenial, applyDenialRewrite } = await import("./denial.js");
@@ -403,8 +408,8 @@ export async function runInBwrap(
       });
     }, timeoutMs);
 
-    child.stdout?.on("data", (d) => { out += String(d); });
-    child.stderr?.on("data", (d) => { err += String(d); });
+    child.stdout?.on("data", (d) => { out += String(d); onOutput?.(String(d)); });
+    child.stderr?.on("data", (d) => { err += String(d); onOutput?.(String(d)); });
     child.on("error", (e) => {
       clearTimeout(timer);
       done({

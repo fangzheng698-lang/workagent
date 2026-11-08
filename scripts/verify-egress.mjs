@@ -181,7 +181,17 @@ if (!dockerOk) {
     skipped++;
   }
 } else {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-egress-"));
+  /**
+   * ★ 工作区必须落在 /tmp 下，不能用 os.tmpdir()。
+   *
+   * 实测（macOS + Docker Desktop）：os.tmpdir() 是 /var/folders/.../T，
+   * 而 Docker Desktop 默认只共享 /Users、/tmp、/private —— 那个目录没被
+   * 共享，-v 挂进去是空目录，容器里 node /ws/probe.js 报
+   * "Cannot find module"。报错像代码问题，实际是挂载没生效。
+   *
+   * 之前 Docker daemon 没起时整段 SKIP，所以一直没暴露。
+   */
+  const root = fs.mkdtempSync(path.join("/tmp", "cortex-egress-"));
   const ws = path.join(root, "ws");
   fs.mkdirSync(ws, { recursive: true });
 /** 容器内探针：走代理做 CONNECT + TLS，输出最终状态。 */
@@ -207,7 +217,19 @@ setTimeout(()=>{console.log('TIMEOUT');process.exit(0)}, 20000);
 fs.writeFileSync(path.join(ws, "probe.js"), PROBE);
 
 try {
-  const cfg = { ...DEFAULT_SANDBOX_CONFIG, allowNetwork: true, egress: DIRECT, timeoutSec: 40 };
+  /**
+   * ★ 必须显式写 mode: "docker"。
+   *
+   * 这个脚本验的是"容器内真的走代理"，但 `DEFAULT_SANDBOX_CONFIG.mode`
+   * 是 `"off"` —— 不写 mode 就等于在**宿主**跑，而探针的路径是容器视角的
+   * `/ws/probe.js`，宿主上不存在，于是报 "Cannot find module '/ws/probe.js'"。
+   *
+   * 之前一直没暴露，因为 runInSandbox 早先没有 off 分支（会一路走到 docker
+   * 那条），等于被"缺 off 分支"这个缺陷意外救了。补上 off 分支后立刻显形。
+   *
+   * 教训：门禁里凡是要跑容器的用例，cfg 必须显式指定 mode，不能依赖默认值。
+   */
+  const cfg = { ...DEFAULT_SANDBOX_CONFIG, mode: "docker", allowNetwork: true, egress: DIRECT, timeoutSec: 40 };
 
   await checkAsync("★ 容器内：放行域名真的拿到 HTTP 200", async () => {
     const r = await runInSandbox("node /ws/probe.js example.com host.docker.internal", ws, cfg);

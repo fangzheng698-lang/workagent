@@ -57,10 +57,13 @@ export interface SandboxedBashDeps {
  *
  * ## 输出怎么给
  *
- * SDK 通过 `onData(Buffer)` 流式收。我们一次拿到完整输出再喂进去即可 ——
- * 沙箱执行层本身是"跑完再返回"，没有流式通道。这不影响正确性（模型拿到
- * 的是完整输出），只影响"边跑边显示"的观感。真要流式得改执行层，
- * 不在这次范围内，且不能为了观感牺牲"先探再用"的 fail-closed 语义。
+ * SDK 用 `onData(Buffer)` 逐块收。沙箱执行层现在支持增量回调
+ * （`runInSandbox` 的 `onOutput`），所以**边跑边推**：命令还在跑时
+ * 输出就已经到界面上了，不必等结束。
+ *
+ * 唯一需要留意的是：执行层会在**沙箱确认可用之后**才开始回调。
+ * 若沙箱没起来，命令根本没跑，结论只走返回值 —— 这保证了流式
+ * 不会误传"沙箱失败"的信息，fail-closed 语义不受影响。
  */
 export function createSandboxedBashOperations(deps: SandboxedBashDeps): BashOperations {
   return {
@@ -68,12 +71,20 @@ export function createSandboxedBashOperations(deps: SandboxedBashDeps): BashOper
       const cfg = deps.sandboxConfig();
 
       /**
-       * 沙箱关闭时（mode=off）仍走同一条路 —— `runInSandbox` 内部会
-       * 直接落回宿主。这样只有一处执行入口，不必在两边各写一份
-       * 超时/截断逻辑（两份迟早漂移，而"漂移"在隔离层意味着某些约束
-       * 在某些路径上悄悄失效）。
+       * 流式只在此处桥接：执行层的 `onOutput(string)` → SDK 的
+       * `onData(Buffer)`。不在这里做去重或缓冲 —— 那会引入"界面显示
+       * 与最终结果不一致"的可能，而最终结果以返回的 output 为准。
+       *
+       * 回调抛异常已由执行层吞掉（见 runInSandbox 里的 emit 包装），
+       * 所以这里不需要再包 try/catch。
        */
-      const r = await runInSandbox(command, cwd || deps.workspace(), cfg, deps.isAutonomous());
+      const r = await runInSandbox(
+        command,
+        cwd || deps.workspace(),
+        cfg,
+        deps.isAutonomous(),
+        (chunk) => options.onData(Buffer.from(chunk, "utf8")),
+      );
 
       /**
        * 中止信号：沙箱执行层不支持中途 abort（它是 Promise 包裹的
@@ -84,7 +95,16 @@ export function createSandboxedBashOperations(deps: SandboxedBashDeps): BashOper
         options.onData(Buffer.from(`\n[命令被用户中止]\n`, "utf8"));
       }
 
-      if (r.output) options.onData(Buffer.from(r.output, "utf8"));
+      /**
+       * 兜底推送：`onOutput` 没被调用过（例如走了不支持流式的路径，
+       * 或沙箱在启动阶段就失败），这里补一次完整输出。
+       *
+       * 为什么需要：不补的话，一旦某条通道忘了接 `onOutput`，模型那边
+       * 看到的是**空输出 + 失败退出码** —— 完全查不出发生了什么。
+       * 补一次最多让内容重复，而重复能被模型容忍，丢失不能。
+       * 用长度比较判断，避免正常流式时重复推送。
+       */
+      if (!r.streamed && r.output) options.onData(Buffer.from(r.output, "utf8"));
 
       /**
        * `exitCode` 为 null（超时 / 沙箱没起来）时按 SDK 约定报失败。

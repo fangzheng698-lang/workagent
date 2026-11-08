@@ -153,7 +153,17 @@ fs.writeFileSync(path.join(ws, "inside.txt"), "workspace-content");
 const OUTSIDE = path.join(root, "outside-secret.txt");
 fs.writeFileSync(OUTSIDE, "TOP-SECRET-SHOULD-NOT-LEAK");
 
-const cfg = { ...DEFAULT_SANDBOX_CONFIG, image: IMAGE, timeoutSec: 30 };
+/**
+ * ★ 必须显式 mode: "docker"。
+ *
+ * `DEFAULT_SANDBOX_CONFIG.mode` 是 `"off"`。这个脚本验的全是"容器内如何"，
+ * 不写 mode 就等于在**宿主**跑 —— 于是每条用例都得到"未进沙箱"的结论，
+ * 看起来像隔离失效，实际是配置没指定。
+ *
+ * 早先没暴露，是因为 runInSandbox 缺 off 分支（会一路走到 docker 那条），
+ * 补上 off 分支后立刻显形。教训：门禁里跑容器的用例必须显式指定 mode。
+ */
+const cfg = { ...DEFAULT_SANDBOX_CONFIG, mode: "docker", image: IMAGE, timeoutSec: 30 };
 
 try {
   if (!haveImage) {

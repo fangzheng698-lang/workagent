@@ -141,6 +141,12 @@ export async function runInSeatbelt(
    * 这跟 docker 通道同一个已知缺口，不在这一层解决。
    */
   proxyUrl?: string,
+  /**
+   * 增量输出回调（可选）。只在沙盒**确认可用之后**才会被调用 ——
+   * "先探再用"那段在此之前就 return 了，所以这里传进来的回调
+   * 不会用来传递"沙盒没起来"的错误。
+   */
+  onOutput?: (chunk: string) => void,
 ): Promise<SandboxRunResult> {
   const started = Date.now();
 
@@ -236,8 +242,14 @@ export async function runInSeatbelt(
       });
     }, timeoutMs);
 
-    child.stdout?.on("data", (d) => { out += String(d); });
-    child.stderr?.on("data", (d) => { err += String(d); });
+    /**
+     * 增量推送：stdout/stderr 混在一起按到达顺序给。
+     *
+     * 为什么不分流：模型看的是"命令的完整对话"，终端里也是混着来的；
+     * 分开推会让 SDK 侧多一层合并逻辑，反而容易把顺序搞乱。
+     */
+    child.stdout?.on("data", (d) => { out += String(d); onOutput?.(String(d)); });
+    child.stderr?.on("data", (d) => { err += String(d); onOutput?.(String(d)); });
     child.on("error", (e) => {
       clearTimeout(timer);
       done({

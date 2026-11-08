@@ -218,6 +218,35 @@ export function buildDockerArgs(
   name = `cortex-sbx-${Date.now()}`,
   proxyUrl?: string,
 ): string[] {
+  /**
+   * ★ 出网已开启且要按域名裁决时，追加必要的 capabilities，并在容器内
+   *   用 iptables 封掉到代理之外的所有出站 —— 这是唯一能堵住
+   *   "裸 socket 绕过代理"的手段。
+   *
+   * ## 问题
+   *
+   * `http_proxy` 只能约束**认它的程序**。`node net.connect()`、Go 的裸
+   * `net.Dial`、自写 socket 的程序都直接出网，代理一条记录都没有。
+   * 实测确认（2026-11-08）：设置 http_proxy 后裸连 IP，代理 SEEN=[]，
+   * 命令照样直连成功。
+   *
+   * ## 三个能力的依据（逐个实测过）
+   *
+   *   · NET_ADMIN：`--cap-drop ALL` 时容器内 `iptables -L` 报
+   *     "Permission denied (you must be root)"；加上可用
+   *   · SETUID + SETGID：架完规则要 `su node` 降权，这两个缺一不可
+   *     （缺则 `su: can't set groups: Operation not permitted`）
+   *
+   * `--cap-add X --cap-drop ALL` 的**顺序无关**，Docker 最终是按白名单
+   * 只保留显式 add 的那几个（实测确认）。
+   *
+   * ## 只在真的启用出网管控时才加
+   *
+   * 断网（--network none）或未启用 egress 时没有理由多给这三个能力，
+   * 那时维持 `--user 1000:1000` + 纯 `--cap-drop ALL`。
+   */
+  const needNetGuard = cfg.allowNetwork && cfg.egress?.enabled === true && proxyUrl != null;
+
   const args = [
     "run", "--rm",
     "--name", name,
@@ -231,13 +260,28 @@ export function buildDockerArgs(
      * 非 root 运行：镜像默认 root，加 --user 后容器内进程无权改系统文件。
      * 用 1000:1000（常见非特权 uid）；若镜像里没有该用户，Docker 仍可用
      * 数字 uid 运行（只要有读权限）—— 失败会显式报错，不静默。
+     *
+     * ⚠️ 启用 net-guard 时**必须去掉**这一项：那时需要以 root 启动才能
+     * 架 iptables，降权改由容器内的 `su node` 完成（脚本末尾 exec）。
+     * 若两处都设，docker 会以 uid 1000 启动，iptables 必然失败 ——
+     * 而失败只是打印告警，命令照跑，于是缺口静默回来。
      */
-    "--user", "1000:1000",
+    ...(needNetGuard ? [] : ["--user", "1000:1000"]),
     "-v", `${hostWorkspace}:${SANDBOX_WORKDIR}:rw`,
     // 可写的临时区：很多构建/测试需要 /tmp，但绝不映射宿主 /tmp
     "--tmpfs", "/tmp:rw,noexec,nosuid,size=256m",
     "-w", SANDBOX_WORKDIR,
   ];
+
+  /**
+   * net-guard 需要的三个能力（依据见上方 needNetGuard 的说明）。
+   *
+   * 放在数组之后 push，让 args 开头保持"纯隔离选项"的形状 ——
+   * 读者一眼能看到 `--cap-drop ALL` 与这里的 add 是一组取舍。
+   */
+  if (needNetGuard) {
+    args.push("--cap-add", "NET_ADMIN", "--cap-add", "SETUID", "--cap-add", "SETGID");
+  }
 
   /**
    * 附加挂载（会话目录之外，按 per-op 授权）。
@@ -272,9 +316,102 @@ export function buildDockerArgs(
     );
   }
   args.push(cfg.image);
-  // 用 printf 把命令原样交给容器内 shell：避免宿主 shell 二次解析
-  args.push(cfg.shell === "bash" ? "bash" : "sh", "-c", command);
+  /**
+   * ★ 启用出网管控时，容器内以 root 起来**先架防火墙、再降权执行**。
+   *
+   * ## 为什么必须 root
+   *
+   * iptables 需要 NET_ADMIN，而修改 uid 需要 SETUID/SETGID。实测
+   * `--cap-drop ALL` 时 `iptables -L` 直接 "Permission denied"；
+   * `--cap-add NET_ADMIN --cap-add SETUID --cap-add SETGID --cap-drop ALL`
+   * 组合可用（先全丢、再精确加回三个）。
+   *
+   * ## 为什么不是"一直以 root 跑"
+   *
+   * 架完规则立刻 `su node` 降回 uid 1000 —— 命令本身仍是非特权用户执行。
+   * root 只活在入口脚本的前几十毫秒里，且容器是 --rm 一次性的。
+   *
+   * ## 只在开启出网管控时才这样做
+   *
+   * 断网（--network none）或未启用 egress 时，没有任何理由多给三个能力；
+   * 那种情况维持原来的 `--user 1000:1000` + `--cap-drop ALL`。
+   *
+   * 若容器内没有 iptables 或 su，脚本会**打印原因并放行**（不阻断命令），
+   * 并把该事实写进输出 —— 让"这层没生效"可见，而不是假装架好了。
+   */
+  if (needNetGuard && proxyUrl) {
+    const guard = buildNetGuardScript(command, new URL(proxyUrl).port, cfg.shell === "bash");
+    args.push("sh", "-c", guard);
+  } else {
+    // 用 printf 把命令原样交给容器内 shell：避免宿主 shell 二次解析
+    args.push(cfg.shell === "bash" ? "bash" : "sh", "-c", command);
+  }
   return args;
+}
+
+/** 容器内降权用的用户名（node 官方镜像内置 uid/gid 1000）。 */
+const SANDBOX_USER = "node";
+
+/**
+ * 生成容器内的"先架防火墙再降权执行"脚本。
+ *
+ * ## 规则设计
+ *
+ *   1. 放行 lo（容器内部通信、代理如果也在容器内）
+ *   2. 放行到**宿主代理端口**（唯一允许的出站目的地）
+ *   3. 其余 TCP 出站一律 REJECT
+ *   4. DNS（UDP 53）也 REJECT —— 域名解析应走代理的 CONNECT，
+ *      不该由容器自己解析（否则 DNS 成了信息泄露通道）
+ *
+ * 用 REJECT 而不是 DROP：REJECT 立刻回 ICMP，程序得到 ECONNREFUSED，
+ * 报错直接指向"被拦了"；DROP 会让程序卡到超时，看起来像网络故障。
+ *
+ * ## 失败处理
+ *
+ * 每步都 `|| echo ...` 并记录；最终若 iptables 不可用，打印一行
+ * `[net-guard] 未生效：<原因>` 后照常执行命令。**不阻断** —— 阻断会让
+ * "镜像里没装 iptables"这种小事变成"命令完全跑不了"。
+ */
+export function buildNetGuardScript(command: string, proxyPort: string, useBash: boolean): string {
+  const shell = useBash ? "bash" : "sh";
+  /**
+   * 命令用 base64 传递，避免引号/换行/`$` 在多层 shell 里被二次解析。
+   *
+   * 为什么不用 `sh -c "$0"` 传参：`sh -c 'script' arg0 arg1` 里 arg0
+   * 是 `$0`，而 `su -c` 的语义又不同 —— 两层嵌套下极易错位，
+   * 表现为命令被截断或参数丢失，且报错信息完全看不出原因。
+   * base64 是扁平的：编一次、解一次，中间没有解释器插手。
+   */
+  const b64 = Buffer.from(command, "utf8").toString("base64");
+  const runner = `echo ${b64} | base64 -d | ${shell}`;
+  /**
+   * 规则块用**一个单行 if** 写，不跨行 `&&`。
+   *
+   * sh 对 `if a && \n b` 的处理依赖续行符；一旦某个实现（busybox sh）
+   * 不认，整个脚本语法错误、命令根本不执行 —— 而报错只有
+   * `syntax error: unexpected "&&"`，完全看不出是哪一层的问题。
+   * 单行写法牺牲一点可读性，换的是"在任何 sh 上都能跑"。
+   */
+  const rules = [
+    "iptables -A OUTPUT -o lo -j ACCEPT",
+    `iptables -A OUTPUT -p tcp -d 172.17.0.1 --dport ${proxyPort} -j ACCEPT`,
+    "iptables -A OUTPUT -p tcp -j REJECT",
+    "iptables -A OUTPUT -p udp --dport 53 -j REJECT",
+  ].join(" && ");
+  return [
+    /* 有 iptables 就架规则；失败只告警不阻断 */
+    "if command -v iptables >/dev/null 2>&1; then",
+    `  if ${rules} 2>/dev/null; then`,
+    `    echo "[net-guard] 已生效：容器出站仅放行代理端口 ${proxyPort}" >&2`,
+    "  else",
+    '    echo "[net-guard] 未生效：iptables 规则添加失败（域名规则只约束认 http_proxy 的程序）" >&2',
+    "  fi",
+    "else",
+    '  echo "[net-guard] 未生效：容器内没有 iptables（域名规则只约束认 http_proxy 的程序）" >&2',
+    "fi",
+    /* 降权执行用户命令 */
+    `exec su ${SANDBOX_USER} -s /bin/${shell} -c '${runner}'`,
+  ].join("\n");
 }
 
 /** docker 是否可用（同步探测，结果可缓存）。 */
@@ -334,6 +471,17 @@ export interface SandboxRunResult {
    * 模型换动作，但换的是不同的动作。
    */
   denial?: DenialDecision;
+  /**
+   * 是否已经通过 `onOutput` 增量推送过输出。
+   *
+   * 调用方用它决定"要不要再补一次完整输出"：流式推送过就不必重复；
+   * 没推过（通道没接线 / 沙箱启动阶段就失败）则必须补，否则模型看到的是
+   * **空输出 + 非零退出码**，完全无从判断发生了什么。
+   *
+   * 用布尔而不是比较长度：`onOutput` 可能被节流或只推了部分，
+   * 长度比较会在"部分推送"时误判为已推送。
+   */
+  streamed?: boolean;
 }
 
 const MAX_OUT = 60_000;
@@ -420,7 +568,12 @@ async function openEgress(
  * 那个给用户 `!` 命令与提权重跑用（有事件/审计），这个给"沙箱不可用时的
  * fail-open 回落"用。不合并：合并会把事件与审计语义带进纯执行层。
  */
-function spawnOnHost(command: string, cwd: string, timeoutMs: number): Promise<SandboxRunResult> {
+function spawnOnHost(
+  command: string,
+  cwd: string,
+  timeoutMs: number,
+  onOutput?: (chunk: string) => void,
+): Promise<SandboxRunResult> {
   const started = Date.now();
   return new Promise((resolve) => {
     const child = spawn(command, {
@@ -432,8 +585,8 @@ function spawnOnHost(command: string, cwd: string, timeoutMs: number): Promise<S
       killed = true;
       try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
     }, timeoutMs);
-    child.stdout?.on("data", (d) => { out += String(d); });
-    child.stderr?.on("data", (d) => { out += String(d); });
+    child.stdout?.on("data", (d) => { out += String(d); onOutput?.(String(d)); });
+    child.stderr?.on("data", (d) => { out += String(d); onOutput?.(String(d)); });
     child.on("error", (e) => {
       clearTimeout(timer);
       resolve({ ok: false, output: String(e.message), exitCode: null, sandboxed: false, reason: "spawn-error", durationMs: Date.now() - started, truncated: false });
@@ -466,6 +619,24 @@ export async function runInSandbox(
   cfg: SandboxConfig,
   /** 会话是否处于少问/自主档 —— 决定被拒后建议"直接提权"还是"申请附加权限"。 */
   autonomous = false,
+  /**
+   * 增量输出回调（可选）。
+   *
+   * ## 为什么是回调而不是返回流
+   *
+   * 调用方（模型 bash 工具）的契约是 `onData(Buffer)` 逐块收。给一个
+   * 回调最贴近，也不必把执行层改造成 AsyncIterable（那要动超时、
+   * fail-closed、被拒检测那一整圈）。
+   *
+   * ## 什么时候才会被调用
+   *
+   * **只在沙箱确认可用之后**。三条通道都是"先探再用"：探测失败就直接
+   * 返回、命令根本没执行。所以回调不会被用来传递"沙箱没起来"的错误 ——
+   * 那类结论仍然只走返回值，调用方据此判断 fail-closed。
+   *
+   * 回调抛异常不会打断命令：它是观感通道，不该能影响执行结果。
+   */
+  onOutput?: (chunk: string) => void,
 ): Promise<SandboxRunResult> {
   const started = Date.now();
 
@@ -487,10 +658,36 @@ export async function runInSandbox(
     };
   }
   /**
+   * 包一层：回调抛异常只吞掉，不影响命令执行。
+   *
+   * 流式是**观感通道**。渲染层某次回调抛错（比如组件已卸载）不该让
+   * 一条正在跑的命令失败 —— 那会把"UI 抖动"变成"命令失败"，
+   * 排查起来毫无头绪。这里静默吞，并在第一次失败后停用（避免每次
+   * chunk 都抛一次、把日志刷满）。
+   */
+  let streamAlive = onOutput != null;
+  let streamed = false;
+  const emit = (chunk: string) => {
+    if (!streamAlive || !onOutput) return;
+    try {
+      onOutput(chunk);
+      streamed = true;
+    } catch {
+      streamAlive = false;
+    }
+  };
+  const streamOf = streamAlive ? emit : undefined;
+  /**
    * 收尾：关代理 + 附裁决流水。三种模式都要调，漏一次就泄漏一个监听端口。
    */
   const closeEgress = (r: SandboxRunResult): SandboxRunResult => {
     if (egress.proxy) void egress.proxy.close();
+    /**
+     * 统一在这里打标，而不是让三条通道各自设置 —— 各设会让"某条通道忘了
+     * set"变成一个静默缺陷：调用方以为已推送，就不再补完整输出，
+     * 模型拿到空输出。
+     */
+    r.streamed = streamed;
     if (egressLog.length > 0) {
       r.egress = egressLog;
       // 输出里附裁决流水，让"为什么这个域名不通"有据可查
@@ -513,16 +710,15 @@ export async function runInSandbox(
     const { runInSeatbelt } = await import("./seatbelt-exec.js");
     /** 与宿主共享网络栈 → 代理地址就是 127.0.0.1。 */
     return closeEgress(
-      await runInSeatbelt(command, hostWorkspace, cfg, [], autonomous, egress.url),
+      await runInSeatbelt(command, hostWorkspace, cfg, [], autonomous, egress.url, streamOf),
     );
-  }
-  /**
+  }  /**
    * Linux：bwrap 通道。动态 import 的理由同上（非 Linux 不应把这份代码拉进打包）。
    */
   if (cfg.mode === "bwrap") {
     const { runInBwrap } = await import("./linux-sandbox.js");
     return closeEgress(
-      await runInBwrap(command, hostWorkspace, cfg, autonomous, egress.url),
+      await runInBwrap(command, hostWorkspace, cfg, autonomous, egress.url, streamOf),
     );
   }
 
@@ -532,6 +728,27 @@ export async function runInSandbox(
       exitCode: null, sandboxed: false, reason: "no-workspace",
       durationMs: Date.now() - started, truncated: false,
     };
+  }
+
+  /**
+   * ★ mode=off：用户显式选了"宿主"，直接在这里执行并返回。
+   *
+   * ## 补的是一个真实缺陷
+   *
+   * 早先这里没有 off 分支，代码会一路走到 docker 那条路：先
+   * `probeDocker()`，没装 docker 就返回 **"Docker 不可用，未执行命令"**。
+   * 于是用户明明选了"宿主"，却被告知 Docker 不可用 —— 命令根本没跑，
+   * 而界面上写的是"未启用沙箱、命令直接在宿主执行"。
+   *
+   * 两处说法互相矛盾，是最难排查的一类：结论正确（没跑），理由完全错。
+   *
+   * 这里复用 `spawnOnHost`（与 fail-open 回落同一个实现），保持
+   * 超时/截断语义一致；`sandboxed: false` 让调用方知道没有隔离。
+   */
+  if (cfg.mode === "off") {
+    return closeEgress(
+      await spawnOnHost(command, hostWorkspace, Math.max(1, cfg.timeoutSec) * 1000, streamOf),
+    );
   }
 
   const probe = probeDocker();
@@ -667,8 +884,8 @@ export async function runInSandbox(
       });
     };
 
-    child.stdout?.on("data", (d) => { out += String(d); });
-    child.stderr?.on("data", (d) => { err += String(d); });
+    child.stdout?.on("data", (d) => { out += String(d); emit(String(d)); });
+    child.stderr?.on("data", (d) => { err += String(d); emit(String(d)); });
     child.on("error", (e) => {
       clearTimeout(timer);
       done({

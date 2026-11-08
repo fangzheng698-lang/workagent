@@ -205,6 +205,93 @@ check("★ seatbelt 的 env 注入用的是形参 proxyUrl（不是硬编码或�
   return "形参直用";
 });
 
+/* ─────────── 4. 容器内网络兜底（堵裸 socket） ─────────── */
+
+/**
+ * ★ 裸 socket 绕过的真实缺口（实测确认 2026-11-08）：
+ * 设了 http_proxy 之后，`net.connect()` 直连 IP 仍然成功，代理一条记录都没有。
+ *
+ * 堵法：启用出网管控时容器以 root 起来，先架 iptables 只放行代理端口，
+ * 再 `su node` 降权执行。这需要三个 capability，且**只在启用管控时才加** ——
+ * 断网或未启用 egress 时不该多给权限。
+ */
+const dockerCfg = (over = {}) => ({
+  ...polMod.DEFAULT_SANDBOX_CONFIG,
+  mode: "docker",
+  allowNetwork: true,
+  egress: { enabled: true, default: "deny", rules: [] },
+  ...over,
+});
+
+check("★ 启用出网管控 → 加三个必要 capability", () => {
+  const args = sbx.buildDockerArgs("x", "/tmp", dockerCfg(), "n", "http://host.docker.internal:1");
+  for (const cap of ["NET_ADMIN", "SETUID", "SETGID"]) {
+    assert.ok(args.includes(cap), `缺少 ${cap}`);
+  }
+  return "NET_ADMIN/SETUID/SETGID";
+});
+
+check("★ 启用出网管控 → 去掉 --user（需 root 架规则，降权交给 su）", () => {
+  const args = sbx.buildDockerArgs("x", "/tmp", dockerCfg(), "n", "http://host.docker.internal:1");
+  assert.equal(args.includes("--user"), false,
+    "同时设 --user 会让容器以 uid 1000 启动，iptables 必然失败且只打印告警 → 缺口静默回来");
+});
+
+check("★ 未启用 egress → 不加任何额外 capability、保留 --user（默认姿态不变）", () => {
+  const args = sbx.buildDockerArgs("x", "/tmp",
+    dockerCfg({ egress: { enabled: false, default: "deny", rules: [] } }), "n", undefined);
+  assert.equal(args.includes("NET_ADMIN"), false, "没启用管控却给了 NET_ADMIN");
+  assert.ok(args.includes("--user"), "默认姿态应保留非 root 运行");
+  return "保持 --cap-drop ALL + --user";
+});
+
+check("★ 断网 → 不加 capability（没有理由多给权限）", () => {
+  const args = sbx.buildDockerArgs("x", "/tmp", dockerCfg({ allowNetwork: false }), "n", undefined);
+  assert.equal(args.includes("NET_ADMIN"), false);
+  /** --network 与 none 是两个独立元素，别写成 includes("network") —— 那样永远为假 */
+  const iNet = args.indexOf("--network");
+  assert.ok(iNet >= 0 && args[iNet + 1] === "none", "断网时应当 --network none");
+  return "--network none";
+});
+
+check("★ 规则脚本：只放行代理端口，其余 TCP 与 DNS 全拒", () => {
+  const s = sbx.buildNetGuardScript("echo hi", "18080", false);
+  assert.match(s, /-o lo -j ACCEPT/, "没放行 lo");
+  assert.match(s, /dport 18080 -j ACCEPT/, "没放行代理端口");
+  assert.match(s, /-p tcp -j REJECT/, "没拒其他 TCP");
+  assert.match(s, /udp --dport 53 -j REJECT/, "没拒 DNS（否则 DNS 成了信息通道）");
+  return "lo + 代理端口 + 其余全拒";
+});
+
+check("★ 规则脚本失败时**不阻断**命令，但要打印原因", () => {
+  const s = sbx.buildNetGuardScript("echo hi", "1", false);
+  assert.match(s, /未生效/, "失败路径没有提示");
+  /** 末尾必须是 exec（既执行用户命令，也把退出码传出去） */
+  assert.match(s, /exec su node/, "末尾没有降权 exec");
+});
+
+check("★ 规则用单行 if（跨行 && 在 busybox sh 上会语法错误）", () => {
+  const s = sbx.buildNetGuardScript("echo hi", "1", false);
+  /**
+   * 实测踩过：`if a && \n b` 在容器里报 `syntax error: unexpected "&&"`，
+   * 命令根本不执行。所以规则链必须在同一行。
+   */
+  const ruleLines = s.split("\n").filter((l) => l.includes("iptables"));
+  for (const l of ruleLines) {
+    assert.ok(!l.trim().startsWith("&&"), `规则被拆到多行：${l.trim().slice(0, 40)}`);
+  }
+  return `${ruleLines.length} 行内联`;
+});
+
+check("★ 用户命令用 base64 传递（避免多层 shell 二次解析）", () => {
+  const cmd = 'echo "a b" && echo $HOME';
+  const s = sbx.buildNetGuardScript(cmd, "1", false);
+  const b64 = Buffer.from(cmd, "utf8").toString("base64");
+  assert.ok(s.includes(b64), "命令没有 base64 编码");
+  assert.equal(s.includes('echo "a b"'), false, "原始命令直接出现了，会被二次解析");
+  return "base64";
+});
+
 console.log(
   fails === 0
     ? `\n✅ 出网接线门禁通过（${passed} 项）`
