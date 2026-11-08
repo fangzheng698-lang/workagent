@@ -803,6 +803,23 @@ for (const [nav, label] of [["experts", "专家·工具·技能"], ["schedules",
   await win.screenshot({ path: path.join(shotDir, `${nav}-${RUN_ID}.png`) });
 }
 
+/**
+ * 注入 journal（"模型可见即已记录"）：每轮 system 注入的块（画像/记忆/
+ * 能力通知等）以哈希形式落会话 journal.jsonl。在 cleanup 之前验证——
+ * 本轮对话必然发生过注入（记忆面板确认 autoExtract 开着），journal
+ * 应有真实记录且哈希可对账。
+ */
+const journalFile = path.join(probeWs, ".cerebro", "journal.jsonl");
+const journalOk = fs.existsSync(journalFile) && fs.readFileSync(journalFile, "utf-8").trim().length > 0;
+check("注入 journal 真实落盘（模型可见即已记录）", journalOk, journalFile);
+if (journalOk) {
+  const lines = fs.readFileSync(journalFile, "utf-8").trim().split("\n");
+  const parsed = lines.map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
+  check("journal 是合法 JSONL 且带块哈希",
+    parsed.every((e) => Array.isArray(e.blocks) && e.blocks.every((b) => /^[0-9a-f]{16}$/.test(b.hash))),
+    `${lines.length} 轮注入`);
+}
+
 await app.close();
 /**
  * 自建 launch 不走 harness.close，临时目录必须在这里清。

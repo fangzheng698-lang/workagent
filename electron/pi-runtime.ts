@@ -59,6 +59,7 @@ import {
 
 import { decidePath, applyDecision, isProtectedPath, PATH_TOOLS } from "./plugins/enterprise/path-guard.js";
 import { shouldSpill, spillToSession } from "./core/result-spill.js";
+import { appendInjectionEntry, JOURNAL_BLOCK_NAMES } from "./core/context-journal.js";
 import { extractDiffStat } from "./core/diff-stat.js";
 import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./core/edit-feedback.js";
 import { repeatFailure, type RepeatCall } from "./core/repeat-guard.js";
@@ -3411,6 +3412,26 @@ export class PiRuntime {
         const outcome = this.buildOutcomeNotice();
         if (outcome) blocks.push(outcome);
         if (blocks.length === 0) return undefined;
+        /**
+         * 注入日志（context-journal，"模型可见即已记录"的 Cortex 形态）：
+         * 会话消息层 SDK 已全量落盘；这里补上 SDK 不管的注入层——
+         * 每轮拼进 system prompt 的块，以「名字+字节量+内容哈希」落
+         * journal.jsonl。哈希可对账回源头文件（MEMORY.md 等），审计时
+         * 能证明"当时注入的就是这份内容"。失败 fail-open 不阻断会话。
+         */
+        appendInjectionEntry(
+          this.workspace,
+          this.turnCount,
+          this.currentConversationId(),
+          [
+            { name: JOURNAL_BLOCK_NAMES.agentProfile, content: persona },
+            { name: JOURNAL_BLOCK_NAMES.userProfile, content: userProfile },
+            { name: JOURNAL_BLOCK_NAMES.memory, content: memory },
+            { name: JOURNAL_BLOCK_NAMES.capability, content: capability },
+            { name: JOURNAL_BLOCK_NAMES.catalog, content: catalog },
+            { name: JOURNAL_BLOCK_NAMES.outcome, content: outcome },
+          ],
+        );
         return {
           systemPrompt: `${event.systemPrompt}\n\n${blocks.join("\n\n")}`,
         };
