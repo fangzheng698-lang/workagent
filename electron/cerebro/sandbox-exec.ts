@@ -753,7 +753,7 @@ export function describeIsolation(cfg: SandboxConfig): string {
       "rootfs 只读",
       "PID/IPC/UTS/用户 命名空间独立",
       "私有 /dev 与 /tmp",
-      "不支持可写不可删 · 不支持进程白名单",
+      "不支持可写不可删 · 不支持进程白名单 · **不支持资源上限**",
     ].join(" · ");
   }
   if (cfg.mode === "seatbelt") {

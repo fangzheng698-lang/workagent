@@ -116,7 +116,13 @@ await t("★ 断网：DNS 解析失败", async () => {
 
 await t("HOME 指向工作区（没有继承宿主 HOME）", async () => {
   const r = await runInBwrap("echo $HOME", ws, cfg);
-  assert(r.output.trim() === ws, "HOME=" + r.output.trim() + " 期望 " + ws);
+  /**
+   * 只取**第一行**：runInBwrap 现在会在输出尾部追加"策略说明"
+   * （例如资源上限在 bwrap 下不生效的提示）。整串 trim 比较会把它
+   * 算进去而假失败 —— 断言要盯住 HOME 这一个事实，不该被附加说明干扰。
+   */
+  const home = r.output.split("\\n")[0].trim();
+  assert(home === ws, "HOME=" + JSON.stringify(home) + " 期望 " + JSON.stringify(ws));
   return ws;
 });
 
