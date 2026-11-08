@@ -5,10 +5,10 @@
  * 不是完整编辑器：点文件只读预览，写操作仍走原来的审批。
  */
 import { useEffect, useMemo, useState } from "react";
-import { FileText, FolderOpen, FolderTree, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, FolderOpen, FolderTree, RefreshCw } from "lucide-react";
 import type { Runtime } from "./usePiRuntime";
 import type { FileNode } from "./data";
-import { externalRoots, externalTouchedPaths, flattenTree, touchedPaths, type TouchSource } from "./session-files";
+import { collapsePaths, externalRoots, externalTouchedPaths, flattenTree, touchedPaths, type TouchSource } from "./session-files";
 
 export function SessionFiles({
   rt,
@@ -23,6 +23,9 @@ export function SessionFiles({
   const [selected, setSelected] = useState("");
   const [preview, setPreview] = useState("");
   const [error, setError] = useState("");
+  /** 产出文件夹/改过路径默认收拢：先看结论，要细节再点开。 */
+  const [showRoots, setShowRoots] = useState(false);
+  const [showTouched, setShowTouched] = useState(false);
 
   const load = async () => {
     const r = await rt.filetree();
@@ -100,8 +103,10 @@ export function SessionFiles({
   ), [owner, rt.blocks, rt.workspace]);
   const outsideRoots = useMemo(() => {
     const fromTools = externalRoots(outside);
-    return [...new Set([...linked, ...fromTools])].sort();
+    // 关联目录也按「最外层」收一次：父子同时列出来就是刷屏。
+    return collapsePaths([...linked, ...fromTools]);
   }, [linked, outside]);
+  const touchedList = useMemo(() => collapsePaths([...touched]), [touched]);
 
   const rows = useMemo(() => flattenTree(tree), [tree]);
   const root = rt.workspace || "";
@@ -127,17 +132,59 @@ export function SessionFiles({
         </button>
       </div>
       {touched.size > 0 && (
-        <p className="sf-note">{owner === "agent" ? "智能体改过" : "对话改过"} {touched.size} 个路径</p>
+        <div className="sf-group">
+          <button
+            className="sf-toggle"
+            aria-expanded={showTouched}
+            title={showTouched ? "收拢改过的路径" : "展开看具体路径"}
+            onClick={() => setShowTouched((v) => !v)}
+          >
+            {showTouched ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            <span className="sf-note">{owner === "agent" ? "智能体改过" : "对话改过"} {touched.size} 个路径</span>
+          </button>
+          {showTouched && (
+            <div className="sf-paths">
+              {touchedList.map((rel) => (
+                <button
+                  key={rel}
+                  className="sf-where"
+                  title={`在访达中显示 ${fullPath(rel)}`}
+                  onClick={() => void window.cerebro?.openPath(fullPath(rel))}
+                >
+                  <code>{rel}</code>
+                  <FolderOpen size={12} />
+                </button>
+              ))}
+              {touchedList.length < touched.size && (
+                <p className="sf-hint">另有 {touched.size - touchedList.length} 个路径在以上文件夹内</p>
+              )}
+            </div>
+          )}
+        </div>
       )}
       {outsideRoots.length > 0 && (
-        <div className="sf-linked">
-          <p className="sf-note">最终文件所在文件夹</p>
-          {outsideRoots.map((dir) => (
-            <button key={dir} className="sf-where" title={`在访达中打开 ${dir}`} onClick={() => void window.cerebro?.openPath(dir)}>
-              <code>{dir}</code>
-              <FolderOpen size={12} />
-            </button>
-          ))}
+        <div className="sf-group">
+          <button
+            className="sf-toggle"
+            aria-expanded={showRoots}
+            title={showRoots ? "收拢产出文件夹" : "展开产出文件夹"}
+            onClick={() => setShowRoots((v) => !v)}
+          >
+            {showRoots ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+            <span className="sf-note sf-note-quiet">
+              最终文件所在文件夹{outsideRoots.length > 1 ? ` ${outsideRoots.length}` : ""}
+            </span>
+          </button>
+          {showRoots && (
+            <div className="sf-paths">
+              {outsideRoots.map((dir) => (
+                <button key={dir} className="sf-where" title={`在访达中打开 ${dir}`} onClick={() => void window.cerebro?.openPath(dir)}>
+                  <code>{dir}</code>
+                  <FolderOpen size={12} />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
       {error ? <p className="muted-text">{error}</p> : null}

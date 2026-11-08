@@ -112,18 +112,37 @@ function isToolNoise(abs: string): boolean {
  *
  * 工具路径、临时目录、以及更短的父目录（`/Users/qz/Desktop`）都不算产出。
  * 交付文件（docx/pdf 等）的父目录优先；没有交付文件时，才用打开过的目录。
+ *
+ * 同一棵树里只留最外层：兄弟文件夹（`Desktop/a` 与 `Desktop/b`）属于不同产出，
+ * 各自保留；父目录已经被别的产出占住时，子目录不再重复出现。
  */
 export function externalRoots(paths: string[]): string[] {
   const clean = paths.filter((p) => !isToolNoise(p));
   const deliveries = clean.filter((p) => DELIVERABLE.test(p.split("/").pop() ?? ""));
   const seeds = deliveries.length > 0
     ? deliveries.map((file) => file.split("/").slice(0, -1).join("/"))
-    : clean.filter((p) => !DELIVERABLE.test(p.split("/").pop() ?? ""));
-  const sorted = [...new Set(seeds.filter(Boolean))].sort((a, b) => b.length - a.length);
+    : clean.map((item) => (/\/[^/]*\.[^/]+$/.test(item) ? item.split("/").slice(0, -1).join("/") : item));
+  const unique = [...new Set(seeds.filter(Boolean))];
   const kept: string[] = [];
-  for (const item of sorted) {
-    if (kept.some((root) => item === root || item.startsWith(`${root}/`) || root.startsWith(`${item}/`))) continue;
-    kept.push(item);
+  const covered = (item: string) =>
+    kept.some((root) => item === root || item.startsWith(`${root}/`));
+  // 浅的先进：只有祖先目录才能覆盖后代，后代反过来不能吞掉祖先。
+  for (const item of unique.sort((a, b) => depthOf(a) - depthOf(b))) {
+    if (!covered(item)) kept.push(item);
+  }
+  return kept.sort();
+}
+
+function depthOf(abs: string): number {
+  return abs.split("/").filter(Boolean).length;
+}
+
+/** 路径列表按最外层压缩。展示用，不改变「改过几个路径」的统计。 */
+export function collapsePaths(paths: string[]): string[] {
+  const unique = [...new Set(paths.filter(Boolean))];
+  const kept: string[] = [];
+  for (const item of unique.sort((a, b) => depthOf(a) - depthOf(b))) {
+    if (!kept.some((root) => item === root || item.startsWith(`${root}/`))) kept.push(item);
   }
   return kept.sort();
 }
