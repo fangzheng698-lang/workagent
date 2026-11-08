@@ -4243,6 +4243,21 @@ body { min-width: 0; min-height: 560px; }
 .sf-where code { flex: 1; font-size: 11px; }
 .sf-where svg { flex: none; opacity: .7; }
 .sf-note { margin: 0; color: var(--green); font-size: 10.5px; }
+.sf-note-quiet { color: #5b6b86; }
+/* 产出文件夹 / 改过路径都默认收拢：一行结论，点开才铺明细 */
+.sf-group { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.sf-toggle {
+  display: flex; align-items: center; gap: 4px; min-width: 0;
+  border: 0; background: transparent; padding: 2px 0; cursor: pointer;
+  color: #6d7c96; text-align: left;
+}
+.sf-toggle:hover { color: #1d3557; }
+.sf-toggle svg { flex: none; opacity: .8; }
+.sf-paths {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  max-height: 200px; overflow: auto;
+}
+.sf-hint { margin: 0; padding-left: 2px; font-size: 10px; color: var(--ink-4); }
 .sf-linked { display: flex; flex-direction: column; gap: 4px; }
 .sf-list { display: flex; flex-direction: column; gap: 2px; max-height: 280px; overflow: auto; }
 .sf-row {
