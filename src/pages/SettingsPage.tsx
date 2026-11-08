@@ -337,6 +337,21 @@ export default function SettingsPage({
   const [audit, setAudit] = useState<Awaited<ReturnType<Runtime["securityAuditList"]>>>([]);
   /** 沙箱真实探测结果（docker 是否可用 + 镜像是否在本地）。 */
   const [sbxProbe, setSbxProbe] = useState<Awaited<ReturnType<Runtime["sandboxProbe"]>>>(null);
+  /**
+   * 本平台的原生沙箱模式。
+   *
+   * 渲染层只看平台名，不看探测结果：探测在设置页打开后才跑，而按钮
+   * 一开始就要能显示。不可用时点下去会有明确报错（fail-closed），
+   * 不会静默回落 —— 这比"按钮忽隐忽现"更好理解。
+   */
+  const platformNativeMode =
+    typeof navigator === "undefined"
+      ? null
+      : /Mac/i.test(navigator.platform || navigator.userAgent)
+        ? ("seatbelt" as const)
+        : /Linux/i.test(navigator.platform || navigator.userAgent)
+          ? ("bwrap" as const)
+          : null;
   useEffect(() => {
     if (tab !== "安全中心") return;
     void (async () => setAudit(await rt.securityAuditList(100)))();
@@ -1290,6 +1305,19 @@ export default function SettingsPage({
                         onClick={() => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mode: "docker" } })}>
                         Docker 沙箱
                       </button>
+                      {/**
+                       * 平台原生沙箱：macOS 是 seatbelt，Linux 是 bwrap。
+                       *
+                       * 只显示**当前平台那一个**，不并列两个：
+                       * 另一个在这个平台上永远不可用，显示出来只会让人点了
+                       * 之后收到"仅 macOS 可用"，属于制造无效选择。
+                       */}
+                      {platformNativeMode && (
+                        <button className={sec.sandbox?.mode === platformNativeMode ? "selected" : ""}
+                          onClick={() => void saveSec({ ...sec, sandbox: { ...(sec.sandbox ?? DEFAULT_SBX_VIEW), mode: platformNativeMode } })}>
+                          {platformNativeMode === "seatbelt" ? "macOS 沙盒" : "bubblewrap 沙盒"}
+                        </button>
+                      )}
                     </div>
                   </div>
                   <div className="setting-row">

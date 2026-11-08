@@ -388,7 +388,7 @@ export interface SecurityRuleView {
 }
 
 /** 沙箱模式。'seatbelt' 只在 macOS 上真正可用（主进程内探测）。 */
-export type SandboxMode = "off" | "docker" | "seatbelt";
+export type SandboxMode = "off" | "docker" | "seatbelt" | "bwrap";
 
 /** 沙箱配置（镜像 SandboxConfig）。 */
 export interface SandboxConfigView {

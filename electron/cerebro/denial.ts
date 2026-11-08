@@ -68,7 +68,7 @@ export interface DenialDecision {
 
 /** 判定所需的最小策略面（从 SandboxConfig 收窄，避免本模块依赖 sandbox-policy）。 */
 export interface DenialPolicyView {
-  mode: "off" | "docker" | "seatbelt";
+  mode: "off" | "docker" | "seatbelt" | "bwrap";
   /** 沙箱是否允许出网。 */
   allowNetwork: boolean;
   /** 会话是否处于"少问/自主"档（决定建议哪一档提权）。 */

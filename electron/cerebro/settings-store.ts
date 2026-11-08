@@ -825,8 +825,8 @@ function normalizeEgress(raw: unknown): EgressPolicy {
  * 导致设置里选了 seatbelt 却被静默降级成 off、命令直接落回宿主执行，
  * **且没有任何提示**（实测抓到）。
  */
-function normalizeSandboxMode(raw: unknown): "off" | "docker" | "seatbelt" {
-  return raw === "docker" || raw === "seatbelt" ? raw : "off";
+function normalizeSandboxMode(raw: unknown): "off" | "docker" | "seatbelt" | "bwrap" {
+  return raw === "docker" || raw === "seatbelt" || raw === "bwrap" ? raw : "off";
 }
 
 /**
