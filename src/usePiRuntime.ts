@@ -18,8 +18,8 @@ import { DEFAULT_DENSITY, normalizeDensity, type TranscriptDensity } from "./den
 import { DEFAULT_POLICY, type SessionPolicy } from "./permission";
 import { approvalOutcomeBlocks } from "./approval-note";
 import { applyCompactionEvent } from "./compaction";
-import { interpretSkillDraftConfirm } from "../electron/cerebro/skill-draft.ts";
-import type { SkillDraftConfirmResult } from "../electron/cerebro/skill-draft.ts";
+import { interpretSkillDraftConfirm } from "../electron/core/skill-draft.ts";
+import type { SkillDraftConfirmResult } from "../electron/core/skill-draft.ts";
 
 export type ConnState = "idle" | "starting" | "ready" | "error" | "unavailable";
 
