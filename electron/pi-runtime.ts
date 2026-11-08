@@ -57,11 +57,11 @@ import {
   splitBullets,
 } from "./memory-ops.js";
 
-import { decidePath, applyDecision, isProtectedPath, PATH_TOOLS } from "./cerebro/path-guard.js";
-import { extractDiffStat } from "./cerebro/diff-stat.js";
-import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./cerebro/edit-feedback.js";
-import { repeatFailure, type RepeatCall } from "./cerebro/repeat-guard.js";
-import { contextWindowForModel, customProviderFile, fallbackCatalog, fetchModelWindow, type ContextWindowSpec, type FallbackCatalog } from "./cerebro/custom-provider.js";
+import { decidePath, applyDecision, isProtectedPath, PATH_TOOLS } from "./plugins/enterprise/path-guard.js";
+import { extractDiffStat } from "./core/diff-stat.js";
+import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./core/edit-feedback.js";
+import { repeatFailure, type RepeatCall } from "./core/repeat-guard.js";
+import { contextWindowForModel, customProviderFile, fallbackCatalog, fetchModelWindow, type ContextWindowSpec, type FallbackCatalog } from "./core/custom-provider.js";
 import {
   VIRTUAL_ROUTE_ID,
   classifyRouteFailure,
@@ -69,35 +69,35 @@ import {
   rememberPhysicalRoute,
   type ModelRouteRef,
   type RouteState,
-} from "./cerebro/model-route.js";
-import { extractDiff } from "./cerebro/diff-parse.js";
+} from "./core/model-route.js";
+import { extractDiff } from "./core/diff-parse.js";
 import { BackgroundTaskManager, type BackgroundTask } from "./agents/background-tasks.js";
 import {
   classifyTool,
   decideGate,
   builtinAnnotations,
   type ToolAnnotations,
-} from "./cerebro/tool-policy.js";
+} from "./plugins/enterprise/tool-policy.js";
 import {
   decideByRules,
   extractRuleValue,
   matchesRule,
   parseRules,
   type ParsedRule,
-} from "./cerebro/approval-rules.js";
-import { ensureRulesFile, loadRules, rulesPath, rulesVersion } from "./cerebro/approval-rules-store.js";
-import { checkMandate, makeScopeMatcher, type Mandate } from "./cerebro/mandate.js";
-import { hookMatches, type HookParseResult } from "./cerebro/user-hooks.js";
+} from "./plugins/enterprise/approval-rules.js";
+import { ensureRulesFile, loadRules, rulesPath, rulesVersion } from "./plugins/enterprise/approval-rules-store.js";
+import { checkMandate, makeScopeMatcher, type Mandate } from "./plugins/enterprise/mandate.js";
+import { hookMatches, type HookParseResult } from "./core/user-hooks.js";
 import {
   ensureHooksFile,
   hooksPath,
   loadUserHooks,
   runHooks,
   summarizeHookRun,
-} from "./cerebro/user-hooks-runner.js";
+} from "./core/user-hooks-runner.js";
 import { collectPluginMcpEntries, listPlugins, mergePluginMcpEntries, pluginsRoot, type LoadedPlugin } from "./core/plugin-manifest.js";
-import type { HookEvent } from "./cerebro/user-hooks.js";
-import { DEFAULT_HOOK_TIMEOUT_MS } from "./cerebro/user-hooks.js";
+import type { HookEvent } from "./core/user-hooks.js";
+import { DEFAULT_HOOK_TIMEOUT_MS } from "./core/user-hooks.js";
 import {
   DEFAULT_POLICY,
   runPolicyHook,
@@ -105,14 +105,14 @@ import {
   policySummary,
   type SessionPolicy,
   type PolicyClass,
-} from "./cerebro/permission-hook.js";
+} from "./plugins/enterprise/permission-hook.js";
 import {
   auditContent,
   auditPackageSpec,
   mergeAudits,
   requiresUserConfirmation,
   type AuditResult,
-} from "./cerebro/tool-audit.js";
+} from "./core/tool-audit.js";
 import {
   probeMcpServer,
   prefetchNpxPackage,
@@ -122,18 +122,18 @@ import {
   removeMcpEntry,
   validateServerName,
   type ProbeResult,
-} from "./cerebro/mcp-installer.js";
+} from "./core/mcp-installer.js";
 import {
   ToolCredentialVault,
   LocalKeyCipher,
   type Cipher,
   type SecretInfo,
-} from "./cerebro/tool-credentials.js";
+} from "./core/tool-credentials.js";
 import {
   dryRun,
   mergeDryRunIntoVerdict,
   type DryRunResult,
-} from "./cerebro/permission-dryrun.js";
+} from "./plugins/enterprise/permission-dryrun.js";
 import {
   installSkill,
   auditSkillDirectory,
@@ -149,55 +149,55 @@ import {
   renderSkillSkeleton,
   skillStandardCompact,
   type SkillMeta,
-} from "./cerebro/skill-installer.js";
-import { filterSkillsByDomain } from "./cerebro/skill-domains.js";
-import { resolveBundledOfficeSkillsDir, seedOfficeSkills } from "./cerebro/office-skills.js";
-import { renderCapabilityNotice, type CatalogMcpServer, type CatalogSkill } from "./cerebro/capability-catalog.js";
-import { residentToolNames, withBrowserTools } from "./cerebro/capability-install.js";
+} from "./core/skill-installer.js";
+import { filterSkillsByDomain } from "./core/skill-domains.js";
+import { resolveBundledOfficeSkillsDir, seedOfficeSkills } from "./core/office-skills.js";
+import { renderCapabilityNotice, type CatalogMcpServer, type CatalogSkill } from "./core/capability-catalog.js";
+import { residentToolNames, withBrowserTools } from "./core/capability-install.js";
 /** 工作图默认关闭。开着时才动态加载挂载入口，默认路径不建库。 */
 function workGraphEnabled(opts?: { workGraphEnabled?: boolean }): boolean {
   return opts?.workGraphEnabled === true || process.env.CEREBRO_WORKGRAPH === "1";
 }
-import { buildCapabilitySearchTool, buildInstallCapabilityTool } from "./cerebro/capability-tools.js";
-import { buildSkillManageTool } from "./cerebro/skill-manage-tool.js";
-import { mergeSkillDomainIndex } from "./cerebro/skill-domain-index.js";
-import { memoryFileForDomain, normalizeFact, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./cerebro/memory-domains.js";
+import { buildCapabilitySearchTool, buildInstallCapabilityTool } from "./core/capability-tools.js";
+import { buildSkillManageTool } from "./core/skill-manage-tool.js";
+import { mergeSkillDomainIndex } from "./core/skill-domain-index.js";
+import { memoryFileForDomain, normalizeFact, planMemoryMigration, renderDomainMemory, retainUnclaimedGeneral } from "./plugins/enterprise/memory/memory-domains.js";
 import {
   applyMemoryBudget,
   DEFAULT_MEMORY_BUDGET_BYTES,
   type MemoryFact,
-} from "./cerebro/memory-budget.js";
-import { skillNameFromPath, findPruneCandidates, summarizeUsage } from "./cerebro/skill-usage.js";
-import { flywheelState, decideAdmission, archiveSkillDir, type FlywheelCandidate } from "./cerebro/skill-flywheel.js";
-import { buildCompactionInstructions } from "./cerebro/compaction-instructions.js";
+} from "./plugins/enterprise/memory/memory-budget.js";
+import { skillNameFromPath, findPruneCandidates, summarizeUsage } from "./core/skill-usage.js";
+import { flywheelState, decideAdmission, archiveSkillDir, type FlywheelCandidate } from "./core/skill-flywheel.js";
+import { buildCompactionInstructions } from "./core/compaction-instructions.js";
 import {
   planFileRecall,
   conservativeTokens,
   DEFAULT_RECALL_OPTIONS,
   type RecallOptions,
-} from "./cerebro/recall-plan.js";
+} from "./core/recall-plan.js";
 import {
   planCompactionSettings,
   compactionTriggerTokens,
   type CompactionSettingsPlan,
-} from "./cerebro/context-budget.js";
+} from "./core/context-budget.js";
 import {
   planAdaptiveRecall,
   toRecallOptions,
   type AdaptiveBudgetPlan,
-} from "./cerebro/recall-budget.js";
+} from "./core/recall-budget.js";
 import {
   computeCompactionPayoff,
   summarizeTrend,
   type CompactionFacts,
   type CompactionPayoff,
   type CompactionTrend,
-} from "./cerebro/compaction-payoff.js";
+} from "./core/compaction-payoff.js";
 import {
   analyzeCompressionLoss,
   type CompressionLoss,
   type MessageContentStats,
-} from "./cerebro/compression-loss.js";
+} from "./core/compression-loss.js";
 import {
   pruneMessages,
   shouldPrune,
@@ -206,13 +206,13 @@ import {
   DEFAULT_PRUNE_OPTIONS,
   type PruneOptions,
   type PruneResult,
-} from "./cerebro/session-prune.js";
+} from "./core/session-prune.js";
 import {
   shouldProactiveCompact,
   hasMeaningfulNewContent,
   normalizeThresholdPct,
   DEFAULT_COMPACT_THRESHOLD_PCT,
-} from "./cerebro/proactive-compact.js";
+} from "./core/proactive-compact.js";
 import {
   factFingerprint,
   freshnessNote,
@@ -223,33 +223,33 @@ import {
   emptyMeta,
   META_FILENAME,
   type MemoryMetaFile,
-} from "./cerebro/memory-freshness.js";
+} from "./plugins/enterprise/memory/memory-freshness.js";
 import {
   planBulletDeletion,
   planConfirm,
   selectCurationItems,
   type StaleItem,
-} from "./cerebro/memory-curation.js";
-import { RecallIndex, parseRecallQuery } from "./cerebro/memory-recall.js";
-import { buildMemorySearchTool } from "./cerebro/memory-search-tool.js";
+} from "./plugins/enterprise/memory/memory-curation.js";
+import { RecallIndex, parseRecallQuery } from "./plugins/enterprise/memory/memory-recall.js";
+import { buildMemorySearchTool } from "./plugins/enterprise/memory/memory-search-tool.js";
 import type { BrowserWindow } from "electron";
-import { BrowserHost } from "./cerebro/browser/browser-host.js";
-import { buildBrowserTools } from "./cerebro/browser/browser-tool-bridge.js";
-import { ExternalBrowser } from "./cerebro/browser/external-browser.js";
-import { buildExternalBrowserTools } from "./cerebro/browser/external-browser-tools.js";
-import { buildDelegateTaskTool } from "./cerebro/subagent/delegate-tool.js";
-import { captureWorkspaceChanges } from "./cerebro/workspace-changes.js";
+import { BrowserHost } from "./core/browser/browser-host.js";
+import { buildBrowserTools } from "./core/browser/browser-tool-bridge.js";
+import { ExternalBrowser } from "./core/browser/external-browser.js";
+import { buildExternalBrowserTools } from "./core/browser/external-browser-tools.js";
+import { buildDelegateTaskTool } from "./core/subagent/delegate-tool.js";
+import { captureWorkspaceChanges } from "./core/workspace-changes.js";
 import {
   mergeProviderFacts,
   recallViaProvider,
   type SemanticRecallProvider,
-} from "./cerebro/memory-provider.js";
-import { SkillUsageStore } from "./cerebro/skill-usage-store.js";
-import { buildWebTools } from "./cerebro/web-tools.js";
-import { buildTaskListTool } from "./cerebro/task-list-tool.js";
-import { buildTaskTool } from "./cerebro/task-tool.js";
+} from "./plugins/enterprise/memory/memory-provider.js";
+import { SkillUsageStore } from "./core/skill-usage-store.js";
+import { buildWebTools } from "./core/web-tools.js";
+import { buildTaskListTool } from "./core/task-list-tool.js";
+import { buildTaskTool } from "./core/task-tool.js";
 import { decideShape } from "./agents/shape.js";
-import { pauseStopsCurrentStep, pauseTask, resumeTask, TaskListStore, type TaskListState } from "./cerebro/task-list.js";
+import { pauseStopsCurrentStep, pauseTask, resumeTask, TaskListStore, type TaskListState } from "./core/task-list.js";
 import {
   gateSecurityCall,
   detectInjection,
@@ -259,13 +259,13 @@ import {
   type SecurityConfig,
   type SecurityAuditEntry,
   type SecurityAuditKind,
-} from "./cerebro/security-center.js";
-import { appendSecurityAudit } from "./cerebro/security-audit.js";
-import { decideCommandSemantics } from "./cerebro/command-semantics.js";
-import { planToolSurface } from "./cerebro/plan-tools.js";
-import { composeInstallOutcome, verifyWrittenFile } from "./cerebro/install-outcome.js";
-import { planWorktrees, createWorktree, branchDiffStat, cleanupWorktree } from "./cerebro/worktree.js";
-import { backupFileBeforeModify, backupRoot } from "./cerebro/auto-backup.js";
+} from "./core/security-center.js";
+import { appendSecurityAudit } from "./plugins/enterprise/security-audit.js";
+import { decideCommandSemantics } from "./core/command-semantics.js";
+import { planToolSurface } from "./core/plan-tools.js";
+import { composeInstallOutcome, verifyWrittenFile } from "./core/install-outcome.js";
+import { planWorktrees, createWorktree, branchDiffStat, cleanupWorktree } from "./core/worktree.js";
+import { backupFileBeforeModify, backupRoot } from "./core/auto-backup.js";
 /**
  * 检查点 / 回退。
  *
@@ -273,7 +273,7 @@ import { backupFileBeforeModify, backupRoot } from "./cerebro/auto-backup.js";
  * `navigateTree`），不管磁盘文件。文件那一半由这两个模块负责：
  * `checkpoint.ts` 算该做什么（纯逻辑），`checkpoint-store.ts` 动磁盘。
  */
-import { CheckpointIndex, type RewindScope } from "./cerebro/checkpoint.js";
+import { CheckpointIndex, type RewindScope } from "./core/checkpoint.js";
 import {
   loadIndex,
   saveIndex,
@@ -283,15 +283,15 @@ import {
   purgeSession,
   pruneOldCheckpoints,
   type RewindOutcome,
-} from "./cerebro/checkpoint-store.js";
-import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation, type SandboxConfig } from "./cerebro/sandbox-exec.js";
-import { createSandboxedBashTool } from "./cerebro/sandboxed-bash.js";
-import { selfReview } from "./cerebro/self-review.js";
-import { checkCompletionGate, inferTaskClass, type GateResult } from "./cerebro/completion-gate.js";
-import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./cerebro/bypass-audit.js";
-import { normalizeTrace, summarize, appendOutcomeEvents, type TrajectoryEvent, type TraceRow } from "./cerebro/trajectory.js";
-import { OutcomeStore } from "./cerebro/outcome-store.js";
-import { gatewaySignature, resolveGateway, type GatewayConfig } from "./cerebro/gateway.js";
+} from "./core/checkpoint-store.js";
+import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation, type SandboxConfig } from "./core/sandbox-exec.js";
+import { createSandboxedBashTool } from "./core/sandboxed-bash.js";
+import { selfReview } from "./plugins/enterprise/self-review.js";
+import { checkCompletionGate, inferTaskClass, type GateResult } from "./plugins/enterprise/completion-gate.js";
+import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./plugins/enterprise/bypass-audit.js";
+import { normalizeTrace, summarize, appendOutcomeEvents, type TrajectoryEvent, type TraceRow } from "./plugins/enterprise/trajectory.js";
+import { OutcomeStore } from "./core/outcome-store.js";
+import { gatewaySignature, resolveGateway, type GatewayConfig } from "./core/gateway.js";
 
 /**
  * Model 类型从 ModelRegistry.find 的返回推导。
@@ -301,23 +301,23 @@ import { gatewaySignature, resolveGateway, type GatewayConfig } from "./cerebro/
  * 用 ReturnType 拿到的就是 SDK 自己认的那个类型，零耦合。
  */
 type ResolvedModel = NonNullable<ReturnType<ModelRegistry["find"]>>;
-import { MemoryCredentialStore } from "./cerebro/memory-credential-store.js";
+import { MemoryCredentialStore } from "./plugins/enterprise/memory/memory-credential-store.js";
 import {
   emptyMemorySnapshot,
   resolveMemoryInjection,
   shouldInvalidateSnapshot,
   type MemorySnapshot,
-} from "./cerebro/memory-snapshot.js";
-import { decideSkillDraft, skillDraftNeedsCard, skillDraftNotice, type SkillDraft } from "./cerebro/skill-draft.js";
-import { admitGeneratedSkill } from "./cerebro/skill-admission.js";
-import { applySkillCuration, planSkillCuration, searchHistory } from "./cerebro/skill-curation.js";
+} from "./plugins/enterprise/memory/memory-snapshot.js";
+import { decideSkillDraft, skillDraftNeedsCard, skillDraftNotice, type SkillDraft } from "./core/skill-draft.js";
+import { admitGeneratedSkill } from "./core/skill-admission.js";
+import { applySkillCuration, planSkillCuration, searchHistory } from "./core/skill-curation.js";
 import {
   CEREBRO_WORKSPACE,
   isUnder,
   resolvePathStrict,
   sessionWorkspace,
   type WorkspaceContext,
-} from "./cerebro/workspace.js";
+} from "./core/workspace.js";
 import {
   groupConversationsByProject,
   newConversationIdInProject,
@@ -330,7 +330,7 @@ import {
   sanitizeStore,
   type Project,
   type ProjectStore,
-} from "./cerebro/project-model.js";
+} from "./core/project-model.js";
 
 /**
  * 一次工具调用的运行时视图。
@@ -9797,7 +9797,7 @@ export class PiRuntime {
       let probeOk = false;
       let probeErr = "";
       try {
-        const { probeSeatbelt } = await import("./cerebro/seatbelt-exec.js");
+        const { probeSeatbelt } = await import("./core/seatbelt-exec.js");
         const p = probeSeatbelt();
         probeOk = p.ok;
         probeErr = p.error ?? "";
@@ -9859,7 +9859,7 @@ export class PiRuntime {
       let probeOk = false;
       let probeErr = "";
       try {
-        const { probeBwrap } = await import("./cerebro/linux-sandbox.js");
+        const { probeBwrap } = await import("./core/linux-sandbox.js");
         const p = probeBwrap();
         probeOk = p.ok;
         probeErr = p.error ?? "";
@@ -12412,7 +12412,7 @@ async function workGraphToolsFor(rt: PiRuntime): Promise<ToolDefinition[]> {
   const dir = rt.workGraphDataDir();
   if (!dir || dir === path.join("", "workgraph")) return [];
   if (!rt.hasWorkGraph()) {
-    const { mountWorkGraph } = await import("./cerebro/workgraph/mount.js");
+    const { mountWorkGraph } = await import("./core/workgraph/mount.js");
     const mounted = mountWorkGraph(dir, "复杂任务", rt.workGraphTaskId());
     if (mounted.resumeText) rt.noteWorkGraphResume(mounted.resumeText);
     rt.ensureWorkGraph(mounted);
