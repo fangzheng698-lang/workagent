@@ -35,8 +35,8 @@ import {
   applyDecision,
   decidePath,
   type PathDecision,
-} from "../cerebro/path-guard.js";
-import type { WorkspaceContext } from "../cerebro/workspace.js";
+} from "../plugins/enterprise/path-guard.js";
+import type { WorkspaceContext } from "../core/workspace.js";
 /** 阻断记录（由 PiRuntime 收到后转成进度事件，不写主会话 trace）。 */
 export interface WorkerGuardEvent {
   tool: string;
