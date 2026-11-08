@@ -195,6 +195,90 @@ check("★ SDK 源码确认：自定义工具在内建之后 set（同名后者�
 
 fs.rmSync(ws, { recursive: true, force: true });
 
+/* ─────────── 5. 中断：用户点停止必须真的停下 ─────────── */
+
+/**
+ * ## 这层为什么必须有
+ *
+ * 早先 `operations.exec` 只在命令**跑完之后**检查 `signal.aborted`，然后
+ * 补一句"[命令被用户中止]" —— 命令照旧跑满 `timeoutSec`。用户点了停止，
+ * `npm install` 还在后台改 `node_modules`，界面上却已经"停了"。
+ *
+ * 更糟的是当时的断言写法会**假绿**：只要检查"输出里有中止提示"就通过，
+ * 而那句提示恰恰是命令跑完之后才写进去的。所以要验的是**耗时**和
+ * **副作用是否发生**，不是文案。
+ */
+
+const abortWs = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-abort-"));
+await checkAsync("★ abort 让命令真停下（耗时远小于命令自身时长）", async () => {
+  const marker = path.join(abortWs, "orphan-wrote.txt");
+  const ops = createSandboxedBashOperations({
+    sandboxConfig: () => ({ ...DEFAULT_SANDBOX_CONFIG, mode: "off", timeoutSec: 60 }),
+    workspace: () => abortWs,
+    isAutonomous: () => false,
+  });
+  const ac = new AbortController();
+  const t0 = Date.now();
+  setTimeout(() => ac.abort(), 400);
+
+  /**
+   * 命令睡 2.5 秒后写文件。若中断只杀了外层 shell、孙进程变孤儿继续跑，
+   * 耗时会是 2500ms 左右，且标记文件会出现 —— 两个判据一起验，
+   * 避免"看文案"式的假绿。
+   */
+  const r = await ops.exec(
+    "sleep 2.5; echo ORPHAN > " + marker,
+    abortWs,
+    { onData: () => {}, signal: ac.signal },
+  );
+  const ms = Date.now() - t0;
+
+  assert.equal(r.exitCode, 1, `中止后退出码应为 1（非 0），实际 ${r.exitCode}`);
+  assert.ok(ms < 1200, `abort 后仍耗 ${ms}ms（命令本身 2500ms）—— 说明只杀了外层 shell，孙进程还在跑`);
+  assert.equal(fs.existsSync(marker), false, "命令被中止了却仍写出了文件 —— 孙进程没被杀");
+  return `${ms}ms，无副作用`;
+});
+
+await checkAsync("★ 已 abort 的信号（后置检查）也能立刻生效", async () => {
+  const ops = createSandboxedBashOperations({
+    sandboxConfig: () => ({ ...DEFAULT_SANDBOX_CONFIG, mode: "off", timeoutSec: 60 }),
+    workspace: () => abortWs,
+    isAutonomous: () => false,
+  });
+  const ac = new AbortController();
+  ac.abort(); // 传入时就已中止
+  const t0 = Date.now();
+  const r = await ops.exec("sleep 5; echo NEVER", abortWs, { onData: () => {}, signal: ac.signal });
+  const ms = Date.now() - t0;
+  assert.ok(ms < 1200, `预先 abort 仍耗 ${ms}ms —— 没在启动时检查 signal.aborted`);
+  assert.equal(r.exitCode, 1);
+  return `${ms}ms`;
+});
+
+fs.rmSync(abortWs, { recursive: true, force: true });
+
+/* ─────────── 6. 结构：杀进程组（孤儿问题的根因） ─────────── */
+
+/**
+ * 只 kill 外层进程是不够的：`shell: true` 时真正干活的是 sh 的子孙。
+ * 这条锁住"两条通道都开了 detached 且用 -pid 杀组"，防止有人为了
+ * "看起来更简单"把它改回去 —— 改回去后行为断言仍可能通过（见上一条的
+ * 耗时判据说明），但孤儿进程会在用户看不到的地方继续改文件。
+ */
+await checkAsync("★ 宿主/容器两条通道都用进程组终止（detached + -pid）", async () => {
+  const src = fs.readFileSync(path.resolve("electron/cerebro/sandbox-exec.ts"), "utf8");
+  const detached = (src.match(/detached:\s*true/g) ?? []).length;
+  assert.ok(detached >= 1, "spawnOnHost 没开 detached，无法整组终止");
+  assert.match(src, /process\.kill\(-child\.pid/, "没有用 process.kill(-pid) 杀进程组");
+  const seatbelt = fs.readFileSync(path.resolve("electron/cerebro/seatbelt-exec.ts"), "utf8");
+  assert.match(seatbelt, /detached:\s*true/, "seatbelt 通道没开 detached");
+  assert.match(seatbelt, /process\.kill\(-child\.pid/, "seatbelt 没杀进程组");
+  const bwrap = fs.readFileSync(path.resolve("electron/cerebro/linux-sandbox.ts"), "utf8");
+  assert.match(bwrap, /detached:\s*true/, "bwrap 通道没开 detached");
+  assert.match(bwrap, /process\.kill\(-child\.pid/, "bwrap 没杀进程组");
+  return "三条通道均为组杀";
+});
+
 console.log(
   fails === 0
     ? `\n✅ 模型 bash 沙箱门禁通过（${passed} 项）`

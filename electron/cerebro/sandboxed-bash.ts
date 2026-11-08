@@ -84,16 +84,23 @@ export function createSandboxedBashOperations(deps: SandboxedBashDeps): BashOper
         cfg,
         deps.isAutonomous(),
         (chunk) => options.onData(Buffer.from(chunk, "utf8")),
+        /**
+         * ★ signal 真正下传到执行层。
+         *
+         * 早先这里只在下游跑完之后检查 `signal.aborted`，然后补一句
+         * "[命令被用户中止]" —— 命令照旧跑满 timeoutSec。用户点了停止，
+         * `npm install` 仍在后台改 node_modules，而界面上已经"停了"。
+         *
+         * 那种写法比没有停止按钮更糟：它让人以为已经停了。
+         */
+        options.signal,
       );
 
       /**
-       * 中止信号：沙箱执行层不支持中途 abort（它是 Promise 包裹的
-       * spawn）。这里在**事后**检查一次并如实反映——用户点了停止，
-       * 至少不能让模型以为命令跑完了。
+       * 中止/超时都已由执行层处理并写进 output（含"[命令被用户中止…]"）。
+       * 这里不再补提示 —— 重复一句会让输出里出现两条中止信息，
+       * 看起来像中止了两次。
        */
-      if (options.signal?.aborted) {
-        options.onData(Buffer.from(`\n[命令被用户中止]\n`, "utf8"));
-      }
 
       /**
        * 兜底推送：`onOutput` 没被调用过（例如走了不支持流式的路径，

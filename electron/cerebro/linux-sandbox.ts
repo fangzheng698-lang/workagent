@@ -319,6 +319,11 @@ export async function runInBwrap(
    * 才会被调用，不会用来传递"沙箱没起来"的错误。
    */
   onOutput?: (chunk: string) => void,
+  /**
+   * 用户中止信号（可选）。abort → SIGKILL bwrap，配合 `--die-with-parent`
+   * 连带终止它启动的命令；结论写成 reason: "aborted"。
+   */
+  signal?: AbortSignal,
 ): Promise<import("./sandbox-exec.js").SandboxRunResult> {
   const { spawn } = await import("node:child_process");
   const { classifyDenial, applyDenialRewrite } = await import("./denial.js");
@@ -373,6 +378,15 @@ export async function runInBwrap(
         cwd: hostWorkspace,
         stdio: ["ignore", "pipe", "pipe"],
         /**
+         * ★ detached 为了**能整组杀掉**（不 unref，父进程照旧等 close）。
+         *
+         * bwrap 下面还有 shell 和命令的子孙。虽然 `--die-with-parent` 会在
+         * bwrap 死时连带清理，但那依赖 bwrap 自己收到并处理信号 —— SIGKILL
+         * 是不可捕获的，bwrap 可能来不及执行清理。开 detached 后用
+         * `process.kill(-pid)` 把整组一起杀死，不依赖 bwrap 的配合。
+         */
+        detached: true,
+        /**
          * 环境变量**不整体继承**：宿主 env 里可能带 token/密钥，
          * 沙箱内的进程没必要看得到。只透传执行必需的最小集。
          */
@@ -398,8 +412,29 @@ export async function runInBwrap(
 
     let out = "";
     let err = "";
-    const timer = setTimeout(() => {
+    /** 用户中止。与超时分开记，结论不同。 */
+    let aborted = false;
+    /**
+     * 杀整个进程组：bwrap → shell → 命令的子孙。
+     *
+     * `--die-with-parent` 依赖 bwrap 处理信号，而 SIGKILL 不可捕获，
+     * 所以不能只杀 bwrap 一个。detached 让 child 成为组长，`-pid` 即整组。
+     * 组杀失败退回单杀并记下，不静默。
+     */
+    let killDegraded = "";
+    const killTree = () => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+        return;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ESRCH") {
+          killDegraded = `未能终止子进程组（${(e as Error).message}），可能有进程残留`;
+        }
+      }
       try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
+    };
+    const timer = setTimeout(() => {
+      killTree();
       done({
         ok: false,
         output: `${(out + err).slice(0, MAX_OUT)}\n\n[bwrap 超时（${cfg.timeoutSec}s），已强制终止]`.trim(),
@@ -408,10 +443,24 @@ export async function runInBwrap(
       });
     }, timeoutMs);
 
+    /**
+     * 用户中止 → SIGKILL 整个进程组。结论写成 aborted。
+     */
+    const onAbort = () => {
+      if (child.exitCode !== null) return;
+      aborted = true;
+      killTree();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    /** 已经 aborted 的信号不会补发事件，这里补一次检查。 */
+    if (signal?.aborted) onAbort();
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
+
     child.stdout?.on("data", (d) => { out += String(d); onOutput?.(String(d)); });
     child.stderr?.on("data", (d) => { err += String(d); onOutput?.(String(d)); });
     child.on("error", (e) => {
       clearTimeout(timer);
+      cleanup();
       done({
         ok: false, output: `bwrap 进程错误：${e.message}`,
         exitCode: null, sandboxed: false, reason: "spawn-error",
@@ -421,9 +470,28 @@ export async function runInBwrap(
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      cleanup();
       const all = out + err;
       const truncated = all.length > MAX_OUT;
       const body = truncated ? all.slice(0, MAX_OUT) : all;
+
+      /**
+       * 中止优先判。
+       *
+       * 不先判的话，SIGKILL 会让 code 变成 137/null，而 bwrapSelfError 的
+       * 正则又可能命中（被杀时 bwrap 会打印 `bwrap: ` 前缀的错误），于是
+       * 用户主动停止被报成"沙箱环境不支持" —— 他会去查 bwrap 版本，
+       * 而真实原因是他自己点了停止。
+       */
+      if (aborted) {
+        done({
+          ok: false,
+          output: `${body}\n\n[命令被用户中止，已强制终止]${killDegraded ? `\n[注意] ${killDegraded}` : ""}`.trim(),
+          exitCode: null, sandboxed: true, reason: "aborted",
+          durationMs: Date.now() - started, truncated,
+        });
+        return;
+      }
 
       /**
        * ★ 区分「沙箱没起来」与「命令失败」。
