@@ -92,6 +92,39 @@ check("隔离描述包含关键事实（供 UI 展示，不猜）", () => {
   assert.ok(d.includes("只读"));
 });
 
+/**
+ * ★ 隔离描述必须**按模式**给出，不能都说是 Docker。
+ *
+ * 早先实现没有分支：任何非 off 的模式都返回"内核级隔离（Docker）"。
+ * 于是 Linux 用户明明选了 bwrap，界面写着 Docker —— 他会去查
+ * `docker ps`、查镜像，永远查不到真正的原因。
+ *
+ * 这类"文案串味"不会有任何报错，只能靠断言锁住：每种模式都必须
+ * 提到自己的名字，且不能提到别人的。
+ */
+check("★ 描述按模式区分：bwrap 不能说自己/别处是 Docker", () => {
+  const b = describeIsolation({ ...DEFAULT_SANDBOX_CONFIG, mode: "bwrap" });
+  assert.match(b, /bubblewrap/i, `bwrap 的描述没提 bubblewrap：${b}`);
+  assert.equal(/Docker/i.test(b), false, `bwrap 的描述里出现了 Docker：${b}`);
+});
+
+check("★ 描述按模式区分：seatbelt 不能自称 Docker", () => {
+  const s = describeIsolation({ ...DEFAULT_SANDBOX_CONFIG, mode: "seatbelt" });
+  assert.match(s, /seatbelt/i, `seatbelt 的描述没提 seatbelt：${s}`);
+  assert.equal(/Docker/i.test(s), false, `seatbelt 的描述里出现了 Docker：${s}`);
+});
+
+check("★ 描述按模式区分：docker 不能自称 bwrap/seatbelt", () => {
+  const d = describeIsolation({ ...DEFAULT_SANDBOX_CONFIG, mode: "docker" });
+  assert.match(d, /Docker/i);
+  assert.equal(/bubblewrap|seatbelt/i.test(d), false, `docker 的描述里混进了别的模式：${d}`);
+});
+
+check("off 模式明确说未启用（不能让用户以为有隔离）", () => {
+  const o = describeIsolation({ ...DEFAULT_SANDBOX_CONFIG, mode: "off" });
+  assert.match(o, /未启用/);
+});
+
 /* ── 2. 真实容器隔离 ── */
 
 const probe = probeDocker();

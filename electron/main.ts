@@ -915,9 +915,30 @@ app.whenReady().then(async () => {
       seatbelt = { ok: false, error: "seatbelt 仅 macOS 可用" };
     }
 
+    /**
+     * bwrap 探测：同一条原则（实际跑一次最小沙箱，不看 `--version`）。
+     *
+     * 不探测的话，Linux 用户在设置里点了「bubblewrap 沙盒」之后界面上
+     * 没有任何反馈 —— 要等第一条命令被拒才知道没装。探测把这件事提前到
+     * 设置页，并给出装包命令。
+     */
+    let bwrap: { ok: boolean; error?: string } = { ok: false };
+    if (process.platform === "linux") {
+      try {
+        const { probeBwrap } = await import("./cerebro/linux-sandbox.js");
+        const p = probeBwrap();
+        bwrap = p.ok ? { ok: true } : { ok: false, error: p.error };
+      } catch (e) {
+        bwrap = { ok: false, error: (e as Error).message };
+      }
+    } else {
+      bwrap = { ok: false, error: "bwrap 仅 Linux 可用" };
+    }
+
     return {
       docker: d,
       seatbelt,
+      bwrap,
       image: cfg.image,
       imagePresent: d.ok ? probeImage(cfg.image) : false,
       mode: cfg.mode,

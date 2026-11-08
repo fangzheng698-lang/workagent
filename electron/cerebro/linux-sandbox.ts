@@ -367,7 +367,15 @@ export async function runInBwrap(
       }
 
       const decision = classifyDenial(body, code, {
-        mode: "docker", // 与容器同为"边界隔离"，被拒签名一致；沿用同一套判定
+        /**
+         * 传真实模式 `bwrap`，不借用 `docker`。
+         *
+         * 借用时 `classifyDenial` 只关心"是否 off"，行为上没差别 —— 但那是
+         * **当下的巧合**：一旦以后按 mode 生成不同措辞（比如提示"容器内"），
+         * 借用就会让 bwrap 的报错说成 Docker，用户去查 Docker 永远查不到。
+         * 类型已经支持 bwrap，就没理由说谎。
+         */
+        mode: "bwrap",
         allowNetwork: cfg.allowNetwork === true,
         autonomous,
       });
