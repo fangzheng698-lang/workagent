@@ -431,6 +431,13 @@ export interface SandboxProbe {
    * 一律 126）。所以这是个运行时结论，`error` 里带的就是真实原因。
    */
   seatbelt: { ok: boolean; error?: string };
+  /**
+   * bwrap 可用性（Linux）。
+   *
+   * 同样来自实际探测：装了但 user namespace 未启用时 `--version` 正常、
+   * 真跑就失败。`error` 里带的是真实原因与开 userns 的提示。
+   */
+  bwrap: { ok: boolean; error?: string };
   image: string;
   imagePresent: boolean;
   mode: SandboxMode;

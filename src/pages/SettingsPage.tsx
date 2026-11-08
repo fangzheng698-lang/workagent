@@ -352,6 +352,49 @@ export default function SettingsPage({
         : /Linux/i.test(navigator.platform || navigator.userAgent)
           ? ("bwrap" as const)
           : null;
+
+  /**
+   * 可用性文案与状态，按**当前选中的模式**给。
+   *
+   * 早先这段硬编码只看 `sbxProbe.docker` —— 于是选了 seatbelt 或 bwrap 时，
+   * 界面仍在讲 Docker 的事（可用/不可用都是 Docker 的）。用户看到
+   * "不可用"会以为自己的选择无效，而真正的结论应该是"当前模式 bwrap
+   * 未安装"。
+   *
+   * 三种状态分开表达：
+   *   · ready=false            → 该模式不可用，附原因
+   *   · ready=true, degraded   → 可用但有前提未满足（docker 缺镜像）
+   *   · ready=true             → 可用
+   */
+  const sbxMode = sec?.sandbox?.mode ?? "off";
+  const probeView = (() => {
+    if (!sbxProbe) return null;
+    if (sbxMode === "off") {
+      return { ready: true, degraded: false, text: "未启用沙箱：命令在宿主执行（规则与审批仍生效）" };
+    }
+    if (sbxMode === "docker") {
+      return sbxProbe.docker.ok
+        ? {
+          ready: true,
+          degraded: !sbxProbe.imagePresent,
+          text: `Docker ${sbxProbe.docker.version ?? ""} · 镜像 ${sbxProbe.image}`
+            + (sbxProbe.imagePresent ? "（已就绪）" : "（本地缺失，首次执行会拉取）"),
+        }
+        : { ready: false, degraded: false, text: `Docker 不可用：${sbxProbe.docker.error ?? "未知"}` };
+    }
+    if (sbxMode === "seatbelt") {
+      return sbxProbe.seatbelt.ok
+        ? { ready: true, degraded: false, text: "macOS 沙盒可用（进程内 seatbelt）" }
+        : { ready: false, degraded: false, text: `macOS 沙盒不可用：${sbxProbe.seatbelt.error ?? "未知"}` };
+    }
+    /* bwrap */
+    return sbxProbe.bwrap.ok
+      ? { ready: true, degraded: false, text: "bubblewrap 可用（命名空间隔离）" }
+      : { ready: false, degraded: false, text: `bubblewrap 不可用：${sbxProbe.bwrap.error ?? "未知"}` };
+  })();
+  const probeReady = probeView?.ready ?? false;
+  const probeDegraded = probeView?.degraded ?? false;
+  const probeText = probeView?.text ?? "探测中…";
   useEffect(() => {
     if (tab !== "安全中心") return;
     void (async () => setAudit(await rt.securityAuditList(100)))();
@@ -1324,15 +1367,11 @@ export default function SettingsPage({
                     <div>
                       <b>沙箱可用性</b>
                       <small>
-                        {sbxProbe
-                          ? sbxProbe.docker.ok
-                            ? `Docker ${sbxProbe.docker.version ?? ""} · 镜像 ${sbxProbe.image}${sbxProbe.imagePresent ? "（已就绪）" : "（本地缺失，首次执行会拉取）"}`
-                            : `Docker 不可用：${sbxProbe.docker.error ?? "未知"}`
-                          : "探测中…"}
+                        {sbxProbe ? probeText : "探测中…"}
                       </small>
                     </div>
-                    <span className={`tag ${sbxProbe?.docker.ok ? (sbxProbe.imagePresent ? "ok" : "") : "danger"}`}>
-                      {!sbxProbe ? "—" : sbxProbe.docker.ok ? (sbxProbe.imagePresent ? "可用" : "缺镜像") : "不可用"}
+                    <span className={`tag ${!sbxProbe ? "" : probeReady ? "ok" : "danger"}`}>
+                      {!sbxProbe ? "—" : probeReady ? (probeDegraded ? "缺镜像" : "可用") : "不可用"}
                     </span>
                   </div>
                   <div className="setting-row">

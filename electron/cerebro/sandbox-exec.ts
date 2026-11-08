@@ -644,13 +644,41 @@ export async function runInSandbox(
  */
 export function describeIsolation(cfg: SandboxConfig): string {
   if (cfg.mode === "off") return "未启用：命令直接在宿主执行（路径守卫/规则/审批仍生效）";
-  const bits = [
+  const net = cfg.allowNetwork ? "网络：允许" : "网络：断";
+  /**
+   * ★ 按模式分支，不能共用一段文案。
+   *
+   * 早先这里没有分支，任何非 off 的模式都显示"内核级隔离（Docker）" ——
+   * Linux 用户明明选了 bwrap，界面却写着 Docker。这不只是文案错：用户会
+   * 按"我以为在用 Docker"去排查问题（查 `docker ps`、查镜像），永远查不到。
+   *
+   * 每种模式的隔离机制本来就不同，文案必须各自说清它**实际**做到了什么。
+   */
+  if (cfg.mode === "bwrap") {
+    return [
+      "命名空间隔离（bubblewrap）",
+      net === "网络：允许" ? net : "网络：断（--unshare-net）",
+      "rootfs 只读",
+      "PID/IPC/UTS/用户 命名空间独立",
+      "私有 /dev 与 /tmp",
+      "不支持可写不可删 · 不支持进程白名单",
+    ].join(" · ");
+  }
+  if (cfg.mode === "seatbelt") {
+    return [
+      "进程内沙盒（macOS seatbelt）",
+      net === "网络：允许" ? net : "网络：断（deny network*）",
+      "读全开 + 敏感路径精确 deny",
+      "仅工作区可写",
+      "禁止程序走内核 exec 拦截",
+    ].join(" · ");
+  }
+  return [
     "内核级隔离（Docker）",
-    cfg.allowNetwork ? "网络：允许" : "网络：断（--network none）",
+    net === "网络：允许" ? net : "网络：断（--network none）",
     "rootfs 只读",
     "cap-drop ALL",
     `会话目录挂载为唯一可写路径 ${SANDBOX_WORKDIR}`,
     `资源上限 ${cfg.memoryMB}MB / ${cfg.cpus} CPU / ${cfg.pidsLimit} pids`,
-  ];
-  return bits.join(" · ");
+  ].join(" · ");
 }
