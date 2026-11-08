@@ -39,6 +39,7 @@ import {
   ModelRuntime,
   SessionManager,
   SettingsManager,
+  loadSkillsFromDir,
   type AgentSession,
   type AgentSessionEvent,
   type ExtensionAPI,
@@ -94,6 +95,9 @@ import {
   runHooks,
   summarizeHookRun,
 } from "./cerebro/user-hooks-runner.js";
+import { listPlugins, pluginsRoot } from "./core/plugin-manifest.js";
+import type { HookEvent } from "./cerebro/user-hooks.js";
+import { DEFAULT_HOOK_TIMEOUT_MS } from "./cerebro/user-hooks.js";
 import {
   DEFAULT_POLICY,
   runPolicyHook,
@@ -1010,6 +1014,8 @@ export class PiRuntime {
    * 空配置时 `mountUserHooks` 直接 return，行为与加这个功能之前完全一致。
    */
   private userHooks: HookParseResult = { enabled: false, hooks: [], errors: [] };
+  /** 插件 manifest（P0）装载出的技能目录 —— 资源重扫时并入扫描范围。 */
+  private pluginSkillDirs: string[] = [];
   /**
    * 慢工具聚合（工具名 → 次数 / 总耗时 / 最大耗时）。
    *
@@ -1489,6 +1495,43 @@ export class PiRuntime {
       this.userHooks = loadUserHooks(opts.userDataDir);
     } catch {
       this.userHooks = { enabled: false, hooks: [], errors: [] };
+    }
+    /**
+     * 插件 manifest（P0）：装载 userData/plugins/ 下的 plugin.json，
+     * 把「随包 hooks」并进本 runtime 的 hook 表 —— 语义与用户手写的
+     * policy-hooks.json 完全一致（同一执行器、同一超时、同一输出上限），
+     * 只是来源不同。hooks 仍要求 manifest 里 enabled: true，默认关。
+     *
+     * 插件损坏时跳过并 console.warn，不挡启动 —— 一个坏插件不该让
+     * 整个应用打不开。技能目录进 this.pluginSkillDirs，供资源重扫并入。
+     */
+    this.pluginSkillDirs = [];
+    try {
+      const proot = pluginsRoot(opts.userDataDir);
+      const { loaded, failed } = listPlugins(proot ?? undefined);
+      for (const f of failed) {
+        console.warn(`[cerebro] 插件 ${f.id} 未装载：${f.issues.map((i) => i.message).join("；")}`);
+      }
+      for (const p of loaded) {
+        this.pluginSkillDirs.push(...p.skillDirs);
+        if (p.hooksEnabled && p.hooks.length > 0) {
+          this.userHooks.enabled = true;
+          this.userHooks.hooks.push(
+            ...p.hooks.map((h, i) => ({
+              event: h.event as HookEvent,
+              command: h.command,
+              tool: h.tool,
+              timeoutMs: h.timeoutMs ?? DEFAULT_HOOK_TIMEOUT_MS,
+              index: 1000 + i,
+            })),
+          );
+          console.log(`[cerebro] 插件 ${p.id}：并入 ${p.hooks.length} 个 hooks、${p.skillDirs.length} 个技能目录`);
+        } else if (p.skillDirs.length > 0) {
+          console.log(`[cerebro] 插件 ${p.id}：并入 ${p.skillDirs.length} 个技能目录`);
+        }
+      }
+    } catch (e) {
+      console.warn(`[cerebro] 插件装载失败（不挡启动）：${(e as Error).message}`);
     }
     this.securityCfg = opts.security ?? structuredClone(DEFAULT_SECURITY_CONFIG);
     /**
@@ -2147,6 +2190,22 @@ export class PiRuntime {
        * "agent 突然什么都不会了"，而界面上没有任何线索。
        */
       skillsOverride: (base) => {
+        /**
+         * 插件技能并入：把 plugin.json 声明的技能目录加载成 Skill，
+         * 与用户手装技能汇合后一起过域过滤。加载失败只丢插件技能并
+         * 记日志 —— 不让一个坏插件挡住全部技能。
+         */
+        let merged = base.skills ?? [];
+        if (this.pluginSkillDirs.length > 0) {
+          for (const dir of this.pluginSkillDirs) {
+            try {
+              const r = loadSkillsFromDir({ dir, source: `plugin:${dir}` });
+              merged = merged.concat(r.skills ?? []);
+            } catch (e) {
+              console.warn(`[cerebro] 插件技能目录加载失败（跳过）：${dir} —— ${(e as Error).message}`);
+            }
+          }
+        }
         const filtered = filterSkillsByDomain(
           base.skills ?? [],
           this.skillDomains,
