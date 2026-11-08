@@ -217,9 +217,20 @@ function takeParked(conversationId: string, projectId?: string): PiRuntime | und
 let win: BrowserWindow | null = null;
 let settings: Settings = DEFAULT_SETTINGS;
 
-/** Cerebro 会话身份：默认从环境变量继承，界面可覆盖。 */
+/**
+ * 会话身份。profile 语义（electron/core/profile.ts）：
+ *
+ *   · personal（默认）—— 无 CEREBRO_TENANT_ID 时 tenantId 为空串，
+ *     工作区落 `~/{Cortex,Cerebro}Workspace/local/_conversations/{conv}`，
+ *     不要求任何企业概念。个人用户开箱即用。
+ *   · enterprise —— CEREBRO_TENANT_ID（或 CEREBRO_PROFILE=enterprise）在场
+ *     即企业部署，tenantId 必填，全部租户隔离/fail-closed 行为不变。
+ *
+ * 硬编码兜底 "tenant-east-gov" 已移除：那是把企业演示值塞给所有用户的
+ * C 类问题（个人用户莫名出现在一个gov租户里）。
+ */
 const identity = {
-  tenantId: process.env.CEREBRO_TENANT_ID || "tenant-east-gov",
+  tenantId: process.env.CEREBRO_TENANT_ID || "",
   conversationId: process.env.CEREBRO_CONVERSATION_ID || `task-${Date.now()}`,
   projectRoot: process.env.CEREBRO_PROJECT_ROOT || undefined,
 };
