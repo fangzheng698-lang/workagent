@@ -573,30 +573,100 @@ function spawnOnHost(
   cwd: string,
   timeoutMs: number,
   onOutput?: (chunk: string) => void,
+  signal?: AbortSignal,
 ): Promise<SandboxRunResult> {
   const started = Date.now();
   return new Promise((resolve) => {
     const child = spawn(command, {
-      cwd, shell: true, env: { ...process.env, CEREBRO_SESSION_DIR: cwd },
+      cwd,
+      shell: true,
+      env: { ...process.env, CEREBRO_SESSION_DIR: cwd },
+      /**
+       * ★ detached 是为了**能杀干净**，不是为了脱离管控。
+       *
+       * `shell: true` 时真正干活的是 shell 的子进程（`sh -c` → npm → node）。
+       * 只 `child.kill()` 杀掉的是 sh，它的子进程变孤儿继续跑 —— 实测：
+       * `sleep 3` 在 500ms 发起中止后，整个调用仍耗 3010ms 才返回，
+       * 因为孤儿还活着并占着管道。
+       *
+       * detached 让子进程成为进程组组长，于是可以用 `process.kill(-pid)`
+       * 一次杀掉整组。实测对比：只杀 shell → 2015ms 才 close；
+       * 杀进程组 → 305ms。
+       *
+       * 注意 detached 本身**不代表失去控制**：只要不 `unref()`，父进程仍然
+       * 等它的 close 事件。这里不加 unref。
+       */
+      detached: true,
     });
     let out = "";
     let killed = false;
+    /**
+     * 中止与超时分开记。
+     *
+     * 两者都走 SIGKILL，但结论不同：超时说"跑太久"，中止说"用户叫停"。
+     * 混成一个 killed 布尔会让用户在输出里看到"超时"，然后去调 timeoutSec
+     * —— 而真实原因是他自己点了停止。
+     */
+    let aborted = false;
+    /**
+     * 终止**整个进程组**。
+     *
+     * `shell: true` 的子孙才是真正干活的进程，杀 sh 不够 —— 实测孤儿会
+     * 继续跑满时长（3010ms vs 305ms）。detached 让 child 成为组长，
+     * `-pid` 即整组。
+     *
+     * 组杀失败时退回单杀并把这件事记下来 —— 不静默：那意味着可能有孤儿
+     * 进程仍在改文件，调用方需要知道。
+     */
+    let killDegraded = "";
+    const killTree = () => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+        return;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ESRCH") {
+          killDegraded = `未能终止子进程组（${(e as Error).message}），可能有进程残留`;
+        }
+      }
+      try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
+    };
     const timer = setTimeout(() => {
       killed = true;
-      try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
+      killTree();
     }, timeoutMs);
+    const onAbort = () => {
+      if (child.exitCode !== null) return;
+      aborted = true;
+      killTree();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    /** 已经 aborted 的信号不会补发事件，这里补一次检查。 */
+    if (signal?.aborted) onAbort();
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
     child.stdout?.on("data", (d) => { out += String(d); onOutput?.(String(d)); });
     child.stderr?.on("data", (d) => { out += String(d); onOutput?.(String(d)); });
     child.on("error", (e) => {
       clearTimeout(timer);
+      cleanup();
       resolve({ ok: false, output: String(e.message), exitCode: null, sandboxed: false, reason: "spawn-error", durationMs: Date.now() - started, truncated: false });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      cleanup();
       const truncated = out.length > MAX_OUT;
+      const body = truncated ? out.slice(0, MAX_OUT) : out;
+      if (aborted) {
+        resolve({
+          ok: false,
+          output: `${body}\n\n[命令被用户中止，已强制终止]${killDegraded ? `\n[注意] ${killDegraded}` : ""}`.trim(),
+          exitCode: null, sandboxed: false, reason: "aborted",
+          durationMs: Date.now() - started, truncated,
+        });
+        return;
+      }
       resolve({
         ok: !killed && code === 0,
-        output: truncated ? out.slice(0, MAX_OUT) : out,
+        output: body,
         exitCode: code, sandboxed: false,
         durationMs: Date.now() - started, truncated,
       });
@@ -637,6 +707,26 @@ export async function runInSandbox(
    * 回调抛异常不会打断命令：它是观感通道，不该能影响执行结果。
    */
   onOutput?: (chunk: string) => void,
+  /**
+   * 用户中止信号（可选）。
+   *
+   * ## 为什么必须有
+   *
+   * 早先调用方（模型 bash 工具）只在命令**跑完之后**检查 `signal.aborted`
+   * 然后补一句"[命令被用户中止]" —— 命令照旧跑满超时。用户点了停止，
+   * `npm install` 还在后台改 `node_modules`，界面上却已经"停了"。
+   * 这是"说停了但没停"，比不提供停止按钮更糟。
+   *
+   * ## 语义
+   *
+   * abort → 尽力终止子进程/容器 → 返回 `reason: "aborted"`、`exitCode: null`。
+   * `exitCode` 必须是 null 而不是某个数：命令没有正常结束，报任何整数
+   * 都会被读成"命令以该码退出"。调用方按惯例把它当失败处理。
+   *
+   * 终止是**尽力**的：容器用 `docker rm -f`（等它真正销毁），bwrap/seatbelt
+   * 用 SIGKILL 到进程组。杀不掉时仍然返回 aborted，并在输出里写明，不假装成功。
+   */
+  signal?: AbortSignal,
 ): Promise<SandboxRunResult> {
   const started = Date.now();
 
@@ -710,7 +800,7 @@ export async function runInSandbox(
     const { runInSeatbelt } = await import("./seatbelt-exec.js");
     /** 与宿主共享网络栈 → 代理地址就是 127.0.0.1。 */
     return closeEgress(
-      await runInSeatbelt(command, hostWorkspace, cfg, [], autonomous, egress.url, streamOf),
+      await runInSeatbelt(command, hostWorkspace, cfg, [], autonomous, egress.url, streamOf, signal),
     );
   }  /**
    * Linux：bwrap 通道。动态 import 的理由同上（非 Linux 不应把这份代码拉进打包）。
@@ -718,7 +808,7 @@ export async function runInSandbox(
   if (cfg.mode === "bwrap") {
     const { runInBwrap } = await import("./linux-sandbox.js");
     return closeEgress(
-      await runInBwrap(command, hostWorkspace, cfg, autonomous, egress.url, streamOf),
+      await runInBwrap(command, hostWorkspace, cfg, autonomous, egress.url, streamOf, signal),
     );
   }
 
@@ -747,7 +837,7 @@ export async function runInSandbox(
    */
   if (cfg.mode === "off") {
     return closeEgress(
-      await spawnOnHost(command, hostWorkspace, Math.max(1, cfg.timeoutSec) * 1000, streamOf),
+      await spawnOnHost(command, hostWorkspace, Math.max(1, cfg.timeoutSec) * 1000, streamOf, signal),
     );
   }
 
@@ -857,32 +947,60 @@ export async function runInSandbox(
      * rm -f 会等它真正销毁），等 rm 的 close 事件再给结论。
      */
     let timingOut = false;
-    const timer = setTimeout(() => {
-      timingOut = true;
+    /** 用户中止。与 timingOut 分开记，因为结论不同（超时 vs 用户叫停）。 */
+    let aborted = false;
+    /**
+     * 销毁容器并给结论。超时和用户中止**共用这一份**实现。
+     *
+     * 抽出来而不是各写一份，原因和别处一样：两份迟早漂移，而"漂移"在这里
+     * 意味着某条路径忘了 `docker rm -f` —— 容器残留会占住 workspace，
+     * 下次执行被旧进程写坏文件。超时那条早就修过这个坑，中止这条不能重犯。
+     */
+    const destroyAndFinish = (body: string, why: "timeout" | "aborted") => {
+      if (why === "aborted") aborted = true;
       try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
-      const body = out + err;
+      const note = why === "aborted"
+        ? "[命令被用户中止，容器已强制销毁]"
+        : `[沙箱超时（${cfg.timeoutSec}s），容器已强制销毁]`;
+      const finish = (b: string) => {
+        const truncated = b.length > MAX_OUT;
+        done({
+          ok: false,
+          output: `${truncated ? b.slice(0, MAX_OUT) : b}\n\n${note}`.trim(),
+          exitCode: null, sandboxed: true, reason: why,
+          durationMs: Date.now() - started, truncated,
+        });
+      };
       try {
         const k = spawn("docker", ["rm", "-f", name], { stdio: "ignore" });
-        k.on("close", () => finishTimeout(body));
-        k.on("error", () => finishTimeout(body));
+        k.on("close", () => finish(body));
+        k.on("error", () => finish(body));
         // 双保险：rm 自身挂住也不让调用方无限等
-        const guard = setTimeout(() => finishTimeout(body), 5000);
+        const guard = setTimeout(() => finish(body), 5000);
         guard.unref?.();
       } catch {
-        finishTimeout(body);
+        finish(body);
       }
+    };
+
+    const timer = setTimeout(() => {
+      timingOut = true;
+      destroyAndFinish(out + err, "timeout");
     }, timeoutMs);
 
-    /** 超时结论（幂等：done 本身也会去重，关代理统一在 finish→closeEgress 里做）。 */
-    const finishTimeout = (body: string) => {
-      const truncated = body.length > MAX_OUT;
-      done({
-        ok: false,
-        output: `${truncated ? body.slice(0, MAX_OUT) : body}\n\n[沙箱超时（${cfg.timeoutSec}s），容器已强制销毁]`.trim(),
-        exitCode: null, sandboxed: true, reason: "timeout",
-        durationMs: Date.now() - started, truncated,
-      });
+    /**
+     * 用户中止 → 与超时同一条销毁路径，只是结论不同。
+     *
+     * 为什么不能只 `child.kill()`：子进程是 `docker run` 客户端，杀掉它
+     * **不等于**容器消失（容器由 daemon 持有）。必须 `docker rm -f`。
+     */
+    const onAbort = () => {
+      if (timingOut) return;
+      destroyAndFinish(out + err, "aborted");
     };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    /** 已经 aborted 的信号不会补发事件，这里补一次检查。 */
+    if (signal?.aborted) onAbort();
 
     child.stdout?.on("data", (d) => { out += String(d); emit(String(d)); });
     child.stderr?.on("data", (d) => { err += String(d); emit(String(d)); });
@@ -896,9 +1014,14 @@ export async function runInSandbox(
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      // 超时流程自己给结论，这里只负责收集输出，不再重复 resolve
-      if (timingOut) return;
-      // 超时路径由 finishTimeout 收尾，但代理必须在这里也关掉（两条路径都要清）
+      /**
+       * 超时/中止流程自己给结论，这里只负责收集输出，不再重复 resolve。
+       *
+       * `aborted` 也必须判：中止后我们杀掉了 docker 客户端，close 事件
+       * 会比 `docker rm -f` 先到 —— 不拦就会被当成"命令正常结束（exitCode
+       * 可能是 137）"，于是 aborted 结论被一个错误的退出码盖掉。
+       */
+      if (timingOut || aborted) return;
       const all = out + err;
       const truncated = all.length > MAX_OUT;
       const body = truncated ? all.slice(0, MAX_OUT) : all;

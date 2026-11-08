@@ -147,6 +147,13 @@ export async function runInSeatbelt(
    * 不会用来传递"沙盒没起来"的错误。
    */
   onOutput?: (chunk: string) => void,
+  /**
+   * 用户中止信号（可选）。abort → SIGKILL 子进程，结论写成 reason: "aborted"。
+   *
+   * 为什么不能只在调用方事后检查 `signal.aborted`：命令照旧跑满超时，
+   * 用户点了停止但 `npm install` 还在改文件 —— "说停了但没停"。
+   */
+  signal?: AbortSignal,
 ): Promise<SandboxRunResult> {
   const started = Date.now();
 
@@ -204,6 +211,15 @@ export async function runInSeatbelt(
         {
           cwd: hostWorkspace, stdio: ["ignore", "pipe", "pipe"],
           /**
+           * ★ detached 为了**能杀干净**，不是为了脱离管控（不 unref，父进程照旧等 close）。
+           *
+           * sandbox-exec 下面还有 `/bin/sh -c command`，命令的子孙（npm → node）
+           * 才是真正干活的。只 kill sandbox-exec 会留下孤儿继续跑 ——
+           * 在 host 通道上实测过：中止发起后调用仍耗满 3 秒。
+           * detached 让 child 成为进程组组长，可用 `process.kill(-pid)` 整组杀掉。
+           */
+          detached: true,
+          /**
            * 注入代理变量：大小写两套都要（curl/git 读小写，部分 Go/Rust 读大写）。
            * `no_proxy` 放本地回环，否则访问 127.0.0.1 的服务会绕进代理。
            */
@@ -230,9 +246,29 @@ export async function runInSeatbelt(
 
     let out = "";
     let err = "";
+    /** 用户中止。与超时分开记，结论不同。 */
+    let aborted = false;
+
+    /**
+     * 杀整个进程组：`sandbox-exec` → `/bin/sh -c` → 命令的子孙。
+     * 只杀 sandbox-exec 会让 sh 和命令变孤儿继续跑。
+     * 组杀失败（ESRCH 之外的错误）退回单杀并记下，不静默。
+     */
+    let killDegraded = "";
+    const killTree = () => {
+      try {
+        process.kill(-child.pid!, "SIGKILL");
+        return;
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ESRCH") {
+          killDegraded = `未能终止子进程组（${(e as Error).message}），可能有进程残留`;
+        }
+      }
+      try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
+    };
 
     const timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch { /* 已退出 */ }
+      killTree();
       const body = (out + err).slice(0, MAX_OUT);
       done({
         ok: false,
@@ -241,6 +277,19 @@ export async function runInSeatbelt(
         durationMs: Date.now() - started, truncated: (out + err).length > MAX_OUT,
       });
     }, timeoutMs);
+
+    /**
+     * 用户中止 → SIGKILL 整个进程组，结论写成 aborted。
+     */
+    const onAbort = () => {
+      if (child.exitCode !== null) return;
+      aborted = true;
+      killTree();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    /** 已经 aborted 的信号不会补发事件，这里补一次检查。 */
+    if (signal?.aborted) onAbort();
+    const cleanup = () => signal?.removeEventListener("abort", onAbort);
 
     /**
      * 增量推送：stdout/stderr 混在一起按到达顺序给。
@@ -261,6 +310,23 @@ export async function runInSeatbelt(
 
     child.on("close", (code) => {
       clearTimeout(timer);
+      cleanup();
+
+      /**
+       * 中止优先判：SIGKILL 后 code 是 null（或信号值），不拦会被当成
+       * "命令异常结束"或误判成 126「沙箱没起来」—— 后者尤其坏，它会让
+       * 调用方认为隔离失效，而真实原因是用户自己点了停止。
+       */
+      if (aborted) {
+        const body = (out + err).slice(0, MAX_OUT);
+        done({
+          ok: false,
+          output: `${body}\n\n[命令被用户中止，已强制终止]${killDegraded ? `\n[注意] ${killDegraded}` : ""}`.trim(),
+          exitCode: null, sandboxed: true, reason: "aborted",
+          durationMs: Date.now() - started, truncated: (out + err).length > MAX_OUT,
+        });
+        return;
+      }
 
       /**
        * ★ 126 是「沙箱没起来」，不是「命令失败」。

@@ -17,6 +17,7 @@
  * 第 6 条最关键：沙箱不可用却继续跑，等于"以为有隔离其实没有"。
  */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -195,6 +196,38 @@ try {
       assert.ok(r.output.includes("sandbox-wrote"), r.output);
       // 宿主侧确认：文件真写到了会话目录
       assert.ok(fs.existsSync(path.join(ws, "out.txt")), "宿主看不到写入结果");
+    });
+
+    /**
+     * ★ 用户中止 → 容器必须真的销毁。
+     *
+     * 这是容器独有的风险：杀掉 `docker run` 客户端**不等于**容器消失，
+     * 容器由 daemon 持有。早先的超时路径踩过这个坑（`docker kill` 后
+     * 立刻返回，调用方 `docker ps` 仍能看到残留），中止路径必须复用
+     * `docker rm -f` 的确认逻辑，否则残留容器会占住 workspace，
+     * 下次执行可能被旧进程写坏文件。
+     *
+     * 判据用 `docker ps` 而不是耗时：耗时能说明"提前返回了"，但说明不了
+     * "容器真没了"。
+     */
+    await checkAsync("★ 用户中止 → 容器真被销毁（无残留）", async () => {
+      const ac = new AbortController();
+      const t0 = Date.now();
+      setTimeout(() => ac.abort(), 1200);
+      const r = await runInSandbox(
+        "sleep 30; echo NEVER", ws, cfg, false, undefined, ac.signal,
+      );
+      const ms = Date.now() - t0;
+      assert.equal(r.reason, "aborted", `reason 应为 aborted，实际 ${r.reason}：${r.output.slice(0, 160)}`);
+      assert.equal(r.exitCode, null, `中止后 exitCode 必须为 null（不能报成某个退出码），实际 ${r.exitCode}`);
+      assert.ok(ms < 12000, `中止后仍耗 ${ms}ms（命令跑 30s）`);
+      /** 残留检查：所有 cortex-sbx- 前缀的容器都该消失 */
+      const left = execFileSync(
+        "docker", ["ps", "--filter", "name=cortex-sbx-", "--format", "{{.Names}}"],
+        { encoding: "utf8" },
+      ).trim();
+      assert.equal(left, "", `中止后仍有残留容器：${left}`);
+      return `${ms}ms，无残留`;
     });
 
     await checkAsync("★ 网络断开：容器内无法解析外网域名", async () => {
