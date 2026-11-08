@@ -6,6 +6,7 @@ import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 import { loadLoginShellEnv } from "./core/shell-env.js";
 import { CEREBRO_WORKSPACE } from "./core/workspace.js";
+import { applyContextReferences } from "./core/context-reference.js";
 import { sanitizeStore } from "./core/project-model.js";
 
 /**
@@ -1230,6 +1231,23 @@ app.whenReady().then(async () => {
           });
         }
       }
+      /**
+       * 结构化上下文引用（context-reference.ts，借鉴 DSH file-reference）：
+       * 解析 prompt 里的 @path / @"path with spaces" mention，验证存在性
+       * 并把结构化引用块（绝对路径/mtime/目录性）追加在原文之后。
+       * **绝不附带文件内容** —— 内容永远由模型自己 read（指针不是拷贝）。
+       * 解析失败/无 mention 时原文直通，零开销早退。
+       */
+      try {
+        const ws = runtime.workspace;
+        if (ws) {
+          const refs = applyContextReferences(outgoing, ws, CEREBRO_WORKSPACE);
+          if (refs.resolved.length > 0) outgoing = refs.prompt;
+        }
+      } catch (e) {
+        console.warn(`[cerebro] @ 引用解析失败（fail-open，原文直通）：${(e as Error).message}`);
+      }
+
       await runtime.prompt(outgoing);
       return { ok: true as const, redacted: redactCount };
     } catch (e) {
