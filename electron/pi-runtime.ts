@@ -71,7 +71,7 @@ import {
   type RouteState,
 } from "./core/model-route.js";
 import { extractDiff } from "./core/diff-parse.js";
-import { BackgroundTaskManager, type BackgroundTask } from "./agents/background-tasks.js";
+import { BackgroundTaskManager, type BackgroundTask } from "./core/agents/background-tasks.js";
 import {
   classifyTool,
   decideGate,
@@ -248,7 +248,7 @@ import { SkillUsageStore } from "./core/skill-usage-store.js";
 import { buildWebTools } from "./core/web-tools.js";
 import { buildTaskListTool } from "./core/task-list-tool.js";
 import { buildTaskTool } from "./core/task-tool.js";
-import { decideShape } from "./agents/shape.js";
+import { decideShape } from "./core/agents/shape.js";
 import { pauseStopsCurrentStep, pauseTask, resumeTask, TaskListStore, type TaskListState } from "./core/task-list.js";
 import {
   gateSecurityCall,
@@ -11136,7 +11136,7 @@ export class PiRuntime {
      * 换个说法重试；说清怎么收手才会真的停 —— 这比数字更重要。
      */
     const { resolveLimits, suggestConcurrency, estimateTokenBudget } =
-      await import("./agents/quota.js");
+      await import("./core/agents/quota.js");
     const quotaLimits = resolveLimits();
     const suggested = suggestConcurrency(shapeDecision.shape);
     /**
@@ -11164,10 +11164,10 @@ export class PiRuntime {
       throw new Error("模型运行时未就绪（网关配置缺失），无法创建 worker");
     }
 
-    const { runMultiAgent } = await import("./agents/runner.js");
-    const { PiAgentRunner } = await import("./agents/pi-runner.js");
-    const { createWorkerGuard } = await import("./agents/worker-guard.js");
-    const { buildSummaryText, pickBudgets } = await import("./agents/summarize.js");
+    const { runMultiAgent } = await import("./core/agents/runner.js");
+    const { PiAgentRunner } = await import("./core/agents/pi-runner.js");
+    const { createWorkerGuard } = await import("./core/agents/worker-guard.js");
+    const { buildSummaryText, pickBudgets } = await import("./core/agents/summarize.js");
     const { createAgentSession, DefaultResourceLoader } = await import("@earendil-works/pi-coding-agent");
 
     const agentDir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
@@ -11186,7 +11186,7 @@ export class PiRuntime {
      */
     const makeSession = async (
       spec: { systemPrompt: string; tools: string[] },
-      report?: (ev: import("./agents/pi-runner.js").WorkerProgress) => void,
+      report?: (ev: import("./core/agents/pi-runner.js").WorkerProgress) => void,
       /** worker 序号（1 起）。有值且 worktree 计划生效时，session cwd 指向该 worker 的 worktree。 */
       workerIndex?: number,
     ) => {      const persona = spec.systemPrompt.trim();
