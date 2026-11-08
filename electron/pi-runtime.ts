@@ -58,6 +58,7 @@ import {
 } from "./memory-ops.js";
 
 import { decidePath, applyDecision, isProtectedPath, PATH_TOOLS } from "./plugins/enterprise/path-guard.js";
+import { shouldSpill, spillToSession } from "./core/result-spill.js";
 import { extractDiffStat } from "./core/diff-stat.js";
 import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./core/edit-feedback.js";
 import { repeatFailure, type RepeatCall } from "./core/repeat-guard.js";
@@ -3741,6 +3742,59 @@ export class PiRuntime {
            */
           console.warn(`[cerebro] L1 修剪失败（fail-open，用原始消息）：${(e as Error).message}`);
           return;
+        }
+      });
+
+      /**
+       * 工具结果 spill（result-spill.ts，借鉴 DSH spill-policy）：
+       * fetch / MCP / 插件工具的大结果超阈值时全文落盘、上下文只留
+       * 预览 + 引用路径。bash 不参与（SDK 已有 full_output_path 落盘，
+       * 双重 spill 只会混乱）；read/grep 等只读工具结果本该短。
+       *
+       * ## 存储失败 = 保留原文
+       * spillToSession 返回 null 时**不改写** content —— 结果丢失比
+       * 上下文膨胀更危险（模型会以为工具没返回）。宁可贵，不可丢。
+       *
+       * ## 会话目录
+       * 落点在会话工作区的 .cerebro/spills/ —— 与 trace 同一隔离边界，
+       * "数据不出会话"原则不变。sessionDir 取 wctx（此时 ws 已就绪，
+       * tool_result 只在会话跑起来后才会发生）。
+       */
+      pi.on("tool_result", async (event) => {
+        try {
+          const toolName = (event as { toolName?: string }).toolName ?? "unknown";
+          const content = (event as { content?: Array<{ type?: string; text?: string }> }).content;
+          if (!Array.isArray(content)) return;
+          const text = content
+            .filter((c) => c?.type === "text" && typeof c.text === "string")
+            .map((c) => c.text)
+            .join("\n");
+          const decision = shouldSpill({ toolName, text });
+          if (!decision.spill) return;
+          const ws = sessionWorkspace(this.wctx);
+          if (!ws) return;
+          const callId = (event as { toolCallId?: string }).toolCallId ?? "";
+          const argsSummary = JSON.stringify((event as { input?: unknown }).input ?? {}).slice(0, 80);
+          const spilled = spillToSession(ws, callId, toolName, argsSummary, text);
+          if (!spilled) return; // 存储失败：保留原文
+          // 改写 content 为引用块；按 SDK 契约，替换 content 须同步丢 structuredContent
+          const rewritten: Array<{ type: "text"; text: string }> = [
+            { type: "text", text: spilled.refText },
+          ];
+          (event as { content?: unknown }).content = rewritten;
+          (event as { structuredContent?: unknown }).structuredContent = undefined;
+          this.appendTrace({
+            type: "tool",
+            tool: toolName,
+            requested: argsSummary,
+            ok: true,
+            durationMs: undefined,
+          });
+          console.log(
+            `[cerebro] 工具结果 spill：${toolName} ${decision.tokens} tokens → ${path.basename(spilled.ref.filePath)}`,
+          );
+        } catch (e) {
+          console.warn(`[cerebro] 工具结果 spill 失败（fail-open，保留原文）：${(e as Error).message}`);
         }
       });
 
