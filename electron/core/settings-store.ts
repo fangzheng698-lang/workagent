@@ -21,7 +21,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { DEFAULT_SECURITY_CONFIG, type SecurityConfig, type SecurityRule, type UnmatchedDelete } from "./security-center.js";
-import { DEFAULT_POLICY, sanitizePolicy, type SessionPolicy } from "../cerebro/permission-hook.js";
+import { DEFAULT_POLICY, sanitizePolicy, type SessionPolicy } from "../plugins/enterprise/permission-hook.js";
 import { sanitizeFallbackChain, type ModelRouteRef } from "./model-route.js";
 import {
   DEFAULT_EGRESS_POLICY, DEFAULT_PROCESS_POLICY,

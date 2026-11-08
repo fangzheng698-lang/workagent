@@ -34,7 +34,7 @@
 import { createBashTool, type BashOperations } from "@earendil-works/pi-coding-agent";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { SandboxConfig } from "./sandbox-policy.js";
-import { runInSandbox } from "../cerebro/sandbox-exec.js";
+import { runInSandbox } from "./sandbox-exec.js";
 
 /** 执行上下文：沙箱配置怎么来、当前是不是自主档。 */
 export interface SandboxedBashDeps {

@@ -17,7 +17,7 @@
  *   egress-proxy → security-center → sandbox-policy（叶子）
  */
 
-import type { EgressRoute, SecurityRule } from "../cerebro/security-center.js";
+import type { EgressRoute, SecurityRule } from "./security-center.js";
 
 /** 沙箱执行模式。 */
 export type SandboxMode =
