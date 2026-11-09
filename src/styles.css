@@ -1180,13 +1180,16 @@ code { font-family: var(--mono); }
   border-radius: 13px; background: #fff; border: 1px solid #e7edf7; color: var(--ink-2);
   box-shadow: 0 3px 12px #284a8010;
 }
-/* 用户气泡对齐 WorkBuddy：右对齐文字，不是蓝卡片。字号跟正文 15px。 */
+/* 用户气泡对齐 WorkBuddy（asar src-BduJv2i0.css 实证）：
+   WorkBuddy 用户气泡 13px/19px，比助手正文（loose p 15px）小一号 —— 问句是
+   "引用"，答案才是正文。Cortex 对齐这个层级差：气泡 = root × 0.76
+   （level2 = 13px），行高 19px。之前写死 15px 与助手同大，用户反馈显大。 */
 .message.user .message-content {
   background: transparent; border: 0; box-shadow: none; color: #1a1a1a;
-  font-size: 15px; line-height: 22px; font-weight: 400;
+  font-size: calc(var(--cb-md-root, 17.143px) * 0.76); line-height: 19px;
+  font-weight: 400;
   padding: 8px 0 8px 16px; border-radius: 0;
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
-  font-weight: 400;
   font-synthesis: none;
 }
 .message-avatar {
