@@ -209,6 +209,27 @@ export function MessageBody({ text, rich }: { text: string; rich?: boolean }) {
                 if (!codeNode) return <pre>{textOf(p.node)}</pre>;
                 return <CodeBlock code={src.replace(/\n$/, "")} lang={langOf(codeNode)} />;
               },
+              /**
+               * 表格必须包一层可横向滚动的容器。
+               *
+               * ## 不包会怎样（真实故障）
+               *
+               * `.conversation` 是最外层滚动容器且 `overflow-x: hidden`；从它到
+               * `.md-body` 之间的每一层都是 `overflow: visible`。表格自身有
+               * `width: 100%`，但表格的 min-content 宽度由列内容决定（中文列头
+               * 不可断，8 列就轻松超过 832px 阅读列）—— 表格于是先顶穿
+               * `.md-body`，再被 `.conversation` 的 `overflow-x: hidden` 直接裁掉。
+               * 全程没有任何元素持有横向滚动，所以用户"拖不动"，看起来就是
+               * 内容被截断。
+               *
+               * 修法是在表格和正文之间插入滚动层：溢出被这一层接住，
+               * 滚动条出现在表格自己的下沿，而不是靠用户去拖动整页。
+               * 列数与内容决定宽度（`width: max-content` + `min-width: 100%`），
+               * 短表格仍然铺满，长表格按需横滚。
+               */
+              table: (p: { children?: React.ReactNode }) => (
+                <div className="md-table-scroll"><table>{p.children}</table></div>
+              ),
             }}
           >
             {props.children}

@@ -385,7 +385,7 @@ code { font-family: var(--mono); }
   border-radius: 15px; box-shadow: 0 8px 26px #315a9a0b;
 }
 .composer textarea {
-  display: block; width: 100%; resize: vertical; min-height: 52px; max-height: 160px;
+  display: block; width: 100%; resize: vertical; min-height: 52px; max-height: 320px;
   border: 0; outline: 0; color: #24385d; background: transparent; padding: 4px 4px 10px; line-height: 1.6;
   /* 输入跟阅读正文同一档、同一套系统字体。Noto 会把 15px 画粗。 */
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
@@ -2629,6 +2629,32 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   color: #0000008c;
   background: transparent;
 }
+/**
+ * 表格的横向溢出由这一层接住，不是靠整页滚。
+ *
+ * `.conversation` 是唯二滚动容器（纵向），且 `overflow-x: hidden`；
+ * 从它到 `.md-body` 之间全是 `overflow: visible`。表格的 min-content
+ * 宽度由列内容决定，列一多就必然超过阅读列 —— 不在这里截住，表格会
+ * 直接顶穿 `.md-body` 再被外层裁掉，用户既看不到右半截也拖不动。
+ *
+ * 只有真的溢出时才出现横条（overflow-x: auto），短表格不受影响。
+ */
+.md-body .md-table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  /* 和代码块一致的轻边界，让"这里可以横滚"在视觉上有归属 */
+  border-radius: 8px;
+  margin: 0 0 12px;
+  /* iOS 式惯性滚动，触控板横滑更顺 */
+  -webkit-overflow-scrolling: touch;
+}
+.md-body .md-table-scroll table {
+  /* 内容决定列宽：不压列、不提前换行，宽了交给外层横滚 */
+  width: max-content;
+  min-width: 100%;
+  /* 表格自身不再触发溢出裁切，边界交给外层 */
+  margin: 0;
+}
 .md-body table {
   border-collapse: collapse;
   margin: 0;
@@ -2641,8 +2667,13 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   padding: 8px 12px;
   text-align: left;
   vertical-align: top;
+  /* 单元格内的长串（路径、URL、hash）按词断，短内容不受影响 */
+  overflow-wrap: break-word;
 }
 .md-body th {
+  /* 中文列头默认不允许在词中间断开，多列时会把表格撑宽；这里允许断词
+     换行，列才会在必要时收窄，而不是整体顶出阅读列 */
+  white-space: normal;
   background: #fafafa;
   font-size: 12px;
   line-height: 21px;
