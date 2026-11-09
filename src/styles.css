@@ -2941,6 +2941,14 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   min-height: 0;
   margin: 0;
 }
+/* 首页审批卡的会话归属提示：让"没看到会话，卡就出现了"有出处可查。 */
+.approval-conv-hint {
+  font-size: 10.5px; color: #687b9e; padding: 0 4px;
+}
+.approval-conv-hint code {
+  font-family: var(--mono, monospace); font-size: 10px; color: #4d5c74;
+  background: #f1f5fc; border-radius: 4px; padding: 1px 5px;
+}
 .approval-dock .approval-actions,
 .approval-dock .approval-note {
   flex: 0 0 auto;

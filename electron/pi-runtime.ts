@@ -315,6 +315,7 @@ import { admitGeneratedSkill } from "./core/skill-admission.js";
 import { applySkillCuration, planSkillCuration, searchHistory } from "./core/skill-curation.js";
 import {
   CEREBRO_WORKSPACE,
+  LEGACY_DEFAULT_TENANT,
   isUnder,
   resolvePathStrict,
   sessionWorkspace,
@@ -4996,8 +4997,36 @@ export class PiRuntime {
 
   listConversations(): ConversationSnapshot[] {
     const tenant = String(this.opts.tenantId || "").trim();
-    if (!tenant) return [];
-    const tenantRoot = path.join(CEREBRO_WORKSPACE, tenant);
+    /**
+     * personal 模式（无租户）：会话实际落在 `{ws}/local/_conversations/{conv}`
+     * （见 workspace.ts sessionWorkspace 的 ⓪ 分支）。这里之前直接 return []，
+     * 导致个人用户侧栏永远「还没有会话目录」——正在跑的会话也看不见，
+     * 审批卡凭空出现在首页（2026-11-09 用户反馈的根因）。
+     */
+    const tenantRoot = path.join(CEREBRO_WORKSPACE, tenant || "local");
+    /**
+     * personal 模式的**历史落点**回溯。
+     *
+     * `ced9572`（personal/enterprise 双 profile）同时做了两件事：
+     *   · main.ts 移除硬编码兜底租户（原本所有人都会被塞 `tenant-east-gov`）
+     *   · workspace.sessionWorkspace 无租户时改落 `{ws}/local/_conversations`
+     *
+     * 于是同一个人手上的会话被劈成两处：改动前建的在旧兜底租户下，
+     * 改动后建的在 `local/`。只看 `local/` 会让侧栏「旧会话全消失」。
+     *
+     * ## 为什么只认那一个目录，而不是扫遍卷根
+     *
+     * 卷根下还压着几十个历史验证残留（`c1`/`v1`/`probe-*`/`loopcheck-*`
+     * 各自带一份 `_conversations`）。按目录扫能扫出 47 条垃圾会话，
+     * 侧栏从"空"变成"全是测试脏数据"，比原缺陷更难用。
+     *
+     * 所以只回溯**迁移前主进程真正硬编码过的那一个租户**。它是个常量，
+     * 不是猜测：`ced9572` 删掉的正是 `tenant-east-gov`。
+     * 企业语义（tenant 非空）**完全不走这条**，企业间数据必须隔离。
+     */
+    const legacyConvDir = tenant
+      ? ""
+      : path.join(CEREBRO_WORKSPACE, LEGACY_DEFAULT_TENANT, "_conversations");
     const current = this.opts.conversationId;
 
     const collect = (dir: string, out: ConversationSnapshot[]) => {
@@ -5038,12 +5067,47 @@ export class PiRuntime {
     const out: ConversationSnapshot[] = [];
     /* ① 未归属项目的会话 */
     collect(path.join(tenantRoot, "_conversations"), out);
+    /* ①-b personal 模式：补上改动前落在旧兜底租户下的历史会话 */
+    if (legacyConvDir) collect(legacyConvDir, out);
     /* ② 各项目下的会话 */
     for (const proj of this.loadStore().projects) {
       const projConvDir = path.join(CEREBRO_WORKSPACE, proj.root, "_conversations");
       collect(projConvDir, out);
     }
-    return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    /**
+     * 去重，但**只去掉真正的重复**。
+     *
+     * ## 为什么不能按 id 无脑去重
+     *
+     * 会话 id 是 `task-<毫秒>`，不同对话理论上不该撞；但实测撞过一次：
+     * `task-1794213100647` 在 `local/` 与 `tenant-east-gov/` 各有一份，
+     * 其中一份 703KB（08:31 建的）、另一份 471KB（13:21 建的），
+     * session 文件名也不同 —— 那是**两条不同的对话**，只是 id 相同。
+     * 按 id 去重会让内容更多的那条彻底从侧栏消失。
+     *
+     * 所以判据换成「是否同一个会话」：同一 id 且 `.cerebro/sessions`
+     * 下有**同名** session 文件，才算同一会话的两个副本；否则两份都保留。
+     */
+    const identityOf = (dir: string, id: string): string => {
+      const m = (dir.split(path.sep).pop() ?? "") + "\u0000" + id;
+      const sdir = path.join(dir, ".cerebro", "sessions");
+      try {
+        const names = fs.readdirSync(sdir).filter((f) => f.endsWith(".jsonl")).sort();
+        /* 同名 session 文件 = 同一条对话被复制到两处（同一会话） */
+        if (names.length > 0) return m + "\u0000" + names.join("|");
+      } catch {
+        /* 读不到就退回「目录内所有是同一 id 的按同一会话处理」 */
+      }
+      return m;
+    };
+    const seen = new Set<string>();
+    const deduped = out.filter((c) => {
+      const key = identityOf(c.path, c.id);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return deduped.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
 
   /* ─────────── 项目（Project） ─────────── */

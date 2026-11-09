@@ -2211,6 +2211,17 @@ export default function ChatPage({
 
         {askedApprovals.length > 0 || rt.skillDraft ? (
           <div className="approval-dock" aria-label="待确认的操作">
+            {/*
+              首页（isHome）出现审批卡时必须有会话归属提示（2026-11-09
+              用户反馈："没看到会话，审批卡就出现了"）。卡是当前 runtime
+              的，首页时用户没有"我在哪条会话里"的视觉锚点 —— 侧栏此时
+              还没显示这条新会话，卡就像凭空冒出来的。
+            */}
+            {isHome && rt.settings?.conversationId ? (
+              <div className="approval-conv-hint">
+                会话 <code>{rt.settings.conversationId}</code> 正在执行中并等待你的确认
+              </div>
+            ) : null}
             {rt.skillDraft ? (
               <SkillDraftCard
                 draft={rt.skillDraft}
