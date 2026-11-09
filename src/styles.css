@@ -385,7 +385,7 @@ code { font-family: var(--mono); }
   border-radius: 15px; box-shadow: 0 8px 26px #315a9a0b;
 }
 .composer textarea {
-  display: block; width: 100%; resize: vertical; min-height: 52px; max-height: 160px;
+  display: block; width: 100%; resize: vertical; min-height: 52px; max-height: 320px;
   border: 0; outline: 0; color: #24385d; background: transparent; padding: 4px 4px 10px; line-height: 1.6;
   /* 输入跟阅读正文同一档、同一套系统字体。Noto 会把 15px 画粗。 */
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
