@@ -57,9 +57,44 @@ if (process.env.CEREBRO_E2E_EXPECT_MODEL === "1") {
       console.log(`[e2e] 真实模型模式：gateway=${mainSettings.gateway.model}（key 不落日志）`);
     } else {
       console.warn("[e2e] 真实模型模式开启但主配置无 gateway，回退 SKIP 模式");
+      writeStubGateway();
     }
   } catch (e) {
     console.warn(`[e2e] 读取主配置失败（回退 SKIP 模式）：${e.message}`);
+    writeStubGateway();
+  }
+} else {
+  /**
+   * SKIP 模式（无 CEREBRO_E2E_EXPECT_MODEL）：runtime 仍需一个 gateway
+   * 才能起（provider 注册要凭据），但模型依赖断言本来就 SKIP。
+   * .env.local 已不再存 key（由设置页接管），这里预写假 key 占位——
+   * 占位 key 不会被真实验证（无真实请求），只让 runtime 正常构建。
+   */
+  writeStubGateway();
+}
+
+/** 给 e2e userData 预写一份 stub gateway（SKIP 模式专用，占位凭据）。 */
+function writeStubGateway() {
+  try {
+    fs.mkdirSync(E2E_USER_DATA, { recursive: true });
+    fs.writeFileSync(
+      path.join(E2E_USER_DATA, "cerebro-settings.json"),
+      JSON.stringify(
+        {
+          gateway: {
+            baseUrl: "https://stub.invalid/api/openai",
+            apiKey: "sk-placeholder0000000000000002",
+            model: "stub-model",
+            providerId: "stub",
+            api: "openai-completions",
+          },
+        },
+        null,
+        2,
+      ),
+    );
+  } catch {
+    /* 预写失败不阻塞跑批——由后续断言如实暴露 */
   }
 }
 
