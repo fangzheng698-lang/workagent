@@ -69,6 +69,20 @@ function resolveWorkspaceRoot(): string {
 
 export const CEREBRO_WORKSPACE = process.env.CEREBRO_WORKSPACE_HOST || resolveWorkspaceRoot();
 
+/**
+ * 双 profile 迁移前，主进程给**所有**用户硬编码的兜底租户。
+ *
+ * 出处：`main.ts` 在 `ced9572` 之前写着
+ * `tenantId: process.env.CEREBRO_TENANT_ID || "tenant-east-gov"`。
+ * 也就是说没有显式租户的人，会话都被写到 `{卷根}/tenant-east-gov/_conversations/`。
+ *
+ * 该提交把兜底摘掉、改落 `{卷根}/local/`，但列表侧没跟上，于是个人用户的
+ * 历史会话在侧栏「整批消失」。列表读取要用这个常量回溯旧落点。
+ *
+ * **只用于读，不用于写**：新会话一律进 `local/`。也不拿它当租户身份。
+ */
+export const LEGACY_DEFAULT_TENANT = "tenant-east-gov";
+
 /** 隐式会话目录的子目录名，与 Python `_IMPLICIT_PROJECT_SUBDIR` 一致。 */
 const IMPLICIT_SUBDIR = "_conversations";
 
