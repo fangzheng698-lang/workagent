@@ -53,8 +53,15 @@ if (process.env.CEREBRO_USER_DATA) {
  * 那些是几百 MB 的构建产物，跨版本复制没有意义，反而拖慢启动。
  */
 function migrateLegacyUserData(): void {
-  // 显式指定过 userData 的一律不动（e2e / 多开隔离场景）
-  if (process.env.CEREBRO_USER_DATA) return;
+  /**
+   * 显式指定过 userData 的一律不动（e2e / 多开隔离场景）。
+   *
+   * 唯一的例外是 `CEREBRO_USER_DATA_FORCE_MIGRATE=1`：迁移链路本身
+   * 无法在真实目录上验证（会改用户的 cerebro-settings.json），只能
+   * 让测试把 userData 指到临时根、再要求这里照样跑一遍迁移。
+   * 该开关只对隔离目录有意义，生产环境没人会设它。
+   */
+  if (process.env.CEREBRO_USER_DATA && process.env.CEREBRO_USER_DATA_FORCE_MIGRATE !== "1") return;
 
   const target = app.getPath("userData");
   const legacy = path.join(path.dirname(target), "cerebro-desktop");
