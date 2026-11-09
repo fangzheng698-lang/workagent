@@ -529,7 +529,7 @@ export default function SettingsPage({
                     </button>
                   </div>
                   <div className="setting-row">
-                    <div><b>执行面板默认展开</b><small>右侧 runtime 面板</small></div>
+                    <div><b>执行面板默认展开</b><small>关闭后启动不展开，可在顶栏按钮展开（会记住）</small></div>
                     <button className={`switch ${rt.settings.ui.inspectorOpen ? "on" : ""}`}
                       onClick={() => void rt.saveSettings({ ui: { ...rt.settings!.ui, inspectorOpen: !rt.settings!.ui.inspectorOpen } })}>
                       {rt.settings.ui.inspectorOpen ? <><Check size={12} /> 开</> : "关"}

@@ -219,7 +219,8 @@
       "dist-electron/**",
       "electron/bootstrap.cjs",
       "config/models.json",
-      "package.json"
+      "package.json",
+      "build/icon.png"
     ],
     "extraResources": [
       {

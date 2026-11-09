@@ -118,7 +118,8 @@ const AVATAR_MENU: {
 export default function App() {
   const [page, setPage] = useState<Page>("新建任务");
   const [navOpen, setNavOpen] = useState(true);
-  const [inspectorOpen, setInspectorOpen] = useState(true);
+  /** 右侧执行面板默认收起：用户想看自己点顶栏按钮展开（2026-11-09）。 */
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   /** 内嵌浏览器面板（ADR-0011）：右缘与 inspector 并列，收起时 native view 让位。 */
   const [browserPanelOpen, setBrowserPanelOpen] = useState(false);
   const [localSecretDone, setLocalSecretDone] = useState(false);
@@ -1222,7 +1223,13 @@ export default function App() {
         <button
           className="icon-button inspector-toggle"
           title="执行面板"
-          onClick={() => setInspectorOpen(!inspectorOpen)}
+          onClick={() => {
+            const next = !inspectorOpen;
+            setInspectorOpen(next);
+            // 同步写盘：设置页「执行面板默认展开」开关读的是磁盘值，
+            // 不写的话顶栏切了、设置里还显示旧值（与 toggleNav 同理）。
+            if (ui) void rt.saveSettings({ ui: { ...ui, inspectorOpen: next } });
+          }}
         >
           {inspectorOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
         </button>
@@ -1300,7 +1307,10 @@ export default function App() {
                 setBrowserPanelOpen((v) => {
                   const next = !v;
                   // 豆包式互斥：浏览器面板吃主宽度，inspector 同时开会挤成一窄条
-                  if (next) setInspectorOpen(false);
+                  if (next) {
+                    setInspectorOpen(false);
+                    if (ui) void rt.saveSettings({ ui: { ...ui, inspectorOpen: false } });
+                  }
                   return next;
                 });
               }}
@@ -1308,7 +1318,13 @@ export default function App() {
             >
               <Globe size={17} />
             </button>
-            <button className="icon-button" onClick={() => setInspectorOpen(false)}><X size={17} /></button>
+            <button
+              className="icon-button"
+              onClick={() => {
+                setInspectorOpen(false);
+                if (ui) void rt.saveSettings({ ui: { ...ui, inspectorOpen: false } });
+              }}
+            ><X size={17} /></button>
           </div>
 
           {inspectorTab === "file" && openFile ? (
