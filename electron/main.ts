@@ -129,6 +129,13 @@ import {
   exportSecurityAudit,
 } from "./plugins/enterprise/security-audit.js";
 import { backupRoot } from "./core/auto-backup.js";
+import {
+  DEFAULTS as DEFAULT_WINDOW_BOUNDS,
+  extractWindowState,
+  resolveWindowState,
+  type StateFileShape,
+  type WinBounds,
+} from "./core/window-state.js";
 import { probeDocker, probeImage, describeIsolation } from "./core/sandbox-exec.js";
 import { DEFAULT_SANDBOX_CONFIG } from "./core/sandbox-policy.js";
 import { runGoalCheck } from "./plugins/enterprise/goal-check.js";
@@ -394,9 +401,47 @@ function createWindow() {
     app.commandLine.appendSwitch("disable-dev-shm-usage");
   }
 
+  /**
+   * 窗口大小 = 上次关闭时的大小；首次启动（无状态文件）默认 1440x920 固定大小。
+   *
+   * 照 WorkBuddy 的 window-state.json 方案（asar shell-env-async.js 实证）：
+   *   - 关闭时把 getNormalBounds + isMaximized/isFullScreen 存进
+   *     userData/window-state.json（v2）。
+   *   - 启动时读回；bounds 不在任何显示器工作区内（拔了显示器等）
+   *     保留大小、位置回主屏居中。
+   *   - 最大化/全屏不持久化撑满的尺寸：bounds 永远是"正常"大小，
+   *     重开时用户看到的是上次自己拖的尺寸，而不是一整块屏。
+   *
+   * 之前是写死 1440x920 且每次 ready-to-show 强制居中 —— 用户调好的
+   * 窗口大小/位置重启即丢，重开"感觉有点大"（用户反馈 2026-11-09）。
+   */
+  let savedBounds: WinBounds = {
+    x: 0, y: 0, width: DEFAULT_WINDOW_BOUNDS.width, height: DEFAULT_WINDOW_BOUNDS.height,
+  };
+  let restoreMaximized = false;
+  let restoreFullScreen = false;
+  try {
+    const statePath = path.join(app.getPath("userData"), "window-state.json");
+    const displays = screen.getAllDisplays();
+    const primary = screen.getPrimaryDisplay().workArea;
+    const state = resolveWindowState(
+      fs.existsSync(statePath) ? fs.readFileSync(statePath, "utf-8") : null,
+      displays,
+      primary,
+    );
+    savedBounds = state.bounds;
+    restoreMaximized = state.isMaximized;
+    restoreFullScreen = state.isFullScreen;
+    savedWindowState = extractPersistedStateShape(state);
+  } catch {
+    /* 状态读不到就走默认尺寸，不能挡启动 */
+  }
+
   win = new BrowserWindow({
-    width: 1440,
-    height: 920,
+    x: savedBounds.x,
+    y: savedBounds.y,
+    width: savedBounds.width,
+    height: savedBounds.height,
     /**
      * 允许缩到较小尺寸并自适应：CSS 在 1180 / 980 两个断点收窄侧栏与
      * 面板。之前 minWidth 1100 卡死，用户把窗口拉窄到一半就被挡住。
@@ -420,6 +465,13 @@ function createWindow() {
       sandbox: true,
     },
   });
+
+  if (restoreFullScreen) {
+    // 全屏状态单独恢复：setBounds 对全屏窗口无效
+    win.once("ready-to-show", () => void win?.setFullScreen(true));
+  } else if (restoreMaximized) {
+    win.maximize();
+  }
 
   /**
    * ⚠️ `--view=1` 必须**转成 URL query** 才能被渲染层看见。
@@ -472,7 +524,13 @@ function createWindow() {
    */
   win.once("ready-to-show", () => {
     if (process.platform === "darwin") app.dock?.show();
-    placeOnVisibleDisplay();
+    /**
+     * 记忆窗口位置后不再无条件强制居中 —— 否则用户记住的位置每次
+     * 启动都被冲掉（正是"重开感觉不对"的另一半原因）。
+     * resolveWindowState 已做离屏兜底（不在任何屏 → 居中），
+     * 这里只处理"落在可见屏但越出工作区边缘"的裁剪，正常情况零操作。
+     */
+    clampWindowIntoWorkArea();
     win?.show();
     win?.focus();
     win?.moveTop();
@@ -504,6 +562,20 @@ function createWindow() {
   win.on("hide", () => logWindow("hide"));
   win.on("minimize", () => logWindow("minimize"));
   win.on("closed", () => logWindow("closed"));
+  /**
+   * 窗口状态持久化：resize/move/maximize/unmaximize/fullscreen 各事件
+   * 只标脏，真正写盘走 400ms debounce —— 拖窗口会连发上百个 move，
+   * 同步 fs 每次都写会把拖动卡成幻灯片。
+   * close 时同步补一次（flush），正常退出路径一定有最终状态。
+   */
+  // BrowserWindow.on 按事件名逐个重载，联合类型过不了类型检查 → 逐个注册
+  win.on("resize", () => scheduleWindowStateSave());
+  win.on("move", () => scheduleWindowStateSave());
+  win.on("maximize", () => scheduleWindowStateSave());
+  win.on("unmaximize", () => scheduleWindowStateSave());
+  win.on("enter-full-screen", () => scheduleWindowStateSave());
+  win.on("leave-full-screen", () => scheduleWindowStateSave());
+  win.on("close", () => flushWindowStateSave());
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
     appendFile(
       `did-fail-load code=${code} desc=${desc} url=${url}\n`,
@@ -530,6 +602,10 @@ function appendFile(line: string): void {
  * 36,38，而这块区域属于已经不在当前 Space 的显示器，macOS 仍会把窗口
  * 画在用户看不见的地方。这里选光标所在屏，没有光标就选主屏，并且
  * 窗口比工作区大时先缩小再居中。
+ *
+ * ⚠️ 2026-11-09 起不再在每次启动时无条件调用（会冲掉用户记住的位置）。
+ * 启动路径改用 clampWindowIntoWorkArea：仅当窗口越出所在屏工作区时裁剪。
+ * placeOnVisibleDisplay 保留给"显式要求居中"的调用方（诊断/恢复场景）。
  */
 function placeOnVisibleDisplay(): void {
   const w = win;
@@ -550,6 +626,72 @@ function placeOnVisibleDisplay(): void {
     `place cursor=${cursor.x},${cursor.y} display=${area.x},${area.y} ${area.width}x${area.height} ` +
       `window=${width}x${height}\n`,
   );
+}
+
+/* ─────────── 窗口状态持久化（WorkBuddy window-state.json 方案） ─────────── */
+
+/** 上一次成功读到的状态（用于全屏时沿用 isFullScreen，见 extractWindowState）。 */
+let savedWindowState: StateFileShape | null = null;
+let windowStateSaveTimer: NodeJS.Timeout | null = null;
+
+function windowStateFilePath(): string {
+  return path.join(app.getPath("userData"), "window-state.json");
+}
+
+function extractPersistedStateShape(state: {
+  bounds: WinBounds;
+  isMaximized: boolean;
+  isFullScreen: boolean;
+}): StateFileShape {
+  return {
+    version: 2,
+    bounds: state.bounds,
+    isMaximized: state.isMaximized,
+    isFullScreen: state.isFullScreen,
+  };
+}
+
+function scheduleWindowStateSave(): void {
+  if (windowStateSaveTimer) clearTimeout(windowStateSaveTimer);
+  windowStateSaveTimer = setTimeout(flushWindowStateSave, 400);
+}
+
+/** 同步写窗口状态。失败静默：状态文件不是关键数据，不挡任何路径。 */
+function flushWindowStateSave(): void {
+  if (windowStateSaveTimer) {
+    clearTimeout(windowStateSaveTimer);
+    windowStateSaveTimer = null;
+  }
+  const w = win;
+  if (!w) return;
+  try {
+    const shape = extractWindowState(w, savedWindowState ?? undefined);
+    if (!shape) return;
+    savedWindowState = shape;
+    fs.mkdirSync(path.dirname(windowStateFilePath()), { recursive: true });
+    fs.writeFileSync(windowStateFilePath(), JSON.stringify(shape));
+  } catch {
+    /* 尽力而为 */
+  }
+}
+
+/**
+ * 启动时把窗口夹回它所在屏的工作区（只裁越界，不居中）。
+ * resolveWindowState 已保证 bounds 与某块屏相交；这里处理"相交但半个
+ * 窗身在屏外"的边缘情况（例如拖到两块屏之间后拔掉一块）。
+ */
+function clampWindowIntoWorkArea(): void {
+  const w = win;
+  if (!w || w.isMaximized() || w.isFullScreen()) return;
+  const b = w.getBounds();
+  const display = screen.getDisplayMatching(b);
+  const area = display.workArea;
+  const nx = Math.max(area.x, Math.min(b.x, area.x + area.width - b.width));
+  const ny = Math.max(area.y, Math.min(b.y, area.y + area.height - b.height));
+  if (nx !== b.x || ny !== b.y) {
+    w.setBounds({ x: nx, y: ny, width: b.width, height: b.height });
+    appendFile(`clamp ${b.x},${b.y} -> ${nx},${ny}\n`);
+  }
 }
 
 function logWindow(tag: string): void {
