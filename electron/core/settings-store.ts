@@ -373,7 +373,11 @@ export const DEFAULT_SETTINGS: Settings = {
       tone: "amber",
     },
   ],
-  ui: { navOpen: true, inspectorOpen: true, compact: false },
+  /**
+   * inspectorOpen 默认 false（2026-11-09 用户要求）：右侧执行面板打开后
+   * 不自动展开，用户想看自己点顶栏按钮展开。navOpen（左侧导航）保持 true。
+   */
+  ui: { navOpen: true, inspectorOpen: false, compact: false },
   /** 自治度默认「谨慎」：只读放行，写/执行/会话外都问。 */
   policy: structuredClone(DEFAULT_POLICY),
   /**
