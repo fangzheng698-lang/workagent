@@ -159,10 +159,31 @@ if ((await profileBtn.count()) === 1) {
 
 /* ⑧ 右侧面板 */
 await nav("新建任务");
-check("执行面板存在", (await count(".inspector")) === 1);
-t = await text();
-check("右栏不再常驻 bash 未接入 sandbox", !t.includes("未接入 sandbox"));
-check("面板有证据链区块", t.includes("证据链") || t.includes("证据"));
+/**
+ * `bf85814` 起右侧执行面板**默认收起**（用户手动展开并记忆）。
+ * 原断言「一进页面就有 .inspector」与这个行为相冲突，会永久假红。
+ *
+ * 改成验证真实契约的两半：
+ *   1. 默认收起 —— 不该常驻占位；
+ *   2. 点顶栏 .inspector-toggle 能展开 —— 面板本身没被删。
+ * 只删断言等于放弃这块覆盖，只留展开又会漏掉"默认又变回常驻"的回归。
+ */
+const collapsedByDefault = (await count(".inspector")) === 0;
+check("执行面板默认收起", collapsedByDefault);
+const toggle = page.locator(".inspector-toggle").first();
+if ((await toggle.count()) > 0) {
+  await toggle.click();
+  await page.waitForTimeout(400);
+  check("点顶栏按钮能展开执行面板", (await count(".inspector")) === 1);
+  t = await text();
+  check("右栏不再常驻 bash 未接入 sandbox", !t.includes("未接入 sandbox"));
+  check("面板有证据链区块", t.includes("证据链") || t.includes("证据"));
+  /* 收回，别把展开态留给后面的用例 */
+  await toggle.click();
+  await page.waitForTimeout(300);
+} else {
+  check("点顶栏按钮能展开执行面板", false, "找不到 .inspector-toggle");
+}
 
 /* ⑨ 专家页·技能 tab：技能必须有真实空态，不能画假条目 */
 await nav("专家·工具·技能");

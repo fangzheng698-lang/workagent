@@ -10,11 +10,11 @@
  *
  * ## 验证什么
  *
- *   · package.json 的 name/productName/appId 是否已改
+ *   · package.json 的 name/appId 是否为 cortex、productName 是否为品牌名「聆析」
  *   · 运行时 userData 是否解析到 `<HOME>/cortex`
  *   · 旧目录的 cerebro-settings.json 是否被**复制**到新目录（数据不丢）
  *   · 旧目录是否仍存在（复制而非搬移 → 可回滚）
- *   · 窗口/页面标题是否为 Cortex
+ *   · 窗口/页面标题是否为品牌名「聆析」
  */
 import { _electron as electron } from "playwright";
 import * as path from "node:path";
@@ -34,18 +34,34 @@ delete cleanEnv.ELECTRON_RUN_AS_NODE;
 /* ── 先验 package.json：这是 userData 路径与产物名的唯一来源 ── */
 const pkg = JSON.parse(fs.readFileSync("package.json", "utf-8"));
 check("package.json name 已改为 cortex", pkg.name === "cortex", `name=${pkg.name}`);
-check("productName 已改为 Cortex", pkg.build?.productName === "Cortex", `productName=${pkg.build?.productName}`);
+/**
+ * 品牌名是**聆析**（2026-11-09 用户确认）。
+ *
+ * 这个门禁最初诞生于"cortex 改名工程"，当时假设产品名也要改成 Cortex；
+ * 用户后来明确品牌名保持「聆析」，而 name/appId 用 cortex 做技术标识。
+ * 两者是不同层面的东西：name/appId 进磁盘路径与签名（要稳、要窄），
+ * productName/窗口标题是给人看的（用品牌名）。
+ * 断言跟着改成品牌名，否则永久假红。
+ */
+check("productName 是品牌名「聆析」", pkg.build?.productName === "聆析", `productName=${pkg.build?.productName}`);
 check("appId 已改为 dev.cortex.desktop", pkg.build?.appId === "dev.cortex.desktop", `appId=${pkg.build?.appId}`);
 
 /**
- * 隔离根：用 Electron 原生的 `--user-data-dir` 开关。
+ * 隔离根：走 `CEREBRO_USER_DATA` 环境变量。
  *
- * ⚠️ 不要试图改 HOME 来偏移 userData —— 实测无效：Chromium 走的是
- * 系统真实的 `~/Library/Application Support`，改 HOME 环境变量它不认。
- * 结果就是测试写进了用户真实目录（还触发一堆沙箱删除拦截）。
+ * ⚠️ 不要用 `--user-data-dir`，也不要改 HOME。
  *
- * 但 `--user-data-dir` 会让 **新旧两个目录都** 落在隔离根里，
- * 这样迁移逻辑（找同级的 `cerebro-desktop`）依然能走到。
+ *   · 改 HOME 无效：Chromium 走系统真实的 ~/Library/Application Support，
+ *     不认 HOME，结果测试写进用户真实目录。
+ *   · **`--user-data-dir` 也无效**（2026-11-09 实测）：`main.ts` 启动时若
+ *     拿到 CEREBRO_USER_DATA 就 `app.setPath("userData", ...)`，而
+ *     bootstrap 的"迁移到 cortex 目录"逻辑走的是 app.getPath("userData")
+ *     —— 命令行参数会被 setPath 之后的解析覆盖，最终仍落到真实目录，
+ *     迁移断言全部失败（4 项红），且顺带污染了用户的 cerebro-settings.json。
+ *
+ * 所以唯一可靠的口子是 `CEREBRO_USER_DATA` 指向隔离根。
+ * 旧目录放在它**同级**（`path.dirname(target)/cerebro-desktop`），
+ * 迁移逻辑才找得到。
  */
 const FAKE_HOME = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-rename-"));
 const UD_ROOT = path.join(FAKE_HOME, "ud");
@@ -73,14 +89,23 @@ const app = await electron.launch({
   executablePath: ELECTRON_BIN,
   args: [
     path.resolve("."),
-    `--user-data-dir=${UD_ROOT}`,
     "--enable-logging", "--disable-gpu", "--disable-software-rasterizer", "--disable-dev-shm-usage", "--no-sandbox",
   ],
   env: {
     ...cleanEnv,
     CEREBRO_DISABLE_CHROMIUM_SANDBOX: "1",
     CEREBRO_ALLOW_MULTI_INSTANCE: "1",
-    // 刻意不设 CEREBRO_USER_DATA：要走默认路径才能验迁移
+    /**
+     * ★ 隔离根必须走这个环境变量（bootstrap.cjs 里 app.setPath("userData")）。
+     * `--user-data-dir` 完全无效：bootstrap 会无条件把 userData 钉成
+     * `{appData}/cortex` 或 CEREBRO_USER_DATA，命令行参数被覆盖。
+     *
+     * 但设了 CEREBRO_USER_DATA 后 migrateLegacyUserData 默认直接跳过，
+     * 迁移就测不到了 —— 而迁移恰恰不能在真实目录上验（会改用户配置）。
+     * 所以用 FORCE_MIGRATE 明确要求「隔离目录也照常跑迁移」。
+     */
+    CEREBRO_USER_DATA: UD_ROOT,
+    CEREBRO_USER_DATA_FORCE_MIGRATE: "1",
     CEREBRO_TENANT_ID: "tenant-east-gov",
     CEREBRO_CONVERSATION_ID: `rename-${Date.now()}`,
     CEREBRO_WORKSPACE_HOST: path.join(FAKE_HOME, "ws"),
@@ -99,8 +124,8 @@ const info = await page.evaluate(async () => {
 const winTitle = await app.evaluate(async ({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.getTitle());
 
 console.log("");
-check("窗口标题是 Cortex", winTitle === "Cortex", `title=${winTitle}`);
-check("页面 title 是 Cortex", info.title === "Cortex", `document.title=${info.title}`);
+check("窗口标题是品牌名「聆析」", winTitle === "聆析", `title=${winTitle}`);
+check("页面 title 是品牌名「聆析」", info.title === "聆析", `document.title=${info.title}`);
 /** macOS 上 /var 实际是 /private/var 的软链：比较路径前必须归一化，否则误报。 */
 const realpath = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
 check(

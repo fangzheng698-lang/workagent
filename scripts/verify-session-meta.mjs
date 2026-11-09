@@ -273,8 +273,23 @@ check("★ 侧栏三段互斥，运行中不再单独成组", () => {
    */
   assert.doesNotMatch(src, /data-lane="live"/, "运行中独立分组没删干净");
   assert.doesNotMatch(src, /lanes\.live/, "仍在渲染运行中区块");
-  assert.match(src, /title="运行中"/, "行内运行中状态点不能丢");
-  assert.match(src, /title="需要确认"/, "行内等确认状态点不能丢");
+  /**
+   * 状态点必须带文字，但**文案已经收敛进 rowWaitTitle**（f2d73db）。
+   *
+   * 原断言找字面量 `title="运行中"`；现在 App.tsx 写的是
+   * `title={rowWaitTitle(c.id, "working")}`，函数内部才对非当前会话
+   * 返回字面量「运行中」/「需要确认」。字符串匹配从此永久假红。
+   *
+   * 所以要验的是三件事，而不是某个 JSX 写法：
+   *   1. 状态点仍然走 helper（不是裸 span）；
+   *   2. helper 里确实产出这两句中文（状态是文字，不是纯色点）；
+   *   3. 两种态都覆盖到（confirming / working）。
+   */
+  assert.match(src, /rowWaitTitle\(/, "状态点必须带文字（走 rowWaitTitle）");
+  assert.match(src, /"运行中"/, "helper 里必须有「运行中」文案");
+  assert.match(src, /"需要确认"/, "helper 里必须有「需要确认」文案");
+  assert.match(src, /rowWaitTitle\(c\.id, "confirming"\)/, "等确认态要接到 helper");
+  assert.match(src, /rowWaitTitle\(c\.id, "working"\)/, "运行态要接到 helper");
   /*
    * 回到原分组后，运行中会话不能被「同一天的空会话」折叠成
    * 「展开 N 个」按钮藏起来 —— 那样用户就看不到状态点了。
