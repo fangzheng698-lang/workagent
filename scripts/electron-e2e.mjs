@@ -34,6 +34,36 @@ const E2E_USER_DATA = path.join(os.tmpdir(), `cerebro-e2e-${RUN_ID}`);
 const E2E_WORKSPACE = path.join(os.tmpdir(), `cerebro-e2e-ws-${RUN_ID}`);
 
 /**
+ * 真实模型模式：CEREBRO_E2E_EXPECT_MODEL=1 时，从**主 userData** 的
+ * cerebro-settings.json 读用户已配的 gateway，预写进 e2e 专属 userData——
+ * settings-store 启动时从那里加载，markdown 三连等模型依赖断言从 SKIP
+ * 转硬断言。只复制 baseUrl/model/apiKey 三个字段，key 不落日志。
+ * 未设该开关或主配置无 gateway 时保持原样（SKIP 模式）。
+ */
+if (process.env.CEREBRO_E2E_EXPECT_MODEL === "1") {
+  try {
+    // 脚本跑在 Node 侧（无 electron app 对象），userData 固定为
+    // ~/Library/Application Support/cortex（Electron macOS 默认）。
+    const mainSettingsPath = path.join(
+      os.homedir(), "Library", "Application Support", "cortex", "cerebro-settings.json",
+    );
+    const mainSettings = JSON.parse(fs.readFileSync(mainSettingsPath, "utf-8"));
+    if (mainSettings?.gateway?.baseUrl && mainSettings.gateway.apiKey) {
+      fs.mkdirSync(E2E_USER_DATA, { recursive: true });
+      fs.writeFileSync(
+        path.join(E2E_USER_DATA, "cerebro-settings.json"),
+        JSON.stringify({ gateway: mainSettings.gateway }, null, 2),
+      );
+      console.log(`[e2e] 真实模型模式：gateway=${mainSettings.gateway.model}（key 不落日志）`);
+    } else {
+      console.warn("[e2e] 真实模型模式开启但主配置无 gateway，回退 SKIP 模式");
+    }
+  } catch (e) {
+    console.warn(`[e2e] 读取主配置失败（回退 SKIP 模式）：${e.message}`);
+  }
+}
+
+/**
  * ★ 本机环境里 ELECTRON_RUN_AS_NODE=1 会让 Electron 退化成纯 Node：
  * process.type 变 undefined、require("electron") 返回 npm 包路径字符串，
  * 窗口根本不会创建 —— 症状是 Playwright 报 "Process failed to launch!"。
