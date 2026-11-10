@@ -25,7 +25,7 @@ import test from "node:test";
 const dir = mkdtempSync(path.join(tmpdir(), "verify-sum-"));
 const outfile = path.join(dir, "summarize.mjs");
 await build({
-  entryPoints: [path.resolve("electron/agents/summarize.ts")],
+  entryPoints: [path.resolve("electron/core/agents/summarize.ts")],
   bundle: true,
   format: "esm",
   platform: "node",

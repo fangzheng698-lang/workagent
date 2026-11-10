@@ -36,7 +36,7 @@ import test from "node:test";
 const dir = mkdtempSync(path.join(tmpdir(), "verify-shape-"));
 const outfile = path.join(dir, "shape.mjs");
 await build({
-  entryPoints: [path.resolve("electron/agents/shape.ts")],
+  entryPoints: [path.resolve("electron/core/agents/shape.ts")],
   bundle: true,
   format: "esm",
   platform: "node",
@@ -328,7 +328,7 @@ await test("前端不会把「不该拆」当失败重试，而是改走普通�
  * 旧行为就会悄悄回来 —— 而这类回退不会报错，只会让 token 悄悄变多。
  */
 await test("looksUnderSplit 已废弃，不得再被调用", () => {
-  const runnerSrc = strip(readFileSync(path.resolve("electron/agents/runner.ts"), "utf8"));
+  const runnerSrc = strip(readFileSync(path.resolve("electron/core/agents/runner.ts"), "utf8"));
   /* 跳过它自己的定义行，只找调用。 */
   const calls = [...runnerSrc.matchAll(/looksUnderSplit\s*\(/g)];
   assert.equal(
@@ -347,7 +347,7 @@ await test("looksUnderSplit 已废弃，不得再被调用", () => {
  * 打回机制仍然保留，但理由必须是"逻辑矛盾"，不是"拆得不够多"。
  */
 await test("依赖不再打回，交给调度器等待前置", () => {
-  const runnerSrc = strip(readFileSync(path.resolve("electron/agents/runner.ts"), "utf8"));
+  const runnerSrc = strip(readFileSync(path.resolve("electron/core/agents/runner.ts"), "utf8"));
   assert.ok(
     !/parallelWithDeps\s*\(/.test(runnerSrc),
     "并行与依赖不再是矛盾：调度器会等前置完成",

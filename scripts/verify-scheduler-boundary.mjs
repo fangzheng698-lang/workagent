@@ -47,7 +47,7 @@ async function bundle(entry, name) {
   return outfile;
 }
 
-const runnerOut = await bundle("electron/agents/runner.ts", "runner.mjs");
+const runnerOut = await bundle("electron/core/agents/runner.ts", "runner.mjs");
 const mod = await import(`file://${runnerOut}?t=${Date.now()}`);
 rmSync(dir, { recursive: true, force: true });
 

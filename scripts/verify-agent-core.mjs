@@ -56,10 +56,10 @@ const bundle = (entry, outName) => {
   return out;
 };
 
-const guardrailsUrl = pathToFileURL(bundle("electron/agents/guardrails.ts", "guardrails.mjs")).href;
-const schedulerUrl = pathToFileURL(bundle("electron/agents/scheduler.ts", "scheduler.mjs")).href;
-const promptUrl = pathToFileURL(bundle("electron/agents/orchestrator-prompt.ts", "prompt.mjs")).href;
-const protocolUrl = pathToFileURL(bundle("electron/agents/protocol.ts", "protocol.mjs")).href;
+const guardrailsUrl = pathToFileURL(bundle("electron/core/agents/guardrails.ts", "guardrails.mjs")).href;
+const schedulerUrl = pathToFileURL(bundle("electron/core/agents/scheduler.ts", "scheduler.mjs")).href;
+const promptUrl = pathToFileURL(bundle("electron/core/agents/orchestrator-prompt.ts", "prompt.mjs")).href;
+const protocolUrl = pathToFileURL(bundle("electron/core/agents/protocol.ts", "protocol.mjs")).href;
 
 const { ConcurrencyGate, CircuitBreaker, BoundaryGuard, checkAcceptanceFeasible } = await import(guardrailsUrl);
 const { runSupervisor, runPeer, runPipeline } = await import(schedulerUrl);

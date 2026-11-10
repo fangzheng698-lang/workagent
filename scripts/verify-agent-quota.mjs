@@ -28,7 +28,7 @@ import test from "node:test";
 const dir = mkdtempSync(path.join(tmpdir(), "verify-quota-"));
 const outfile = path.join(dir, "quota.mjs");
 await build({
-  entryPoints: [path.resolve("electron/agents/quota.ts")],
+  entryPoints: [path.resolve("electron/core/agents/quota.ts")],
   bundle: true, format: "esm", platform: "node", outfile, logLevel: "silent",
 });
 const Q = await import(`file://${outfile}?t=${Date.now()}`);
@@ -239,7 +239,7 @@ await test("主进程入口真的用配额算 workerCount（不再硬编码 3）
  * 调度器不看就全白费。这类"算出来了但下游不用"是假接线的高发形态。
  */
 await test("调度器的并发必须被配额夹住（不是直接用模型填的值）", () => {
-  const runnerSrc = strip(readFileSync(path.resolve("electron/agents/runner.ts"), "utf8"));
+  const runnerSrc = strip(readFileSync(path.resolve("electron/core/agents/runner.ts"), "utf8"));
   assert.ok(/resolveLimits\s*\(/.test(runnerSrc), "runner 必须读配额");
   assert.ok(
     !/maxConcurrency:\s*p\.concurrency\s*,/.test(runnerSrc),
@@ -265,7 +265,7 @@ await test("调度器的并发必须被配额夹住（不是直接用模型填�
  *   · 空值时回落到 `quotaMax` 而不是写死 3（否则配额被绕开）
  */
 await test("并发夹持表达式必须真的引用 quotaMax（读源码，不复算公式）", () => {
-  const runnerSrc = strip(readFileSync(path.resolve("electron/agents/runner.ts"), "utf8"));
+  const runnerSrc = strip(readFileSync(path.resolve("electron/core/agents/runner.ts"), "utf8"));
   const m = runnerSrc.match(/const effectiveConcurrency\s*=\s*Math\.max\(([\s\S]{0,320}?)\);/);
   assert.ok(m, "应能找到 effectiveConcurrency 的赋值表达式");
   const expr = m[1];

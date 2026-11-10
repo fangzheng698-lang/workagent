@@ -13,7 +13,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "verify-step-hold-"));
 const outfile = path.join(dir, "scheduler.mjs");
 await build({
-  entryPoints: [path.join(root, "electron/agents/scheduler.ts")],
+  entryPoints: [path.join(root, "electron/core/agents/scheduler.ts")],
   bundle: true,
   format: "esm",
   platform: "node",
@@ -94,21 +94,21 @@ check("前置失败要显式说失败，不说还在等待", () => {
 });
 
 check("计划校验会保留 dependsOn，不在入口丢掉", () => {
-  const src = read("electron/agents/orchestrator-prompt.ts");
+  const src = read("electron/core/agents/orchestrator-prompt.ts");
   assert.match(src, /dependsOn\?: string\[\]/);
   assert.match(src, /dependsOn && dependsOn\.length > 0 \? \{ dependsOn \}/);
   assert.match(src, /dependsOn 必须是非空字符串数组/);
 });
 
 check("死代码 planToTopology 已移除，不得复活", () => {
-  const src = read("electron/agents/pi-runner.ts");
+  const src = read("electron/core/agents/pi-runner.ts");
   assert.doesNotMatch(src, /planToTopology/);
   /* 真实链路只认计划里声明的拓扑；改判逻辑在 runner 里，不存在第二份。 */
-  assert.match(read("electron/agents/runner.ts"), /const topology = req\.forceTopology \?\? p\.topology/);
+  assert.match(read("electron/core/agents/runner.ts"), /const topology = req\.forceTopology \?\? p\.topology/);
 });
 
 check("调度器只在真有依赖时走依赖门，无依赖仍走原队列", () => {
-  const src = read("electron/agents/scheduler.ts");
+  const src = read("electron/core/agents/scheduler.ts");
   assert.match(src, /const hasDeps = subtasks\.some\(\(task\) => \(task\.dependsOn\?\.length \?\? 0\) > 0\)/);
   assert.match(src, /if \(!hasDeps\) \{[\s\S]{0,240}taskQueue\.shift\(\)/);
   assert.match(src, /releaseReady\(pending, doneTitles, failedTitles\)/);
