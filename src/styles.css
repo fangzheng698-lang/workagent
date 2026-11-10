@@ -4929,3 +4929,27 @@ body { min-width: 0; min-height: 560px; }
 
 /* 头像菜单里的账户区（ADR-0016）：与上面分组之间一条细线 */
 .avatar-menu-sep { height: 1px; background: #eef2f9; margin: 6px 2px 2px; }
+
+/* ─────────── 账户管理（ADR-0016 P2） ───────────
+ * 设置 · 个人主页里的改名/改密码行：输入与按钮同一行，
+ * 按钮右对齐且不随输入框拉伸（否则窄面板里按钮会被挤成方块）。
+ */
+.inline-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.inline-form > input { flex: 1; min-width: 140px; }
+.inline-form > .secondary-button { flex: none; white-space: nowrap; }
+/* 破坏性操作：红字描边，与普通次要按钮区分开 */
+.secondary-button.danger { color: #c0433f; border-color: #f0cccc; }
+.secondary-button.danger:hover:not(:disabled) { background: #fff6f6; border-color: #e6a9a6; }
+.secondary-button:disabled { opacity: .45; cursor: default; }
+
+/* ─────────── 账户管理（ADR-0016 P2） ───────────
+ * 设置 · 个人主页里的改名/改密码行：输入与按钮同一行，
+ * 按钮右对齐且不随输入框拉伸（否则窄面板里按钮会被挤成方块）。
+ */
+.inline-form { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.inline-form > input { flex: 1; min-width: 140px; }
+.inline-form > .secondary-button { flex: none; white-space: nowrap; }
+/* 破坏性操作：红字描边，与普通次要按钮区分开 */
+.secondary-button.danger { color: #c0433f; border-color: #f0cccc; }
+.secondary-button.danger:hover:not(:disabled) { background: #fff6f6; border-color: #e6a9a6; }
+.secondary-button:disabled { opacity: .45; cursor: default; }
