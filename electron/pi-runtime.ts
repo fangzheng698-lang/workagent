@@ -895,6 +895,15 @@ export class PiRuntime {
   private unsubscribe: (() => void) | null = null;
   private opts: RuntimeOptions;
   private emit: (e: RuntimeEvent) => void;
+  /**
+   * 最近一次 runtime 事件的时间戳（emit 统一刷新）。
+   *
+   * 与 lastActivityAt 的区别：lastActivityAt 只在 prompt() 开头写一次，
+   * 长静默的执行里它不更新；lastEventAt 覆盖所有出站事件（流片段、
+   * 工具开始/结束、重试进度）。僵死判定要的是"事件流还有没有动静"，
+   * 必须用它。
+   */
+  private lastEventAt: number | null = null;
 
   /** 供 task_list 工具读取**当前会话**的清单（工具执行在扩展闭包里，不能直接碰字段）。 */
   taskListState(): TaskListState {
@@ -1470,7 +1479,14 @@ export class PiRuntime {
 
   constructor(opts: RuntimeOptions, emit: (e: RuntimeEvent) => void) {
     this.opts = opts;
-    this.emit = emit;
+    /**
+     * 包装事件出口：所有出站事件统一刷新 lastEventAt。
+     * 僵死判定（staleExecuting）依赖这里的心跳，不能只在个别事件里手写。
+     */
+    this.emit = (e: RuntimeEvent) => {
+      this.lastEventAt = Date.now();
+      emit(e);
+    };
     /**
      * 策略先过一遍 sanitize：启动参数来自 IPC，可能是脏的。
      * sanitizePolicy 会把 external 强制写回 ask（会话外只能人点），
@@ -1586,7 +1602,11 @@ export class PiRuntime {
 
   /** 切回这条会话时换事件出口。停放期间的事件不能画进当前画面。 */
   setEventSink(emit: (e: RuntimeEvent) => void): void {
-    this.emit = emit;
+    /* 同构造函数：换出口也要保住 lastEventAt 心跳，否则停放会话的僵死判定失效。 */
+    this.emit = (e: RuntimeEvent) => {
+      this.lastEventAt = Date.now();
+      emit(e);
+    };
   }
 
   /**
@@ -4614,6 +4634,49 @@ export class PiRuntime {
       || session?.isBashRunning === true
       || session?.isRetrying === true
       || session?.hasPendingBashMessages === true;
+  }
+
+  /**
+   * 执行疑似僵死：声称在跑，但事件流长时间没有任何动静。
+   *
+   * ## 为什么需要（2026-11-10 实测故障）
+   *
+   * 网关把请求收下后既不返回也不断开（上游挂起），SDK 的 HTTP 空闲超时
+   * 要等 5 分钟才断；断开前 `taskLive` / `isStreaming` 恒为 true，
+   * `anyRuntimeBusy()` 就恒真 —— 设置页「保存并重启」永远被
+   * 「还有会话在执行」挡住，用户只能重启整个应用。
+   *
+   * 判据用「执行中但最近一次事件/活动时间超过阈值」。lastEventAt 由
+   * emit() 统一刷新，任何流片段、工具事件、重试进度都算动静；
+   * 静默挂起（一个事件都不来）才会命中。阈值 3 分钟：比 SDK 5 分钟
+   * 空闲超时短，保证 watchdog 先于超时发现僵死。
+   */
+  static STALE_EXECUTING_MS = 3 * 60 * 1000;
+
+  staleExecuting(): boolean {
+    if (!this.sessionExecuting()) return false;
+    const last = this.lastEventAt ?? this.lastActivityAt;
+    if (!last) return false;
+    return Date.now() - last > PiRuntime.STALE_EXECUTING_MS;
+  }
+
+  /**
+   * 强制收尾一条僵死的执行。
+   *
+   * abort() 会清 taskLive、abort bash 与 SDK agent run。流挂着时 SDK
+   * 的 abort 也能把挂起的请求掐掉（AbortController 传播到 fetch），
+   * agent_settled 事件随之到来，事件流自然恢复。
+   * 返回 true 表示确实处理了一条僵死执行。
+   */
+  async abortIfStale(): Promise<boolean> {
+    if (!this.staleExecuting()) return false;
+    console.warn(`[cerebro] 会话 ${this.opts.conversationId} 执行疑似僵死（超过 ${PiRuntime.STALE_EXECUTING_MS / 1000}s 无事件），自动中止以解除门禁`);
+    try {
+      await this.abort();
+    } catch (e) {
+      console.warn(`[cerebro] 僵死中止失败（忽略）：${(e as Error).message}`);
+    }
+    return true;
   }
 
   /**
