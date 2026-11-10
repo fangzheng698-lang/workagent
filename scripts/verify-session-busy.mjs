@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const runtime = fs.readFileSync(path.join(root, "electron/pi-runtime.ts"), "utf8");
-const provider = fs.readFileSync(path.join(root, "electron/cerebro/custom-provider.ts"), "utf8");
+const provider = fs.readFileSync(path.join(root, "electron/core/custom-provider.ts"), "utf8");
 const models = JSON.parse(fs.readFileSync(path.join(root, "config/models.json"), "utf8"));
 
 function sliceFn(src, name) {
@@ -134,6 +134,46 @@ test("中止只打当前正在看的会话，历史可按会话只读", () => {
   assert.doesNotMatch(sliceFn(runtime, "export function readConversationHistory"), /SessionManager/);
 });
 
+/**
+ * 2026-11-10 实测故障：网关把请求收下后既不返回也不断开，SDK 要等
+ * 5 分钟 HTTP 空闲超时才断，期间 taskLive 恒 true。用户改模型配置点
+ * 「保存并重启」永远被「还有会话在执行」挡住，只能重启整个应用。
+ *
+ * 修复形态（缺一不可，守卫按形态守）：
+ *   1. runtime 有 staleExecuting / abortIfStale（基于事件心跳的僵死判定与自救）
+ *   2. 事件出口统一刷新 lastEventAt（构造与 setEventSink 两处都要包）
+ *   3. handlePiStart 的网关重建门禁先跑 abortIfStale 再判忙
+ */
+test("僵死执行有事件心跳判定，网关重建前先自救", () => {
+  /* ① 僵死判定与自救方法存在，且判据是事件心跳而不是凭空猜 */
+  const staleFn = sliceFn(runtime, "staleExecuting(): boolean");
+  assert.match(staleFn, /this\.sessionExecuting\(\)/, "僵死判定必须先确认执行态");
+  assert.match(staleFn, /lastEventAt/, "僵死判定必须基于事件心跳 lastEventAt");
+  const abortStaleFn = sliceFn(runtime, "async abortIfStale()");
+  assert.match(abortStaleFn, /staleExecuting\(\)/);
+  assert.match(abortStaleFn, /await this\.abort\(\)/, "自救必须走 abort（清 taskLive + 掐挂起请求）");
+
+  /* ② 事件出口两处都刷新心跳：构造注入与 setEventSink 换出口 */
+  const ctorAt = runtime.indexOf("constructor(opts: RuntimeOptions");
+  assert.notEqual(ctorAt, -1);
+  const ctorBody = runtime.slice(ctorAt, ctorAt + 600);
+  assert.match(ctorBody, /lastEventAt = Date\.now\(\)/, "构造注入的 emit 必须包装刷新 lastEventAt");
+  const sinkAt = runtime.indexOf("setEventSink(emit");
+  assert.notEqual(sinkAt, -1);
+  const sinkBody = runtime.slice(sinkAt, sinkAt + 500);
+  assert.match(sinkBody, /lastEventAt = Date\.now\(\)/, "setEventSink 换出口也必须保住 lastEventAt 心跳");
+
+  /* ③ 网关重建门禁：先僵死自救，再判忙 */
+  const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
+  const start = main.indexOf("const handlePiStart");
+  const body = main.slice(start, start + 6000);
+  const staleAt = body.indexOf("abortIfStale()");
+  const busyAt = body.indexOf("if (anyRuntimeBusy())");
+  assert.ok(staleAt !== -1, "网关重建门禁必须先跑僵死自救");
+  assert.ok(busyAt !== -1, "网关重建门禁仍要保留忙态拦截");
+  assert.ok(staleAt < busyAt, "自救必须发生在忙态拦截之前");
+});
+
 test("侧栏状态是文字，不是只有色点", () => {
   const app = fs.readFileSync(path.join(root, "src/App.tsx"), "utf8");
   const code = app
@@ -158,7 +198,7 @@ test("窗口按模型走：端点优先，规格表其次，未知不猜", async
   assert.doesNotMatch(runtime, /contextWindow:\s*128000/);
   assert.match(runtime, /fetchModelWindow\(/);
   assert.match(runtime, /writeBaizhiProvider\(/);
-  const { resolveContextWindow, endpointEntryForModel } = await import("../electron/cerebro/custom-provider.ts");
+  const { resolveContextWindow, endpointEntryForModel } = await import("../electron/core/custom-provider.ts");
   const body = {
     data: [
       { id: "vendor/qwen-plus", context_length: 262144, max_output_tokens: 8192 },

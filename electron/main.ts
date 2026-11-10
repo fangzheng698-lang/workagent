@@ -1432,10 +1432,32 @@ app.whenReady().then(async () => {
         const nextSig = gatewaySignature(settings.gateway ?? null);
         const gatewayChanged = nextSig !== appliedGatewaySignature;
         if (gatewayChanged) {
+          /**
+           * 僵死兜底（2026-11-10 实测故障）：
+           *
+           * 网关收下请求后既不返回也不断开时，SDK 要等 5 分钟 HTTP 空闲
+           * 超时才断，期间 taskLive 恒 true —— 用户改配置点「保存并重启」
+           * 永远被「还有会话在执行」挡住，只能重启整个应用。
+           *
+           * 执行超过 3 分钟没有任何事件的会话按僵死处理：自动 abort 后
+           * 放行重建。真在干活（有事件心跳）的会话仍然拦，错误里带上
+           * 去哪停它的路径。
+           */
+          for (const [key, rt] of [...parked.entries()]) {
+            if (await rt.abortIfStale()) {
+              rt.dispose();
+              parked.delete(key);
+            }
+          }
+          if (runtime && await runtime.abortIfStale()) {
+            runtime.dispose();
+            runtime = null;
+            linkPeers();
+          }
           if (anyRuntimeBusy()) {
             return {
               ok: false as const,
-              error: "新配置已保存，新 Key 已即时生效；但还有会话在执行，模型 / 地址要等它结束后再点一次「保存并重启」",
+              error: "新配置已保存，新 Key 已即时生效；但还有会话正在执行。回到那条会话点停止按钮，或等它结束后再点一次「保存并重启」",
             };
           }
           for (const [key, rt] of [...parked.entries()]) {
