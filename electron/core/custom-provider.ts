@@ -27,7 +27,13 @@ export interface CustomProviderFile {
     models: Array<{
       id: string;
       name: string;
-      reasoning: false;
+      /**
+       * 推理能力。**不能是字面量 false**：这里曾经固定为 `false`，
+       * 于是任何自定义 providerId 下的推理模型都被降级
+       * （SDK 读 `!model.reasoning` 直接只给 thinkingLevel "off"）。
+       * 由 supportsReasoning(model) 按模型名判定。
+       */
+      reasoning: boolean;
       input: ["text"];
       cost: { input: 0; output: 0; cacheRead: 0; cacheWrite: 0 };
       contextWindow: number;
@@ -160,6 +166,80 @@ function matchesPrefix(id: string, prefix: string): boolean {
   return id.startsWith(`${prefix}-`) || id.includes(`/${prefix}-`) || id.startsWith(`${prefix}/`);
 }
 
+/**
+ * 推理模型判定：能力跟着**模型名**走，不跟着 providerId 走。
+ *
+ * ## 为什么（2026-11-10 实测缺陷）
+ *
+ * 生成 provider 目录时原本按 `providerId === "baizhi"` 分流：
+ * 命中走 `writeBaizhiProvider`（`reasoning: true`），否则走
+ * `writeCustomProvider`（`reasoning: false`）。于是同一个 deepseek-flash，
+ * 只要用户把「Provider 标识」从 baizhi 改成中文「百智」（或任何自定义名），
+ * 落盘目录里的推理标记就静默变成 false —— SDK 的
+ * `getSupportedThinkingLevels()` 读到 `!model.reasoning` 会直接返回
+ * `["off"]`，`/thinking` 全部档位失效。用户完全看不出为什么。
+ *
+ * providerId 是**本地注册名**，与模型有没有推理能力毫无关系；
+ * 用它决定能力是把命名当能力。这里改回按模型名判断。
+ *
+ * 只认已知的推理模型前缀。名字认不出时返回 false（保守）：
+ * 错误地宣称支持推理会让 SDK 发 thinkingLevel，不支持的端点可能报错。
+ */
+const REASONING_MODEL_PREFIXES = [
+  "deepseek-reasoner",
+  "deepseek-v4",
+  "deepseek-flash",
+  "deepseek-chat",
+  "glm-5",
+  "glm-4.7",
+  "qwen3",
+  "claude-fable",
+  "claude-mythos",
+  "claude-opus-5",
+  "claude-opus-4",
+  "claude-sonnet-5",
+  "claude-sonnet-4",
+  "claude-haiku-5",
+  "grok-4",
+  "gemini-3",
+  "gemini-2.5",
+  "o1",
+  "o3",
+  "o4",
+] as const;
+
+/**
+ * 推理模型名匹配。
+ *
+ * 不复用上面的 `matchesPrefix`：那个函数是给规格表用的，语义是
+ * 「前缀后必须跟连字符」，`glm-5` 因此匹配不到 `glm-5.2`（点是合法版本分隔符）。
+ * 推理判定要按「名字等于前缀，或在前缀后紧跟 / - . : @ 或结尾」来认。
+ */
+function reasoningNameMatches(id: string, prefix: string): boolean {
+  /*
+   * 允许厂商前缀（`vendor/deepseek-flash`）。与规格表的 `matchesPrefix`
+   * 行为对齐：网关常把模型 id 写成 `厂商/模型`，不能因为多一段前缀就
+   * 把推理能力判丢。
+   */
+  const candidates = [id];
+  const slash = id.lastIndexOf("/");
+  if (slash >= 0) candidates.push(id.slice(slash + 1));
+  return candidates.some((subject) => {
+    if (subject === prefix) return true;
+    if (!subject.startsWith(prefix)) return false;
+    /* 下一字符必须是版本/变体分隔符，避免 deepseek-chatx 这类误命中 */
+    const next = subject[prefix.length];
+    return next === "-" || next === "." || next === ":" || next === "@" || next === "_";
+  });
+}
+
+export function supportsReasoning(model: string): boolean {
+  const id = modelStem(model);
+  if (!id) return false;
+  return REASONING_MODEL_PREFIXES.some((prefix) => reasoningNameMatches(id, prefix));
+}
+
+
 /** 按官方规格表匹配。前缀最长的先中。对不上返回 null。 */
 export function catalogWindowForModel(model: string): { window: number; maxTokens: number } | null {
   const id = modelStem(model);
@@ -283,7 +363,8 @@ function modelRow(model: string, limits?: { window: number; maxTokens: number } 
   return {
     id: model,
     name: model,
-    reasoning: false as const,
+    /* 同上：备用链上的模型也要按模型名判推理能力，不能用字面量 false 降级 */
+    reasoning: supportsReasoning(model),
     input: ["text"] as ["text"],
     cost: { input: 0 as const, output: 0 as const, cacheRead: 0 as const, cacheWrite: 0 as const },
     contextWindow: resolved.window,
@@ -395,7 +476,11 @@ export function customProviderFile(
         models: [{
           id: model,
           name: model,
-          reasoning: false,
+          /**
+           * 能力跟着模型走，不跟着 providerId 走（见 supportsReasoning 注释）。
+           * 写死 false 会让自定义 providerId 下的推理模型静默失去 /thinking。
+           */
+          reasoning: supportsReasoning(model),
           input: ["text"],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow: limits?.window ?? contextWindowForModel(model).window,
