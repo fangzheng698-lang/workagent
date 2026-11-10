@@ -223,6 +223,21 @@ export default function SettingsPage({
   const [tab, setTab] = useState<Tab>(
     (TABS as string[]).includes(initialTab ?? "") ? (initialTab as Tab) : "个人主页",
   );
+  /**
+   * 当前本机账户（ADR-0016）。显示名与 workspaceKey 都从这里拿 ——
+   * 不再用 settings.tenantId：那是个兼容字段，个人账户下等于目录名，
+   * 直接展示会让人看到 "local" 当自己的名字。
+   */
+  const [accountMe, setAccountMe] = useState<{ name: string; workspaceKey: string } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    void window.cerebro?.accountState?.().then((s) => {
+      if (!alive || !s) return;
+      const me = s.users.find((u) => u.id === s.activeUserId);
+      setAccountMe(me ? { name: me.name, workspaceKey: me.workspaceKey } : null);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
   /* 头像菜单每次深链都会带来新的 initialTab —— 必须跟着切，否则只有第一次生效 */
   useEffect(() => {
     if ((TABS as string[]).includes(initialTab ?? "")) setTab(initialTab as Tab);
@@ -448,12 +463,24 @@ export default function SettingsPage({
             <>
               <h3>个人主页</h3>
               <p className="muted-text">
-                这里只读展示当前身份与数据位置。账户身份由启动参数 / 设置文件决定，
-                不在此处提供编辑（避免做出改了却不起作用的假开关）。
+                这里只读展示当前身份与数据位置。账户是<b>本机账户</b>（ADR-0016），
+                会话与记忆按账户目录隔离；要换人或新建账户走左下角头像菜单。
               </p>
               <div className="setting-row">
                 <div><b>当前用户</b><small>同一用户的所有会话共享记忆与隔离边界</small></div>
-                <span className={`tag ${rt.settings?.tenantId ? "" : "muted"}`}>{rt.settings?.tenantId || "本机账户"}</span>
+                <span className={`tag ${accountMe ? "" : "muted"}`}>{accountMe?.name || "本机账户"}</span>
+              </div>
+              <div className="setting-row">
+                <div>
+                  <b>数据目录</b>
+                  <small>
+                    {accountMe
+                      ? `{工作区}/${accountMe.workspaceKey}/` +
+                        (accountMe.workspaceKey === "local" ? "（升级前已有数据，故沿用 local）" : "")
+                      : "未登录"}
+                  </small>
+                </div>
+                <span className="tag muted">{accountMe?.workspaceKey || "—"}</span>
               </div>
               <div className="setting-row">
                 <div><b>会话工作区</b><small>{rt.workspace || "未就绪"}</small></div>

@@ -5038,9 +5038,18 @@ export class PiRuntime {
      * 不是猜测：`ced9572` 删掉的正是 `tenant-east-gov`。
      * 企业语义（tenant 非空）**完全不走这条**，企业间数据必须隔离。
      */
-    const legacyConvDir = tenant
-      ? ""
-      : path.join(CEREBRO_WORKSPACE, LEGACY_DEFAULT_TENANT, "_conversations");
+    /**
+     * ⚠️ 判据从「tenant 为空」改成「tenant 就是 personal 占位」。
+     *
+     * 账户体系（ADR-0016）上线后，个人账户的 tenantId 是它的 workspaceKey
+     * （认领来的账户固定是 `local`），不再恒为空 —— 沿用旧判据会让
+     * 迁移前落在 `tenant-east-gov/` 的历史会话从侧栏整批消失。
+     * 企业部署的 tenantId 不会是 `local`，所以隔离边界不受影响。
+     */
+    const personalLike = !tenant || tenant === PERSONAL_TENANT;
+    const legacyConvDir = personalLike
+      ? path.join(CEREBRO_WORKSPACE, LEGACY_DEFAULT_TENANT, "_conversations")
+      : "";
     const current = this.opts.conversationId;
 
     const collect = (dir: string, out: ConversationSnapshot[]) => {

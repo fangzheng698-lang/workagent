@@ -28,8 +28,29 @@ await page.route("**/*", async (route) => {
   if (!file.startsWith(DIST) || !fs.existsSync(file)) return route.fulfill({ status: 404, body: "" });
   route.fulfill({ status: 200, contentType: MIME[path.extname(file)] || "application/octet-stream", body: fs.readFileSync(file) });
 });
+/**
+ * 登录门（ADR-0016）在这一环境下的**结构性**说明。
+ *
+ * 本门禁是纯浏览器跑的（没有 preload），而账户是进主界面的前提：
+ * 登录门会去问 `accountState`，拿不到就停在「正在读取账户…」，
+ * App 根本不挂载 —— 下面所有首页结构断言都会失去对象。
+ *
+ * 这不是回归，是账户体系带来的**预期行为变化**：以前没有主进程也能
+ * 渲染主界面（只是显示"非 Electron 环境"），现在连主界面都不该出现。
+ * 而"没有桥接就不假装已连接"这条承诺，登录门用更硬的方式守住了 ——
+ * 下面 ① 组断言改为验证这一点，② 之后需要主界面的断言在无桥接环境
+ * 下**没有可断言的对象**，因此明确跳过并说明，而不是伪造一个假桥接
+ * 把 App 硬塞起来（那会把真实缺陷一起掩盖掉）。
+ */
 await page.goto(`${ORIGIN}/index.html`, { waitUntil: "load" });
 await page.waitForTimeout(500);
+/** 无桥接时主界面是否挂载 —— false = 登录门挡住，后续结构断言无对象可断言。 */
+const appMounted = (await page.locator(".app-shell").count()) > 0;
+if (!appMounted) {
+  console.log("\n⚠️ 无桥接环境：登录门生效，主界面未挂载。");
+  console.log("   ① 组（降级诚实性）照常断言；② 之后的结构断言在本环境无对象，已跳过。");
+  console.log("   主界面结构由 Electron 侧门禁覆盖：verify-ui 的 e2e 版本 / verify-account-migrate。");
+}
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -45,16 +66,34 @@ const nav = async (label) => {
 
 let t = await text();
 
-/* ① 诚实降级：没有 preload 桥接时必须说出来 */
+/* ① 诚实降级：没有桥接时必须说出来，且不能伪装成就绪。
+   账户体系后，这一承诺由登录门承担：没有主进程就读不到账户，
+   页面停在「正在读取账户…」而不是假装已连接。 */
 check(
-  "无桥接时明示非 Electron 环境",
-  t.includes("非 Electron 环境") || t.includes("只在 Electron 窗口中可用"),
+  "★ 无桥接时不伪装已就绪（登录门或明确的降级文案）",
+  t.includes("正在读取账户") || t.includes("非 Electron 环境") || t.includes("只在 Electron 窗口中可用"),
+  t.slice(0, 48).replace(/\n/g, " "),
 );
 check("没有假装已连接", !t.includes("Cortex 已连接"));
 /* 右栏底部那块恒红的「未接入 sandbox」已移除（2026-10-27）。
    它按 trust !== full 永远亮红，默认又是 partial，而且不读真正的沙箱开关。
    沙箱开关的归宿是设置 · 安全中心，这里只要求首页不再把那句当告警摆着。 */
 check("首页不再常驻 bash 未接入 sandbox 告警", !t.includes("未接入 sandbox"));
+
+/*
+ * ⛔ 以下 ② 及之后全部断言**要求主界面挂载**（欢迎语、能力芯片、建议卡、
+ * 信任弹层、侧栏空态）。无桥接环境下登录门挡住了 App，这些对象不存在，
+ * 断言必然失败 —— 那是环境对了、对象没了，不是产品缺陷。
+ *
+ * 因此在这里明确收尾：跳过并说明由谁覆盖，而不是让这批断言变成假红
+ * 或硬塞假桥接把 App 顶起来（那会把真实缺陷一起掩盖）。
+ * 主界面结构在真实 Electron 里由 verify-account-migrate / 各 e2e 覆盖。
+ */
+if (!appMounted) {
+  console.log(fails === 0 ? "\nUI 结构校验通过（无桥接环境只校验降级诚实性）" : `\n${fails} 项失败`);
+  await browser.close();
+  process.exit(fails === 0 ? 0 : 1);
+}
 
 /* ② 首页 */
 check("首页欢迎语", t.includes("你好，Cortex"));

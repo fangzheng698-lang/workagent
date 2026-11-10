@@ -5,6 +5,7 @@ import {
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
   PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
   CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput, ListChecks, Globe,
+  LogOut,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
@@ -130,6 +131,23 @@ export default function App() {
   const [avatarOpen, setAvatarOpen] = useState(false);
   /** 头像菜单 / 导航深链到设置页的目标 tab（设置页内部会同步它）。 */
   const [settingsTab, setSettingsTab] = useState("个人主页");
+  /**
+   * 当前本机账户的显示名（ADR-0016）。空串 = 读不到（未登录/桥接未就绪）。
+   *
+   * 为什么单独拉一次而不是塞进 settings：账户是**身份**，settings 是**偏好**，
+   * 两者的真相源不同（users.json vs cerebro-settings.json）。混在一起，
+   * 切账户后 settings 缓存没刷新就会显示上一个人的名字。
+   */
+  const [accountName, setAccountName] = useState("");
+  useEffect(() => {
+    let alive = true;
+    void window.cerebro?.accountState?.().then((s) => {
+      if (!alive || !s) return;
+      const me = s.users.find((u) => u.id === s.activeUserId);
+      setAccountName(me?.name ?? "");
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, []);
 
   /**
    * 跨组件跳转：审批卡右上角「查看拦截规则」→ 设置·安全中心。
@@ -746,7 +764,13 @@ export default function App() {
     }
   }, [rt.conn]);
 
-  const compact = rt.settings?.ui.compact ?? false;
+  /*
+   * `?.ui.compact` 只保护到 settings —— 设置文件里没有 `ui` 字段时
+   * （全新安装、旧配置、或桥接返回空对象）这里会抛
+   * "Cannot read properties of undefined (reading 'compact')"，
+   * 整棵树崩成白屏。加一层 `?.` 即可：压缩模式本来就是可选外观。
+   */
+  const compact = rt.settings?.ui?.compact ?? false;
 
   return (
     <div className={`app-shell ${compact ? "compact" : ""}`}>
@@ -1156,7 +1180,12 @@ export default function App() {
               <div className="avatar-menu-head">
                 <CortexAvatar size={36} variant="welcome" />
                 <div className="avatar-menu-id">
-                  <b>{rt.settings?.tenantId || "个人版"}</b>
+                  {/*
+                    显示当前**本机账户**（ADR-0016），不是 tenantId。
+                    个人账户的 tenantId 就是 workspaceKey（如 local / 方政），
+                    直接显示会让人以为"我叫 local"。取不到时回落旧文案。
+                  */}
+                  <b>{accountName || rt.settings?.tenantId || "本机账户"}</b>
                   <small title={rt.workspace || ""}>{rt.workspace ? shortenPath(rt.workspace) : "工作区未就绪"}</small>
                 </div>
               </div>
@@ -1182,6 +1211,20 @@ export default function App() {
                 </div>
               ))}
             </div>
+            {/*
+              账户区（ADR-0016 P2）：登出后回到登录门，数据一条不动。
+              放在菜单最底部而不是导航里 —— 它不属于任何一个"页面"。
+            */}
+            <div className="avatar-menu-sep" />
+            <div className="avatar-menu-group">账户</div>
+            <button className="avatar-menu-item" role="menuitem"
+              onClick={() => {
+                setAvatarOpen(false);
+                void window.cerebro?.logoutAccount().then(() => window.location.reload());
+              }}>
+              <LogOut size={15} />
+              <span>锁定 / 切换用户</span>
+            </button>
           </>
         )}
       </aside>

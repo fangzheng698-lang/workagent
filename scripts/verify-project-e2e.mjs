@@ -55,6 +55,10 @@ const app = await electron.launch({
     CEREBRO_ALLOW_MULTI_INSTANCE: "1",
     CEREBRO_TENANT_ID: TENANT,
     CEREBRO_CONVERSATION_ID: `${RUN_ID}-init`,
+    /* 无人值守自动建账户（ADR-0016）：本门禁不走登录 UI，否则停在登录门 */
+    CEREBRO_AUTO_ACCOUNT: "1",
+    /* 无人值守自动建账户（ADR-0016）：本门禁不走登录 UI，否则停在登录门 */
+    CEREBRO_AUTO_ACCOUNT: "1",
     CEREBRO_USER_DATA: UD,
     CEREBRO_WORKSPACE_HOST: WS,
   },

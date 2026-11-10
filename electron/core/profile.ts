@@ -32,7 +32,7 @@ export interface ProfileInput {
 	explicit?: string;
 	/** CEREBRO_PROFILE 环境变量值。 */
 	envProfile?: string;
-	/** CEREBRO_TENANT_ID 环境变量值 —— 在场即企业部署信号。 */
+	/** CEREBRO_TENANT_ID 环境变量值 —— 历史上被视为企业部署信号（见下方注释，已降级）。 */
 	envTenantId?: string;
 	/** 进程参数里显式传入的租户（IPC opts），非空即企业语义。 */
 	optsTenantId?: string;
@@ -46,8 +46,24 @@ export function resolveProfile(input: ProfileInput): CortexProfile {
 	const env = String(input.envProfile || "").trim().toLowerCase();
 	if (env === "enterprise") return "enterprise";
 	if (env === "personal") return "personal";
-	// 有租户环境变量 = 企业部署的历史信号，维持原行为。
-	if (String(input.envTenantId || "").trim()) return "enterprise";
+	/**
+	 * 租户环境变量的判据**已降级**（ADR-0016 §2.6）。
+	 *
+	 * 原本是「`CEREBRO_TENANT_ID` 在场 ⇒ enterprise」。账户体系上线后，
+	 * 个人账户也会有非空的用户标识 —— 那时这条判据会把**每个个人用户**
+	 * 都误判成企业部署，后果是 personal 分支的兜底（`local/` 落点、
+	 * 不查租户、不接线企业治理）全部失效，个人用户反而撞回
+	 * 「需要 tenantId + conversationId」那堵墙。
+	 *
+	 * 所以：
+	 *   · `local`（个人占位）**绝不**翻转 profile —— 它是个人账户的落点，
+	 *     不是企业信号。这一条是本次修改的实际目的。
+	 *   · 其它非空租户仍然视为企业：历史部署与 e2e 都依赖它，直接删掉
+	 *     会让企业行为静默变成个人行为（那比误判更危险）。
+	 *   · 新代码不要依赖这条判据。企业部署请显式设 `CEREBRO_PROFILE=enterprise`。
+	 */
+	const envTenant = String(input.envTenantId || "").trim();
+	if (envTenant && envTenant !== PERSONAL_TENANT) return "enterprise";
 	// 仅 IPC opts 带租户不足以翻转全局 profile（e2e 会用），但也不算个人语义；
 	// 这里不使用它 —— profile 是进程级常量，opts 级租户由 enterprise 路径自己消费。
 	return "personal";
