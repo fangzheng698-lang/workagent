@@ -173,6 +173,8 @@ import {
 import { skillNameFromPath, findPruneCandidates, summarizeUsage } from "./core/skill-usage.js";
 import { flywheelState, decideAdmission, archiveSkillDir, type FlywheelCandidate } from "./core/skill-flywheel.js";
 import { buildCompactionInstructions } from "./core/compaction-instructions.js";
+import { resolveInstructions } from "./core/agents-instructions.js";
+import { ConversationTitleIndex, readWithTitleIndex } from "./core/conversation-index.js";
 import {
   planFileRecall,
   conservativeTokens,
@@ -3382,13 +3384,21 @@ export class PiRuntime {
         const blocks: string[] = [];
         if (persona) blocks.push(`<cerebro-agent-profile>\n${persona}\n</cerebro-agent-profile>`);
         /**
-         * 注入顺序：**用户画像 → 项目记忆**。
+         * 注入顺序：**用户画像 → 项目规约 → 项目记忆**。
          *
          * 模型对"系统提示越靠前的内容"权重越高，而"这个人是谁"比
          * "这个项目是什么"更稳定、也更该优先被遵守（它约束的是语气、
          * 硬性要求这类跨项目不变的东西）。
+         *
+         * 规约排在记忆**之前**：规矩是用户主动写下的强约束，记忆是系统
+         * 观察出来的事实。两者冲突时（记忆说"用 A 方案"、规约说"禁用 A"），
+         * 必须让规约赢 —— 否则用户手写的规则会被一轮萃取悄悄推翻。
          */
         if (userProfile) blocks.push(`<cerebro-user-profile>\n${userProfile}\n</cerebro-user-profile>`);
+        const instructions = this.readInstructions();
+        if (instructions.text) {
+          blocks.push(`<cerebro-project-instructions>\n${instructions.text}\n</cerebro-project-instructions>`);
+        }
         if (memory) blocks.push(`<cerebro-long-term-memory>\n${memory}\n</cerebro-long-term-memory>`);
         /**
          * 能力通知放在**最后**（离请求最近），但它是唯一每轮必有的块。
@@ -3430,6 +3440,7 @@ export class PiRuntime {
           [
             { name: JOURNAL_BLOCK_NAMES.agentProfile, content: persona },
             { name: JOURNAL_BLOCK_NAMES.userProfile, content: userProfile },
+            { name: JOURNAL_BLOCK_NAMES.instructions, content: instructions.text },
             { name: JOURNAL_BLOCK_NAMES.memory, content: memory },
             { name: JOURNAL_BLOCK_NAMES.capability, content: capability },
             { name: JOURNAL_BLOCK_NAMES.catalog, content: catalog },
@@ -5052,7 +5063,31 @@ export class PiRuntime {
         } catch {
           /* 目录读不到就按 0 计，不影响其它会话 */
         }
-        const texts = conversationTexts(full);
+        /**
+         * 标题走索引缓存，预览实时算。
+         *
+         * ## 为什么只缓存 title（对齐 Claude Code 的结构后改的）
+         *
+         * Claude 的 `sessions-index.json` 每条只存 `summary` + `fileMtime`，
+         * preview 不落盘。理由不是"它这么做所以对"，而是**更新频率决定
+         * 缓存有没有意义**：
+         *
+         *   title   — 只有第一句用户消息能决定它，之后不再变。近乎不可变，
+         *             命中率接近 100%。
+         *   preview — 每追加一条消息就变。缓存它等于"每次都在失效"，
+         *             写库与判定的开销 ≥ 省下的扫描，净收益为负。
+         *
+         * 第一版两者一起缓存，实测冷 10ms / 热 9ms —— 差异在噪声里，
+         * 正是因为 preview 让指纹几乎永远在变。
+         *
+         * 失效判据见 `fingerprintOf`：文件名 + size + mtime + title.txt 签名。
+         */
+        const texts = readWithTitleIndex(
+          this.convTextIndex(),
+          full,
+          () => cachedTitleOf(full),
+          () => scanConversationTexts(full).preview,
+        );
         out.push({
           id: ent.name,
           path: full,
@@ -5168,6 +5203,36 @@ export class PiRuntime {
     } catch (e) {
       return { ok: false, error: `写入项目清单失败：${(e as Error).message}` };
     }
+  }
+
+  /**
+   * 会话标题索引（懒加载，每个 runtime 一份）。
+   *
+   * ## 为什么懒加载而不是构造时建
+   *
+   * 默认启动路径不枚举会话（用户在写代码，没打开侧栏）。构造时就开库
+   * 会让每次启动都多一次磁盘 IO + 建表检查，而多数会话根本用不到索引。
+   *
+   * ## 为什么放 userData 而不是工作卷
+   *
+   * 索引是**纯加速层**，可随时删、删了只是慢一点。放进工作卷会被用户
+   * 当成数据备份、被 proof-export 算进产物、被清理工具当成用户文件。
+   * 它属于应用缓存，与 window-state.json 同类。
+   *
+   * 初始化失败返回 null，调用方退化为实时扫描 —— 索引坏了只该慢，不该错。
+   */
+  private convTitleIdx: ConversationTitleIndex | null | undefined;
+
+  private convTextIndex(): ConversationTitleIndex | null {
+    if (this.convTitleIdx !== undefined) return this.convTitleIdx;
+    try {
+      this.convTitleIdx = new ConversationTitleIndex(
+        path.join(this.delegateUserDataDir(), "conversation-index.sqlite"),
+      );
+    } catch {
+      this.convTitleIdx = null;
+    }
+    return this.convTitleIdx;
   }
 
   /**
@@ -6757,6 +6822,72 @@ export class PiRuntime {
   get userProfilePath(): string {
     /* personal 模式：这个人的画像落 `{ws}/local/memory/USER.md` */
     return path.join(CEREBRO_WORKSPACE, this.userKey(), "memory", "USER.md");
+  }
+
+  /**
+   * 项目规约的两级候选路径：工作区根 + 项目根。
+   *
+   * ## 为什么项目级用 projectRoot 而不是 this.workspace
+   *
+   * `this.workspace` 是**会话隔离目录**（`{tenant}/_conversations/{conv}`），
+   * 每开一个新对话就是一个新目录 —— 在那儿找 AGENTS.md 永远是空，而且
+   * 用户在会话目录里写规约毫无意义（下一条对话就换了目录）。
+   *
+   * 真实可锚定的项目边界只有 `projectRoot`（项目清单里的 `root`）。
+   * 本机实测确认：`ready` 事件里 `cwd === workspace`，运行时没有独立的
+   * "用户项目目录"概念，所以这里是唯一正确的落点。
+   *
+   * 未归属项目的会话（projectRoot 为空）只有工作区级规约 —— 这是正确行为：
+   * 没有项目就不该有项目规约。
+   *
+   * ## 为什么只这两级、不向上逐级找
+   *
+   * monorepo 里向上找会命中父目录属于**另一个子项目**的 AGENTS.md，
+   * 于是"改 A 仓库却影响了 B 仓库的会话"，且注入了哪些文件不可枚举。
+   * 两级路径可以被 journal 逐个记账，审计时能回答"当时注入了哪份规约"。
+   */
+  private instructionCandidates(): Array<{ scope: "workspace" | "project"; path: string }> {
+    const out: Array<{ scope: "workspace" | "project"; path: string }> = [
+      { scope: "workspace", path: path.join(CEREBRO_WORKSPACE, "AGENTS.md") },
+    ];
+    const root = this.resolveProjectRoot();
+    if (root) {
+      /* projectRoot 是相对工作卷的路径，拼回绝对路径才能读 */
+      out.push({ scope: "project", path: path.resolve(CEREBRO_WORKSPACE, root, "AGENTS.md") });
+    }
+    return out;
+  }
+
+  /**
+   * 读取并解析 AGENTS.md 项目规约。
+   *
+   * 每轮重读、不缓存 —— 与记忆同一条理由：规则文件是用户随时会改的，
+   * 缓存的症状是"我明明写进去了它还是不听"，比没有规约更难判断。
+   * 文件只有几 KB，读盘成本可忽略；`resolveInstructions` 负责预算与拒绝。
+   *
+   * 返回 `rejected` 是为了让上层把"规约太大所以没生效"写进 journal，
+   * 而不是让用户以为规则已经生效、照着期望去判断模型行为。
+   */
+  private readInstructions(): {
+    text: string;
+    paths: string[];
+    rejected: Array<{ path: string; bytes: number; reason: string }>;
+  } {
+    const inputs = this.instructionCandidates().map((c) => {
+      let raw = "";
+      try {
+        raw = fs.readFileSync(c.path, "utf8");
+      } catch {
+        /* 不存在/读不到 = 没有这份规约，不是错误 */
+      }
+      return { scope: c.scope, path: c.path, raw };
+    });
+    const resolved = resolveInstructions(inputs);
+    return {
+      text: resolved.text,
+      paths: resolved.sources.map((s) => s.path),
+      rejected: resolved.rejected.map((r) => ({ path: r.path, bytes: r.bytes, reason: r.reason })),
+    };
   }
 
   /**
@@ -13184,6 +13315,21 @@ function readCustomTitle(convDir: string): string {
   } catch {
     return "";
   }
+}
+
+/**
+ * 只算标题（不含预览）—— 索引入口的 computeTitle。
+ *
+ * 与 `conversationTexts` 的区别只在"不返回 preview"。拆开是因为
+ * 索引只缓存标题，而 preview 每次都实时算；如果还调 `conversationTexts`，
+ * preview 会被算两遍。
+ *
+ * 自定义标题优先：用户手改的名字必须压过 session 里扫出来的第一句。
+ */
+function cachedTitleOf(convDir: string): { title: string; titleCustom: boolean } {
+  const custom = readCustomTitle(convDir);
+  if (custom) return { title: custom, titleCustom: true };
+  return { title: scanConversationTexts(convDir).title, titleCustom: false };
 }
 
 function scanConversationTexts(convDir: string): { title: string; preview: string } {
