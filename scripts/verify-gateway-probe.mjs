@@ -52,9 +52,9 @@ function bundle(entry, name) {
   execFileSync(esbuildBin, [path.join(root, entry), "--format=esm", "--platform=node", "--bundle", `--outfile=${out}`], { stdio: "pipe" });
   return import(pathToFileURL(out).href);
 }
-const probeMod = await bundle("electron/cerebro/gateway-probe.ts", "probe.mjs");
-const gatewayMod = await bundle("electron/cerebro/gateway.ts", "gateway.mjs");
-const catalogMod = await bundle("electron/cerebro/custom-provider.ts", "catalog.mjs");
+const probeMod = await bundle("electron/core/gateway-probe.ts", "probe.mjs");
+const gatewayMod = await bundle("electron/core/gateway.ts", "gateway.mjs");
+const catalogMod = await bundle("electron/core/custom-provider.ts", "catalog.mjs");
 const { probeGateway } = probeMod;
 const { gatewaySignature, resolveGateway } = gatewayMod;
 const { fallbackCatalog } = catalogMod;
@@ -174,7 +174,7 @@ await checkAsync("Anthropic 兼容：走 /v1/messages + x-api-key", async () => 
 
 check("★ 探测不污染 process.env / 不写设置文件", () => {
   assert.equal(process.env.CEREBRO_LLM_API_KEY, envBefore, "探测绝不能改运行时的 key");
-  const probeSrc = src("electron/cerebro/gateway-probe.ts");
+  const probeSrc = src("electron/core/gateway-probe.ts");
   assert.ok(!/process\.env\s*=/s.test(probeSrc), "探测函数里出现写 process.env");
   assert.ok(!/writeFile|saveSettings|mkdirSync/.test(probeSrc), "探测函数里出现写盘");
 });
@@ -200,6 +200,37 @@ check("★ resolveGateway 回传 api（以前丢了，Anthropic 配置静默失�
   const g = resolveGateway(emptyRoot, cfg({ api: "anthropic-messages" }));
   assert.equal(g.api, "anthropic-messages");
   assert.equal(g.apiKey, "sk-placeholder0000000000000006");
+});
+
+/**
+ * 用户配什么模型就是什么模型（2026-11-10）。
+ *
+ * 以前 model 缺省兜底成 "deepseek-flash"、providerId 兜底成 "baizhi"：
+ * 用户只填了地址和 key，请求照样发出去，用的却是他从没选过的模型。
+ * 界面上写着 A、实际在用 B —— 静默替换比直接报错更难排查。
+ *
+ * 现在缺任何一项都返回 null，走既有的「未配置」分支把话说清楚。
+ */
+check("★ 不替用户猜模型：缺 model / providerId 必须返回未配置", () => {
+  const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-envroot-"));
+  const saved = {};
+  for (const k of ["CEREBRO_LLM_BASE_URL", "CEREBRO_LLM_API_KEY", "CEREBRO_LLM_MODEL", "CEREBRO_LLM_PROVIDER_ID"]) {
+    saved[k] = process.env[k];
+    delete process.env[k];
+  }
+  try {
+    const full = resolveGateway(emptyRoot, cfg({ model: "deepseek-flash", providerId: "百智" }));
+    assert.ok(full, "四项齐全时必须能解析");
+    /* 中文 providerId 原样回传，不做任何替换 */
+    assert.equal(full.providerId, "百智");
+    assert.equal(full.model, "deepseek-flash");
+
+    assert.equal(resolveGateway(emptyRoot, cfg({ model: "", providerId: "百智" })), null, "缺 model 不能塞默认值");
+    assert.equal(resolveGateway(emptyRoot, cfg({ model: "deepseek-flash", providerId: "" })), null, "缺 providerId 不能塞默认值");
+    assert.equal(resolveGateway(emptyRoot, cfg({ model: "", providerId: "" })), null, "两项都缺更不能猜");
+  } finally {
+    for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v;
+  }
 });
 
 check("★ 模型目录选中端点用 $ENV 引用，换 key 才能即时生效", () => {
