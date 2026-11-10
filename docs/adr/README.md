@@ -33,6 +33,7 @@
 | [0012](./0012-external-browser.md) | 外部浏览器：独立窗口 + 本机 CDP，与内置浏览器分开 | Accepted |
 | [0014](./0014-inspect-route-not-implemented.md) | 出网 `inspect` 路由：明确不实现（保留结构，拒绝执行） | Accepted |
 | [0015](./0015-plugin-api-p2.md) | 插件 API P2：进程内插件（受治理，治理链在插件之外） | Proposed |
+| [0016](./0016-user-identity.md) | 用户身份：本机账户为主、云账号可选；BYOK 不上云 | Proposed |
 
 ## 新增一篇 ADR
 
