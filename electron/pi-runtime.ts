@@ -7552,51 +7552,25 @@ export class PiRuntime {
     );
     if (!catalog) {
       this.fallbackRoutes = [];
-      return gw.providerId === "baizhi" ? this.writeBaizhiProvider() : this.writeCustomProvider();
+      /*
+       * 只留一条生成路径。
+       *
+       * 曾经这里按 `providerId === "baizhi"` 分流到 writeBaizhiProvider ——
+       * 那个分支把 provider 键写死成 "baizhi"、把 reasoning 写死成 true。
+       * 用户把 Provider 标识改成中文（如「百智」）就落到 custom 分支，
+       * reasoning 静默变 false，/thinking 全档位失效。
+       *
+       * 现在 reasoning 由 supportsReasoning(model) 按模型名判定，
+       * 两条路径除了硬编码外已无差别，所以删掉那条分支：
+       * providerId 是用户填的本地注册名，代码不该再对它的字面值做判断。
+       */
+      return this.writeCustomProvider();
     }
     this.fallbackRoutes = catalog.routes;
     const dir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
     fs.mkdirSync(dir, { recursive: true });
     const out = path.join(dir, "route-models.json");
     fs.writeFileSync(out, JSON.stringify(catalog.file, null, 2), "utf-8");
-    return out;
-  }
-
-  private writeBaizhiProvider(): string {
-    const gw = this.gateway;
-    if (!gw) throw new Error("未配置模型网关，不能生成百智 provider");
-    const limits = this.windowForGateway();
-    const file = {
-      providers: {
-        baizhi: {
-          name: "百智 AI 网关",
-          baseUrl: gw.baseUrl,
-          api: "openai-completions",
-          apiKey: "$CEREBRO_LLM_API_KEY",
-          compat: { supportsDeveloperRole: false },
-          models: [{
-            id: gw.model,
-            name: gw.model,
-            reasoning: true,
-            input: ["text"],
-            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-            contextWindow: limits.window,
-            maxTokens: limits.maxTokens,
-          }],
-        },
-      },
-    };
-    const dir = this.agentDirRef ?? path.join(app.getPath("userData"), "agent");
-    fs.mkdirSync(dir, { recursive: true });
-    const out = path.join(dir, "baizhi-models.json");
-    fs.writeFileSync(out, JSON.stringify(file, null, 2), "utf-8");
-    this.appendTrace({
-      type: "tool",
-      tool: "model",
-      requested: gw.model,
-      ok: true,
-      reason: `上下文窗口 ${limits.window}（${limits.source}）`,
-    });
     return out;
   }
 
@@ -7614,6 +7588,14 @@ export class PiRuntime {
     fs.mkdirSync(dir, { recursive: true });
     const out = path.join(dir, "custom-models.json");
     fs.writeFileSync(out, JSON.stringify(file, null, 2), "utf-8");
+    /* 原先只有百智分支记这条 trace；合并后所有网关都留下窗口来源，便于排查「窗口算错」 */
+    this.appendTrace({
+      type: "tool",
+      tool: "model",
+      requested: gw.model,
+      ok: true,
+      reason: `上下文窗口 ${limits.window}（${limits.source}）`,
+    });
     return out;
   }
 

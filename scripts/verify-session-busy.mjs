@@ -197,8 +197,39 @@ test("窗口按模型走：端点优先，规格表其次，未知不猜", async
   assert.equal(flash.maxTokens, 384_000);
   assert.doesNotMatch(runtime, /contextWindow:\s*128000/);
   assert.match(runtime, /fetchModelWindow\(/);
-  assert.match(runtime, /writeBaizhiProvider\(/);
-  const { resolveContextWindow, endpointEntryForModel } = await import("../electron/core/custom-provider.ts");
+  /*
+   * 原先断言 `writeBaizhiProvider(` 存在 —— 那守的是「按 providerId 分流」，
+   * 而那条分流本身就是 2026-11-10 修的缺陷（改中文标识就 reasoning:false）。
+   * 现在统一走 writeCustomProvider，能力由 supportsReasoning(model) 判定。
+   */
+  assert.match(runtime, /writeCustomProvider\(/);
+  /* 只看非注释行：修复说明里就会提到 `providerId === "baizhi"`，那不算违规 */
+  const runtimeCode = runtime
+    .split("\n")
+    .filter((line) => !/^\s*(\*|\/\/|\/\*)/.test(line))
+    .join("\n");
+  assert.doesNotMatch(runtimeCode, /providerId === "baizhi"/, "不该再按 providerId 字面值分流");
+  const { resolveContextWindow, endpointEntryForModel, supportsReasoning, customProviderFile } =
+    await import("../electron/core/custom-provider.ts");
+  /* 推理能力跟模型走，与 providerId 无关：同一模型换任何标识都必须是 true */
+  assert.equal(supportsReasoning("deepseek-flash"), true);
+  assert.equal(supportsReasoning("deepseek-reasoner"), true);
+  assert.equal(supportsReasoning("glm-5.2"), true);
+  assert.equal(supportsReasoning("claude-opus-4-6"), true);
+  /* 厂商前缀形式不许把能力判丢 */
+  assert.equal(supportsReasoning("vendor/deepseek-flash"), true);
+  /* 前缀只认版本分隔符，不能把 chatx / glm-50 这类误判成推理模型 */
+  assert.equal(supportsReasoning("deepseek-chatx"), false);
+  assert.equal(supportsReasoning("glm-50"), false);
+  assert.equal(supportsReasoning("gpt-4o"), false);
+  /* 认不出的名字保守为 false，不能凭空宣称支持推理 */
+  assert.equal(supportsReasoning("totally-unknown-model"), false);
+  assert.equal(supportsReasoning(""), false);
+  for (const pid of ["baizhi", "百智", "my-gateway"]) {
+    const f = customProviderFile({ baseUrl: "https://example.com/api/openai", apiKey: "sk-x", model: "deepseek-flash", providerId: pid }, null);
+    assert.ok(f, `providerId=${pid} 应能生成目录`);
+    assert.equal(f.providers[pid].models[0].reasoning, true, `providerId=${pid} 的推理模型不该被降级`);
+  }
   const body = {
     data: [
       { id: "vendor/qwen-plus", context_length: 262144, max_output_tokens: 8192 },
