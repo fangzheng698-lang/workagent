@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog, shell, screen } from "electron";
 import { spawn } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
+import * as crypto from "node:crypto";
 import * as os from "node:os";
 import { fileURLToPath } from "node:url";
 import { loadLoginShellEnv } from "./core/shell-env.js";
@@ -129,7 +130,24 @@ import { compileProofReport } from "./plugins/enterprise/proof-export.js";
 import { flywheelState, listArchived, archiveSkillDir, reviveSkill } from "./core/skill-flywheel.js";
 import { redactText } from "./plugins/enterprise/redact-proxy.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./core/settings-store.js";
-import { PERSONAL_TENANT } from "./core/profile.js";
+import { PERSONAL_TENANT, resolveProfile } from "./core/profile.js";
+import {
+  type Account,
+  type UsersFile,
+  accountDataDir,
+  activeUser as activeUserOf,
+  changePassword,
+  checkPasswordPolicy,
+  claimExistingData,
+  createUser,
+  deleteUser,
+  loadUsers,
+  loginUser,
+  logoutUser,
+  needsClaim,
+  renameUser,
+  usersFileExists,
+} from "./core/accounts.js";
 import { readMcpCatalog, toolsVisibleToExpert } from "./plugins/enterprise/domain-binding.js";
 import {
   listSecurityAudit,
@@ -239,17 +257,67 @@ let settings: Settings = DEFAULT_SETTINGS;
  *   · personal（默认）—— 无 CEREBRO_TENANT_ID 时 tenantId 为空串，
  *     工作区落 `~/{Cortex,Cerebro}Workspace/local/_conversations/{conv}`，
  *     不要求任何企业概念。个人用户开箱即用。
- *   · enterprise —— CEREBRO_TENANT_ID（或 CEREBRO_PROFILE=enterprise）在场
+ *   · enterprise —— CEREBRO_PROFILE=enterprise（或非 local 的 CEREBRO_TENANT_ID）
  *     即企业部署，tenantId 必填，全部租户隔离/fail-closed 行为不变。
  *
  * 硬编码兜底 "tenant-east-gov" 已移除：那是把企业演示值塞给所有用户的
  * C 类问题（个人用户莫名出现在一个gov租户里）。
+ *
+ * ## 账户体系接管（ADR-0016 P1）
+ *
+ * `activeAccount` 非空时，它**覆盖**环境变量推导的身份：
+ * `identity.tenantId` 取账户的 `workspaceKey`（落点是 `{ws}/<workspaceKey>/`），
+ * 设置文件改读 `userData/accounts/<id>/`。未登录时保持空串 ——
+ * 那是 personal 语义的合法态（落 `local/`），不是错误。
  */
 const identity = {
   tenantId: process.env.CEREBRO_TENANT_ID || "",
   conversationId: process.env.CEREBRO_CONVERSATION_ID || `task-${Date.now()}`,
   projectRoot: process.env.CEREBRO_PROJECT_ROOT || undefined,
 };
+
+/**
+ * 当前登录的本机账户。null = 未登录。
+ *
+ * 只在 `whenReady` 里由 `enterAccounts()` 赋值，登录/切换/登出时更新。
+ * **唯一** 的账户真相在本进程内就是这一个变量，磁盘真相是 `users.json`。
+ */
+let activeAccount: Account | null = null;
+
+/**
+ * 每账户设置目录。
+ *
+ * 未登录时回落到 userData 根：登录前的设置读写（统计、窗口状态等）
+ * 需要一个能落盘的地方，而那时还没有"谁"可供分区。
+ */
+function settingsDir(): string {
+  const base = app.getPath("userData");
+  if (!activeAccount) return base;
+  const dir = accountDataDir(base, activeAccount.id);
+  return dir || base;
+}
+
+/** 读设置（每账户）。 */
+function readSettings(): Settings {
+  return loadSettings(settingsDir());
+}
+
+/** 写设置（每账户）。所有落盘调用都应该走这里，不要再直接 saveSettings(getPath)。 */
+function writeSettings(next: Settings): Settings {
+  return saveSettings(settingsDir(), next);
+}
+
+/**
+ * 把账户状态同步到 `identity`。
+ *
+ * 这是"账户 → 会话路径"的唯一转换点。`pi-runtime` 的 `userKey()` 吃的是
+ * `identity.tenantId`，所以这里填 `workspaceKey` 就等于把会话落到
+ * `{ws}/<workspaceKey>/`，不需要改路径算法（ADR-0016 §2.1）。
+ */
+function applyAccountToIdentity(account: Account | null): void {
+  activeAccount = account;
+  identity.tenantId = account ? account.workspaceKey : (process.env.CEREBRO_TENANT_ID || "");
+}
 
 /**
  * 还有没做完的事（含停在审批卡上）——用于**拆 runtime 之前**。
@@ -751,8 +819,83 @@ app.whenReady().then(async () => {
    */
   migrateLegacyUserData();
 
+  /**
+   * ─────────── 账户接管（ADR-0016 P1） ───────────
+   *
+   * 必须在 loadSettings **之前**跑：设置文件将按账户落到
+   * `accounts/<id>/cerebro-settings.json`，先定下"是谁"才知道读哪个目录。
+   *
+   * 三种启动形态：
+   *   · users.json 有 activeUserId  → 直接用，设置读账户目录（正常启动）
+   *   · users.json 存在但未登录      → 锁屏页；设置读根目录（无账户分区）
+   *   · users.json 不存在            → 首次启动 / 存量用户，等 UI 建号或认领
+   *
+   * 都不阻塞窗口创建：登录页本身要渲染，而 runtime 由 Renderer 触发
+   * （`pi:start`），未登录时前端根本不会调它。
+   */
+  const accounts0 = loadUsers(app.getPath("userData"));
+
+  /**
+   * 企业租户部署不接管账户（ADR-0016 §2.6 的边界）。
+   *
+   * 判据：显式 `CEREBRO_PROFILE=enterprise`，或**非 local** 的
+   * `CEREBRO_TENANT_ID`。企业部署的身份来自租户目录，本来就没有
+   * "本机多个账户"这回事；让它也过账户门禁会同时制造两个落点。
+   * 个人账户的落点标识恰好是 `local`，所以两者不会互相吞掉。
+   */
+  const tenantEnforced = resolveProfile({
+    explicit: process.env.CEREBRO_PROFILE,
+    envProfile: process.env.CEREBRO_PROFILE,
+    envTenantId: process.env.CEREBRO_TENANT_ID,
+  }) === "enterprise";
+  if (tenantEnforced) {
+    console.log(`[cerebro] 企业租户模式（${process.env.CEREBRO_TENANT_ID || "CEREBRO_PROFILE=enterprise"}）：跳过本机账户`);
+  }
+
+  /**
+   * 无账户时的**无人值守降级**（仅自动化/无头场景）。
+   *
+   * 存量 e2e 与 CI 直接预置会话目录、起窗口就断言侧栏内容，它们不可能
+   * 走登录 UI。`CEREBRO_AUTO_ACCOUNT=1` 让主进程在这种场景里就地补一个
+   * 本机账户（密码是随机的，等于不可交互登录），从而保留"必须先有账户
+   * 才有会话"这条不变量，而不是在这些环境里开一个"跳过登录"的后门 ——
+   * 后门一旦存在，真实部署里就可能被误开。
+   *
+   * 不设这个变量的真实用户永远不会走到这里：他们看到的是认领/建号页。
+   */
+  if (!tenantEnforced && !activeUserOf(accounts0) && process.env.CEREBRO_AUTO_ACCOUNT === "1") {
+    const seeded = process.env.CEREBRO_AUTO_ACCOUNT_NAME || "本机用户";
+    const pwd = `auto-${crypto.randomBytes(18).toString("hex")}`;
+    const need = needsClaim({
+      userData: app.getPath("userData"),
+      workspaceRoot: CEREBRO_WORKSPACE,
+      settingsFileExists: fs.existsSync(path.join(app.getPath("userData"), "cerebro-settings.json")),
+    });
+    const made = need
+      ? claimExistingData(app.getPath("userData"), { name: seeded, password: pwd })
+      : /*
+         * 非认领路径也固定落 `local`：自动化脚本预置的会话目录都在
+         * `{ws}/local/` 下（那是 personal 的既定落点）。若这里按名字生成
+         * 目录名，脚本就会看到空列表 —— 那是测试夹具与落点约定脱节，
+         * 不是产品行为。真实用户走 UI 建号时仍按名字生成目录。
+         */
+        createUser(app.getPath("userData"), { name: seeded, password: pwd, workspaceKeyOverride: "local" });
+    if (made.ok) {
+      console.log(`[cerebro] CEREBRO_AUTO_ACCOUNT：已自动${need ? "认领" : "创建"}账户 ${made.account.workspaceKey}`);
+    }
+  }
+
+  const accountsReady = loadUsers(app.getPath("userData"));
+  /* 企业租户模式：identity 由环境变量的租户决定，账户不参与 */
+  applyAccountToIdentity(tenantEnforced ? null : activeUserOf(accountsReady));
+  if (tenantEnforced) identity.tenantId = process.env.CEREBRO_TENANT_ID || "";
+  console.log(
+    `[cerebro] 账户：${activeAccount ? `${activeAccount.name}(${activeAccount.workspaceKey})` : "未登录"}` +
+      ` · users=${accountsReady.users.length} · 设置目录=${settingsDir()}`,
+  );
+
   /* ─────────── 设置持久化 ─────────── */
-  settings = loadSettings(app.getPath("userData"));
+  settings = readSettings();
 
   /* ─────────── 定时任务 ───────────
    * 触发 = 确保目标会话的 runtime 在跑（同 pi:start 的重建语义）→
@@ -877,7 +1020,7 @@ app.whenReady().then(async () => {
         tone: "violet" as const,
         domains: [] as string[],
       };
-      settings = saveSettings(app.getPath("userData"), { ...settings, agents: [...settings.agents, preset] });
+      settings = writeSettings({ ...settings, agents: [...settings.agents, preset] });
       if (runtime) runtime.setMemoryBudget(settings.memoryBudgetBytes ?? 24 * 1024);
       return { ok: true as const, preset };
     } catch (e) {
@@ -897,8 +1040,14 @@ app.whenReady().then(async () => {
     const e = scheduleStore.list().find((x) => x.id === id);
     return e ? scheduleStore.nextRunAt(e) : null;
   });
-  // 环境身份仍可覆盖，但界面上的选择优先（用户改过就以用户为准）
-  if (settings.tenantId) identity.tenantId = settings.tenantId;
+  /**
+   * 环境身份仍可覆盖，但界面上的选择优先（用户改过就以用户为准）。
+   *
+   * ⚠️ 账户在场时**不许**用 settings.tenantId 覆盖：那会让会话落点
+   * 从 `accounts/<id>/` 对不上 `{ws}/<workspaceKey>/`（ADR-0016 §2.1）。
+   * 账户是唯一权威源，settings.tenantId 降级为兼容字段。
+   */
+  if (!activeAccount && settings.tenantId) identity.tenantId = settings.tenantId;
   if (settings.conversationId) identity.conversationId = settings.conversationId;
   const requested = conversationFromArgv(process.argv);
   if (requested) identity.conversationId = requested;
@@ -983,12 +1132,152 @@ app.whenReady().then(async () => {
 
   ipcMain.handle("cerebro:identity", () => identity);
 
+  /* ─────────── 账户（ADR-0016 P1） ───────────
+   *
+   * 全部走 `core/accounts.ts` 的纯函数，这里只负责：取 userData、切换后
+   * 让 `identity` / `settings` / runtime 跟着换、把错误翻成人话。
+   *
+   * ## 为什么切换账户要拆全部 runtime
+   *
+   * 停放中的实例仍持有旧账户的会话目录、记忆快照与审批卡。留着它们，
+   * 切到 B 之后 A 的会话还能被 `takeParked` 接回来 —— 那就是串号。
+   * 所以切换一律 dispose 全部实例，让 B 从零重建。
+   */
+  const accountsState = () => loadUsers(app.getPath("userData"));
+
+  /**
+   * 账户变更后的统一收尾：同步 identity、换设置目录、清 runtime。
+   *
+   * `resetRuntime` 为 false 时不拆实例（只用于"改名字"这种不影响隔离的操作）。
+   */
+  const afterAccountChange = (account: Account | null, opts?: { resetRuntime?: boolean }) => {
+    applyAccountToIdentity(account);
+    settings = readSettings();
+    if (opts?.resetRuntime !== false) {
+      for (const [key, rt] of [...parked.entries()]) {
+        rt.dispose();
+        parked.delete(key);
+      }
+      runtime?.dispose();
+      runtime = null;
+      linkPeers();
+      /* 会话 id 也重置：否则 B 会拿着 A 的会话 id 去 start，落到 B 的目录里 */
+      identity.conversationId = `task-${Date.now()}`;
+      settings = writeSettings({ ...settings, conversationId: identity.conversationId });
+      appliedGatewaySignature = gatewaySignature(settings.gateway ?? null);
+    }
+    console.log(
+      `[cerebro] 账户切换 → ${account ? `${account.name}(${account.workspaceKey})` : "未登录"}` +
+        ` · 设置目录=${settingsDir()}`,
+    );
+  };
+
+  /** 账户页要的摘要：有没有账户、要不要认领、上次是谁。**不含哈希与 salt**。 */
+  ipcMain.handle("cerebro:account:state", () => {
+    const f = accountsState();
+    return {
+      users: f.users.map((u) => ({
+        id: u.id,
+        name: u.name,
+        workspaceKey: u.workspaceKey,
+        cloud: u.cloud,
+        createdAt: u.createdAt,
+      })),
+      activeUserId: f.activeUserId,
+      lastUserId: f.lastUserId,
+      needsClaim: needsClaim({
+        userData: app.getPath("userData"),
+        workspaceRoot: CEREBRO_WORKSPACE,
+        settingsFileExists: fs.existsSync(path.join(app.getPath("userData"), "cerebro-settings.json")),
+      }),
+      /**
+       * 企业租户模式：账户体系不参与（见启动段 tenantEnforced 注释）。
+       * 渲染层据此**直接放行**，否则企业部署会被登录门挡在门外。
+       */
+      tenantMode: tenantEnforced,
+      tenantId: tenantEnforced ? (process.env.CEREBRO_TENANT_ID || "enterprise") : "",
+      migratedFrom: f.migratedFrom ?? "",
+      workspaceRoot: CEREBRO_WORKSPACE,
+    };
+  });
+
+  /** 建账户（首次启动）。建完直接登录。 */
+  ipcMain.handle("cerebro:account:create", (_e, input: { name: string; password: string }) => {
+    const r = createUser(app.getPath("userData"), { name: String(input?.name ?? ""), password: String(input?.password ?? "") });
+    if (!r.ok) return r;
+    afterAccountChange(r.account);
+    return { ok: true as const, account: { id: r.account.id, name: r.account.name, workspaceKey: r.account.workspaceKey } };
+  });
+
+  /** 认领存量数据（老用户升级）：workspaceKey 固定 local，复用现有会话目录。 */
+  ipcMain.handle("cerebro:account:claim", (_e, input: { name: string; password: string }) => {
+    const r = claimExistingData(app.getPath("userData"), {
+      name: String(input?.name ?? ""),
+      password: String(input?.password ?? ""),
+    });
+    if (!r.ok) return r;
+    afterAccountChange(r.account);
+    return { ok: true as const, account: { id: r.account.id, name: r.account.name, workspaceKey: r.account.workspaceKey } };
+  });
+
+  /** 登录（锁屏页）。 */
+  ipcMain.handle("cerebro:account:login", (_e, input: { id: string; password: string }) => {
+    const r = loginUser(app.getPath("userData"), String(input?.id ?? ""), String(input?.password ?? ""));
+    if (!r.ok) return r;
+    const acc = activeUserOf(r.file);
+    afterAccountChange(acc);
+    return { ok: true as const, account: acc ? { id: acc.id, name: acc.name, workspaceKey: acc.workspaceKey } : null };
+  });
+
+  /** 登出（锁屏，不删数据）。 */
+  ipcMain.handle("cerebro:account:logout", () => {
+    logoutUser(app.getPath("userData"));
+    afterAccountChange(null);
+    return { ok: true as const };
+  });
+
+  ipcMain.handle("cerebro:account:rename", (_e, input: { id: string; name: string }) => {
+    const r = renameUser(app.getPath("userData"), String(input?.id ?? ""), String(input?.name ?? ""));
+    if (!r.ok) return r;
+    /* 改名不动 workspaceKey，因此不需要拆 runtime */
+    if (activeAccount?.id === input?.id) afterAccountChange(activeUserOf(r.file), { resetRuntime: false });
+    return { ok: true as const };
+  });
+
+  ipcMain.handle("cerebro:account:change-password", (_e, input: { id: string; oldPassword: string; newPassword: string }) => {
+    const r = changePassword(
+      app.getPath("userData"),
+      String(input?.id ?? ""),
+      String(input?.oldPassword ?? ""),
+      String(input?.newPassword ?? ""),
+    );
+    return r.ok ? { ok: true as const } : r;
+  });
+
+  ipcMain.handle("cerebro:account:delete", (_e, id: string) => {
+    const r = deleteUser(app.getPath("userData"), String(id ?? ""));
+    if (!r.ok) return r;
+    if (activeAccount?.id === id) afterAccountChange(null);
+    return { ok: true as const };
+  });
+
+  /**
+   * 密码强度检查 —— 前端即时提示用。
+   *
+   * 放在主进程而不是前端自己写一份：两处规则必然会漂移，而漂移的症状是
+   * "前端说可以、后端拒绝"或更糟的"前端拦了但后端放行"。
+   */
+  ipcMain.handle("cerebro:account:check-password", (_e, password: string) => ({
+    error: checkPasswordPolicy(String(password ?? "")),
+  }));
+
   ipcMain.handle("cerebro:settings", () => settings);
 
   /** 保存设置。UI 开关（侧栏/面板/紧凑）与智能体预设都落这里。 */
   ipcMain.handle("cerebro:settings:save", async (_e, patch: Partial<Settings>) => {
-    settings = saveSettings(app.getPath("userData"), { ...settings, ...patch });
-    if (patch.tenantId) identity.tenantId = patch.tenantId;
+    settings = writeSettings({ ...settings, ...patch });
+    /* 账户在场时租户落点由账户决定，settings.tenantId 不得反写（ADR-0016 §2.1） */
+    if (!activeAccount && patch.tenantId) identity.tenantId = patch.tenantId;
     if (patch.conversationId) identity.conversationId = patch.conversationId;
     // 安全中心配置热更：保存即生效，不等重启（与 setTrust 同一条理）
     if (patch.security && runtime) runtime.setSecurityConfig(settings.security ?? patch.security);
@@ -1477,7 +1766,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle("pi:trust", (_e, trust: TrustLevel) => {
     runtime?.setTrust(trust);
-    settings = saveSettings(app.getPath("userData"), { ...settings, trust });
+    settings = writeSettings({ ...settings, trust });
     return { ok: true as const };
   });
 
@@ -1503,7 +1792,7 @@ app.whenReady().then(async () => {
      * 再下发原来的档。若这里也落盘，重开窗口会停在「仅规划」。
      */
     if (opts?.persist !== false) {
-      settings = saveSettings(app.getPath("userData"), { ...settings, policy: applied });
+      settings = writeSettings({ ...settings, policy: applied });
     }
     return { ok: true as const, policy: applied };
   });
@@ -1851,7 +2140,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle("cerebro:memory:save", (_e, payload: { content: string; enabled: boolean }) => {
     // 开关也要落盘：下次启动保持用户的选择
-    settings = saveSettings(app.getPath("userData"), { ...settings, memoryEnabled: payload.enabled });
+    settings = writeSettings({ ...settings, memoryEnabled: payload.enabled });
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
     return runtime.saveMemory(payload.content, payload.enabled);
   });
@@ -1871,7 +2160,7 @@ app.whenReady().then(async () => {
 
   /** 自动萃取开关：落盘 + 即时生效。 */
   ipcMain.handle("cerebro:memory:auto", (_e, payload: { enabled: boolean }) => {
-    settings = saveSettings(app.getPath("userData"), {
+    settings = writeSettings({
       ...settings,
       memoryAutoExtract: payload.enabled === true,
     });
@@ -1887,7 +2176,7 @@ app.whenReady().then(async () => {
    */
   ipcMain.handle("cerebro:skill:approval", (_e, payload: { enabled: boolean }) => {
     const enabled = payload.enabled !== false;
-    settings = saveSettings(app.getPath("userData"), {
+    settings = writeSettings({
       ...settings,
       skillWriteApproval: enabled,
     });
@@ -1908,7 +2197,7 @@ app.whenReady().then(async () => {
        * 落盘 + 即时生效。只改运行时字段的话，一次 `pi:start` 就回到默认 ——
        * 用户会看到"设置保存了但下次没用"，而界面显示一切正常。
        */
-      settings = saveSettings(app.getPath("userData"), {
+      settings = writeSettings({
         ...settings,
         memoryBudgetBytes: payload.bytes,
       });
@@ -2004,7 +2293,7 @@ app.whenReady().then(async () => {
      */
     const enabled = payload?.enabled === true;
     try {
-      settings = saveSettings(app.getPath("userData"), {
+      settings = writeSettings({
         ...settings,
         sessionPruneEnabled: enabled,
         ...(typeof payload?.keepRecent === "number"
@@ -2068,7 +2357,7 @@ app.whenReady().then(async () => {
       ? Math.max(0, Math.min(100, Math.round(payload.pct)))
       : 80;
     try {
-      settings = saveSettings(app.getPath("userData"), { ...settings, proactiveCompactPct: pct });
+      settings = writeSettings({ ...settings, proactiveCompactPct: pct });
     } catch (e) {
       console.warn(`[cerebro] L2 阈值落盘失败：${(e as Error).message}`);
     }
@@ -2640,7 +2929,7 @@ app.whenReady().then(async () => {
   /** 应用一个智能体预设（工具集 + 信任 + 画像 + 技能域，四项都真实生效）。 */
   ipcMain.handle("pi:preset:apply", async (_e, preset: AgentPreset) => {
     try {
-      settings = saveSettings(app.getPath("userData"), { ...settings, activeAgentId: preset.id });
+      settings = writeSettings({ ...settings, activeAgentId: preset.id });
       /**
        * ★ 会话绑定专家（权威记录点）：把本次切换绑定到**当前会话**名下。
        *
@@ -2656,7 +2945,7 @@ app.whenReady().then(async () => {
        */
       const boundConv = runtime?.currentConversationId() ?? "";
       if (boundConv) {
-        settings = saveSettings(app.getPath("userData"), {
+        settings = writeSettings({
           ...settings,
           conversationAgents: { ...(settings.conversationAgents ?? {}), [boundConv]: preset.id },
         });

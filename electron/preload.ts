@@ -21,6 +21,25 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   identity: () => ipcRenderer.invoke("cerebro:identity"),
 
+  /* ── 本机账户（ADR-0016）：没有账户就没有会话，故排在设置之前 ── */
+  /** 账户摘要：列表 / 上次登录 / 是否该走「认领存量数据」。不含哈希与 salt。 */
+  accountState: () => ipcRenderer.invoke("cerebro:account:state"),
+  createAccount: (input: { name: string; password: string }) =>
+    ipcRenderer.invoke("cerebro:account:create", input),
+  /** 老用户升级：认领现有数据（workspaceKey 固定 local，复用现有会话目录）。 */
+  claimAccount: (input: { name: string; password: string }) =>
+    ipcRenderer.invoke("cerebro:account:claim", input),
+  loginAccount: (input: { id: string; password: string }) =>
+    ipcRenderer.invoke("cerebro:account:login", input),
+  logoutAccount: () => ipcRenderer.invoke("cerebro:account:logout"),
+  renameAccount: (input: { id: string; name: string }) =>
+    ipcRenderer.invoke("cerebro:account:rename", input),
+  changeAccountPassword: (input: { id: string; oldPassword: string; newPassword: string }) =>
+    ipcRenderer.invoke("cerebro:account:change-password", input),
+  deleteAccount: (id: string) => ipcRenderer.invoke("cerebro:account:delete", id),
+  checkAccountPassword: (password: string) =>
+    ipcRenderer.invoke("cerebro:account:check-password", password),
+
   settings: () => ipcRenderer.invoke("cerebro:settings"),
   saveSettings: (patch: Record<string, unknown>) => ipcRenderer.invoke("cerebro:settings:save", patch),
   /** 测试连通：拿表单当前值直连网关，不落盘、不改运行配置。 */

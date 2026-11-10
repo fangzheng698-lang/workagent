@@ -93,6 +93,16 @@ const app = await electron.launch({
     ...cleanEnv,
     CEREBRO_DISABLE_CHROMIUM_SANDBOX: "1",
     CEREBRO_ALLOW_MULTI_INSTANCE: "1",
+    /*
+     * 无人值守自动建账户（ADR-0016）：本门禁预置会话目录后直接断言 IPC，
+     * 不走登录 UI。不设会停在登录门 → runtime 未启动 → 全项假红。
+     */
+    CEREBRO_AUTO_ACCOUNT: "1",
+    /*
+     * 无人值守自动建账户（ADR-0016）：本门禁预置会话目录后直接断言 IPC，
+     * 不走登录 UI。不设会停在登录门 → runtime 未启动 → 全项假红。
+     */
+    CEREBRO_AUTO_ACCOUNT: "1",
     CEREBRO_WORKSPACE_HOST: WS,
     CEREBRO_USER_DATA: UD,
     CEREBRO_DEV_SERVER: "",

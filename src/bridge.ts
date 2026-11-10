@@ -817,6 +817,20 @@ export interface CerebroBridge {
   openPath(p: string): Promise<void>;
   identity(): Promise<{ tenantId: string; conversationId: string; projectRoot?: string }>;
 
+  /* ── 本机账户（ADR-0016） ──
+   * 全部返回体都**不含** salt / hash：渲染层拿不到任何可用于离线爆破的材料。 */
+  /** 账户摘要。`needsClaim` 为真时要走「认领存量数据」而不是「新建账户」。 */
+  accountState(): Promise<AccountState>;
+  createAccount(input: { name: string; password: string }): Promise<AccountMutation>;
+  claimAccount(input: { name: string; password: string }): Promise<AccountMutation>;
+  loginAccount(input: { id: string; password: string }): Promise<AccountMutation>;
+  logoutAccount(): Promise<{ ok: boolean }>;
+  renameAccount(input: { id: string; name: string }): Promise<AccountMutation>;
+  changeAccountPassword(input: { oldPassword: string; newPassword: string; id: string }): Promise<{ ok: boolean; error?: string }>;
+  deleteAccount(id: string): Promise<{ ok: boolean; error?: string }>;
+  /** 密码强度即时提示。规则只在主进程有一份，避免前端后端漂移。 */
+  checkAccountPassword(password: string): Promise<{ error: string | null }>;
+
   settings(): Promise<Settings>;
   saveSettings(patch: Partial<Settings>): Promise<Settings>;
   /** 用传入的当前值直连网关测一次，不写设置、不影响运行中的会话。 */
@@ -1345,6 +1359,43 @@ export interface CerebroBridge {
   filetree(): Promise<{ ok: true; tree: FileNodeDTO[] } | { ok: false; error: string }>;
   onEvent(cb: (e: RuntimeEvent) => void): () => void;
 }
+
+/**
+ * 账户摘要（渲染层可见的部分）。
+ *
+ * **刻意的形状限制**：没有 salt、没有 hash、没有 token。渲染层是网页上下文，
+ * 一旦把哈希送进来，理论上任何 XSS 都能把整台机器的账户哈希拖走去做离线爆破。
+ * 校验只在主进程发生（见 `electron/core/accounts.ts`）。
+ */
+export type AccountSummary = {
+  id: string;
+  name: string;
+  /** 磁盘目录名（`{ws}/<workspaceKey>/`）。迁移来的账户固定为 `local`。 */
+  workspaceKey: string;
+  cloud: { accountId: string; email: string; linkedAt: string } | null;
+  createdAt: string;
+};
+
+export type AccountState = {
+  users: AccountSummary[];
+  activeUserId: string;
+  lastUserId: string;
+  /** 真 = 老用户升级：应该显示「认领现有数据」而不是「新建账户」。 */
+  needsClaim: boolean;
+  /** `"single-user"` 表示这份 users.json 是从旧的单用户形态认领来的。 */
+  migratedFrom: string;
+  /**
+   * 企业租户部署：账户体系不参与，登录门直接放行。
+   * 为 true 时 `users` 一定是空的，`tenantId` 是部署的租户。
+   */
+  tenantMode?: boolean;
+  tenantId?: string;
+  workspaceRoot: string;
+};
+
+export type AccountMutation =
+  | { ok: true; account: { id: string; name: string; workspaceKey: string } | null }
+  | { ok: false; error: string };
 
 declare global {
   interface Window {
