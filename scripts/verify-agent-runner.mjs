@@ -38,7 +38,7 @@ if (!esbuildBin) { console.log("❌ 找不到 esbuild"); process.exit(1); }
 
 const outFile = path.join(tmpDir, "runner.mjs");
 execFileSync(esbuildBin, [
-  path.resolve("electron/agents/runner.ts"),
+  path.resolve("electron/core/agents/runner.ts"),
   "--format=esm", "--platform=node", "--bundle", `--outfile=${outFile}`,
 ], { stdio: "pipe" });
 

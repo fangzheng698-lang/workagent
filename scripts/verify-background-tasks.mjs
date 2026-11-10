@@ -39,7 +39,7 @@ if (!esbuildBin) { console.log("❌ 找不到 esbuild"); process.exit(1); }
 
 const outFile = path.join(tmpDir, "bg.mjs");
 execFileSync(esbuildBin, [
-  path.resolve("electron/agents/background-tasks.ts"),
+  path.resolve("electron/core/agents/background-tasks.ts"),
   "--format=esm", "--platform=node", "--bundle", `--outfile=${outFile}`,
 ], { stdio: "pipe" });
 

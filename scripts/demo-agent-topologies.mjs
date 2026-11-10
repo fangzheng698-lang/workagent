@@ -52,7 +52,7 @@ function loadGateway() {
  */
 async function makeSession({ gateway, systemPrompt, tools }) {
   const sdk = await import("@earendil-works/pi-coding-agent");
-  const { MemoryCredentialStore } = await import("./../dist-electron/cerebro/memory-credential-store.js");
+  const { MemoryCredentialStore } = await import("./../dist-electron/plugins/enterprise/memory/memory-credential-store.js");
 
   const agentDir = path.join("/tmp", `cortex-demo-agent-${process.pid}`);
   fs.mkdirSync(agentDir, { recursive: true });
@@ -170,9 +170,9 @@ async function loadCore() {
     return out;
   };
 
-  const scheduler = await import(`file://${build("electron/agents/scheduler.ts", "scheduler.mjs")}`);
-  const prompt = await import(`file://${build("electron/agents/orchestrator-prompt.ts", "prompt.mjs")}`);
-  const runner = await import(`file://${build("electron/agents/runner.ts", "runner.mjs")}`);
+  const scheduler = await import(`file://${build("electron/core/agents/scheduler.ts", "scheduler.mjs")}`);
+  const prompt = await import(`file://${build("electron/core/agents/orchestrator-prompt.ts", "prompt.mjs")}`);
+  const runner = await import(`file://${build("electron/core/agents/runner.ts", "runner.mjs")}`);
   return { ...scheduler, ...prompt, ...runner, tmp };
 }
 

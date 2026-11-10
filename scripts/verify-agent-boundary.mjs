@@ -32,9 +32,9 @@ const out = path.join(dir, "bundle.mjs");
 
 await build({
   entryPoints: [
-    path.resolve("electron/agents/orchestrator-prompt.ts"),
-    path.resolve("electron/agents/pi-runner.ts"),
-    path.resolve("electron/agents/guardrails.ts"),
+    path.resolve("electron/core/agents/orchestrator-prompt.ts"),
+    path.resolve("electron/core/agents/pi-runner.ts"),
+    path.resolve("electron/core/agents/guardrails.ts"),
   ],
   bundle: true,
   format: "esm",
