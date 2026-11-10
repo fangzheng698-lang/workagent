@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles, Download, Eraser, Link2, Pencil, Loader2 } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
@@ -6,12 +6,12 @@ import { DENSITY_META } from "../density";
 import {
   applyFontSize, FONT_SIZE_LEVELS, readFontSizeLevel, type FontSizeLevel,
 } from "../font-size";
-import type { EgressRouteView, SecurityRuleView } from "../bridge";
+import type { AccountSummary, EgressRouteView, SecurityRuleView } from "../bridge";
 
 /**
  * 设置页分区 —— 对齐 WorkBuddy 的分组结构：
  *
- *   个人主页   —— 账户身份（用户/会话 ID）、会话工作区、数据目录
+ *   个人主页   —— 本机账户：改名 / 改密码 / 锁定切换 / 移除（ADR-0016）
  *   通用       —— Runtime 状态、运行统计、证据链入口
  *   外观       —— 侧栏/面板/紧凑模式
  *   快捷键     —— 真实存在的键位（不多写一个假的）
@@ -228,16 +228,23 @@ export default function SettingsPage({
    * 不再用 settings.tenantId：那是个兼容字段，个人账户下等于目录名，
    * 直接展示会让人看到 "local" 当自己的名字。
    */
-  const [accountMe, setAccountMe] = useState<{ name: string; workspaceKey: string } | null>(null);
-  useEffect(() => {
-    let alive = true;
-    void window.cerebro?.accountState?.().then((s) => {
-      if (!alive || !s) return;
-      const me = s.users.find((u) => u.id === s.activeUserId);
-      setAccountMe(me ? { name: me.name, workspaceKey: me.workspaceKey } : null);
-    }).catch(() => {});
-    return () => { alive = false; };
+  const [accountMe, setAccountMe] = useState<{ id: string; name: string; workspaceKey: string } | null>(null);
+  /** 账户列表（判断"是否最后一个账户"要用）。 */
+  const [accounts, setAccounts] = useState<AccountSummary[]>([]);
+  const [nameDraft, setNameDraft] = useState("");
+  const [oldPw, setOldPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [acctBusy, setAcctBusy] = useState(false);
+  const reloadAccount = useCallback(async () => {
+    const s = await window.cerebro?.accountState?.().catch(() => null);
+    if (!s) return;
+    const me = s.users.find((u) => u.id === s.activeUserId) ?? null;
+    setAccounts(s.users);
+    setAccountMe(me ? { id: me.id, name: me.name, workspaceKey: me.workspaceKey } : null);
+    /* 输入框只在**没被编辑过**时跟随真实名 —— 否则用户打字打到一半会被覆盖 */
+    setNameDraft((prev) => prev || me?.name || "");
   }, []);
+  useEffect(() => { void reloadAccount(); }, [reloadAccount]);
   /* 头像菜单每次深链都会带来新的 initialTab —— 必须跟着切，否则只有第一次生效 */
   useEffect(() => {
     if ((TABS as string[]).includes(initialTab ?? "")) setTab(initialTab as Tab);
@@ -463,8 +470,8 @@ export default function SettingsPage({
             <>
               <h3>个人主页</h3>
               <p className="muted-text">
-                这里只读展示当前身份与数据位置。账户是<b>本机账户</b>（ADR-0016），
-                会话与记忆按账户目录隔离；要换人或新建账户走左下角头像菜单。
+                本机账户（ADR-0016）：会话与记忆按账户目录隔离，同一台电脑上的
+                其他人看不到你的对话。要换人走左下角头像菜单的「锁定 / 切换用户」。
               </p>
               <div className="setting-row">
                 <div><b>当前用户</b><small>同一用户的所有会话共享记忆与隔离边界</small></div>
@@ -476,7 +483,9 @@ export default function SettingsPage({
                   <small>
                     {accountMe
                       ? `{工作区}/${accountMe.workspaceKey}/` +
-                        (accountMe.workspaceKey === "local" ? "（升级前已有数据，故沿用 local）" : "")
+                        (accountMe.workspaceKey === "local"
+                          ? "（升级前已有数据，故沿用 local；改名不会搬走它）"
+                          : "")
                       : "未登录"}
                   </small>
                 </div>
@@ -486,9 +495,93 @@ export default function SettingsPage({
                 <div><b>会话工作区</b><small>{rt.workspace || "未就绪"}</small></div>
                 <span className={`tag ${rt.workspace ? "" : "muted"}`}>{rt.workspace ? "已解析" : "未配置"}</span>
               </div>
+
+              {/* ── 改名 ──
+                  改名**不动数据目录**：workspaceKey 生成后就不再变。
+                  否则升级改名＝搬家，用户会以为"我的会话没了"。 */}
+              <div className="field-row">
+                <label>显示名（只影响界面显示，不搬动数据目录）</label>
+                <div className="inline-form">
+                  <input value={nameDraft} onChange={(e) => setNameDraft(e.target.value)}
+                    placeholder="例如：方政" maxLength={40} />
+                  <button className="secondary-button small" disabled={acctBusy || !nameDraft.trim()}
+                    onClick={() => void (async () => {
+                      if (!accountMe?.id) return;
+                      setAcctBusy(true);
+                      const r = await window.cerebro!.renameAccount({ id: accountMe.id, name: nameDraft.trim() });
+                      setAcctBusy(false);
+                      if (r.ok) { await reloadAccount(); notify("已改名为「" + nameDraft.trim() + "」"); }
+                      else notify("改名失败：" + (r.error ?? "未知错误"));
+                    })()}>
+                    保存
+                  </button>
+                </div>
+              </div>
+
+              {/* ── 改密码 ── */}
+              <div className="field-row">
+                <label>修改密码</label>
+                <div className="inline-form">
+                  <input type="password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} placeholder="当前密码" />
+                  <input type="password" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="新密码（至少 8 位）" />
+                  <button className="secondary-button small" disabled={acctBusy || !oldPw || !newPw}
+                    onClick={() => void (async () => {
+                      if (!accountMe?.id) return;
+                      /* 规则问主进程，不在前端复制一份 —— 两处规则必然漂移 */
+                      const chk = await window.cerebro!.checkAccountPassword(newPw);
+                      if (chk.error) { notify(chk.error); return; }
+                      setAcctBusy(true);
+                      const r = await window.cerebro!.changeAccountPassword({ id: accountMe.id, oldPassword: oldPw, newPassword: newPw });
+                      setAcctBusy(false);
+                      if (r.ok) { setOldPw(""); setNewPw(""); notify("密码已更新"); }
+                      else notify("改密码失败：" + (r.error ?? "未知错误"));
+                    })()}>
+                    更新
+                  </button>
+                </div>
+                <small className="muted-text">
+                  密码只在本机做加盐哈希，不上传。本地账户没有"找回密码"，忘了就打不开这个账户的数据 —— 请记牢或写下来。
+                </small>
+              </div>
+
+              {/* ── 切换用户 ── */}
+              <div className="setting-row">
+                <div><b>切换用户</b><small>锁定当前账户，回到登录页；数据不动</small></div>
+                <button className="secondary-button small"
+                  onClick={() => void window.cerebro?.logoutAccount().then(() => window.location.reload())}>
+                  锁定 / 切换
+                </button>
+              </div>
+
+              {/* ── 删除账户 ──
+                  只删 users.json 里的记录，**磁盘数据原地保留**：
+                  删记录可逆（重新认领即可再看到），删目录不可逆。 */}
+              <div className="setting-row">
+                <div>
+                  <b>移除此账户</b>
+                  <small>只移除登录记录，数据目录与里面的会话原地保留</small>
+                </div>
+                <button className="secondary-button small danger"
+                  disabled={acctBusy || accounts.length <= 1}
+                  onClick={() => void (async () => {
+                    if (!accountMe?.id) return;
+                    if (!window.confirm(`确定从本机移除账户「${accountMe.name}」？\n\n数据目录 ${accountMe.workspaceKey}/ 与其中的会话不会被删除，之后可以重新认领。`)) return;
+                    setAcctBusy(true);
+                    const r = await window.cerebro!.deleteAccount(accountMe.id);
+                    setAcctBusy(false);
+                    if (r.ok) window.location.reload();
+                    else notify("移除失败：" + (r.error ?? "未知错误"));
+                  })()}>
+                  移除
+                </button>
+              </div>
+              {accounts.length <= 1 && (
+                <p className="muted-text">这是本机最后一个账户，不能移除（否则下次启动没有账户可用，而数据还在）。</p>
+              )}
+
               {rt.env && (
                 <div className="setting-row">
-                  <div><b>数据目录</b><small>设置、记忆等本机数据都在这里</small></div>
+                  <div><b>本机数据位置</b><small>设置、凭据、备份按账户存放</small></div>
                   <button className="secondary-button small" onClick={() => void rt.openPath(rt.env!.userData)}>
                     <FolderOpen size={13} /> 打开
                   </button>
