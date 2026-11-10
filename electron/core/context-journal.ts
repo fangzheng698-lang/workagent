@@ -109,6 +109,8 @@ export const JOURNAL_BLOCK_NAMES = {
   agentProfile: "agent-profile",
   userProfile: "user-profile",
   memory: "long-term-memory",
+  /** 项目根/工作区根的 AGENTS.md 规约。记进 journal 是为了审计「当时注入了哪份规约」。 */
+  instructions: "project-instructions",
   capability: "capability-notice",
   catalog: "capability-catalog",
   outcome: "outcome-notice",

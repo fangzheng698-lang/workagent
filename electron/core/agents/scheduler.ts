@@ -23,6 +23,7 @@
 import type { CircuitBreaker, ConcurrencyGate } from "./guardrails.js";
 import { BoundaryGuard, checkAcceptanceFeasible, type BoundarySpec } from "./guardrails.js";
 import { PROTOCOL_VERSION, type Envelope, type MessageType, type Payload } from "./protocol.js";
+import type { TaskLeaseStore } from "./lease.js";
 
 /** 一个 agent 的执行能力（由 runtime 层注入，调度器不直接碰 SDK）。 */
 export interface AgentRunner {
@@ -132,6 +133,19 @@ export interface SupervisorOptions {
   maxConcurrency?: number;
   /** 单个 worker 的墙钟上限。默认 5 分钟。 */
   workerTimeoutMs?: number;
+  /**
+   * 任务租约存储（可选）。
+   *
+   * 传了才会把子任务登记进租约表 —— 于是进程崩溃后 `report()` 能回答
+   * 「哪几件没跑完」，重启后 `reclaimOrphans()` 能把它们重新派出去。
+   *
+   * 不传则完全维持原行为（纯内存队列）。这是刻意的默认：
+   * 调度器被单测、e2e、一次性脚本大量直接调用，强制依赖 sqlite
+   * 会让这些调用全部需要造库；而"有没有 durable 归属"对它们是无关的。
+   */
+  lease?: TaskLeaseStore;
+  /** 租约批次 id（缺省用 ctx.traceId —— 一次调度天然是一批）。 */
+  runId?: string;
 }
 
 export interface Subtask {
@@ -252,6 +266,27 @@ export async function runSupervisor(
   const results: SupervisorOutcome["results"] = [];
   const skipped: SupervisorOutcome["skipped"] = [];
 
+  /**
+   * 租约批次登记（可选）。`runId` 缺省用 traceId —— 一次调度天然是一批，
+   * 且 traceId 是调用方已有的追踪 id，不用额外引入"批次"概念。
+   */
+  const lease = opts.lease;
+  const runId = opts.runId ?? ctx.traceId;
+  if (lease) {
+    try {
+      lease.enqueueBatch(
+        runId,
+        subtasks.map((s, i) => ({
+          seq: i,
+          title: s.title,
+          payload: { instruction: s.instruction, acceptance: s.acceptance },
+        })),
+      );
+    } catch {
+      /* 登记失败不阻断调度：租约是增强，没有它任务照跑，只是丢可恢复性 */
+    }
+  }
+
   /** 任务队列 + 可用 worker 队列，两者都非空才配对执行。 */
   const taskQueue = [...subtasks];
   let workerIdx = 0;
@@ -266,9 +301,68 @@ export async function runSupervisor(
       return;
     }
 
+    /**
+     * 领取租约。领不到（被他人持有 / 配额耗尽 / 已是终态）就不跑。
+     *
+     * 为什么要在这里拦而不是只做记账：租约的全部价值在于"同一时刻
+     * 只有一个执行者"。只记账不拦截，就等于两个 worker 同时改同一批
+     * 文件、两边都报成功 —— 那是一类无法事后分辨的损坏。
+     *
+     * ## 用 claimSpecific 而不是 claim
+     *
+     * supervisor 是**派模型**：它已经决定"现在跑第 i 个"，要的是
+     * "把第 i 条租给我"。用 `claim()`（从整批挑一条可领的）会造成
+     * 领到 seq=1 却在跑 subtask[3] 的内容，完成时标的是错的条目 ——
+     * 实测症状是 complete 永远 false、状态永远停在 running。
+     */
+    const seq = subtasks.indexOf(subtask);
+    let leaseTaskId = "";
+    let leaseToken = "";
+    if (lease) {
+      const claimed = lease.claimSpecific(`${runId}#${seq}`, worker.id);
+      if (!claimed.ok) {
+        /**
+         * `already-claimed` 是**正常并发**，不是错误：同一批任务被
+         * 两个并发槽同时拿到时，先领到的赢，另一个跳过即可。
+         * 记进 skipped 是为了让上层看得见"这条没由我执行"。
+         */
+        skipped.push({ subtask, reason: `未领到租约（${claimed.reason}）` });
+        return;
+      }
+      leaseTaskId = claimed.task.id;
+      leaseToken = claimed.token;
+    }
+
     await acquire();
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), Math.min(workerTimeout, Math.max(1000, deadlineAt - sched["now"]())));
+
+    /**
+     * 周期性续租。
+     *
+     * 续租失败意味着租约已被接手，必须**立刻中止本地执行** ——
+     * 继续跑只会在别人的任务上写出未记账的文件。
+     * 间隔取租约的 1/3：留出两次重试机会，网络/磁盘抖动不至于误判丢失。
+     */
+    let renewTimer: ReturnType<typeof setInterval> | undefined;
+    if (lease) {
+      renewTimer = setInterval(() => {
+        const alive = lease.renew(leaseTaskId, worker.id, leaseToken);
+        if (!alive) ctrl.abort();
+      }, Math.max(1000, Math.floor(lease.leaseMs / 3)));
+      /* 不让续租定时器把进程钉住 */
+      (renewTimer as { unref?: () => void }).unref?.();
+    }
+
+    /** 交还租约（幂等：token 已失效时 complete 返回 false，不影响结果记录）。 */
+    const settleLease = (ok: boolean, error?: string): void => {
+      if (!lease) return;
+      try {
+        lease.complete(leaseTaskId, worker.id, leaseToken, { ok, error });
+      } catch {
+        /* 交还失败不改变本次调度结果 */
+      }
+    };
 
     /**
      * 派活前先做可行性检查。
@@ -284,6 +378,7 @@ export async function runSupervisor(
     });
     if (!feasible.feasible) {
       clearTimeout(timer);
+      if (renewTimer) clearInterval(renewTimer);
       release();
       const result: Payload["result"] = {
         ok: false,
@@ -291,6 +386,8 @@ export async function runSupervisor(
       };
       sched["emit"]("result", worker.id, opts.orchestratorId, ctx.traceId, result, { ttlMs: 30_000 });
       results.push({ subtask, result, workerId: worker.id });
+      /* 判为不可执行要交还租约并标失败：不交还的话这条会一直显示"在跑" */
+      settleLease(false, result.error);
       return;
     }
 
@@ -310,6 +407,7 @@ export async function runSupervisor(
       });
       sched["emit"]("result", worker.id, opts.orchestratorId, ctx.traceId, result, { ttlMs: 30_000 });
       results.push({ subtask, result, workerId: worker.id });
+      settleLease(true);
     } catch (e) {
       const aborted = ctrl.signal.aborted;
       const result: Payload["result"] = {
@@ -318,8 +416,10 @@ export async function runSupervisor(
       };
       sched["emit"]("result", worker.id, opts.orchestratorId, ctx.traceId, result, { ttlMs: 30_000 });
       results.push({ subtask, result, workerId: worker.id });
+      settleLease(false, result.error);
     } finally {
       clearTimeout(timer);
+      if (renewTimer) clearInterval(renewTimer);
       release();
     }
   };
