@@ -11,11 +11,11 @@ import type { EgressRouteView, SecurityRuleView } from "../bridge";
 /**
  * 设置页分区 —— 对齐 WorkBuddy 的分组结构：
  *
- *   个人主页   —— 租户身份（租户/会话 ID）、会话工作区、数据目录
+ *   个人主页   —— 账户身份（用户/会话 ID）、会话工作区、数据目录
  *   通用       —— Runtime 状态、运行统计、证据链入口
  *   外观       —— 侧栏/面板/紧凑模式
  *   快捷键     —— 真实存在的键位（不多写一个假的）
- *   记忆与进化 —— 租户级记忆编辑与注入开关
+ *   记忆与进化 —— 用户级记忆编辑与注入开关
  *   模型       —— 网关配置、我的模型、可用模型列表
  *   数据管理   —— 证据链、会话、工作区占用（真实统计）
  *   安全中心   —— 信任级别 + 路径守卫真实裁决
@@ -448,12 +448,12 @@ export default function SettingsPage({
             <>
               <h3>个人主页</h3>
               <p className="muted-text">
-                这里只读展示当前身份与数据位置。租户身份由启动参数 / 设置文件决定，
+                这里只读展示当前身份与数据位置。账户身份由启动参数 / 设置文件决定，
                 不在此处提供编辑（避免做出改了却不起作用的假开关）。
               </p>
               <div className="setting-row">
-                <div><b>当前租户</b><small>同一租户的所有会话共享记忆与隔离边界</small></div>
-                <span className={`tag ${rt.settings?.tenantId ? "" : "muted"}`}>{rt.settings?.tenantId || "未设置"}</span>
+                <div><b>当前用户</b><small>同一用户的所有会话共享记忆与隔离边界</small></div>
+                <span className={`tag ${rt.settings?.tenantId ? "" : "muted"}`}>{rt.settings?.tenantId || "本机账户"}</span>
               </div>
               <div className="setting-row">
                 <div><b>会话工作区</b><small>{rt.workspace || "未就绪"}</small></div>
@@ -610,9 +610,9 @@ export default function SettingsPage({
             <>
               <h3>记忆与进化</h3>
               <p className="muted-text">
-                记忆是<strong>租户级</strong>的：同一租户的所有会话共享，每轮对话前自动注入系统提示。
+                记忆是<strong>用户级</strong>的：同一账户的所有会话共享，每轮对话前自动注入系统提示。
                 适合放你的偏好、项目约定、常用路径这类"说一次就该一直记住"的东西。
-                文件在 <code>{memPath || "(租户未配置)"}</code>，也可以直接手改。
+                文件在 <code>{memPath || "(记忆目录未就绪)"}</code>，也可以直接手改。
               </p>
               <div className="setting-row">
                 <div><b>自动注入记忆</b><small>关闭后模型看不到记忆内容（文件保留）</small></div>
@@ -761,7 +761,7 @@ export default function SettingsPage({
                 <textarea rows={8} value={memUser ?? ""}
                   placeholder={"## 用户画像\n- 用中文回复\n- 提交前必须跑测试"}
                   onChange={(e) => setMemUser(e.target.value)} />
-                <span className="muted-text">文件在 <code>{memUserPath || "(租户未配置)"}</code></span>
+                <span className="muted-text">文件在 <code>{memUserPath || "(记忆目录未就绪)"}</code></span>
               </div>
               <div className="editor-actions">
                 <button className="primary-button" disabled={memBusy || memUser === null}
@@ -1028,7 +1028,7 @@ export default function SettingsPage({
                 </span>
               </div>
               <div className="setting-row">
-                <div><b>会话</b><small>当前租户目录下的会话</small></div>
+                <div><b>会话</b><small>当前用户目录下的会话</small></div>
                 <span className="tag">{rt.conversations.length} 个</span>
               </div>
 

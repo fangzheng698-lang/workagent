@@ -73,6 +73,7 @@ import {
   type RouteState,
 } from "./core/model-route.js";
 import { extractDiff } from "./core/diff-parse.js";
+import { PERSONAL_TENANT } from "./core/profile.js";
 import { BackgroundTaskManager, type BackgroundTask } from "./core/agents/background-tasks.js";
 import {
   classifyTool,
@@ -1662,8 +1663,10 @@ export class PiRuntime {
   private resolveProjectRoot(): string | undefined {
     const pid = String(this.opts.projectId ?? "").trim();
     if (!pid) return undefined;
-    const tenant = String(this.opts.tenantId || "").trim();
-    if (!tenant) return undefined;
+    /*
+     * personal 模式（无租户）也必须能进项目：不加这一条，点进项目里的会话
+     * 会静默退回「未归属」，模型 cwd 与侧栏归属对不上。
+     */
     const store = this.loadStore();
     const project = store.projects.find((p) => p.id === pid);
     if (!project) {
@@ -5112,11 +5115,30 @@ export class PiRuntime {
 
   /* ─────────── 项目（Project） ─────────── */
 
-  /** 项目清单落盘位置：`{ws}/{tenant}/_projects.json`（与 `_projects/` 同级）。 */
+  /**
+   * 「用户落点」—— 租户目录名，personal 模式下是 `local`。
+   *
+   * ## 为什么这里必须兜底，而不是返回空串（2026-11-10 用户反馈的根因）
+   *
+   * `deleteConversation` 等 9 处此前一律 `if (!tenant) return "租户未配置"`。
+   * 但个人用户根本没有租户概念（`main.ts` 已移除硬编码兜底租户），
+   * 于是**删会话、建项目、读写记忆全部被拒**，界面上就是
+   * 「删除失败：租户未配置」——一句用户看不懂也不该看到的词。
+   *
+   * 落点必须与 `workspace.ts sessionWorkspace()` 的 ⓪ 分支**同一个值**
+   * （`PERSONAL_TENANT = "local"`）：列表扫的是 `{ws}/local/_conversations`，
+   * 删除却按 `{ws}/{空}` 解析，就会得到「会话目录不存在」。
+   * 两处各写一份字面量必然漂移，所以都引用 profile.ts 的常量。
+   *
+   * 企业语义不受影响：显式传了 tenantId 就用它，隔离边界一字不改。
+   */
+  private userKey(): string {
+    return String(this.opts.tenantId || "").trim() || PERSONAL_TENANT;
+  }
+
+  /** 项目清单落盘位置：`{ws}/{user}/_projects.json`（与 `_projects/` 同级）。 */
   private projectsStorePath(): string {
-    const tenant = String(this.opts.tenantId || "").trim();
-    if (!tenant) return "";
-    return path.join(CEREBRO_WORKSPACE, tenant, "_projects.json");
+    return path.join(CEREBRO_WORKSPACE, this.userKey(), "_projects.json");
   }
 
   /**
@@ -5128,7 +5150,6 @@ export class PiRuntime {
    */
   private loadStore(): ProjectStore {
     const p = this.projectsStorePath();
-    if (!p) return { version: 1, projects: [] };
     try {
       if (!fs.existsSync(p)) return { version: 1, projects: [] };
       return sanitizeStore(JSON.parse(fs.readFileSync(p, "utf-8")));
@@ -5139,7 +5160,7 @@ export class PiRuntime {
 
   private saveStore(store: ProjectStore): { ok: true } | { ok: false; error: string } {
     const p = this.projectsStorePath();
-    if (!p) return { ok: false, error: "租户未配置" };
+    if (!p) return { ok: false, error: "用户未配置" };
     try {
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, JSON.stringify(store, null, 2), "utf-8");
@@ -5156,8 +5177,6 @@ export class PiRuntime {
    * 截断/过滤过，用它数会得到"项目显示 3 个会话、展开只有 1 个"。
    */
   listProjects(): Array<Project & { conversationCount: number }> {
-    const tenant = String(this.opts.tenantId || "").trim();
-    if (!tenant) return [];
     const store = this.loadStore();
     const convs = this.listConversations();
     return orderProjects(store.projects).map((p) => {
@@ -5179,8 +5198,8 @@ export class PiRuntime {
     id?: string;
     linkedDirs?: string[];
   }): { ok: true; project: Project } | { ok: false; error: string } {
-    const tenant = String(this.opts.tenantId || "").trim();
-    if (!tenant) return { ok: false, error: "租户未配置" };
+    /* personal 模式下 tenant 为空 —— 落点是 local/，不能因此拒绝建项目 */
+    const tenant = this.userKey();
 
     const id = input.id ? normalizeProjectId(input.id) : newProjectId();
     if (!id) return { ok: false, error: "项目 ID 非法（只允许字母、数字、- 和 _）" };
@@ -5270,8 +5289,7 @@ export class PiRuntime {
   createConversationInProject(
     projectId: string,
   ): { ok: true; conversationId: string; path: string } | { ok: false; error: string } {
-    const tenant = String(this.opts.tenantId || "").trim();
-    if (!tenant) return { ok: false, error: "租户未配置" };
+    if (!this.userKey()) return { ok: false, error: "用户未配置" };
     const store = this.loadStore();
     const project = store.projects.find((p) => p.id === projectId);
     if (!project) return { ok: false, error: "项目不存在" };
@@ -5291,12 +5309,11 @@ export class PiRuntime {
 
   /** 项目记忆文件（绝对路径）。 */
   projectMemoryPath(projectId: string): string {
-    const tenant = String(this.opts.tenantId || "").trim();
-    if (!tenant) return "";
+    const user = this.userKey();
     const store = this.loadStore();
     const project = store.projects.find((p) => p.id === projectId);
     if (!project) return "";
-    const rel = projectMemoryRelPath(tenant, projectId);
+    const rel = projectMemoryRelPath(user, projectId);
     return rel ? path.join(CEREBRO_WORKSPACE, rel) : "";
   }
 
@@ -5312,7 +5329,7 @@ export class PiRuntime {
     text: string,
   ): { ok: true } | { ok: false; error: string } {
     const p = this.projectMemoryPath(projectId);
-    if (!p) return { ok: false, error: "项目不存在或租户未配置" };
+    if (!p) return { ok: false, error: "项目不存在或用户未配置" };
     try {
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, String(text ?? ""), "utf-8");
@@ -5335,10 +5352,16 @@ export class PiRuntime {
    *      拼租户级路径会得到"会话目录不存在"——侧栏看得见、删不掉。
    *   3. 当前活跃会话拒绝删 —— 正在用的目录删了运行时会错乱，
    *      先切走再删（UI 上提示）
+   *
+   * ## 不再以「没有租户」为由拒绝（2026-11-10）
+   *
+   * 这里原本第一行就是 `if (!tenant) return "租户未配置"`。个人用户走
+   * personal profile（无租户），于是**侧栏每条会话都删不掉**，报错还是
+   * 一句企业内部才有的「租户未配置」。删除的目标由 `resolveConversation`
+   * 按真实目录反查决定，与租户名无关 —— 那道门禁纯属把企业概念
+   * 漏进了个人产品，已删除。
    */
   deleteConversation(id: string): { ok: true } | { ok: false; error: string } {
-    const tenant = String(this.opts.tenantId || "").trim();
-    if (!tenant) return { ok: false, error: "租户未配置" };
     if (id === this.opts.conversationId) {
       if (this.sessionBusy()) {
         return { ok: false, error: "当前会话还在执行或等待确认，先处理完再删除" };
@@ -5389,8 +5412,8 @@ export class PiRuntime {
     id: string,
     projectId: string,
   ): { ok: true; path: string } | { ok: false; error: string } {
-    const tenant = String(this.opts.tenantId || "").trim();
-    if (!tenant) return { ok: false, error: "租户未配置" };
+    /* personal 模式下「未归属会话」的根是 local/_conversations */
+    const tenant = this.userKey();
     if (id === this.opts.conversationId) {
       return { ok: false, error: "当前会话正在使用，先切换到其他会话再保存" };
     }
@@ -6704,16 +6727,15 @@ export class PiRuntime {
   }
 
   get memoryPath(): string {
-    if (!this.opts.tenantId) return "";
-    return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", "MEMORY.md");
+    /* personal 模式落 `{ws}/local/memory/MEMORY.md`，与项目/会话同属一个用户目录 */
+    return path.join(CEREBRO_WORKSPACE, this.userKey(), "memory", "MEMORY.md");
   }
 
   /** 某个域的记忆文件路径（`memory/domains/<域>.md`）。 */
   domainMemoryPath(domain: string): string {
-    if (!this.opts.tenantId) return "";
     return path.join(
       CEREBRO_WORKSPACE,
-      this.opts.tenantId,
+      this.userKey(),
       "memory",
       memoryFileForDomain(domain),
     );
@@ -6733,8 +6755,8 @@ export class PiRuntime {
    * 混在一个文件里，萃取时无法按层判定该不该保留，人也很难审阅。
    */
   get userProfilePath(): string {
-    if (!this.opts.tenantId) return "";
-    return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", "USER.md");
+    /* personal 模式：这个人的画像落 `{ws}/local/memory/USER.md` */
+    return path.join(CEREBRO_WORKSPACE, this.userKey(), "memory", "USER.md");
   }
 
   /**
@@ -6862,8 +6884,7 @@ export class PiRuntime {
 
   /** 时间元数据索引文件路径（`memory/.meta.json`）。 */
   private memoryMetaPath(): string {
-    if (!this.opts.tenantId) return "";
-    return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory", META_FILENAME);
+    return path.join(CEREBRO_WORKSPACE, this.userKey(), "memory", META_FILENAME);
   }
 
   /** 读取时间元数据（读不到返回空索引，绝不抛）。 */
@@ -8227,7 +8248,7 @@ export class PiRuntime {
     const body = String(text ?? "").trim();
     if (!body) return { ok: false, error: "目标为空" };
     const metaPath = this.memoryMetaPath();
-    if (!metaPath) return { ok: false, error: "租户未配置，无法记录确认时间（fail-closed）" };
+    if (!metaPath) return { ok: false, error: "用户记忆目录未就绪，无法记录确认时间（fail-closed）" };
 
     /* 必须确认这条事实此刻真的存在 —— 否则确认会写进一条已删事实的索引 */
     const hit = this.collectMemoryFacts().find((f) => normalizeFact(f.text) === normalizeFact(body));
@@ -8474,7 +8495,7 @@ export class PiRuntime {
     const dryRun = opts?.dryRun !== false;
     const src = this.memoryPath;
     const empty = { ok: true as const, dryRun, summary: "", facts: [], written: [], skipped: [] };
-    if (!src) return { ...empty, ok: false, error: "租户未配置，无记忆文件可迁移" };
+    if (!src) return { ...empty, ok: false, error: "用户记忆目录未就绪，无记忆文件可迁移" };
     const raw = this.readFileSafe(src);
     if (!raw.trim()) return { ...empty, summary: "源记忆为空，无需迁移" };
 
@@ -8520,7 +8541,7 @@ export class PiRuntime {
    */
   saveMemory(content: string, enabled: boolean): { ok: true; path: string } | { ok: false; error: string } {
     const p = this.primaryMemoryPath();
-    if (!p) return { ok: false, error: "租户未配置，记忆文件无处安放（fail-closed）" };
+    if (!p) return { ok: false, error: "用户记忆目录未就绪，记忆文件无处安放（fail-closed）" };
     /**
      * 先取旧内容做差分 —— 手动保存时无法知道"哪条是新写的"，
      * 只能对比。不打时间的话，用户手加的事实永远是"时间未知"，
@@ -8556,7 +8577,7 @@ export class PiRuntime {
   /** 保存用户画像层（USER.md）。与 saveMemory 同构，只是落点不同。 */
   saveUserProfile(content: string): { ok: true; path: string } | { ok: false; error: string } {
     const p = this.userProfilePath;
-    if (!p) return { ok: false, error: "租户未配置，画像文件无处安放（fail-closed）" };
+    if (!p) return { ok: false, error: "用户记忆目录未就绪，画像文件无处安放（fail-closed）" };
     try {
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, content);

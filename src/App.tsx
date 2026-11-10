@@ -1059,7 +1059,7 @@ export default function App() {
               <div className="recent-list">
               {rt.conversations.length === 0 ? (
                 <div className="recent-empty">
-                  {rt.conn === "ready" ? "这个租户还没有会话目录" : "运行时未就绪，读不到会话"}
+                  {rt.conn === "ready" ? "这个用户还没有会话目录" : "运行时未就绪，读不到会话"}
                 </div>
               ) : (
                 /*

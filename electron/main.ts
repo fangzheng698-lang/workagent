@@ -129,6 +129,7 @@ import { compileProofReport } from "./plugins/enterprise/proof-export.js";
 import { flywheelState, listArchived, archiveSkillDir, reviveSkill } from "./core/skill-flywheel.js";
 import { redactText } from "./plugins/enterprise/redact-proxy.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./core/settings-store.js";
+import { PERSONAL_TENANT } from "./core/profile.js";
 import { readMcpCatalog, toolsVisibleToExpert } from "./plugins/enterprise/domain-binding.js";
 import {
   listSecurityAudit,
@@ -259,10 +260,16 @@ const identity = {
 /** 只读历史用的项目根。清单里没有这个项目就当未归属，不猜路径。 */
 function projectRootFor(projectId: string, tenantId: string): string | undefined {
   const id = projectId.trim();
-  const tenant = tenantId.trim();
-  if (!id || !tenant) return undefined;
+  /**
+   * personal 模式（无租户）也得能按项目打开历史会话。
+   * 项目清单在 `{ws}/local/_projects.json`（见 pi-runtime.userKey），
+   * 这里若因 tenantId 为空直接返回 undefined，点项目里的会话就会
+   * 落到「未归属」——文件工具 cwd 与侧栏归属对不上。
+   */
+  const user = tenantId.trim() || PERSONAL_TENANT;
+  if (!id) return undefined;
   try {
-    const file = path.join(CEREBRO_WORKSPACE, tenant, "_projects.json");
+    const file = path.join(CEREBRO_WORKSPACE, user, "_projects.json");
     if (!fs.existsSync(file)) return undefined;
     const hit = sanitizeStore(JSON.parse(fs.readFileSync(file, "utf8"))).projects.find((p) => p.id === id);
     return hit?.root;
