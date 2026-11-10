@@ -101,11 +101,29 @@ export function resolveGateway(
    */
   const apiRaw = (override?.api || process.env.CEREBRO_LLM_API || fileEnv.CEREBRO_LLM_API || "").trim();
 
+  /**
+   * 模型与 provider 标识**不做默认值兜底**。
+   *
+   * ## 为什么删掉 `|| "deepseek-flash"` / `|| "baizhi"`（2026-11-10）
+   *
+   * 这两个默认值让「用户没配模型」也能悄悄发请求，而且用的是用户
+   * 从没选过的模型 —— 界面上写着 A，实际上在用 B，属于最难排查的
+   * 静默替换。用户配了什么就必须用什么；没配就明确返回 null，
+   * 由调用方走「未配置」分支把状态说清楚，而不是替用户猜一个。
+   *
+   * 只配了地址和 key 却没写模型时，返回 null 与「完全没配」同一语义，
+   * 调用方已有的「未配置模型」提示会照常出现 —— 这正是我们要的：
+   * 让缺配置暴露出来，而不是被默认值掩盖。
+   */
+  const model = pick("CEREBRO_LLM_MODEL", "CEREBRO_LLM_MODEL", override?.model);
+  const providerId = pick("CEREBRO_LLM_PROVIDER_ID", "CEREBRO_LLM_PROVIDER_ID", override?.providerId);
+  if (!model || !providerId) return null;
+
   return {
     baseUrl: baseUrl.replace(/\/+$/, ""),
     apiKey,
-    model: pick("CEREBRO_LLM_MODEL", "CEREBRO_LLM_MODEL", override?.model) || "deepseek-flash",
-    providerId: pick("CEREBRO_LLM_PROVIDER_ID", "CEREBRO_LLM_PROVIDER_ID", override?.providerId) || "baizhi",
+    model,
+    providerId,
     api: apiRaw === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
   };
 }
