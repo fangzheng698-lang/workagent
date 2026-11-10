@@ -3,7 +3,7 @@
  *
  * 数据全部来自真实链路，不做装饰性展示：
  *   对话信息 —— 主题/统计（blocks 聚合）+ 时间线（消息与工具调用按序）+ 证据链
- *   专家信息 —— 简介（activePreset）/ 记忆（租户 MEMORY.md，可编辑）/ 目录
+ *   专家信息 —— 简介（activePreset）/ 记忆（用户 MEMORY.md，可编辑）/ 目录
  *              （filetree）/ 日记（trace 活动记录）/ 技能 / 工具
  */
 import { useEffect, useMemo, useState } from "react";
@@ -659,7 +659,7 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
         )}
       </div>
 
-      {/* 记忆（真实读写租户 MEMORY.md） */}
+      {/* 记忆（真实读写用户 MEMORY.md） */}
       <div className="inspector-section">
         <div className="section-title">
           <span className="sec-ic"><Brain size={12} /></span> 记忆
@@ -758,7 +758,7 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
         {mem === null ? (
           <p className="muted-text">读取中…</p>
         ) : !mem.path ? (
-          <p className="muted-text">租户未配置，记忆无处安放。</p>
+          <p className="muted-text">记忆目录未就绪，暂不能编辑记忆。</p>
         ) : memOpen ? (
           <>
             <textarea className="mem-edit" rows={6} value={memDraft ?? ""} onChange={(e) => setMemDraft(e.target.value)} />
@@ -809,7 +809,7 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
         {diary === null ? (
           <p className="muted-text">读取中…</p>
         ) : !diary.path ? (
-          <p className="muted-text">租户未配置，日记无处安放。</p>
+          <p className="muted-text">记忆目录未就绪，暂不能写日记。</p>
         ) : !diary.content ? (
           <p className="muted-text">今天还没有记录——每轮对话结束会自动写一条。</p>
         ) : (
