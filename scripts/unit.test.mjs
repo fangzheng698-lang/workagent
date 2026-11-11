@@ -2892,6 +2892,17 @@ test("L1：无可清理内容时返回原数组（不做无谓重建）", () => 
   assert.equal(r.messages, msgs, "应返回同一引用");
 });
 
+test("缓存判据：缓存已过期但省得不够一轮门槛时仍不修剪", () => {
+  const d = shouldPrune(5_000, {
+    lastCacheRead: 13_000,
+    msSinceLastResponse: 600_000, // 10 分钟
+    ttlMs: 300_000, // 5 分钟
+    contextTokens: 100_000,
+  });
+  assert.equal(d.prune, false, "过期也不能为 5000 tok 去切前缀");
+  assert.match(d.reason, /门槛/);
+});
+
 test("缓存判据：缓存已过期且省得够一轮门槛时修剪", () => {
   const d = shouldPrune(8_000, {
     lastCacheRead: 13_000,
@@ -2936,6 +2947,17 @@ test("缓存判据：TTL 未知时按「可能有效」保守处理（不假定�
     contextTokens: 100_000,
   });
   assert.equal(d.prune, false, "TTL 未知不能假定过期 —— 那会白丢缓存");
+});
+
+test("缓存判据：没有缓存命中但省得不够一轮门槛时不修剪", () => {
+  const d = shouldPrune(500, {
+    lastCacheRead: 0,
+    msSinceLastResponse: 1_000,
+    ttlMs: 300_000,
+    contextTokens: 50_000,
+  });
+  assert.equal(d.prune, false, "未建立不等于有一条就清");
+  assert.match(d.reason, /门槛/);
 });
 
 test("缓存判据：没有缓存命中且省得够一轮门槛时修剪无损失", () => {

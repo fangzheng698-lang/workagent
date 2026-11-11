@@ -249,24 +249,28 @@ export interface GoalProgress {
   pending: number;
   /** 验不了条数（验证命令跑不起来/超时/被拒）。UI 显示"验不了"。 */
   errored: number;
+  /** 验证命令还在跑。不算未达标，也不算待定。 */
+  running: number;
 }
 
-/** 统计进度。manual 是用户手动覆盖（key → 是否达标）。 */
+/** 统计进度。manual 是用户手动覆盖（key → 是否达标）。running 是验证尚未返回。 */
 export function goalProgress(
-  statuses: CriterionStatus[],
+  statuses: Array<CriterionStatus | "running">,
   manual: Record<string, boolean> = {},
 ): GoalProgress {
   let met = 0;
   let pending = 0;
   let errored = 0;
+  let running = 0;
   statuses.forEach((s, i) => {
     const key = criterionKey(i);
     const eff = key in manual ? (manual[key] ? "met" : "unmet") : s;
     if (eff === "met") met += 1;
     if (eff === "unknown") pending += 1;
     if (eff === "errored") errored += 1;
+    if (eff === "running") running += 1;
   });
-  return { met, total: statuses.length, pending, errored };
+  return { met, total: statuses.length, pending, errored, running };
 }
 
 /** 状态的中文标签（UI 与门禁共用一份，避免两处措辞不一致）。 */

@@ -441,6 +441,17 @@ export interface PruneDecision {
 }
 
 /**
+ * 最小收益门槛（token）。
+ *
+ * 即使修剪"免费"（缓存已过期或从未建立），省得太少也不值得动：
+ * 切前缀会让模型丢掉近处上下文的连续性，收益不足以抵这个扰动。
+ * 实测单会话最多省 7,870 tok —— 门槛定在 8_000 意味着绝大多数
+ * 会话（97 个里 96 个）根本不该触发修剪，与离线分析结论一致。
+ */
+export const MIN_PRUNE_REWARD_TOKENS = 8_000;
+
+
+/**
  * 是否值得修剪。
  *
  * ## 实测结论：不按这个判据做，L1 全是亏的
@@ -476,6 +487,20 @@ export function shouldPrune(savedTokens: number, state: CacheState): PruneDecisi
   }
 
   /*
+   * 最小收益门槛：省得太少一律不动，无论缓存状态。
+   *
+   * 为什么放在过期/未建立判断**之前**：过期只说明"修剪不额外损失"，
+   * 不说明"值得修"。省 5000 tok 就去切前缀，即使免费也是净扰动 ——
+   * 模型丢掉的是可参考的历史连续性，换来的节省量级太小。
+   */
+  if (savedTokens < MIN_PRUNE_REWARD_TOKENS) {
+    return {
+      prune: false,
+      reason: `只省 ${savedTokens} tok，不足一轮门槛 ${MIN_PRUNE_REWARD_TOKENS} tok，不值得扰动上下文`,
+    };
+  }
+
+  /*
    * 情况 A：缓存已过期或从未命中 → 修剪不额外损失任何东西，直接做。
    *
    * "已过期"的判据：有 TTL 且间隔超过它。TTL 未知时**不**假定已过期
@@ -489,12 +514,15 @@ export function shouldPrune(savedTokens: number, state: CacheState): PruneDecisi
   if (expired) {
     return {
       prune: true,
-      reason: `缓存已过期（间隔 ${Math.round((state.msSinceLastResponse ?? 0) / 1000)}s ≥ TTL ${Math.round((state.ttlMs ?? 0) / 1000)}s），修剪不额外损失`,
+      reason: `缓存已过期（间隔 ${Math.round((state.msSinceLastResponse ?? 0) / 1000)}s ≥ TTL ${Math.round((state.ttlMs ?? 0) / 1000)}s），省 ${savedTokens} tok 已过门槛，修剪不额外损失`,
     };
   }
 
   if (state.lastCacheRead <= 0) {
-    return { prune: true, reason: "上一轮没有缓存命中（缓存未建立），修剪无损失" };
+    return {
+      prune: true,
+      reason: `上一轮没有缓存命中（缓存未建立），省 ${savedTokens} tok 已过门槛，修剪无损失`,
+    };
   }
 
   /*
