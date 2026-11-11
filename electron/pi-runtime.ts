@@ -63,7 +63,7 @@ import { appendInjectionEntry, JOURNAL_BLOCK_NAMES } from "./core/context-journa
 import { extractDiffStat } from "./core/diff-stat.js";
 import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./core/edit-feedback.js";
 import { repeatFailure, type RepeatCall } from "./core/repeat-guard.js";
-import { contextWindowForModel, customProviderFile, fallbackCatalog, fetchModelWindow, type ContextWindowSpec, type FallbackCatalog } from "./core/custom-provider.js";
+import { contextWindowForModel, customProviderFile, fallbackCatalog, fetchModelWindow, supportsReasoning, type ContextWindowSpec, type FallbackCatalog } from "./core/custom-provider.js";
 import {
   VIRTUAL_ROUTE_ID,
   classifyRouteFailure,
@@ -3255,8 +3255,9 @@ export class PiRuntime {
           models: [
             {
               id: gw.model,
-              name: `${gw.model} (百智网关)`,
-              reasoning: true,
+              /* 名字/能力跟配置走，不写「百智网关」—— 这里对任何网关都执行 */
+              name: gw.model,
+              reasoning: supportsReasoning(gw.model),
               input: ["text"],
               /**
                * cost 全 0：网关是内部配额制，不按 token 计费。

@@ -429,6 +429,16 @@ function applyPreset(
 ): { activeTools: string[]; trust: TrustLevel; persona: string; skillDomains: string[] } {
   if (!runtime) throw new Error("Pi Runtime 未启动");
   const overrideTrust = opts?.overrideTrust !== false;
+  /**
+   * session 没就绪就给出**可行动**的错误，而不是让下游抛一句
+   * 无上下文的 "Pi Runtime 未启动"（这句会被 catch 成 warn，
+   * 用户和日志都看不出"哪些东西没生效"）。
+   */
+  if (!runtime.hasSession) {
+    throw new Error(
+      "会话尚未就绪（runtime.start 未建出 session）：预设的工具集 / 信任 / persona / 技能域均未应用",
+    );
+  }
   const trust = overrideTrust ? preset.trust : (runtime.currentTrust ?? preset.trust);
   if (overrideTrust) runtime.setTrust(preset.trust);
   /**
