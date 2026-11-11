@@ -87,6 +87,16 @@ export function startMockGateway(opts = {}) {
     text.includes("The messages above are earlier context") ||
     text.includes("Original Request") && text.includes("Progress So Far");
 
+  /** 门禁排障用：摘要判据命中了哪个关键词（正常为 null）。 */
+  const summaryReason = (text) =>
+    text.includes("structured context checkpoint summary") ? "checkpoint-summary"
+    : text.includes("Additional focus:") ? "additional-focus"
+    : text.includes("<previous-summary>") ? "previous-summary"
+    : text.includes("The messages above are earlier context") ? "turn-prefix"
+    : (text.includes("Original Request") && text.includes("Progress So Far")) ? "original-request"
+    : null;
+  if (!globalThis.__lastSummaryReason) globalThis.__lastSummaryReason = { value: null };
+
   /**
    * 造一个 tool_call 响应。
    *
@@ -144,6 +154,7 @@ export function startMockGateway(opts = {}) {
          * 而"有没有发生一次摘要"是确定的事实。
          */
         isSummary: summary,
+        summaryReason: summary ? summaryReason(reqText) : null,
       });
 
       /**

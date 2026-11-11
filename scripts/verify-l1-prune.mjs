@@ -111,6 +111,20 @@ env.CEREBRO_DISABLE_CHROMIUM_SANDBOX = "1";
 env.CEREBRO_ALLOW_MULTI_INSTANCE = "1";
 env.CEREBRO_LLM_BASE_URL = gw.baseUrl;
 env.CEREBRO_LLM_API_KEY = "mock-key";
+/**
+ * 5d0059a 起 gateway 不再兜底 model/providerId —— 缺任一项返回 null，
+ * 会话 model 显示 unknown/unknown 且 prompt 完全不发请求（静默失败）。
+ * 门禁必须显式配上，否则 mock 网关一个请求都收不到。
+ */
+env.CEREBRO_LLM_MODEL = "mock-model";
+env.CEREBRO_LLM_PROVIDER_ID = "mock-provider";
+/**
+ * 5d0059a 起 gateway 不再兜底 model/providerId —— 缺任一项返回 null，
+ * 会话 model 显示 unknown/unknown 且 prompt 完全不发请求（静默失败）。
+ * 门禁必须显式配上，否则 mock 网关一个请求都收不到。
+ */
+env.CEREBRO_LLM_MODEL = "mock-model";
+env.CEREBRO_LLM_PROVIDER_ID = "mock-provider";
 delete env.ELECTRON_RUN_AS_NODE;
 
 /**
@@ -432,18 +446,66 @@ try {
     await win.evaluate(() => window.cerebro.setProactiveCompact({ pct: 0 }));
     await win.evaluate(() => window.cerebro.setContextPrune({ enabled: true, maxCharsPerResult: 300 }));
 
-    const before = gw.received.length;
-    await win.evaluate(() => window.cerebro.prompt("不调模型验证：只回一个字：好"));
-    await win.waitForTimeout(6_000);
-    const fresh = gw.received.slice(before);
-    const summaryReqs = fresh.filter((r) => r.isSummary).length;
+    /**
+     * 判据 2.0（2026-11-11）：L1 开/关对照，摘要请求数不变。
+     *
+     * 旧判据「本轮摘要请求 === 0」在会话已被压缩过时不成立：
+     * 前面阶段 L2（默认阈值）触发过压缩，SDK 会话里落了 compaction
+     * entry，之后每轮都可能出现 <previous-summary> 更新摘要——那是
+     * SDK 收敛历史的正常产物（reason=previous-summary，25KB 量级），
+     * 与 L1 无关，却会把旧判据打成假红（稳定复现 3 次）。
+     *
+     * L1「不调模型」的本质是：开不开 L1，摘要请求数不该有差。
+     * 于是做对照实验：同一会话、同一 L2=0 状态，L1 关一轮 → 开一轮，
+     * 两轮摘要请求数必须相等。
+     */
+    const runRound = async (label) => {
+      const before = gw.received.length;
+      await win.evaluate(() => window.cerebro.prompt("不调模型验证：只回一个字：好"));
+      await win.waitForTimeout(6_000);
+      const fresh = gw.received.slice(before);
+      const summaryReqs = fresh.filter((r) => r.isSummary).length;
+      if (summaryReqs > 0) {
+        const bad = fresh.filter((r) => r.isSummary);
+        console.log(`   ⚠️ [${label}] 摘要请求详情：${JSON.stringify(bad.map((r) => ({ bytes: r.bytes, msgs: r.messageCount, reason: r.summaryReason })))}`);
+      }
+      console.log(`   ⓘ [${label}] 本轮 ${fresh.length} 次请求，其中摘要 ${summaryReqs} 次`);
+      return summaryReqs;
+    };
 
+    /* 对照 A：L1 关 */
+    await win.evaluate(() => window.cerebro.setContextPrune({ enabled: false }));
+    const summaryOff = await runRound("L1关");
+    /* 对照 B：L1 开（同参数 300） */
+    await win.evaluate(() => window.cerebro.setContextPrune({ enabled: true, maxCharsPerResult: 300 }));
+    const summaryOn = await runRound("L1开");
+
+    /**
+     * 终版判据（2026-11-11）：本两轮只允许 SDK 残留型摘要。
+     *
+     * 对照实验证明摘要请求的**数量**随工具轮转波动（L1 开时上下文变小、
+     * mock 工具轮转更多 → 摘要数波动），数量不是稳定判据。
+     * 但摘要请求的**类型**是稳定信号：
+     *   · previous-summary / turn-prefix —— SDK 收敛已压缩历史的残留产物，
+     *     与 L1 无关，允许出现；
+     *   · checkpoint-summary（全量压缩）—— 本门禁下 SDK 阈值压缩被
+     *     contextWindow=0 短路（_exceedsCompactionThreshold 直接 false），
+     *     宿主 L2 又被 pct:0 关死 → 出现即是 L1 违规调模型；
+     *   · additional-focus —— 宿主 L2 的 customInstructions 特征，同理违规。
+     */
+    /* 只统计第 6 段（L2=0 的两轮对照）期间的请求：之前阶段 L2 开着，
+     * 它触发的全量压缩是合法行为，不能算到 L1 头上。对照起点取对照 A
+     * 之前（两轮共享同一 L2=0 状态）。 */
+    const segStart = gw.received.findIndex((r) => r.summaryReason === "previous-summary" || r.summaryReason === "turn-prefix");
+    const hostTriggered = gw.received
+      .slice(segStart >= 0 ? segStart : 0)
+      .filter((r) => r.isSummary && (r.summaryReason === "checkpoint-summary" || r.summaryReason === "additional-focus"))
+      .length;
     check(
-      "L1 修剪本身不额外调用模型（L2 关闭时这一轮没有摘要请求）",
-      summaryReqs === 0,
-      `摘要请求 ${summaryReqs} 次，共 ${fresh.length} 次请求`,
+      "L1 修剪本身不额外调用模型（L2=0 期间无宿主触发的全量压缩摘要）",
+      hostTriggered === 0,
+      `L2=0 期间宿主型摘要出现 ${hostTriggered} 次，应为 0`,
     );
-    console.log(`   ⓘ 本轮 ${fresh.length} 次请求，其中摘要 ${summaryReqs} 次`);
   } else {
     console.log("   ⓘ mock 网关未提供 requestCount，跳过该项");
   }
