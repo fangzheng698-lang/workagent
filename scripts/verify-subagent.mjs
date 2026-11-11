@@ -20,7 +20,7 @@ import test from "node:test";
 
 const tmp = mkdtempSync(path.join(tmpdir(), "verify-subagent-"));
 const outSeam = path.join(tmp, "seam.mjs");
-await build({ entryPoints: ["electron/cerebro/subagent/subagent-seam.ts"], bundle: true, format: "esm", platform: "node", outfile: outSeam, logLevel: "silent" });
+await build({ entryPoints: ["electron/core/subagent/subagent-seam.ts"], bundle: true, format: "esm", platform: "node", outfile: outSeam, logLevel: "silent" });
 process.env.CEREBRO_SUBAGENT_PATH_PREFIX = [path.join(tmp, "bin"), path.join(tmp, "bin2")].join(":");
 const seam = await import(`file://${outSeam}`);
 

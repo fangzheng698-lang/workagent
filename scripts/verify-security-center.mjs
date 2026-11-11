@@ -2,7 +2,7 @@
  * 安全中心门禁 —— 直接 import **编译产物**，不手抄判据。
  *
  * 与 verify-path-approval.mjs 同一条纪律：`unit.test.mjs` 是"判据复刻"，
- * 这里 import `dist-electron/cerebro/security-center.js` 等真实模块，
+ * 这里 import `dist-electron/core/security-center.js` 等真实模块，
  * 验的是**实际跑的代码**。任何一个 check 失败都意味着安全中心没有真实生效。
  *
  * ## 要守住的契约
@@ -23,9 +23,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const mod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/security-center.js")).href);
-const auditMod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/security-audit.js")).href);
-const backupMod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/auto-backup.js")).href);
+const mod = await import(pathToFileURL(path.resolve("dist-electron/core/security-center.js")).href);
+const auditMod = await import(pathToFileURL(path.resolve("dist-electron/plugins/enterprise/security-audit.js")).href);
+const backupMod = await import(pathToFileURL(path.resolve("dist-electron/core/auto-backup.js")).href);
 const { gateSecurityCall, decideCommand, matchNetworkRule, maskSensitive, detectInjection, isHighRiskCommand, DEFAULT_SECURITY_CONFIG } = mod;
 const { appendSecurityAudit, listSecurityAudit, clearSecurityAudit, exportSecurityAudit } = auditMod;
 const { backupFileBeforeModify, enforceTotalCap } = backupMod;
@@ -73,7 +73,7 @@ const allowDeps = (c, log = []) => ({
   backup: () => {},
 });
 
-console.log("模块：dist-electron/cerebro/{security-center,security-audit,auto-backup}.js\n");
+console.log("模块：dist-electron/core/{security-center,security-audit,auto-backup}.js\n");
 
 /* ── 1. 命令安全 ── */
 

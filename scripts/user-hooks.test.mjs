@@ -14,7 +14,7 @@ import * as path from "node:path";
 
 const out = path.join(os.tmpdir(), `uhooks-${process.pid}-${Date.now()}.mjs`);
 await build({
-  entryPoints: ["electron/cerebro/user-hooks.ts"],
+  entryPoints: ["electron/core/user-hooks.ts"],
   bundle: true,
   format: "esm",
   outfile: out,
@@ -25,7 +25,7 @@ const U = await import(`file://${out}`);
 
 const runnerOut = path.join(os.tmpdir(), `uhooks-r-${process.pid}-${Date.now()}.mjs`);
 await build({
-  entryPoints: ["electron/cerebro/user-hooks-runner.ts"],
+  entryPoints: ["electron/core/user-hooks-runner.ts"],
   bundle: true,
   format: "esm",
   outfile: runnerOut,

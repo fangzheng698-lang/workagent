@@ -28,7 +28,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
  * 按 utf8 读会在那里截断，后面的源码全部看不见。先去掉再检查。
  */
 const runtime = fs.readFileSync(path.join(root, "electron/pi-runtime.ts")).toString("utf8").replaceAll("\u0000", "");
-const resident = fs.readFileSync(path.join(root, "electron/cerebro/capability-install.ts"), "utf8");
+const resident = fs.readFileSync(path.join(root, "electron/core/capability-install.ts"), "utf8");
 
 let failed = 0;
 const check = (label, ok, extra = "") => {

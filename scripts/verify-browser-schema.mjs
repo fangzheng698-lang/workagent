@@ -24,8 +24,8 @@ import test from "node:test";
 const tmp = mkdtempSync(path.join(tmpdir(), "verify-browser-"));
 const outSchema = path.join(tmp, "schema.mjs");
 const outPolicy = path.join(tmp, "policy.mjs");
-await build({ entryPoints: ["electron/cerebro/browser/browser-schema.ts"], bundle: true, format: "esm", platform: "node", outfile: outSchema, logLevel: "silent" });
-await build({ entryPoints: ["electron/cerebro/browser/browser-policy.ts"], bundle: true, format: "esm", platform: "node", outfile: outPolicy, logLevel: "silent" });
+await build({ entryPoints: ["electron/core/browser/browser-schema.ts"], bundle: true, format: "esm", platform: "node", outfile: outSchema, logLevel: "silent" });
+await build({ entryPoints: ["electron/core/browser/browser-policy.ts"], bundle: true, format: "esm", platform: "node", outfile: outPolicy, logLevel: "silent" });
 const schema = await import(`file://${outSchema}`);
 const policy = await import(`file://${outPolicy}`);
 

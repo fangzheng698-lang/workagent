@@ -15,7 +15,7 @@ import test from "node:test";
 
 const tmp = mkdtempSync(path.join(tmpdir(), "verify-wsc-"));
 const out = path.join(tmp, "wsc.mjs");
-await build({ entryPoints: ["electron/cerebro/workspace-changes.ts"], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
+await build({ entryPoints: ["electron/core/workspace-changes.ts"], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
 const wsc = await import(`file://${out}`);
 
 function gitIn(dir, cmd) {

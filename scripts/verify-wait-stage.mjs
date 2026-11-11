@@ -71,7 +71,7 @@ check("暂停不会被模型标回进行中", async () => {
   assert.ok(esbuild, "找不到 esbuild");
   const out = path.join(os.tmpdir(), `wait-hold-${process.pid}.mjs`);
   execFileSync(esbuild, [
-    path.join(root, "electron/cerebro/task-list.ts"),
+    path.join(root, "electron/core/task-list.ts"),
     "--format=esm", "--platform=node", "--bundle", `--outfile=${out}`,
   ], { stdio: "pipe" });
   const mod = await import(pathToFileURL(out).href);

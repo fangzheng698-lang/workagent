@@ -54,7 +54,7 @@ const build = (entry, name) => {
 };
 
 const goal = await import(pathToFileURL(build("src/goal.ts", "goal.mjs")).href);
-const observe = await import(pathToFileURL(build("electron/cerebro/goal-observe.ts", "goal-observe.mjs")).href);
+const observe = await import(pathToFileURL(build("electron/plugins/enterprise/goal-observe.ts", "goal-observe.mjs")).href);
 const { planObserveRerun } = goal;
 const { GoalObserveStore } = observe;
 

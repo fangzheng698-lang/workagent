@@ -707,7 +707,7 @@ export default function ChatPage({
    *   · 每条工具调用都要 emit → effect → IPC 回传，批处理时往返翻倍。
    *
    * 现在策略直接下发主进程，在 gateShell 的准入路径上先于审批卡裁决
-   * （见 electron/cerebro/permission-hook.ts）。渲染层不再裁决、只镜像。
+   * （见 electron/plugins/enterprise/permission-hook.ts）。渲染层不再裁决、只镜像。
    *
    * ⚠️ 依赖必须是 `rt.setPolicy`（useCallback 空依赖，引用稳定）而不是
    * `rt` —— `rt` 是每次渲染新建的对象字面量，把整个 `rt` 放进依赖会让

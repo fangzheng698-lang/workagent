@@ -27,7 +27,7 @@ import test from "node:test";
 const tmp = mkdtempSync(path.join(tmpdir(), "verify-memprovider-"));
 const outFile = path.join(tmp, "memory-provider.mjs");
 await build({
-  entryPoints: ["electron/cerebro/memory-provider.ts"],
+  entryPoints: ["electron/plugins/enterprise/memory/memory-provider.ts"],
   bundle: true,
   format: "esm",
   platform: "node",

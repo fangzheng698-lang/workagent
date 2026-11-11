@@ -30,10 +30,10 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const mod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/sandboxed-bash.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/sandboxed-bash.js")).href
 );
 const polMod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-policy.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/sandbox-policy.js")).href
 );
 const { createSandboxedBashOperations, createSandboxedBashTool } = mod;
 const { DEFAULT_SANDBOX_CONFIG } = polMod;
@@ -266,14 +266,14 @@ fs.rmSync(abortWs, { recursive: true, force: true });
  * 耗时判据说明），但孤儿进程会在用户看不到的地方继续改文件。
  */
 await checkAsync("★ 宿主/容器两条通道都用进程组终止（detached + -pid）", async () => {
-  const src = fs.readFileSync(path.resolve("electron/cerebro/sandbox-exec.ts"), "utf8");
+  const src = fs.readFileSync(path.resolve("electron/core/sandbox-exec.ts"), "utf8");
   const detached = (src.match(/detached:\s*true/g) ?? []).length;
   assert.ok(detached >= 1, "spawnOnHost 没开 detached，无法整组终止");
   assert.match(src, /process\.kill\(-child\.pid/, "没有用 process.kill(-pid) 杀进程组");
-  const seatbelt = fs.readFileSync(path.resolve("electron/cerebro/seatbelt-exec.ts"), "utf8");
+  const seatbelt = fs.readFileSync(path.resolve("electron/core/seatbelt-exec.ts"), "utf8");
   assert.match(seatbelt, /detached:\s*true/, "seatbelt 通道没开 detached");
   assert.match(seatbelt, /process\.kill\(-child\.pid/, "seatbelt 没杀进程组");
-  const bwrap = fs.readFileSync(path.resolve("electron/cerebro/linux-sandbox.ts"), "utf8");
+  const bwrap = fs.readFileSync(path.resolve("electron/core/linux-sandbox.ts"), "utf8");
   assert.match(bwrap, /detached:\s*true/, "bwrap 通道没开 detached");
   assert.match(bwrap, /process\.kill\(-child\.pid/, "bwrap 没杀进程组");
   return "三条通道均为组杀";

@@ -3,7 +3,7 @@
  *
  * ## 为什么渲染层还要一份（不与主进程共用）
  *
- * 进程边界：`electron/cerebro/project-model.ts` 用的是 `node:path`
+ * 进程边界：`electron/core/project-model.ts` 用的是 `node:path`
  * 与主进程上下文，渲染层不能 import（见 ADR 0001）。
  * 所以这里必须**独立实现同一套判据**，并由门禁交叉核对两边一致 ——
  * 两边漂移的症状很隐蔽：侧栏把项目内的会话显示在「最近会话」里，

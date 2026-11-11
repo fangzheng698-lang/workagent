@@ -39,7 +39,7 @@ fs.mkdirSync(agentDir, { recursive: true });
 
 console.log("=== ① 建 ModelRuntime ===");
 // 内存 CredentialStore：绕开文件锁（SDK 的 mkdir 锁不释放）+ 不污染 ~/.pi
-const { MemoryCredentialStore } = await import("../dist-electron/cerebro/memory-credential-store.js");
+const { MemoryCredentialStore } = await import("../dist-electron/plugins/enterprise/memory/memory-credential-store.js");
 const runtime = await ModelRuntime.create({
   modelsPath,
   credentials: new MemoryCredentialStore(),

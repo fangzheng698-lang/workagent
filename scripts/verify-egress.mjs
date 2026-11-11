@@ -34,9 +34,9 @@ import * as http from "node:http";
 import * as tls from "node:tls";
 import { pathToFileURL } from "node:url";
 
-const proxyMod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/egress-proxy.js")).href);
-const sbxMod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-exec.js")).href);
-const polMod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-policy.js")).href);
+const proxyMod = await import(pathToFileURL(path.resolve("dist-electron/plugins/enterprise/egress-proxy.js")).href);
+const sbxMod = await import(pathToFileURL(path.resolve("dist-electron/core/sandbox-exec.js")).href);
+const polMod = await import(pathToFileURL(path.resolve("dist-electron/core/sandbox-policy.js")).href);
 const { decideEgress, normalizeHost, startEgressProxy } = proxyMod;
 const { runInSandbox } = sbxMod;
 const { DEFAULT_SANDBOX_CONFIG } = polMod;

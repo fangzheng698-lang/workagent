@@ -199,7 +199,7 @@ const chatSrc = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf8");
  * 和「allow 映射成 always」—— 那是把**缺陷当契约**：策略只在审批卡弹出
  * 之后补答，等于先问再答；allow→always 还把一次放行变成会话内永久免审。
  *
- * 现在策略的主战场在主进程（electron/cerebro/permission-hook.ts，由
+ * 现在策略的主战场在主进程（electron/plugins/enterprise/permission-hook.ts，由
  * verify-policy-hook.mjs 详测）。这里只守渲染层的三件事：
  *   1. 不再事后补答（有那个循环就是没修）
  *   2. 策略被**下发**到主进程

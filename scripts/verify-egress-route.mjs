@@ -27,7 +27,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const mod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/egress-proxy.js")).href
+  pathToFileURL(path.resolve("dist-electron/plugins/enterprise/egress-proxy.js")).href
 );
 const { decideEgress, startEgressProxy, normalizeHost } = mod;
 
@@ -193,7 +193,7 @@ expect("host:port 去端口且小写", () => {
  */
 expect("★ 源码里保留 inspect 的显式拒绝分支（ADR-0014 不可回退）", () => {
   const src = fs.readFileSync(
-    path.resolve("electron/cerebro/egress-proxy.ts"),
+    path.resolve("electron/plugins/enterprise/egress-proxy.ts"),
     "utf8",
   );
   assert.match(

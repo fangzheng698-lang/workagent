@@ -18,7 +18,7 @@ import * as path from "node:path";
 
 const WS = process.env.CEREBRO_WORKSPACE || "/Users/qz/CerebroWorkspace";
 const { pruneMessages, estimateTokensFromChars, DEFAULT_PRUNE_OPTIONS } = await import(
-  "../dist-electron/cerebro/session-prune.js"
+  "../dist-electron/core/session-prune.js"
 );
 
 function loadMessages(fp) {

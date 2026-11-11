@@ -27,7 +27,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { MemoryCredentialStore } from "../dist-electron/cerebro/memory-credential-store.js";
+import { MemoryCredentialStore } from "../dist-electron/plugins/enterprise/memory/memory-credential-store.js";
 
 let hardTimeout = setTimeout(() => {
   console.log("!! 硬超时 420s");
@@ -74,7 +74,7 @@ for (const need of ["cybersecurity-solution", "bid-writing-expertise", "bid-asse
 }
 
 /* ══════ ② 预设迁移 ══════ */
-const settingsMod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/settings-store.js")).href);
+const settingsMod = await import(pathToFileURL(path.resolve("dist-electron/core/settings-store.js")).href);
 const legacy = { tenantId: "t", agents: [
   { id: "coding", name: "C", tools: ["read"], trust: "full", persona: "", builtIn: true, tone: "blue" },
 ]};
@@ -97,8 +97,8 @@ check("② 已存在不重复且保留用户自定义", l3.agents.filter((a) => 
 fs.rmSync(tmp, { recursive: true, force: true });
 
 /* ══════ ③ 域过滤真实行为 ══════ */
-const domainMod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/skill-domains.js")).href);
-const indexMod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/skill-domain-index.js")).href);
+const domainMod = await import(pathToFileURL(path.resolve("dist-electron/core/skill-domains.js")).href);
+const indexMod = await import(pathToFileURL(path.resolve("dist-electron/core/skill-domain-index.js")).href);
 /* 域过滤必须传 index（技能名→域），否则 fail-open 全保留——那是门禁自身的错，不是实现的错。 */
 const domainIndex = indexMod.DEFAULT_SKILL_DOMAIN_INDEX;
 const filtered = domainMod.filterSkillsByDomain(allSkills, ["bid", "office"], domainIndex);

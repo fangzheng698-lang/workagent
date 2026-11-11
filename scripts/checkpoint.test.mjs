@@ -22,7 +22,7 @@ import * as path from "node:path";
 
 const tmp = path.join(os.tmpdir(), `cp-test-${Date.now()}-${Math.random().toString(36).slice(2)}.mjs`);
 await build({
-  entryPoints: ["electron/cerebro/checkpoint.ts"],
+  entryPoints: ["electron/core/checkpoint.ts"],
   bundle: true,
   format: "esm",
   outfile: tmp,

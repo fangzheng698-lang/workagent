@@ -33,7 +33,7 @@ if (!esbuildBin) {
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-route-live-"));
 const bundle = path.join(tmp, "route.mjs");
 execFileSync(esbuildBin, [
-  path.join(root, "electron/cerebro/model-route.ts"),
+  path.join(root, "electron/core/model-route.ts"),
   "--format=esm", "--platform=node", "--bundle", `--outfile=${bundle}`,
 ], { stdio: "pipe" });
 const { VIRTUAL_ROUTE_ID, classifyRouteFailure, decideModelRoute, rememberPhysicalRoute, rememberRouteError } = await import(pathToFileURL(bundle).href);

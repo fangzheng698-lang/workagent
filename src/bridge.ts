@@ -352,7 +352,7 @@ export interface Settings {
    * 空 / 缺省 = 失败不换路。界面整份保存时必须带上，否则会把主进程里的链洗掉。
    */
   fallbackChain?: Array<{ providerId: string; model: string }>;
-  /** 安全中心配置（与 electron/cerebro/security-center.ts 的 SecurityConfig 镜像）。 */
+  /** 安全中心配置（与 electron/core/security-center.ts 的 SecurityConfig 镜像）。 */
   security?: SecurityConfigView;
   ui: {
     navOpen: boolean;
@@ -659,7 +659,7 @@ export type ReadFileResult =
   | { ok: true; path: string; content: string; size: number; truncated: boolean }
   | { ok: false; error: string };
 
-/** 轨迹事件（只读投影，与 electron/cerebro/trajectory.ts 镜像）。 */
+/** 轨迹事件（只读投影，与 electron/plugins/enterprise/trajectory.ts 镜像）。 */
 export interface TrajectoryEvent {
   seq: number;
   type: string;
@@ -744,7 +744,7 @@ export interface DryRunResult {
 
 /* ── 安全中心 ── */
 
-/** 与 electron/cerebro/security-center.ts 的 SecurityAuditEntry 镜像（改主进程要同步这里）。 */
+/** 与 electron/core/security-center.ts 的 SecurityAuditEntry 镜像（改主进程要同步这里）。 */
 export interface SecurityAuditEntry {
   ts: number;
   kind: string;

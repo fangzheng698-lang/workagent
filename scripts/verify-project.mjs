@@ -17,7 +17,7 @@
  *
  * ## 为什么同时测两边实现
  *
- * 主进程（`electron/cerebro/project-model.ts`）与渲染层
+ * 主进程（`electron/core/project-model.ts`）与渲染层
  * （`src/project-group.ts`）因进程边界各自实现了一份路径判据。
  * 两边漂移的症状极隐蔽：侧栏把项目内会话显示在「最近会话」里，
  * 点进去却落在项目目录 —— 用户会以为分组是随机的。
@@ -59,9 +59,9 @@ function bundle(relPath, name) {
   return out;
 }
 
-const M = await import(bundle("electron/cerebro/project-model.ts", "main"));
+const M = await import(bundle("electron/core/project-model.ts", "main"));
 const R = await import(bundle("src/project-group.ts", "renderer"));
-const W = await import(bundle("electron/cerebro/workspace.ts", "workspace"));
+const W = await import(bundle("electron/core/workspace.ts", "workspace"));
 
 console.log("\n== id 规范化：进磁盘路径的东西必须窄字符集 ==");
 

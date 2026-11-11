@@ -64,6 +64,23 @@ test("resolveProfile：CEREBRO_TENANT_ID 在场 → enterprise", () => {
 	assert.equal(prof.resolveProfile({ envTenantId: "tenant-x" }), "enterprise");
 });
 
+/**
+ * ADR-0016 §2.6：个人账户标识绝不能翻转成 enterprise。
+ *
+ * 账户体系上线后，个人用户的落点标识就是 `local`（PERSONAL_TENANT）。
+ * 若它仍被当作企业信号，personal 分支的兜底全部失效 —— 个人用户会撞回
+ * 「需要 tenantId + conversationId」那堵墙，且报错是一句企业内部才有的词。
+ * 这几条是回归护栏：将来谁改回「非空即 enterprise」，这里立刻红。
+ */
+test("★ resolveProfile：local 标识不翻转成 enterprise（个人账户）", () => {
+	assert.equal(prof.resolveProfile({ envTenantId: prof.PERSONAL_TENANT }), "personal");
+	assert.equal(prof.resolveProfile({ envTenantId: "  local  " }), "personal", "前后空白不应绕过判据");
+});
+
+test("★ resolveProfile：显式 personal 优先于任何租户信号", () => {
+	assert.equal(prof.resolveProfile({ explicit: "personal", envTenantId: "tenant-x" }), "personal");
+});
+
 test("resolveProfile：显式 > 环境 > 默认", () => {
 	assert.equal(prof.resolveProfile({ explicit: "personal", envProfile: "enterprise" }), "personal");
 	assert.equal(prof.resolveProfile({ explicit: "enterprise", envProfile: "personal" }), "enterprise");

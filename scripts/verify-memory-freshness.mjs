@@ -67,7 +67,7 @@ fs.writeFileSync(
  * 否则索引匹配不上，标注全部消失，门禁会误判成"功能没实现"。
  * 直接引用编译产物，不手写一份（手写就失去了"验真实实现"的意义）。
  */
-const { factFingerprint } = await import("../dist-electron/cerebro/memory-freshness.js");
+const { factFingerprint } = await import("../dist-electron/plugins/enterprise/memory/memory-freshness.js");
 const meta = {
   version: 1,
   facts: {

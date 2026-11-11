@@ -6,7 +6,7 @@
  * `unit.test.mjs` 里的路径守卫是"判据复刻"（纯字符串规则重写一遍）。
  * 那种测法测的是**我们以为的规则**，不是**实际跑的规则** —— 真代码改了
  * 而手抄版没同步，测试照样全绿（本项目历史踩过一次）。
- * 所以这里 `import dist-electron/cerebro/path-guard.js`，验的是真货。
+ * 所以这里 `import dist-electron/plugins/enterprise/path-guard.js`，验的是真货。
  *
  * ## 要守住的契约
  *
@@ -24,7 +24,7 @@ import * as os from "node:os";
 import { pathToFileURL } from "node:url";
 
 const mod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/path-guard.js")).href
+  pathToFileURL(path.resolve("dist-electron/plugins/enterprise/path-guard.js")).href
 );
 const { decidePath } = mod;
 
@@ -46,7 +46,7 @@ const WCTX = {
   workspaceHost: "/Users/qz/CerebroWorkspace",
 };
 
-console.log(`编译产物：dist-electron/cerebro/path-guard.js`);
+console.log(`编译产物：dist-electron/plugins/enterprise/path-guard.js`);
 console.log(`会话目录：${SESSION}\n`);
 
 check("会话内绝对路径 → 放行，不多问", () => {

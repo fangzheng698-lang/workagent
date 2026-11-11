@@ -1362,7 +1362,7 @@ export function usePiRuntime(opts: {
    *
    * 那是旧实现，本质是"先弹审批卡、再由 UI 补一句同意"—— 策略没有
    * 参与准入判定，只是替用户点了按钮。三个真实后果见
-   * electron/cerebro/permission-hook.ts 顶部：IPC 往返翻倍、
+   * electron/plugins/enterprise/permission-hook.ts 顶部：IPC 往返翻倍、
    * 渲染层一卸载策略就消失、以及 allow 被写成会话内永久授权。
    *
    * 现在策略只走这一条路：主进程 setPolicy → 准入路径上先裁决。

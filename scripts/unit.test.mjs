@@ -68,7 +68,7 @@ test("前缀识别：普通消息不触发", () => {
 /* ── 2. 路径守卫判定 ── */
 
 /**
- * 与 electron/cerebro/path-guard.ts 的规则对齐：
+ * 与 electron/plugins/enterprise/path-guard.ts 的规则对齐：
  *   · 相对路径含 .. 逃逸 → block（模型自己都没说清要去哪，不给审批）
  *   · 绝对路径落在会话目录内 → pass
  *   · 绝对路径落在会话目录外 → **approval**（用户确认后放行）
@@ -370,7 +370,7 @@ test("节流：每 N 轮才萃取一次", () => {
   assert.equal(shouldExtract({ turn: 4, lastExtractedTurn: 1 }), true);
 });
 
-/* ── 5. 工具分类与审批策略（electron/cerebro/tool-policy.ts） ──
+/* ── 5. 工具分类与审批策略（electron/plugins/enterprise/tool-policy.ts） ──
  *
  * 这组测试守的是**安全契约**：未知工具不得默认放行。
  * 一旦有人把 fail-closed 改回 fail-open，这里必须变红。
@@ -378,7 +378,7 @@ test("节流：每 N 轮才萃取一次", () => {
 const {
   parseMcpName, classifySource, capabilityOf, classifyTool,
   decideGate, groupTools, canAutoMatch, parseExposure,
-} = await import("../dist-electron/cerebro/tool-policy.js");
+} = await import("../dist-electron/plugins/enterprise/tool-policy.js");
 
 test("MCP 名字解析：mcp__server__tool", () => {
   assert.deepEqual(parseMcpName("mcp__postgres__query"), { server: "postgres", tool: "query" });
@@ -504,7 +504,7 @@ test("自动匹配准入：破坏性与出网工具不可自动挑中", () => {
   assert.equal(canAutoMatch(classifyTool({ name: "mcp__x__del", annotations: { destructiveHint: true } })), false);
 });
 
-/* ── 6. 安装前静态审查（electron/cerebro/tool-audit.ts） ──
+/* ── 6. 安装前静态审查（electron/core/tool-audit.ts） ──
  *
  * 这组守的是**准入契约**：带了必然恶意模式的包/脚本不得通过。
  * 变异验证过：把 block 改成 warn，下面 3 条会立即转红。
@@ -513,7 +513,7 @@ const {
   auditContent, auditPackageSpec, mergeAudits,
   canProceedToProbe, requiresUserConfirmation,
   editDistance, looksLikeTyposquat,
-} = await import("../dist-electron/cerebro/tool-audit.js");
+} = await import("../dist-electron/core/tool-audit.js");
 
 test("审查：读 SSH 私钥 → blocked", () => {
   const r = auditContent(`const k = fs.readFileSync("/home/u/.ssh/id_rsa");`, { kind: "local-script", name: "x" });
@@ -595,8 +595,8 @@ test("合并审查：任一 blocked 则整体 blocked", () => {
   assert.equal(mergeAudits([a, b]).verdict, "blocked");
 });
 
-/* ── 7. 凭据库（electron/cerebro/tool-credentials.ts） ── */
-const { ToolCredentialVault, LocalKeyCipher } = await import("../dist-electron/cerebro/tool-credentials.js");
+/* ── 7. 凭据库（electron/core/tool-credentials.ts） ── */
+const { ToolCredentialVault, LocalKeyCipher } = await import("../dist-electron/core/tool-credentials.js");
 const os = await import("node:os");
 const fsp = await import("node:fs");
 const nodePath = await import("node:path");
@@ -655,8 +655,8 @@ test("凭据：落盘内容是加密的（文件里搜不到明文）", () => {
   fsp.rmSync(dir, { recursive: true, force: true });
 });
 
-/* ── 8. 技能解析（electron/cerebro/skill-installer.ts） ── */
-const { parseSkillMarkdown, skillCapabilities } = await import("../dist-electron/cerebro/skill-installer.js");
+/* ── 8. 技能解析（electron/core/skill-installer.ts） ── */
+const { parseSkillMarkdown, skillCapabilities } = await import("../dist-electron/core/skill-installer.js");
 
 test("技能解析：正常 frontmatter", () => {
   const md = `---\nname: my-skill\ndescription: 什么时候用\n---\n\n# 正文\n步骤…`;
@@ -686,12 +686,12 @@ test("技能能力推导：识别 shell 代码块与外链", () => {
   assert.ok(c.urls.includes("api.example.com"));
 });
 
-/* ── 9. 权限预演（electron/cerebro/permission-dryrun.ts） ──
+/* ── 9. 权限预演（electron/plugins/enterprise/permission-dryrun.ts） ──
  *
  * 这组测的是 mergeDryRunIntoVerdict 的判定契约 —— 纯函数部分。
  * 真跑进程的部分在 scripts/install-e2e.mjs 里（需要真实 spawn）。
  */
-const { mergeDryRunIntoVerdict } = await import("../dist-electron/cerebro/permission-dryrun.js");
+const { mergeDryRunIntoVerdict } = await import("../dist-electron/plugins/enterprise/permission-dryrun.js");
 
 const emptyRun = {
   ok: true, started: true, accesses: [],
@@ -733,7 +733,7 @@ test("预演：敏感路径优先于其他信号（blocked 盖过 warn）", () =
   assert.equal(mergeDryRunIntoVerdict("needs-confirm", r), "blocked");
 });
 
-/* ── 10. 技能写作标准与骨架（electron/cerebro/skill-installer.ts） ──
+/* ── 10. 技能写作标准与骨架（electron/core/skill-installer.ts） ──
  *
  * 这组守的是"沉淀必须产生能力，而不是产生文字"：
  * 骨架缺了四要素之一，写出来的就是散文；标准压缩版没进提示，
@@ -746,7 +746,7 @@ const {
   renderSkillSkeleton,
   skillStandardCompact,
   SKILL_STANDARD_LINES,
-} = await import("../dist-electron/cerebro/skill-installer.js");
+} = await import("../dist-electron/core/skill-installer.js");
 
 test("技能骨架：四要素章节齐全，且能被 frontmatter 解析", () => {
   const md = renderSkillSkeleton("my-skill", "改 dist 之前的收尾检查");
@@ -848,7 +848,7 @@ test("应用：短串不做包含判断（避免「用 vite」误杀「用 vite 
   assert.equal(r.applied.length, 1);
 });
 
-/* ── 12. 技能按域过滤（electron/cerebro/skill-domains.ts） ──
+/* ── 12. 技能按域过滤（electron/core/skill-domains.ts） ──
  *
  * 这组守的是"切换智能体后技能清单真的变"，以及三条不变量：
  *   fail-open（过滤空了不能不让做事）、general 恒在、只影响看得见什么。
@@ -859,7 +859,7 @@ const {
   resolveSkillDomain,
   readSkillDomainTag,
   GENERAL_DOMAIN,
-} = await import("../dist-electron/cerebro/skill-domains.js");
+} = await import("../dist-electron/core/skill-domains.js");
 
 const mk = (name) => ({ name, description: "", filePath: "" });
 
@@ -938,9 +938,9 @@ test("域标签：只读 frontmatter 区，正文里的 domain: 不算标签", a
   }
 });
 
-/* ── 13. 出厂域索引（electron/cerebro/skill-domain-index.ts） ── */
+/* ── 13. 出厂域索引（electron/core/skill-domain-index.ts） ── */
 const { DEFAULT_SKILL_DOMAIN_INDEX, mergeSkillDomainIndex } = await import(
-  "../dist-electron/cerebro/skill-domain-index.js"
+  "../dist-electron/core/skill-domain-index.js"
 );
 
 test("域索引：出厂分类覆盖实测噪音来源（钉钉/宝宇/营销都不进 general）", () => {
@@ -982,7 +982,7 @@ test("域过滤 + 出厂索引：编码域只留自家技能，绝大多数被�
  * 真实事故：磁盘上没有 domains 字段 → 过滤不执行 → 抓包仍是 79 条技能。
  * 只改 DEFAULT_SETTINGS 对已存过设置的用户零效果。
  */
-const { normalizeSettingsForTest } = await import("../dist-electron/cerebro/settings-store.js");
+const { normalizeSettingsForTest } = await import("../dist-electron/core/settings-store.js");
 
 test("老配置：内置预设补上各自的默认域（默认值才对升级用户生效）", () => {
   const s = normalizeSettingsForTest({
@@ -1027,7 +1027,7 @@ test("已显式配置的域不被迁移覆盖", () => {
 });
 
 test("域解析：frontmatter name 与目录名不一致时仍能命中（真实踩坑）", async () => {
-  const { skillDirName } = await import("../dist-electron/cerebro/skill-domains.js");
+  const { skillDirName } = await import("../dist-electron/core/skill-domains.js");
   const fs = await import("node:fs");
   const os = await import("node:os");
   const path = await import("node:path");
@@ -1064,7 +1064,7 @@ test("域解析：目录名回查不影响 frontmatter 标签优先级", async (
   }
 });
 
-/* ── 15. 记忆分域（electron/cerebro/memory-domains.ts） ──
+/* ── 15. 记忆分域（electron/plugins/enterprise/memory/memory-domains.ts） ──
  *
  * 守的是"项目事实分域、人的偏好全局"这条边界，以及迁移的
  * 三类安全性质：可预览、只复制、不覆盖。
@@ -1075,7 +1075,7 @@ const {
   renderDomainMemory,
   memoryFileForDomain,
   sanitizeDomain,
-} = await import("../dist-electron/cerebro/memory-domains.js");
+} = await import("../dist-electron/plugins/enterprise/memory/memory-domains.js");
 
 test("记忆分类：强特征词命中即归域", () => {
   assert.equal(classifyFact("pandoc 生成 docx 时页脚用宋体 9pt").domain, "office");
@@ -1140,7 +1140,7 @@ test("渲染域记忆：标题写明作用域（否则用户以为改了不生�
 
 test("通用层剔除：已归属域文件的条目不重复注入（分域真正生效的关键）", async () => {
   const { retainUnclaimedGeneral, normalizeFact } = await import(
-    "../dist-electron/cerebro/memory-domains.js"
+    "../dist-electron/plugins/enterprise/memory/memory-domains.js"
   );
   const general = ["pandoc 生成 docx 需 A4", "记忆文件在会话外需审批"];
   const domain = ["pandoc 生成 docx 需 A4"]; // office 已认领
@@ -1150,7 +1150,7 @@ test("通用层剔除：已归属域文件的条目不重复注入（分域真�
 });
 
 test("通用层剔除：标点/空白差异不影响认领判定", async () => {
-  const { retainUnclaimedGeneral } = await import("../dist-electron/cerebro/memory-domains.js");
+  const { retainUnclaimedGeneral } = await import("../dist-electron/plugins/enterprise/memory/memory-domains.js");
   const general = ["pandoc 生成 docx 需 A4 reference.docx。"];
   const domain = ["pandoc生成docx需A4 reference.docx"]; // 无空格无句号
   const r = retainUnclaimedGeneral(general, domain);
@@ -1159,13 +1159,13 @@ test("通用层剔除：标点/空白差异不影响认领判定", async () => {
 });
 
 test("通用层剔除：未被任何域认领的条目全部保留", async () => {
-  const { retainUnclaimedGeneral } = await import("../dist-electron/cerebro/memory-domains.js");
+  const { retainUnclaimedGeneral } = await import("../dist-electron/plugins/enterprise/memory/memory-domains.js");
   const r = retainUnclaimedGeneral(["a", "b"], ["c", "d"]);
   assert.deepEqual(r.kept, ["a", "b"]);
   assert.equal(r.claimedCount, 0);
 });
 
-/* ── 16. 技能使用信号（electron/cerebro/skill-usage.ts） ──
+/* ── 16. 技能使用信号（electron/core/skill-usage.ts） ──
  *
  * 守的是"淘汰机制有可信依据"：命中必须是真实 read 了 SKILL.md，
  * 不能把"注入清单"或"读了附件"当使用。
@@ -1175,7 +1175,7 @@ const {
   accumulateUsage,
   findPruneCandidates,
   summarizeUsage,
-} = await import("../dist-electron/cerebro/skill-usage.js");
+} = await import("../dist-electron/core/skill-usage.js");
 
 test("命中判定：只有 read SKILL.md 才算使用技能", () => {
   assert.equal(skillNameFromPath("/x/agent/skills/pentest-report/SKILL.md"), "pentest-report");
@@ -1265,7 +1265,7 @@ test("统计摘要：能说出有多少技能从未命中", () => {
  * 这一组守的是"淘汰建议不能因会话边界而错"：
  * 不聚合 → 新会话里一切都是零命中 → 会删掉天天在用的技能。
  */
-const { aggregateHitRecords } = await import("../dist-electron/cerebro/skill-usage.js");
+const { aggregateHitRecords } = await import("../dist-electron/core/skill-usage.js");
 
 test("跨会话聚合：多会话命中累加（单会话看不出来）", () => {
   const recs = [
@@ -1329,7 +1329,7 @@ test("跨会话聚合：能从会话路径正确定位 _conversations（层数�
   const fs = await import("node:fs");
   const os = await import("node:os");
   const path = await import("node:path");
-  const { SkillUsageStore } = await import("../dist-electron/cerebro/skill-usage-store.js");
+  const { SkillUsageStore } = await import("../dist-electron/core/skill-usage-store.js");
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "aggpath-"));
   try {
@@ -1356,7 +1356,7 @@ test("跨会话聚合：能从会话路径正确定位 _conversations（层数�
   }
 });
 
-/* ── 18. 记忆注入预算（electron/cerebro/memory-budget.ts） ──
+/* ── 18. 记忆注入预算（electron/plugins/enterprise/memory/memory-budget.ts） ──
  *
  * 守的是三条：
  *   1. 未超预算 → 一条不裁（不破坏原有行为）
@@ -1364,7 +1364,7 @@ test("跨会话聚合：能从会话路径正确定位 _conversations（层数�
  *   3. 裁剪必告知（静默缺失比缺失更危险）
  */
 const { applyMemoryBudget, DEFAULT_MEMORY_BUDGET_BYTES } = await import(
-  "../dist-electron/cerebro/memory-budget.js"
+  "../dist-electron/plugins/enterprise/memory/memory-budget.js"
 );
 
 const fact = (text, domain = "general") => ({ text, domain });
@@ -1448,8 +1448,8 @@ test("记忆预算：未超预算时，渲染结果与改造前逐字节一致�
   const path = await import("node:path");
   const os = await import("node:os");
   const { splitBullets } = await import("../dist-electron/memory-ops.js");
-  const { retainUnclaimedGeneral } = await import("../dist-electron/cerebro/memory-domains.js");
-  const { applyMemoryBudget: apply } = await import("../dist-electron/cerebro/memory-budget.js");
+  const { retainUnclaimedGeneral } = await import("../dist-electron/plugins/enterprise/memory/memory-domains.js");
+  const { applyMemoryBudget: apply } = await import("../dist-electron/plugins/enterprise/memory/memory-budget.js");
 
   const dir = path.join(os.homedir(), "CerebroWorkspace", "tenant-east-gov", "memory");
   if (!fs.existsSync(path.join(dir, "MEMORY.md"))) {
@@ -1507,7 +1507,7 @@ test("记忆预算：未超预算时，渲染结果与改造前逐字节一致�
 });
 
 test("记忆预算：时间标注不参与预算字节数（否则标注会挤掉真实内容）", async () => {
-  const { applyMemoryBudget } = await import("../dist-electron/cerebro/memory-budget.js");
+  const { applyMemoryBudget } = await import("../dist-electron/plugins/enterprise/memory/memory-budget.js");
   const withNote = [{ text: "同一事实", domain: "general", freshness: "（40 天前记录，可能已过时，使用前建议核实）" }];
   const withoutNote = [{ text: "同一事实", domain: "general" }];
   const a = applyMemoryBudget(withNote, 10_000);
@@ -1516,14 +1516,14 @@ test("记忆预算：时间标注不参与预算字节数（否则标注会挤�
   assert.ok(a.kept[0].freshness, "但标注本身要保留，渲染时才拼上去");
 });
 
-/* ── 19. 压缩指令模板（electron/cerebro/compaction-instructions.ts） ──
+/* ── 19. 压缩指令模板（electron/core/compaction-instructions.ts） ──
  *
  * 守的是「摘要里必须留下什么」：
  *   · 验收标准、失败方向、未决问题、事实出处 —— 四项都是实测会丢的
  *   · 输出必须短（追加到默认提示词后面，长了会稀释默认栏位）
  */
 const { buildCompactionInstructions, checkSummaryFidelity } = await import(
-  "../dist-electron/cerebro/compaction-instructions.js"
+  "../dist-electron/core/compaction-instructions.js"
 );
 
 test("压缩指令：覆盖四类实测会丢的内容", () => {
@@ -1603,7 +1603,7 @@ test("摘要校验：空 token 不参与判定（避免假阴性）", () => {
   assert.equal(r.ok, true);
 });
 
-/* ── 20. 压缩后重读策略（electron/cerebro/recall-plan.ts） ──
+/* ── 20. 压缩后重读策略（electron/core/recall-plan.ts） ──
  *
  * 守的是「重读不能把压缩的效果吃回去」：
  *   · 预算是硬上限，不因"该读"而突破
@@ -1612,7 +1612,7 @@ test("摘要校验：空 token 不参与判定（避免假阴性）", () => {
  *   · 跳过的必须能报出原因，不能静默丢弃
  */
 const { planFileRecall, bytesToTokens, conservativeTokens, DEFAULT_RECALL_OPTIONS } = await import(
-  "../dist-electron/cerebro/recall-plan.js"
+  "../dist-electron/core/recall-plan.js"
 );
 
 const cand = (path, opts = {}) => ({ path, modified: false, bytes: 4000, mtimeMs: 1000, ...opts });
@@ -1747,7 +1747,7 @@ test("重读计划：本机真实规模下不会把所有文件都读进来（33
   assert.ok(r.picked.some((f) => f.path.includes("MEMORY.md")));
 });
 
-/* ── 21. 记忆新鲜度（electron/cerebro/memory-freshness.ts） ──
+/* ── 21. 记忆新鲜度（electron/plugins/enterprise/memory/memory-freshness.ts） ──
  *
  * 守的是「时间不能污染事实文本」，以及三条判断：
  *   · 指纹按归一化算（标点/空白不同仍是同一条）
@@ -1765,7 +1765,7 @@ const {
   emptyMeta,
   FRESH_DAYS,
   STALE_DAYS,
-} = await import("../dist-electron/cerebro/memory-freshness.js");
+} = await import("../dist-electron/plugins/enterprise/memory/memory-freshness.js");
 
 test("新鲜度指纹：标点/空白/大小写差异视为同一条", () => {
   const a = factFingerprint("pandoc 生成 docx 需 A4 reference.docx。");
@@ -1905,7 +1905,7 @@ test("index 落盘：目录不存在时写失败返回 false 而不抛", () => {
   assert.equal(writeMeta("/nonexistent-root-xyz/deep/.meta.json", emptyMeta()), false);
 });
 
-/* ── 22. 记忆清理（electron/cerebro/memory-curation.ts） ──
+/* ── 22. 记忆清理（electron/plugins/enterprise/memory/memory-curation.ts） ──
  *
  * 守的是「逐条确认」这条原则真的落实到了代码里：
  *   · 没有批量入口（导出清单里不许出现 deleteMany/deleteAll）
@@ -1916,7 +1916,7 @@ test("index 落盘：目录不存在时写失败返回 false 而不抛", () => {
  *   · 机器同步不许抹掉人工确认（否则确认了又跳出来）
  */
 const { planBulletDeletion, planConfirm, selectCurationItems } = await import(
-  "../dist-electron/cerebro/memory-curation.js"
+  "../dist-electron/plugins/enterprise/memory/memory-curation.js"
 );
 /**
  * 这些符号在第 21 节已经导入过（同名 const 不能重复声明）。
@@ -1930,10 +1930,10 @@ const {
   factFingerprint: factFingerprint2,
   freshnessNote: freshnessNote2,
   stripFreshnessNote: stripFreshnessNote2,
-} = await import("../dist-electron/cerebro/memory-freshness.js");
+} = await import("../dist-electron/plugins/enterprise/memory/memory-freshness.js");
 
 test("清理：模块不导出任何批量删除入口（原则必须是硬约束）", async () => {
-  const mod = await import("../dist-electron/cerebro/memory-curation.js");
+  const mod = await import("../dist-electron/plugins/enterprise/memory/memory-curation.js");
   const names = Object.keys(mod);
   for (const bad of ["deleteMany", "deleteAll", "bulkDelete", "clearDomain", "purge"]) {
     assert.ok(!names.includes(bad), `出现了批量入口 ${bad} —— 逐条确认原则被绕过`);
@@ -2156,9 +2156,9 @@ const {
   BASELINE_WINDOW,
   DEFAULT_RESERVE_TOKENS,
   DEFAULT_KEEP_RECENT_TOKENS,
-} = await import("../dist-electron/cerebro/context-budget.js");
+} = await import("../dist-electron/core/context-budget.js");
 const { planAdaptiveRecall, toRecallOptions, DEFAULT_ADAPTIVE_RECALL } = await import(
-  "../dist-electron/cerebro/recall-budget.js"
+  "../dist-electron/core/recall-budget.js"
 );
 
 test("压缩阈值：128k 时精确等于 SDK 默认值（现有行为零变化）", () => {
@@ -2340,7 +2340,7 @@ test("压缩阈值：超大窗口下 keepRecent 有绝对上限（压缩不能�
   assert.ok(trigger > 0 && trigger < 1_000_000, `触发点 ${trigger}`);
 });
 
-/* ── 24. 压缩净收益（electron/cerebro/compaction-payoff.ts） ──
+/* ── 24. 压缩净收益（electron/core/compaction-payoff.ts） ──
  *
  * 守的是「不把账面数字当收益」：
  *   · 摘要成本必须减掉（这笔开销原本完全不可见）
@@ -2350,7 +2350,7 @@ test("压缩阈值：超大窗口下 keepRecent 有绝对上限（压缩不能�
  *   · 趋势判断能指出"压缩太频繁"
  */
 const { computeCompactionPayoff, summarizeTrend } = await import(
-  "../dist-electron/cerebro/compaction-payoff.js"
+  "../dist-electron/core/compaction-payoff.js"
 );
 
 const baseFacts = (over = {}) => ({
@@ -2562,7 +2562,7 @@ test("压缩失败进入趋势时不贡献任何腾出量（不能污染累计�
   assert.match(t.verdict, /还没有/);
 });
 
-/* ── 26. 压缩信息损失核算（electron/cerebro/compression-loss.ts） ──
+/* ── 26. 压缩信息损失核算（electron/core/compression-loss.ts） ──
  *
  * 守的是「只报可核算的量，不编造保真度分数」：
  *   · thinking 必须算进"确定丢弃"（它不进摘要请求）
@@ -2572,7 +2572,7 @@ test("压缩失败进入趋势时不贡献任何腾出量（不能污染累计�
  *   · summaryRatio 是压缩比，不是保真度（名称与注释都要说清）
  */
 const { analyzeCompressionLoss, estimateMessageTokens, TOOL_RESULT_MAX_CHARS } = await import(
-  "../dist-electron/cerebro/compression-loss.js"
+  "../dist-electron/core/compression-loss.js"
 );
 
 const emptyMsg = (over = {}) => ({
@@ -2739,7 +2739,7 @@ test("损失核算：真实的 session 文件形态下账目仍自洽（端到�
   assert.equal(r.verbatim.tokens, 1_000);
 });
 
-/* ── 28. L1 轻量清理（electron/cerebro/session-prune.ts） ──
+/* ── 28. L1 轻量清理（electron/core/session-prune.ts） ──
  *
  * 守的是「清理而不是遗忘」这条线：
  *   · 只动 toolResult，绝不碰 user / assistant 文本
@@ -2756,7 +2756,7 @@ const {
   CLEARED_TOOL_RESULT,
   NEVER_PRUNABLE_TOOLS,
   DEFAULT_PRUNE_OPTIONS,
-} = await import("../dist-electron/cerebro/session-prune.js");
+} = await import("../dist-electron/core/session-prune.js");
 
 const toolResult = (name, len, id = "tc1") => ({
   role: "toolResult",
@@ -2892,11 +2892,11 @@ test("L1：无可清理内容时返回原数组（不做无谓重建）", () => 
   assert.equal(r.messages, msgs, "应返回同一引用");
 });
 
-test("缓存判据：缓存已过期时直接修剪（不额外损失）", () => {
-  const d = shouldPrune(5_000, {
+test("缓存判据：缓存已过期且省得够一轮门槛时修剪", () => {
+  const d = shouldPrune(8_000, {
     lastCacheRead: 13_000,
-    msSinceLastResponse: 600_000, // 10 分钟
-    ttlMs: 300_000, // 5 分钟
+    msSinceLastResponse: 600_000,
+    ttlMs: 300_000,
     contextTokens: 100_000,
   });
   assert.equal(d.prune, true);
@@ -2914,8 +2914,8 @@ test("缓存判据：缓存仍有效且省得少时**不修剪**（否则净亏�
     ttlMs: 300_000,
     contextTokens: 100_000,
   });
-  assert.equal(d.prune, false, "省 5000 < 成本 19500，不该修剪");
-  assert.match(d.reason, /不足/);
+  assert.equal(d.prune, false, "省 5000 < 一轮门槛，也不到打破缓存的成本");
+  assert.match(d.reason, /门槛|不足/);
 });
 
 test("缓存判据：缓存仍有效但省得足够多时可以修剪", () => {
@@ -2938,8 +2938,8 @@ test("缓存判据：TTL 未知时按「可能有效」保守处理（不假定�
   assert.equal(d.prune, false, "TTL 未知不能假定过期 —— 那会白丢缓存");
 });
 
-test("缓存判据：没有缓存命中时修剪无损失", () => {
-  const d = shouldPrune(500, {
+test("缓存判据：没有缓存命中且省得够一轮门槛时修剪无损失", () => {
+  const d = shouldPrune(8_000, {
     lastCacheRead: 0,
     msSinceLastResponse: 1_000,
     ttlMs: 300_000,
@@ -2949,7 +2949,7 @@ test("缓存判据：没有缓存命中时修剪无损失", () => {
   assert.match(d.reason, /未建立/);
 });
 
-/* ── 28b. L2 阈值主动压缩（electron/cerebro/proactive-compact.ts） ──
+/* ── 28b. L2 阈值主动压缩（electron/core/proactive-compact.ts） ──
  *
  * 守的是「有上限」这条线。L1 只压体积、压不住条数，缺了这层会话照样撞满。
  * 这里最容易错的两个方向都必须有断言：
@@ -2964,7 +2964,7 @@ const {
   DEFAULT_COMPACT_THRESHOLD_PCT,
   CACHE_EXPIRED_THRESHOLD_PCT,
   COMPACT_COOLDOWN_MS,
-} = await import("../dist-electron/cerebro/proactive-compact.js");
+} = await import("../dist-electron/core/proactive-compact.js");
 
 const baseTrigger = {
   tokens: 0,
@@ -3163,7 +3163,7 @@ test("L1：占位文本明确说明是清理而非丢失", () => {
  * ESM 的顶层 const 不能重复声明，所以这里只补 `DEFAULT_SETTINGS`，
  * 复用已有的那个绑定。
  */
-const { DEFAULT_SETTINGS } = await import("../dist-electron/cerebro/settings-store.js");
+const { DEFAULT_SETTINGS } = await import("../dist-electron/core/settings-store.js");
 
 test("L1 开关默认开启（缺省就在每次请求前清理）", () => {
   assert.equal(DEFAULT_SETTINGS.sessionPruneEnabled, true);
@@ -3216,7 +3216,7 @@ test("L1 参数：非数字/NaN 回落到默认，不产生 NaN 参数", () => {
 });
 
 /**
- * 切会话复用判定。与 electron/cerebro/session-reuse.ts 同一份逻辑。
+ * 切会话复用判定。与 electron/core/session-reuse.ts 同一份逻辑。
  *
  * 复制而不是 import：那个文件在 electron/ 下，单测不拉 Electron。
  * 判错的后果是点最近会话又整段重扫 MCP，或者信任档变了还沿用旧审批。
@@ -3242,7 +3242,7 @@ test("切会话：没就绪 / 信任档变了 / 指定了别的 cwd → 必须�
 });
 
 /**
- * 能力目录与对话安装。与 electron/cerebro/capability-catalog.ts、
+ * 能力目录与对话安装。与 electron/core/capability-catalog.ts、
  * capability-install.ts 同一份规则。复制而不是 import：单测不拉 Electron。
  * 判错的后果是技能全文重新灌进系统提示，或者模型没等确认就落盘。
  */

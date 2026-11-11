@@ -161,9 +161,9 @@ test("规则热更撤销全部 mandate", async () => {
 });
 
 test("工作图写回与 effect 同事务：drain 才执行，崩溃可恢复", async () => {
-  const { WorkGraphStore } = await load("electron/cerebro/workgraph/store.ts");
-  const { EffectQueue } = await load("electron/cerebro/workgraph/effects.ts");
-  const { WorkGraphRuntime } = await load("electron/cerebro/workgraph/runtime.ts");
+  const { WorkGraphStore } = await load("electron/core/workgraph/store.ts");
+  const { EffectQueue } = await load("electron/core/workgraph/effects.ts");
+  const { WorkGraphRuntime } = await load("electron/core/workgraph/runtime.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wire-fx-"));
   const file = path.join(dir, "wg.db");
 
@@ -209,9 +209,9 @@ test("审批卡点总是允许才签发：同前缀放行，异前缀仍弹卡",
 });
 
 test("生产挂载带队列：写回后 drain 执行，重开挂载能恢复未执行的 effect", async () => {
-  const { mountWorkGraph } = await load("electron/cerebro/workgraph/mount.ts");
-  const { WorkGraphStore } = await load("electron/cerebro/workgraph/store.ts");
-  const { EffectQueue } = await load("electron/cerebro/workgraph/effects.ts");
+  const { mountWorkGraph } = await load("electron/core/workgraph/mount.ts");
+  const { WorkGraphStore } = await load("electron/core/workgraph/store.ts");
+  const { EffectQueue } = await load("electron/core/workgraph/effects.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wire-mount-"));
 
   const mounted = mountWorkGraph(dir, "生产接线", "task-prod");
@@ -258,8 +258,8 @@ test("生产挂载带队列：写回后 drain 执行，重开挂载能恢复未�
 });
 
 test("不传队列时 WorkGraphRuntime 行为不变", async () => {
-  const { WorkGraphStore } = await load("electron/cerebro/workgraph/store.ts");
-  const { WorkGraphRuntime } = await load("electron/cerebro/workgraph/runtime.ts");
+  const { WorkGraphStore } = await load("electron/core/workgraph/store.ts");
+  const { WorkGraphRuntime } = await load("electron/core/workgraph/runtime.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wire-plain-"));
   const rt = new WorkGraphRuntime(new WorkGraphStore(path.join(dir, "wg.db")));
   const taskId = rt.open("无队列");

@@ -25,10 +25,10 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const mod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/linux-sandbox.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/linux-sandbox.js")).href
 );
 const polMod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-policy.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/sandbox-policy.js")).href
 );
 const { buildBwrapArgs, probeBwrap, runInBwrap } = mod;
 const { DEFAULT_SANDBOX_CONFIG } = polMod;
@@ -237,7 +237,7 @@ if (process.platform !== "linux") {
 /* ─────────── 6. 接线：分发点不能漏（历史事故） ─────────── */
 
 check("★ runInSandbox 认得 bwrap 模式（漏了会静默落回宿主执行）", () => {
-  const src = fs.readFileSync("electron/cerebro/sandbox-exec.ts", "utf8")
+  const src = fs.readFileSync("electron/core/sandbox-exec.ts", "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
   assert.ok(/cfg\.mode === "bwrap"/.test(src), "sandbox-exec 没有 bwrap 分销分支");
 });
@@ -249,7 +249,7 @@ check("★ pi-runtime 的沙箱分发条件包含 bwrap", () => {
 });
 
 check("★ 设置落盘白名单认得 bwrap（否则会被静默降级成 off）", () => {
-  const src = fs.readFileSync("electron/cerebro/settings-store.ts", "utf8")
+  const src = fs.readFileSync("electron/core/settings-store.ts", "utf8")
     .replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
   assert.ok(/raw === "bwrap"/.test(src), "normalizeSandboxMode 漏了 bwrap");
 });

@@ -23,7 +23,7 @@ const out = path.join(tmp, "external.mjs");
 const outSchema = path.join(tmp, "schema.mjs");
 const outEmbedded = path.join(tmp, "embedded.mjs");
 await build({
-  entryPoints: ["electron/cerebro/browser/external-browser.ts"],
+  entryPoints: ["electron/core/browser/external-browser.ts"],
   bundle: true,
   format: "esm",
   platform: "node",
@@ -31,7 +31,7 @@ await build({
   logLevel: "silent",
 });
 await build({
-  entryPoints: ["electron/cerebro/browser/external-browser-schema.ts"],
+  entryPoints: ["electron/core/browser/external-browser-schema.ts"],
   bundle: true,
   format: "esm",
   platform: "node",
@@ -39,7 +39,7 @@ await build({
   logLevel: "silent",
 });
 await build({
-  entryPoints: ["electron/cerebro/browser/browser-schema.ts"],
+  entryPoints: ["electron/core/browser/browser-schema.ts"],
   bundle: true,
   format: "esm",
   platform: "node",
@@ -92,7 +92,7 @@ test("导航与端点：只许 http(s) 和回环", () => {
 test("源码接线：两套工具都进会话，退出只关自己拉起的窗口", () => {
   const runtime = strip(readFileSync("electron/pi-runtime.ts", "utf8"));
   const main = strip(readFileSync("electron/main.ts", "utf8"));
-  const bridge = strip(readFileSync("electron/cerebro/browser/browser-tool-bridge.ts", "utf8"));
+  const bridge = strip(readFileSync("electron/core/browser/browser-tool-bridge.ts", "utf8"));
   assert.match(runtime, /externalBrowserToolsFor\(rt\)/);
   assert.match(runtime, /browserToolsFor\(rt\)/);
   assert.match(runtime, /CEREBRO_CHROME_TOOLS === "0"/);
@@ -101,7 +101,7 @@ test("源码接线：两套工具都进会话，退出只关自己拉起的窗�
 });
 
 test("浏览器工具在常驻名单里，套预设时不会被摘掉", async () => {
-  const install = strip(readFileSync("electron/cerebro/capability-install.ts", "utf8"));
+  const install = strip(readFileSync("electron/core/capability-install.ts", "utf8"));
   const runtime = strip(readFileSync("electron/pi-runtime.ts", "utf8"));
   assert.match(install, /"cortex_chrome_launch"/);
   assert.match(install, /"cortex_chrome_screenshot"/);
@@ -111,7 +111,7 @@ test("浏览器工具在常驻名单里，套预设时不会被摘掉", async ()
 
   const outInstall = path.join(tmp, "install.mjs");
   await build({
-    entryPoints: ["electron/cerebro/capability-install.ts"],
+    entryPoints: ["electron/core/capability-install.ts"],
     bundle: true,
     format: "esm",
     platform: "node",

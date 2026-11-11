@@ -54,7 +54,7 @@ const build = (entry, name) => {
 };
 
 const goal = await import(pathToFileURL(build("src/goal.ts", "goal.mjs")).href);
-const goalCheck = await import(pathToFileURL(build("electron/cerebro/goal-check.ts", "goal-check.mjs")).href);
+const goalCheck = await import(pathToFileURL(build("electron/plugins/enterprise/goal-check.ts", "goal-check.mjs")).href);
 
 const {
   normalizeCriterion, evaluateCriterion, goalProgress, statusLabel,

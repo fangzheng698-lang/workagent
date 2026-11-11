@@ -47,7 +47,7 @@ const {
 } = await import("@earendil-works/pi-coding-agent");
 
 const { buildCompactionInstructions } = await import(
-  "../dist-electron/cerebro/compaction-instructions.js"
+  "../dist-electron/core/compaction-instructions.js"
 );
 
 /**

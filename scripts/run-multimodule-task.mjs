@@ -21,7 +21,7 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import { MemoryCredentialStore } from "../dist-electron/cerebro/memory-credential-store.js";
+import { MemoryCredentialStore } from "../dist-electron/plugins/enterprise/memory/memory-credential-store.js";
 
 for (const line of fs.readFileSync(path.resolve(".env.local"), "utf-8").split("\n")) {
   const t = line.trim();

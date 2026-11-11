@@ -47,9 +47,9 @@ function bundle(entry, name) {
   return import(pathToFileURL(out).href);
 }
 
-const feedback = await bundle("electron/cerebro/edit-feedback.ts", "edit.mjs");
-const repeat = await bundle("electron/cerebro/repeat-guard.ts", "repeat.mjs");
-const provider = await bundle("electron/cerebro/custom-provider.ts", "provider.mjs");
+const feedback = await bundle("electron/core/edit-feedback.ts", "edit.mjs");
+const repeat = await bundle("electron/core/repeat-guard.ts", "repeat.mjs");
+const provider = await bundle("electron/core/custom-provider.ts", "provider.mjs");
 
 check("诊断只回改过的文件", () => {
   const note = feedback.diagnosticsForEdits(

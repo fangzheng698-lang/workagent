@@ -21,7 +21,7 @@ import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
-const mod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/worktree.js")).href);
+const mod = await import(pathToFileURL(path.resolve("dist-electron/core/worktree.js")).href);
 const { planWorktrees, createWorktree, branchDiffStat, cleanupWorktree, isWorktreePath, defaultGitRunner } = mod;
 
 let fails = 0;

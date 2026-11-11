@@ -15,9 +15,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-const R = await import("../dist-electron/cerebro/mcp-installer.js");
-const A = await import("../dist-electron/cerebro/tool-audit.js");
-const S = await import("../dist-electron/cerebro/skill-installer.js");
+const R = await import("../dist-electron/core/mcp-installer.js");
+const A = await import("../dist-electron/core/tool-audit.js");
+const S = await import("../dist-electron/core/skill-installer.js");
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -221,7 +221,7 @@ check("目录里的恶意脚本会被发现", dirAudit2.verdict === "blocked", d
 /* ═══ 7. 权限预演：抓运行时才暴露的行为 ═══ */
 section("⑦ 权限预演（静态审查抓不到的）");
 
-const DR = await import("../dist-electron/cerebro/permission-dryrun.js");
+const DR = await import("../dist-electron/plugins/enterprise/permission-dryrun.js");
 
 /* 7a. 干净脚本：应该没有敏感发现 */
 const cleanPath = path.join(tmp, "clean.mjs");

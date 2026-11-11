@@ -18,7 +18,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const mod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/install-outcome.js")).href);
+const mod = await import(pathToFileURL(path.resolve("dist-electron/core/install-outcome.js")).href);
 const { composeInstallOutcome, verifyWrittenFile } = mod;
 
 let fails = 0;

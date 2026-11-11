@@ -13,7 +13,7 @@ import * as path from "node:path";
 
 const out = path.join(os.tmpdir(), `approval-rules-${process.pid}-${Date.now()}.mjs`);
 await build({
-  entryPoints: ["electron/cerebro/approval-rules.ts"],
+  entryPoints: ["electron/plugins/enterprise/approval-rules.ts"],
   bundle: true,
   format: "esm",
   outfile: out,

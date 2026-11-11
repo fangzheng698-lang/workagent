@@ -19,8 +19,8 @@ import * as path from "node:path";
 import * as fs from "node:fs";
 import { pathToFileURL } from "node:url";
 
-const SRC = path.resolve("electron/cerebro/command-semantics.ts");
-const mod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/command-semantics.js")).href);
+const SRC = path.resolve("electron/core/command-semantics.ts");
+const mod = await import(pathToFileURL(path.resolve("dist-electron/core/command-semantics.js")).href);
 const { decideCommandSemantics, isReadOnlyCommand, isReadOnlySegment } = mod;
 
 let fails = 0;

@@ -18,7 +18,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const mod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/plan-tools.js")).href);
+const mod = await import(pathToFileURL(path.resolve("dist-electron/core/plan-tools.js")).href);
 const { isPlanLikePolicy, planToolSurface, PLAN_MODE_REMOVED_TOOLS } = mod;
 
 let fails = 0;

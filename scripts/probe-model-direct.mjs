@@ -10,7 +10,7 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createAgentSession, ModelRegistry, ModelRuntime, SessionManager } from "@earendil-works/pi-coding-agent";
-import { MemoryCredentialStore } from "../dist-electron/cerebro/memory-credential-store.js";
+import { MemoryCredentialStore } from "../dist-electron/plugins/enterprise/memory/memory-credential-store.js";
 
 const env = Object.fromEntries(
   fs.readFileSync(path.resolve(".env.local"), "utf-8").split("\n")

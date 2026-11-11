@@ -19,7 +19,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const mod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/memory-recall.js")).href);
+const mod = await import(pathToFileURL(path.resolve("dist-electron/plugins/enterprise/memory/memory-recall.js")).href);
 const { RecallIndex, traceRowToText } = mod;
 
 let fails = 0;
@@ -99,7 +99,7 @@ fs.rmSync(tmp, { recursive: true, force: true });
 
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
 const rt = strip(fs.readFileSync("electron/pi-runtime.ts", "utf-8"));
-const mst = strip(fs.readFileSync("electron/cerebro/memory-search-tool.ts", "utf-8"));
+const mst = strip(fs.readFileSync("electron/plugins/enterprise/memory/memory-search-tool.ts", "utf-8"));
 
 check("★ 接线：ensureFresh 传 session 源", () => {
   assert.ok(/recallSessionFiles\(\)/.test(rt), "pi-runtime 未传 session 源");

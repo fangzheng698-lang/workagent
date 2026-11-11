@@ -45,8 +45,8 @@ async function bundle(entry, name) {
   return outfile;
 }
 
-const guardOut = await bundle("electron/agents/worker-guard.ts", "worker-guard.mjs");
-const wsOut = await bundle("electron/cerebro/workspace.ts", "workspace.mjs");
+const guardOut = await bundle("electron/core/agents/worker-guard.ts", "worker-guard.mjs");
+const wsOut = await bundle("electron/core/workspace.ts", "workspace.mjs");
 
 const guard = await import(`file://${guardOut}?t=${Date.now()}`);
 const ws = await import(`file://${wsOut}?t=${Date.now()}`);

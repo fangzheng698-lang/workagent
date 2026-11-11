@@ -21,7 +21,7 @@ import {
   emptyMemorySnapshot,
   resolveMemoryInjection,
   shouldInvalidateSnapshot,
-} from "../electron/cerebro/memory-snapshot.ts";
+} from "../electron/plugins/enterprise/memory/memory-snapshot.ts";
 import {
   decideSkillDraft,
   draftRequiresConfirmation,
@@ -30,14 +30,14 @@ import {
   interpretSkillDraftConfirm,
   skillDraftNeedsCard,
   skillDraftNotice,
-} from "../electron/cerebro/skill-draft.ts";
-import { applySkillCuration, planSkillCuration, searchHistory } from "../electron/cerebro/skill-curation.ts";
+} from "../electron/core/skill-draft.ts";
+import { applySkillCuration, planSkillCuration, searchHistory } from "../electron/core/skill-curation.ts";
 import { build } from "esbuild";
 import * as fs from "node:fs";
 
 const admissionBundle = `/tmp/verify-skill-admission-${Date.now()}.mjs`;
 await build({
-  entryPoints: ["electron/cerebro/skill-admission.ts"],
+  entryPoints: ["electron/core/skill-admission.ts"],
   bundle: true,
   format: "esm",
   platform: "node",
@@ -46,7 +46,7 @@ await build({
 });
 const admission = await import(`file://${admissionBundle}?t=${Date.now()}`);
 const { admitGeneratedSkill } = admission;
-const { validateSkillStructure } = await import("../electron/cerebro/skill-structure.ts");
+const { validateSkillStructure } = await import("../electron/core/skill-structure.ts");
 fs.rmSync(admissionBundle, { force: true });
 
 test("写满拒绝：不改原文，并给出重试指令", () => {

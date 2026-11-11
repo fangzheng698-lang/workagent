@@ -22,7 +22,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const mod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/command-semantics.js")).href);
+const mod = await import(pathToFileURL(path.resolve("dist-electron/core/command-semantics.js")).href);
 const { decideCommandSemantics, expandCommand, resolveProgram } = mod;
 
 let fails = 0;

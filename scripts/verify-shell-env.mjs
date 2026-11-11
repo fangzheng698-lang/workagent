@@ -29,7 +29,7 @@ const check = (label, ok, extra = "") => {
 const tmp = path.join(os.tmpdir(), `verify-shell-env-${Date.now()}.mjs`);
 await build({
   absWorkingDir: root,
-  entryPoints: ["electron/cerebro/shell-env.ts"],
+  entryPoints: ["electron/core/shell-env.ts"],
   bundle: true,
   format: "esm",
   platform: "node",

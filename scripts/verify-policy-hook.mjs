@@ -50,7 +50,7 @@ const bundle = path.join(tmp, "hook.mjs");
 const entry = path.join(tmp, "entry.ts");
 fs.writeFileSync(
   entry,
-  `export * from ${JSON.stringify(path.join(ROOT, "electron/cerebro/permission-hook.ts"))};`,
+  `export * from ${JSON.stringify(path.join(ROOT, "electron/plugins/enterprise/permission-hook.ts"))};`,
   "utf-8",
 );
 execFileSync(
@@ -244,7 +244,7 @@ const strip = (s) => s
 const runtimeSrc = strip(fs.readFileSync(path.join(ROOT, "electron/pi-runtime.ts"), "utf-8"));
 
 await check("pi-runtime 引入并调用 runPolicyHook", () => {
-  assert.ok(/from "\.\/cerebro\/permission-hook\.js"/.test(runtimeSrc), "未从 permission-hook 导入");
+  assert.ok(/from "\.\/plugins\/enterprise\/permission-hook\.js"/.test(runtimeSrc), "未从 permission-hook 导入");
   assert.ok(/await runPolicyHook\(/.test(runtimeSrc), "未 await runPolicyHook（同步调用等于没接）");
 });
 
@@ -359,7 +359,7 @@ await check("主进程持有可热更的策略（setPolicy 存在且被 IPC 调�
 });
 
 await check("settings 持久化策略且经 sanitize（不与运行时分裂）", () => {
-  const st = strip(fs.readFileSync(path.join(ROOT, "electron/cerebro/settings-store.ts"), "utf-8"));
+  const st = strip(fs.readFileSync(path.join(ROOT, "electron/core/settings-store.ts"), "utf-8"));
   assert.ok(/policy\?:\s*SessionPolicy/.test(st), "Settings 缺 policy 字段");
   assert.ok(/base\.policy = sanitizePolicy\(/.test(st), "normalize 必须调 sanitizePolicy，不能自己写一套");
 });
@@ -400,7 +400,7 @@ await check("渲染层不再持有事后补答的裁决 effect", () => {
  */
 
 const { AUTONOMY_PRESETS: MAIN_PRESETS } = await import(
-  pathToFileURL(path.join(ROOT, "dist-electron/cerebro/permission-hook.js")).href
+  pathToFileURL(path.join(ROOT, "dist-electron/plugins/enterprise/permission-hook.js")).href
 );
 
 /** 从渲染层源码提取预设（不依赖 vite chunk 命名）。 */
@@ -421,12 +421,12 @@ const R_PRESETS = readRendererPresets();
 
 /** 取主进程默认策略（同模块，避免重复 import 的 lint 噪音）。 */
 const MAIN_HOOK = await import(
-  pathToFileURL(path.join(ROOT, "dist-electron/cerebro/permission-hook.js")).href
+  pathToFileURL(path.join(ROOT, "dist-electron/plugins/enterprise/permission-hook.js")).href
 );
 
 /** 直接调真实的 decideGate（不是重写一份逻辑）。 */
 const TOOL_POLICY = await import(
-  pathToFileURL(path.join(ROOT, "dist-electron/cerebro/tool-policy.js")).href
+  pathToFileURL(path.join(ROOT, "dist-electron/plugins/enterprise/tool-policy.js")).href
 );
 const decideGateForTest = (input) => TOOL_POLICY.decideGate(input);
 

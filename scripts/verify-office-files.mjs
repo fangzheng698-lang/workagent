@@ -26,9 +26,9 @@ const check = (label, ok, extra = "") => {
 const retired = ["read_office", "office_edit", "pdf_page", "ocr_office", "office_recalc", "docx_pages"];
 const runtime = fs.readFileSync(path.join(root, "electron/pi-runtime.ts"), "utf8");
 const runtimeCode = strip(runtime);
-const resident = strip(fs.readFileSync(path.join(root, "electron/cerebro/capability-install.ts"), "utf8"));
-const settings = fs.readFileSync(path.join(root, "electron/cerebro/settings-store.ts"), "utf8");
-const policy = strip(fs.readFileSync(path.join(root, "electron/cerebro/tool-policy.ts"), "utf8"));
+const resident = strip(fs.readFileSync(path.join(root, "electron/core/capability-install.ts"), "utf8"));
+const settings = fs.readFileSync(path.join(root, "electron/core/settings-store.ts"), "utf8");
+const policy = strip(fs.readFileSync(path.join(root, "electron/plugins/enterprise/tool-policy.ts"), "utf8"));
 
 for (const name of retired) {
   const quoted = `"${name}"`;
