@@ -26,8 +26,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const sbx = await import(pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-exec.js")).href);
-const pol = await import(pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-policy.js")).href);
+const sbx = await import(pathToFileURL(path.resolve("dist-electron/core/sandbox-exec.js")).href);
+const pol = await import(pathToFileURL(path.resolve("dist-electron/core/sandbox-policy.js")).href);
 const { buildMountArgs, buildDockerArgs, runInSandbox, checkProcessPolicy, probeBinaries, probeDocker, probeImage } = sbx;
 const { DEFAULT_SANDBOX_CONFIG } = pol;
 

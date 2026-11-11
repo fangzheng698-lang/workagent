@@ -15,7 +15,7 @@
  *
  * `summarizeResult` 只读 result.content，SDK 放在 `result.details.diff`
  * 的展示用 diff 被整个丢掉 —— UI 想显示 `+N -M` 也无米下锅。
- * `extractDiffStat`（electron/cerebro/diff-stat.ts）修的就是这个，
+ * `extractDiffStat`（electron/core/diff-stat.ts）修的就是这个，
  * 单独一个无依赖文件是为了让门禁能 import 编译产物验真代码
  * （pi-runtime 顶层 import electron，纯 Node 加载不了）。
  */
@@ -34,7 +34,7 @@ const check = (label, ok, extra = "") => {
 
 /* ── ① extractDiffStat：import 编译产物，验真代码 ── */
 const { extractDiffStat } = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/diff-stat.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/diff-stat.js")).href
 );
 {
   const sample = {

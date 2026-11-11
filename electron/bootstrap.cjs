@@ -19,6 +19,7 @@
 const { app, dialog } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
 
 /**
  * stdout / stderr 的写失败守卫（EPIPE）。
@@ -179,9 +180,14 @@ app.whenReady().then(async () => {
      *
      * 曾经怀疑这里打包后会指到 asar 之外 —— 是错的。
      * 真正让打包版本起不来的是 build.files 漏了 config/models.json。
+     *
+     * Windows 不能把绝对路径直接交给 import()。
+     * `C:\...\main.js` 会被 ESM loader 当成协议 `c:`，报
+     * ERR_UNSUPPORTED_ESM_URL_SCHEME。必须先转成 file:// URL。
+     * macOS 的 `/` 开头路径碰巧能过，所以开发机上看不到这个错。
      */
     const entry = path.join(__dirname, "..", "dist-electron", "main.js");
-    await import(entry);
+    await import(pathToFileURL(entry).href);
   } catch (e) {
     const msg = `加载主进程模块失败：\n${e?.stack || e}`;
     console.error(msg);

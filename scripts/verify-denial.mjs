@@ -15,7 +15,7 @@
  *
  * ## 跑法
  *
- * 依赖 `dist-electron/cerebro/denial.js`（先 `npm run build:electron`
+ * 依赖 `dist-electron/core/denial.js`（先 `npm run build:electron`
  * 或任一 electron 侧构建）。与 verify-seatbelt-profile.mjs 同一模式。
  */
 import assert from "node:assert/strict";
@@ -23,7 +23,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const mod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/denial.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/denial.js")).href
 );
 const { classifyDenial, applyDenialRewrite } = mod;
 

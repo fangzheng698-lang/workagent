@@ -15,7 +15,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { inferSkillDomain, readSkillDomainTag, SKILL_DOMAIN_LABELS } from "../dist-electron/cerebro/skill-domains.js";
+import { inferSkillDomain, readSkillDomainTag, SKILL_DOMAIN_LABELS } from "../dist-electron/core/skill-domains.js";
 
 const asJson = process.argv.includes("--json");
 

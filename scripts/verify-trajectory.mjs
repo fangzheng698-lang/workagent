@@ -14,7 +14,7 @@
  *
  * ## 为什么直接跑编译产物
  *
- * `dist-electron/cerebro/trajectory.js` 是 tsc 的真实输出，与运行时同源。
+ * `dist-electron/plugins/enterprise/trajectory.js` 是 tsc 的真实输出，与运行时同源。
  * 手抄一份逻辑进单测反而可能抄错、且会和源码漂移。
  */
 import assert from "node:assert/strict";
@@ -30,7 +30,7 @@ const check = (label, fn) => {
   }
 };
 
-const { normalizeTrace } = await import("../dist-electron/cerebro/trajectory.js");
+const { normalizeTrace } = await import("../dist-electron/plugins/enterprise/trajectory.js");
 
 /* ── 1. 链条完整性 ── */
 

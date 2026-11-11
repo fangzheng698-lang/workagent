@@ -3,8 +3,8 @@
  *
  * ## 这里要证明的四件事
  *
- * 1. **默认开启**：不显式关闭时，每次发给模型前都清旧工具结果。
- *    缓存省钱判据只写进 reason，不再当门（用它当门时大工具结果会整段留下）。
+ * 1. **默认开启**：不显式关闭时，一轮里旧结果够本才清一次。
+ *    缓存还热、或省下的量没到一轮门槛，就不动。不是每次请求都清。
  * 2. **真的清了模型视图**：超过 keepRecent 的旧结果变成占位符。
  * 3. **真的不改磁盘**：修剪只改发给模型的视图，session 文件一字不动。
  * 4. **真的不调模型**：修剪前后 provider 请求数不变（这是 L1 与 L2
@@ -333,8 +333,8 @@ try {
     /* 缓存命中量 > 0 且省得少时，必须拒绝 */
     if ((afterOne?.cache?.lastCacheRead ?? 0) > 0 && last.savedTokens < afterOne.cache.lastCacheRead * 1.5) {
       check(
-        "有旧结果时即使缓存账不划算也必须清（缓存账不再当门）",
-        last.cleared > 0 || last.softTrimmed > 0,
+      "缓存还热且省得不够时必须拒绝，不能为了清而清",
+      last.cleared === 0 && last.softTrimmed === 0,
         `saved=${last.savedTokens} cacheRead=${afterOne.cache.lastCacheRead} reason=${last.reason}`,
       );
       console.log(`   ⓘ 判据正确地拒绝了这次修剪：${last.reason}`);
@@ -353,7 +353,7 @@ try {
    * 所以这里直接注入判据输入，验证纯函数层面的两个走向 ——
    * 这是本轮产品决策的核心，不能因为环境恰好没触发就不验。
    */
-  const { shouldPrune } = await import("../dist-electron/cerebro/session-prune.js");
+  const { shouldPrune } = await import("../dist-electron/core/session-prune.js");
   const blocked = shouldPrune(5_000, {
     lastCacheRead: 13_000,
     msSinceLastResponse: 5_000,
@@ -361,7 +361,7 @@ try {
     contextTokens: 50_000,
   });
   check(
-    "缓存账仍能算出不划算（只作 reason，运行时不再用它当门）",
+    "缓存还热且省得不够时判据拒绝（运行时用它当门，不再每轮都清）",
     blocked.prune === false,
     blocked.reason,
   );

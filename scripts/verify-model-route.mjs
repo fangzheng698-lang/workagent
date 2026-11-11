@@ -44,14 +44,14 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-model-route-"));
 const out = path.join(tmpDir, "model-route.mjs");
 const catalogOut = path.join(tmpDir, "catalog.mjs");
 execFileSync(esbuildBin, [
-  path.join(root, "electron/cerebro/model-route.ts"),
+  path.join(root, "electron/core/model-route.ts"),
   "--format=esm",
   "--platform=node",
   "--bundle",
   `--outfile=${out}`,
 ], { stdio: "pipe" });
 execFileSync(esbuildBin, [
-  path.join(root, "electron/cerebro/custom-provider.ts"),
+  path.join(root, "electron/core/custom-provider.ts"),
   "--format=esm",
   "--platform=node",
   "--bundle",
@@ -320,7 +320,7 @@ check("worker 仍钉物理模型：子任务不走父会话的备用链", () => 
 });
 
 check("设置清洗保留用户写的链，脏值不进盘", () => {
-  const src = stripComments(fs.readFileSync(path.join(root, "electron/cerebro/settings-store.ts"), "utf8"));
+  const src = stripComments(fs.readFileSync(path.join(root, "electron/core/settings-store.ts"), "utf8"));
   assert.match(src, /fallbackChain/);
   assert.match(src, /sanitizeFallbackChain\(/);
 });

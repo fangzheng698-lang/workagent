@@ -21,16 +21,16 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const sbx = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-exec.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/sandbox-exec.js")).href
 );
 const bwrapMod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/linux-sandbox.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/linux-sandbox.js")).href
 );
 const seatbeltMod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/seatbelt-exec.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/seatbelt-exec.js")).href
 );
 const polMod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-policy.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/sandbox-policy.js")).href
 );
 
 let fails = 0;
@@ -60,9 +60,9 @@ const strip = (s) =>
     .replace(/(^|\s)\/\/[^\n]*/gm, "$1");
 
 const SRC = {
-  exec: strip(fs.readFileSync("electron/cerebro/sandbox-exec.ts", "utf8")),
-  bwrap: strip(fs.readFileSync("electron/cerebro/linux-sandbox.ts", "utf8")),
-  seatbelt: strip(fs.readFileSync("electron/cerebro/seatbelt-exec.ts", "utf8")),
+  exec: strip(fs.readFileSync("electron/core/sandbox-exec.ts", "utf8")),
+  bwrap: strip(fs.readFileSync("electron/core/linux-sandbox.ts", "utf8")),
+  seatbelt: strip(fs.readFileSync("electron/core/seatbelt-exec.ts", "utf8")),
 };
 
 /* ─────────── 1. bwrap：参数层真的带上了代理 ─────────── */

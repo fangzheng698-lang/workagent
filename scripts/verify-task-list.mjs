@@ -32,7 +32,7 @@ if (!esbuildBin) { console.log("❌ 找不到 esbuild"); process.exit(1); }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-tasks-"));
 const out = path.join(tmp, "task-list.mjs");
 execFileSync(esbuildBin, [
-  path.resolve("electron/cerebro/task-list.ts"),
+  path.resolve("electron/core/task-list.ts"),
   "--format=esm", "--platform=node", "--bundle", `--outfile=${out}`,
 ], { stdio: "pipe" });
 const { emptyTaskList, replaceTasks, markTask, taskListSummary, TaskListStore } =
@@ -42,7 +42,7 @@ const { emptyTaskList, replaceTasks, markTask, taskListSummary, TaskListStore } 
    只匹配源码文本会被注释/字符串骗过。 */
 const outTool = path.join(tmp, "task-list-tool.mjs");
 execFileSync(esbuildBin, [
-  path.resolve("electron/cerebro/task-list-tool.ts"),
+  path.resolve("electron/core/task-list-tool.ts"),
   "--format=esm", "--platform=node", "--bundle", `--outfile=${outTool}`,
 ], { stdio: "pipe" });
 const { buildTaskListTool } = await import(pathToFileURL(outTool).href);
@@ -164,8 +164,8 @@ const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " 
 const rtSrc = strip(rt);
 const hookSrc = strip(hook);
 const mainSrc = strip(fs.readFileSync("electron/main.ts", "utf8"));
-const listSrc = strip(fs.readFileSync("electron/cerebro/task-list-tool.ts", "utf8"));
-const taskSrc = strip(fs.readFileSync("electron/cerebro/task-tool.ts", "utf8"));
+const listSrc = strip(fs.readFileSync("electron/core/task-list-tool.ts", "utf8"));
+const taskSrc = strip(fs.readFileSync("electron/core/task-tool.ts", "utf8"));
 
 check("★ 运行时 rules 真的带上「用户诉求 + 任务复杂度」判据", () => {
   assert.match(guidelines, /用户诉求/);

@@ -7,7 +7,7 @@
  * 和开发环境完全不同：
  *
  *   · app.getAppPath() 变成 asar 内部，模型配置可能找不到
- *   · .env.local 在 Contents/Resources（asar 外），相对路径会失效
+ *   · 分发包不带 .env.local。网关应保持未配置，不能从 Resources 读到开发机密钥
  *   · preload 若没被正确识别为 CJS，window.cerebro 会是 undefined
  *   · 单实例锁、Chromium 沙箱在非开发路径下行为不同
  *
@@ -42,15 +42,20 @@ check(`${PRODUCT} 可执行文件存在`, true, fs.statSync(BIN).size + " B");
  * 都来自 productName，跑一次就会改掉用户的 conversationId）。
  */
 const UD = path.join(os.tmpdir(), `cerebro-pkg-${Date.now()}`);
+fs.mkdirSync(UD, { recursive: true });
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 // 打包产物自己带 Electron，不需要 shim；清掉避免命中宿主注入
 delete env.NODE_OPTIONS;
 delete env.CODEBUDDY_BROKERED_FS_HOOK_ENABLED;
 delete env.BASH_ENV;
+// 开发机密钥不能从父进程漏进打包版验证
+delete env.CEREBRO_LLM_API_KEY;
+delete env.CEREBRO_LLM_BASE_URL;
 
 const app = await electron.launch({
   executablePath: BIN,
+  cwd: UD,
   args: [
     "--enable-logging",
     "--disable-gpu",
@@ -101,7 +106,9 @@ const models = await win.evaluate(() => window.cerebro.models());
 check("能读到模型列表（config/models.json 在 asar 里可读）", Array.isArray(models) && models.length > 0,
   `${models?.length ?? 0} 个模型`);
 
-// ── 打包独有的失败点：.env.local 在 asar 外，网关是否解析到 ──
+// ── 分发包不带密钥：能启动，但网关必须保持未配置 ──
+const envInResources = path.join(APP, "Contents", "Resources", ".env.local");
+check("安装包 Resources 里没有 .env.local", !fs.existsSync(envInResources));
 const snap = await win.evaluate(async () => {
   try {
     await window.cerebro.start({ tenantId: "tenant-east-gov", conversationId: "pkg-verify" });
@@ -111,8 +118,8 @@ const snap = await win.evaluate(async () => {
   }
 });
 check("Pi Runtime 在打包版里能启动", !snap?.error, snap?.error ?? "");
-check("网关配置解析成功（.env.local 从 Contents/Resources 读到）",
-  Boolean(snap?.gateway), snap?.gateway ? `${snap.gateway.providerId}/${snap.gateway.model}` : "未解析到");
+check("网关未从安装包解析出密钥（对方须在设置里自填）",
+  !snap?.gateway, snap?.gateway ? `泄漏：${snap.gateway.providerId}/${snap.gateway.model}` : "未配置");
 check("运行时读到了真实会话", Boolean(snap?.session?.id), snap?.session?.id ?? "");
 
 // ── 静态资源完整性（file:// 下 404 会白屏，但 DOM 可能还在）──

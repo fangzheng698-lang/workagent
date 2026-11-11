@@ -30,8 +30,8 @@ async function load(rel) {
 
 /** 打开一个临时库，返回已构建的模块与队列句柄。 */
 async function openQueue(opts = {}) {
-  const { WorkGraphStore } = await load("electron/cerebro/workgraph/store.ts");
-  const { EffectQueue } = await load("electron/cerebro/workgraph/effects.ts");
+  const { WorkGraphStore } = await load("electron/core/workgraph/store.ts");
+  const { EffectQueue } = await load("electron/core/workgraph/effects.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fx-"));
   const file = path.join(dir, "wg.db");
   const store = new WorkGraphStore(file);

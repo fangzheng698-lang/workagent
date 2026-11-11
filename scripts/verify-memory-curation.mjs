@@ -62,7 +62,7 @@ fs.rmSync(MEM_DIR, { recursive: true, force: true });
 fs.mkdirSync(MEM_DIR, { recursive: true });
 fs.writeFileSync(MEM_FILE, original, "utf-8");
 
-const { factFingerprint } = await import("../dist-electron/cerebro/memory-freshness.js");
+const { factFingerprint } = await import("../dist-electron/plugins/enterprise/memory/memory-freshness.js");
 const meta = {
   version: 1,
   facts: {

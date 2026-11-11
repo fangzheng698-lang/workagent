@@ -10,7 +10,7 @@
  * ## 口径与 SDK 完全一致
  *
  * 不自己发明规则，直接照抄 `serializeConversation` 的三条行为
- * （见 electron/cerebro/compression-loss.ts 的注释），因此这里的数字
+ * （见 electron/core/compression-loss.ts 的注释），因此这里的数字
  * 可以当作「SDK 真的会这么处理」的证据，而不是一个近似估算。
  *
  * 用法：

@@ -20,7 +20,7 @@ import {
   SettingsManager,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
-import { MemoryCredentialStore } from "../dist-electron/cerebro/memory-credential-store.js";
+import { MemoryCredentialStore } from "../dist-electron/plugins/enterprise/memory/memory-credential-store.js";
 
 // .env.local → process.env
 for (const line of fs.readFileSync(path.resolve(".env.local"), "utf-8").split("\n")) {

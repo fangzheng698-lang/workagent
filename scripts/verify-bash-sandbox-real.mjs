@@ -30,10 +30,10 @@ import { pathToFileURL } from "node:url";
 
 const { createAgentSession } = await import("@earendil-works/pi-coding-agent");
 const sb = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/sandboxed-bash.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/sandboxed-bash.js")).href
 );
 const polMod = await import(
-  pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-policy.js")).href
+  pathToFileURL(path.resolve("dist-electron/core/sandbox-policy.js")).href
 );
 const { DEFAULT_SANDBOX_CONFIG } = polMod;
 

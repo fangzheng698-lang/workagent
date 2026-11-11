@@ -28,7 +28,7 @@ import test from "node:test";
 const tmp = mkdtempSync(path.join(tmpdir(), "verify-memrecall-"));
 const outFile = path.join(tmp, "memory-recall.mjs");
 await build({
-  entryPoints: ["electron/cerebro/memory-recall.ts"],
+  entryPoints: ["electron/plugins/enterprise/memory/memory-recall.ts"],
   bundle: true,
   format: "esm",
   platform: "node",

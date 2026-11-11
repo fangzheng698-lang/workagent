@@ -94,7 +94,7 @@ check("★ applyPreset 注入底座声明（非 coding 专家）", () => {
     "persona 注入未走底座拼接");
 });
 check("两个专家预设 domains 含 bid+office（继承底座技能面之外的领域）", () => {
-  const ss = strip(fs.readFileSync("electron/cerebro/settings-store.ts", "utf-8"));
+  const ss = strip(fs.readFileSync("electron/core/settings-store.ts", "utf-8"));
   assert.ok(ss.includes('id: "solution-expert"') && ss.includes('id: "bid-expert"'), "预设缺失");
   assert.ok(ss.includes('domains: ["bid", "office"]'), "domains 未配置");
 });

@@ -14,7 +14,7 @@ import test from "node:test";
 
 const tmp = mkdtempSync(path.join(tmpdir(), "verify-sched-"));
 const out = path.join(tmp, "sched.mjs");
-await build({ entryPoints: ["electron/cerebro/schedule-store.ts"], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
+await build({ entryPoints: ["electron/core/schedule-store.ts"], bundle: true, format: "esm", platform: "node", outfile: out, logLevel: "silent" });
 const m = await import(`file://${out}`);
 
 const base = (over = {}) => ({

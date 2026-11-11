@@ -20,7 +20,7 @@
  *
  * ## 为什么镜像里装 node
  *
- * 被测对象是我们自己的 `dist-electron/cerebro/linux-sandbox.js`，
+ * 被测对象是我们自己的 `dist-electron/core/linux-sandbox.js`，
  * 它只依赖 node 内置模块。用 node 镜像 + apk 装 bubblewrap，
  * 就能直接 import 产物、走真实 `runInBwrap`，而不是在 shell 里
  * 手拼一遍参数（手拼等于把被测逻辑抄一遍，抄错了也测不出来）。
@@ -59,7 +59,7 @@ if (!dockerOk) {
 /* ── 容器内跑的探针 ── */
 
 const PROBE = `
-import { runInBwrap, probeBwrap, buildBwrapArgs } from "/app/dist-electron/cerebro/linux-sandbox.js";
+import { runInBwrap, probeBwrap, buildBwrapArgs } from "/app/dist-electron/core/linux-sandbox.js";
 
 const ws = "/tmp/ws";
 const results = [];

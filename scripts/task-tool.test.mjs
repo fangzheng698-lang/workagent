@@ -14,7 +14,7 @@ import * as path from "node:path";
 
 const out = path.join(os.tmpdir(), `task-tool-${process.pid}-${Date.now()}.mjs`);
 await build({
-  entryPoints: ["electron/cerebro/task-tool.ts"],
+  entryPoints: ["electron/core/task-tool.ts"],
   bundle: true,
   format: "esm",
   outfile: out,

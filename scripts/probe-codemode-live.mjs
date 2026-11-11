@@ -52,7 +52,7 @@ const gate = (pi) => {
 
 const agentDir = path.join(root, ".agentdir");
 fs.mkdirSync(agentDir, { recursive: true });
-const { MemoryCredentialStore } = await import("../dist-electron/cerebro/memory-credential-store.js");
+const { MemoryCredentialStore } = await import("../dist-electron/plugins/enterprise/memory/memory-credential-store.js");
 const modelRuntime = await ModelRuntime.create({
   modelsPath: path.join(root, "config/models.json"),
   credentials: new MemoryCredentialStore(),

@@ -37,7 +37,7 @@ for (const name of names) {
 /* ② 补种行为：esbuild 后真跑 */
 const out = path.join(tmpdir(), `verify-office-bundle-${Date.now()}.mjs`);
 await build({
-  entryPoints: [path.join(root, "electron/cerebro/office-skills.ts")],
+  entryPoints: [path.join(root, "electron/core/office-skills.ts")],
   bundle: true,
   format: "esm",
   platform: "node",
@@ -78,7 +78,7 @@ const runtime = strip(readFileSync(path.join(root, "electron/pi-runtime.ts"), "u
 check("start 调用了 seedOfficeSkills", runtime.includes("seedOfficeSkills("));
 check("start 用 resolveBundledOfficeSkillsDir 找副本", runtime.includes("resolveBundledOfficeSkillsDir("));
 
-const index = strip(readFileSync(path.join(root, "electron/cerebro/skill-domain-index.ts"), "utf8"));
+const index = strip(readFileSync(path.join(root, "electron/core/skill-domain-index.ts"), "utf8"));
 for (const name of names) {
   check(`域索引把 ${name} 登记为 office`, new RegExp(`"${name}"\\s*:\\s*"office"`).test(index));
 }

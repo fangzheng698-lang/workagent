@@ -23,7 +23,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-const mod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-exec.js")).href);
+const mod = await import(pathToFileURL(path.resolve("dist-electron/core/sandbox-exec.js")).href);
 const { buildDockerArgs, runInSandbox, probeDocker, probeImage, describeIsolation, isInfraError } = mod;
 /**
  * 类型与常量在 sandbox-policy.ts（叶子模块），不在 sandbox-exec.ts。
@@ -32,7 +32,7 @@ const { buildDockerArgs, runInSandbox, probeDocker, probeImage, describeIsolatio
  * undefined，症状是所有参数契约用例一起报 Cannot read 'pidsLimit'
  * （重构后实测抓到）。
  */
-const polMod = await import(pathToFileURL(path.resolve("dist-electron/cerebro/sandbox-policy.js")).href);
+const polMod = await import(pathToFileURL(path.resolve("dist-electron/core/sandbox-policy.js")).href);
 const { DEFAULT_SANDBOX_CONFIG, SANDBOX_WORKDIR } = polMod;
 
 let fails = 0;

@@ -28,7 +28,7 @@ async function load(rel) {
 }
 
 test("M1 未标域时编码工具名不变，命中域才追加", async () => {
-  const { readMcpCatalog, toolsVisibleToExpert } = await load("electron/cerebro/domain-binding.ts");
+  const { readMcpCatalog, toolsVisibleToExpert } = await load("electron/plugins/enterprise/domain-binding.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wg-mcp-"));
   const file = path.join(dir, "mcp.json");
   fs.writeFileSync(file, JSON.stringify({
@@ -73,7 +73,7 @@ test("M2/M3 默认启动不 import 工作图", () => {
 });
 
 test("M2 工作图重启可读回，且测试外不建库", async () => {
-  const { WorkGraphStore } = await load("electron/cerebro/workgraph/store.ts");
+  const { WorkGraphStore } = await load("electron/core/workgraph/store.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wg-store-"));
   const file = path.join(dir, "nested", "graph.sqlite");
   const first = new WorkGraphStore(file);
@@ -91,8 +91,8 @@ test("M2 工作图重启可读回，且测试外不建库", async () => {
 });
 
 test("M3 写回后只领依赖已满足的下一步，worker 不能派工", async () => {
-  const { WorkGraphStore } = await load("electron/cerebro/workgraph/store.ts");
-  const { WorkGraphEngine, toolsForRole } = await load("electron/cerebro/workgraph/engine.ts");
+  const { WorkGraphStore } = await load("electron/core/workgraph/store.ts");
+  const { WorkGraphEngine, toolsForRole } = await load("electron/core/workgraph/engine.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wg-engine-"));
   const store = new WorkGraphStore(path.join(dir, "graph.sqlite"));
   const taskId = store.openTask("闭环");
@@ -141,7 +141,7 @@ test("M3 写回后只领依赖已满足的下一步，worker 不能派工", asyn
 
 test("M4 无证据拒绝漏洞，技能不进默认补种", async () => {
   const { acceptFinding, pentestRoleTools, pentestSkillDir } = await load(
-    "electron/cerebro/workgraph/pentest-pack.ts",
+    "electron/core/workgraph/pentest-pack.ts",
   );
   const rejected = acceptFinding({ title: "疑似注入" });
   assert.equal(rejected.ok, false);
@@ -159,16 +159,16 @@ test("M4 无证据拒绝漏洞，技能不进默认补种", async () => {
 
   const skill = pentestSkillDir();
   assert.equal(fs.existsSync(path.join(skill, "SKILL.md")), true);
-  const office = fs.readFileSync(path.join(root, "electron/cerebro/office-skills.ts"), "utf8");
+  const office = fs.readFileSync(path.join(root, "electron/core/office-skills.ts"), "utf8");
   assert.equal(office.includes("api-recon"), false);
   const runtime = fs.readFileSync(path.join(root, "electron/pi-runtime.ts")).toString("utf8").replaceAll("\u0000", "");
   assert.equal(runtime.includes("api-recon"), false);
 });
 
 test("闭环：写回文本才能唤醒下一步，旁路编号无效", async () => {
-  const { WorkGraphStore } = await load("electron/cerebro/workgraph/store.ts");
-  const { WorkGraphRuntime, bindWrittenFact } = await load("electron/cerebro/workgraph/runtime.ts");
-  const { buildWorkGraphTools } = await load("electron/cerebro/workgraph/pi-tools.ts");
+  const { WorkGraphStore } = await load("electron/core/workgraph/store.ts");
+  const { WorkGraphRuntime, bindWrittenFact } = await load("electron/core/workgraph/runtime.ts");
+  const { buildWorkGraphTools } = await load("electron/core/workgraph/pi-tools.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wg-loop-"));
   const store = new WorkGraphStore(path.join(dir, "graph.sqlite"));
   const runtime = new WorkGraphRuntime(store);
@@ -241,9 +241,9 @@ test("闭环：写回文本才能唤醒下一步，旁路编号无效", async ()
 });
 
 test("角色工具面：写回切规划者，派工切执行者", async () => {
-  const { WorkGraphStore } = await load("electron/cerebro/workgraph/store.ts");
-  const { WorkGraphRuntime, namesForRole } = await load("electron/cerebro/workgraph/runtime.ts");
-  const { buildWorkGraphTools } = await load("electron/cerebro/workgraph/pi-tools.ts");
+  const { WorkGraphStore } = await load("electron/core/workgraph/store.ts");
+  const { WorkGraphRuntime, namesForRole } = await load("electron/core/workgraph/runtime.ts");
+  const { buildWorkGraphTools } = await load("electron/core/workgraph/pi-tools.ts");
   const base = ["read", "bash", "powershell", "graph_overview", "add_work", "list_facts", "record_fact", "complete_work"];
   assert.deepEqual(namesForRole(false, "planner", base), base);
   assert.deepEqual(namesForRole(false, "worker", base), base);
@@ -312,7 +312,7 @@ test("角色工具面：写回切规划者，派工切执行者", async () => {
 });
 
 test("界面开关默认关闭，保存后才传给运行时", () => {
-  const settings = fs.readFileSync(path.join(root, "electron/cerebro/settings-store.ts"), "utf8");
+  const settings = fs.readFileSync(path.join(root, "electron/core/settings-store.ts"), "utf8");
   const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
   const page = fs.readFileSync(path.join(root, "src/pages/SettingsPage.tsx"), "utf8");
   const runtime = fs.readFileSync(path.join(root, "electron/pi-runtime.ts"), "utf8").replaceAll("\u0000", "");
@@ -344,16 +344,16 @@ test("默认启动只在开关打开后动态加载挂载入口", () => {
   assert.equal(text.includes("pentest-pack"), false);
   assert.match(text, /CEREBRO_WORKGRAPH === "1"/);
   assert.match(text, /if \(!rt\.isWorkGraphEnabled\(\)\) return \[];/);
-  assert.match(text, /import\("\.\/cerebro\/workgraph\/mount\.js"\)/);
-  assert.equal(text.includes('from "./cerebro/workgraph/mount.js"'), false);
+  assert.match(text, /import\("\.\/core\/workgraph\/mount\.js"\)/);
+  assert.equal(text.includes('from "./core/workgraph/mount.js"'), false);
   const off = text.slice(text.indexOf("function workGraphEnabled"), text.indexOf("async function workGraphToolsFor"));
   assert.equal(off.includes("workgraph/mount"), false);
 });
 
 test("同一会话中断后接回未完成图，做完的和别的会话不接", async () => {
-  const { WorkGraphStore } = await load("electron/cerebro/workgraph/store.ts");
-  const { WorkGraphRuntime } = await load("electron/cerebro/workgraph/runtime.ts");
-  const { mountWorkGraph } = await load("electron/cerebro/workgraph/mount.ts");
+  const { WorkGraphStore } = await load("electron/core/workgraph/store.ts");
+  const { WorkGraphRuntime } = await load("electron/core/workgraph/runtime.ts");
+  const { mountWorkGraph } = await load("electron/core/workgraph/mount.ts");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wg-resume-"));
   const file = path.join(dir, "graph.sqlite");
   const first = new WorkGraphStore(file);

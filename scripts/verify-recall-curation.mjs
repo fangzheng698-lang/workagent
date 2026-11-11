@@ -26,7 +26,7 @@ import test from "node:test";
 const tmp = mkdtempSync(path.join(tmpdir(), "verify-recall-curation-"));
 const outFile = path.join(tmp, "memory-curation.mjs");
 await build({
-  entryPoints: ["electron/cerebro/memory-curation.ts"],
+  entryPoints: ["electron/plugins/enterprise/memory/memory-curation.ts"],
   bundle: true,
   format: "esm",
   platform: "node",

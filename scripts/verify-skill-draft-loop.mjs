@@ -41,7 +41,7 @@ const upr = strip(fs.readFileSync(path.join(ROOT, "src/usePiRuntime.ts"), "utf-8
 const chat = strip(fs.readFileSync(path.join(ROOT, "src/pages/ChatPage.tsx"), "utf-8"));
 const preload = strip(fs.readFileSync(path.join(ROOT, "electron/preload.ts"), "utf-8"));
 const main = strip(fs.readFileSync(path.join(ROOT, "electron/main.ts"), "utf-8"));
-const settingsStore = strip(fs.readFileSync(path.join(ROOT, "electron/cerebro/settings-store.ts"), "utf-8"));
+const settingsStore = strip(fs.readFileSync(path.join(ROOT, "electron/core/settings-store.ts"), "utf-8"));
 const settingsPage = strip(fs.readFileSync(path.join(ROOT, "src/pages/SettingsPage.tsx"), "utf-8"));
 
 /* ══════ 1. 发出方（主进程） ══════ */
@@ -107,7 +107,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "verify-skilldraft-"));
 const bundle = path.join(tmp, "skill-draft.mjs");
 execFileSync(
   path.join(ROOT, "node_modules/.bin/esbuild"),
-  [path.join(ROOT, "electron/cerebro/skill-draft.ts"), "--bundle", "--format=esm", "--platform=node",
+  [path.join(ROOT, "electron/core/skill-draft.ts"), "--bundle", "--format=esm", "--platform=node",
    `--outfile=${bundle}`, "--log-level=error"],
   { cwd: ROOT },
 );
@@ -116,7 +116,7 @@ const SD = await import(pathToFileURL(bundle).href);
 const installerBundle = path.join(tmp, "skill-installer.mjs");
 execFileSync(
   path.join(ROOT, "node_modules/.bin/esbuild"),
-  [path.join(ROOT, "electron/cerebro/skill-installer.ts"), "--bundle", "--format=esm", "--platform=node",
+  [path.join(ROOT, "electron/core/skill-installer.ts"), "--bundle", "--format=esm", "--platform=node",
    `--outfile=${installerBundle}`, "--log-level=error"],
   { cwd: ROOT },
 );

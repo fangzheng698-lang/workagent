@@ -30,7 +30,7 @@ let tick = 0;
 const stepClock = () => 1_700_000_000_000 + (tick += 1) * 1000;
 
 test("签发后字段不可变：没有修改入口，快照不受账本影响", async () => {
-  const { MandateLedger } = await load("electron/cerebro/mandate.ts");
+  const { MandateLedger } = await load("electron/plugins/enterprise/mandate.ts");
   const ledger = new MandateLedger({ now: stepClock });
   const m = ledger.issue({
     basis: { via: "human", note: "用户点允许" },
@@ -48,7 +48,7 @@ test("签发后字段不可变：没有修改入口，快照不受账本影响",
 });
 
 test("revoke 后拒绝；幂等撤销返回 false", async () => {
-  const { MandateLedger } = await load("electron/cerebro/mandate.ts");
+  const { MandateLedger } = await load("electron/plugins/enterprise/mandate.ts");
   const ledger = new MandateLedger({ now: stepClock });
   const m = ledger.issue({ basis: { via: "human" }, tool: "bash", policyVersion: "v1" });
   const env = { policyVersion: "v1", rulesDenyHit: false, scopeMatches: () => true };
@@ -62,7 +62,7 @@ test("revoke 后拒绝；幂等撤销返回 false", async () => {
 });
 
 test("过期 = 没有授权", async () => {
-  const { MandateLedger } = await load("electron/cerebro/mandate.ts");
+  const { MandateLedger } = await load("electron/plugins/enterprise/mandate.ts");
   let tick = 0;
   /* 独立时钟：issue 用一次，revalidate 各用一次，步进可控 */
   const clock = () => 1_700_000_000_000 + (tick += 1) * 1000;
@@ -79,7 +79,7 @@ test("过期 = 没有授权", async () => {
 });
 
 test("policyVersion 变了 → policy_changed", async () => {
-  const { MandateLedger } = await load("electron/cerebro/mandate.ts");
+  const { MandateLedger } = await load("electron/plugins/enterprise/mandate.ts");
   const ledger = new MandateLedger({ now: stepClock });
   const m = ledger.issue({ basis: { via: "rule", spec: "bash(git status:*)", scope: "user" }, tool: "bash", policyVersion: "v1" });
   const env = { policyVersion: "v2", rulesDenyHit: false, scopeMatches: () => true };
@@ -89,7 +89,7 @@ test("policyVersion 变了 → policy_changed", async () => {
 });
 
 test("deny 命中 → 无论 Mandate 范围多宽都拒", async () => {
-  const { MandateLedger } = await load("electron/cerebro/mandate.ts");
+  const { MandateLedger } = await load("electron/plugins/enterprise/mandate.ts");
   const ledger = new MandateLedger({ now: stepClock });
   const m = ledger.issue({ basis: { via: "human" }, tool: "bash", policyVersion: "v1" });
   const env = { policyVersion: "v1", rulesDenyHit: true, scopeMatches: () => true };
@@ -99,8 +99,8 @@ test("deny 命中 → 无论 Mandate 范围多宽都拒", async () => {
 });
 
 test("scope 不覆盖 → scope_mismatch（批 git status 不覆盖 git push）", async () => {
-  const { MandateLedger, makeScopeMatcher } = await load("electron/cerebro/mandate.ts");
-  const { matchesRule } = await load("electron/cerebro/approval-rules.ts");
+  const { MandateLedger, makeScopeMatcher } = await load("electron/plugins/enterprise/mandate.ts");
+  const { matchesRule } = await load("electron/plugins/enterprise/approval-rules.ts");
   const ledger = new MandateLedger({ now: stepClock });
   const scopeMatches = makeScopeMatcher(matchesRule);
   const m = ledger.issue({
@@ -118,8 +118,8 @@ test("scope 不覆盖 → scope_mismatch（批 git status 不覆盖 git push）"
 });
 
 test("与 approval-rules 粘合：路径模式与纯工具模式语义一致", async () => {
-  const { MandateLedger, makeScopeMatcher } = await load("electron/cerebro/mandate.ts");
-  const { matchesRule } = await load("electron/cerebro/approval-rules.ts");
+  const { MandateLedger, makeScopeMatcher } = await load("electron/plugins/enterprise/mandate.ts");
+  const { matchesRule } = await load("electron/plugins/enterprise/approval-rules.ts");
   const ledger = new MandateLedger({ now: stepClock });
   const scopeMatches = makeScopeMatcher(matchesRule);
   const env = { policyVersion: "v1", rulesDenyHit: false, scopeMatches };
@@ -133,15 +133,15 @@ test("与 approval-rules 粘合：路径模式与纯工具模式语义一致", a
 });
 
 test("mandate.ts 零依赖：不 import fs / sqlite / electron", async () => {
-  const src = readFileSync(path.join(root, "electron/cerebro/mandate.ts"), "utf8");
+  const src = readFileSync(path.join(root, "electron/plugins/enterprise/mandate.ts"), "utf8");
   assert.ok(!/from ["']node:fs/.test(src), "不得 import node:fs");
   assert.ok(!/from ["']node:sqlite/.test(src), "不得 import node:sqlite");
   assert.ok(!/from ["']electron/.test(src), "不得 import electron");
 });
 
 test("决策入账：放行记录可导出审计", async () => {
-  const { MandateLedger, makeScopeMatcher } = await load("electron/cerebro/mandate.ts");
-  const { matchesRule } = await load("electron/cerebro/approval-rules.ts");
+  const { MandateLedger, makeScopeMatcher } = await load("electron/plugins/enterprise/mandate.ts");
+  const { matchesRule } = await load("electron/plugins/enterprise/approval-rules.ts");
   const ledger = new MandateLedger({ now: stepClock });
   const scopeMatches = makeScopeMatcher(matchesRule);
   const m = ledger.issue({ basis: { via: "human", note: "测试签发" }, tool: "bash", policyVersion: "v1" });

@@ -576,9 +576,8 @@ handler 本身可以是 async。所以"弹审批 → 等用户点 → 按结果�
 `build.files` 之前漏了 `config/models.json` —— 出包会成功，
 但装上去一启动就报"找不到 provider 描述"。这种问题只有验产物能发现。
 
-同时修了路径双根问题：`.env.local` 走 `extraResources`（asar 外，可替换凭据），
-`config/models.json` 走 `files`（asar 内，随包只读）。
-之前两者共用 `app.getAppPath()`，打包后必有一个找不到。
+分发包不带 `.env.local`。开发机密钥留在本机（gitignore），对方在设置里自填。
+`config/models.json` 走 `files`（asar 内，随包只读，只有 `$CEREBRO_LLM_API_KEY` 引用，没有真实 key）。
 
 `scripts/verify-package.mjs` 逐项断言运行必需条目在产物里，
 而不是只看 dmg 文件存在。

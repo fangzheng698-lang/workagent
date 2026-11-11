@@ -52,21 +52,25 @@ check("可执行权限未丢失（含 x 位）", (st.mode & 0o111) !== 0, "mode=
 const resDir = path.join(APP, "Contents", "Resources");
 check("app.asar 在镜像里存在", fs.existsSync(path.join(resDir, "app.asar")),
   `${(fs.statSync(path.join(resDir, "app.asar")).size / 1024 / 1024).toFixed(0)} MB`);
-check(".env.local 在 Resources（asar 外）", fs.existsSync(path.join(resDir, ".env.local")));
+check("镜像里没有 .env.local（密钥不随包分发）", !fs.existsSync(path.join(resDir, ".env.local")));
 check("框架目录完整（Electron Framework）",
   fs.existsSync(path.join(APP, "Contents", "Frameworks", "Electron Framework.framework")));
 
 const UD = path.join(os.tmpdir(), `cerebro-dmg-${Date.now()}`);
+fs.mkdirSync(UD, { recursive: true });
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.NODE_OPTIONS;
 delete env.CODEBUDDY_BROKERED_FS_HOOK_ENABLED;
 delete env.BASH_ENV;
+delete env.CEREBRO_LLM_API_KEY;
+delete env.CEREBRO_LLM_BASE_URL;
 
 let app;
 try {
   app = await electron.launch({
     executablePath: BIN,
+    cwd: UD,
     args: [
       "--enable-logging",
       "--disable-gpu",
@@ -121,8 +125,8 @@ const snap = await win.evaluate(async () => {
   }
 });
 check("Runtime 能从只读卷启动（会写会话到工作区）", !snap?.error, snap?.error ?? "");
-check("网关解析（.env.local 从镜像内读到）", Boolean(snap?.gateway),
-  snap?.gateway ? `${snap.gateway.providerId}/${snap.gateway.model}` : "未解析");
+check("网关未从镜像解析出密钥", !snap?.gateway,
+  snap?.gateway ? `泄漏：${snap.gateway.providerId}/${snap.gateway.model}` : "未配置");
 
 check("渲染进程无未捕获错误", errs.length === 0, errs.slice(0, 2).join(" | "));
 
