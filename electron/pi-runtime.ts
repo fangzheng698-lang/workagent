@@ -1725,6 +1725,24 @@ export class PiRuntime {
     return sessionWorkspace(this.wctx);
   }
 
+  /**
+   * 会话句柄是否就绪（只读）。
+   *
+   * ## 为什么需要这个探针（2026-11-11）
+   *
+   * `applyPreset` → `setActiveTools()` / `setPersona()` 都要求
+   * `this.session` 已赋值，否则抛一句无上下文的 "Pi Runtime 未启动"。
+   * 那句会被 `pi:start` 的 catch 包成 warn，日志上只剩
+   * 「应用预设失败：Pi Runtime 未启动」—— 既不知道是哪一项没生效，
+   * 也不知道是不是把「未就绪」误当成「未启动」。
+   *
+   * 调用方据此区分两种情况：真的没启动（该报错）vs 尚未就绪（可等待）。
+   * 探针本身不做断言，只把状态显式化。
+   */
+  get hasSession(): boolean {
+    return this.session != null;
+  }
+
   /** 当前生效的信任级别（只读，供 applyPreset 判断是否被覆盖）。 */
   get currentTrust(): TrustLevel {
     return this.opts.trust;
@@ -10703,7 +10721,20 @@ export class PiRuntime {
    */
   private rebuildSystemPromptAfterSkillChange(): void {
     const s = this.session;
-    if (!s) return;
+    /*
+     * 没有 session 时**不要静默 return**。
+     *
+     * relaod 已完成、loader 里已是新技能清单，但 session 侧缓存的
+     * `_baseSystemPromptOptions` 还是旧的 —— 也就是「磁盘上是新的、
+     * 请求里是旧的」。静默 return 会让这种情况彻底隐形。
+     *
+     * 打一条明确日志（而不是抛错）：调用方 `reloadSkills()` 在 `pi:start`
+     * 里被 await，抛错会把整条启动路径打成"应用预设失败"。
+     */
+    if (!s) {
+      console.warn("[cerebro] 技能已重扫但无会话可重建系统提示：新技能清单未进入本轮请求（下次建会话时生效）");
+      return;
+    }
     try {
       const active = s.getActiveToolNames();
       if (active.length === 0) return;
