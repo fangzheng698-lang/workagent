@@ -379,14 +379,29 @@ try {
     blocked.prune === false,
     blocked.reason,
   );
-  const allowed = shouldPrune(5_000, {
+  /**
+   * 过期 + 省得少 → 仍拒绝（MIN_PRUNE_REWARD_TOKENS 门槛：免费也不值得动）；
+   * 过期 + 省得够 → 放行。两个走向都要验到。
+   */
+  const rejectedSmall = shouldPrune(5_000, {
     lastCacheRead: 13_000,
     msSinceLastResponse: 600_000,
     ttlMs: 300_000,
     contextTokens: 50_000,
   });
   check(
-    "缓存已过期时判据放行修剪（不额外损失）",
+    "缓存已过期但省得不够门槛时判据拒绝（免费也不值得扰动）",
+    rejectedSmall.prune === false,
+    rejectedSmall.reason,
+  );
+  const allowed = shouldPrune(8_000, {
+    lastCacheRead: 13_000,
+    msSinceLastResponse: 600_000,
+    ttlMs: 300_000,
+    contextTokens: 50_000,
+  });
+  check(
+    "缓存已过期且省得够门槛时判据放行修剪（不额外损失）",
     allowed.prune === true,
     allowed.reason,
   );
