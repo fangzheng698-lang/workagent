@@ -96,6 +96,22 @@ export const RESIDENT_TOOLS = [
   "tool_search",
   "codemode",
   /**
+   * 召回工具必须常驻。
+   *
+   * `memory_search` 在 `sessionToolsFor` 里注册得好好的，但**没进这份清单**
+   * 就会被启动后的 `setActiveToolsByName(residentToolNames(...))` 踢回未激活——
+   * 注册表里有、模型看不见，和上面浏览器工具踩过的是同一个坑。
+   *
+   * 后果是"记忆一直在写、从来没被读过"：萃取每轮都往 MEMORY.md / domains
+   * 里落事实，RecallIndex 也建好了，但模型手里没有检索入口，于是
+   * "上次那个 xxx 怎么改的"只能凭上下文猜。沉淀与召回必须成对出现，
+   * 只沉淀不召回等于把资产锁在柜子里。
+   *
+   * 它只读、无审批面（memory-search-tool.ts 的 exposure 声明），
+   * 放常驻不会带来权限或误操作风险，成本只有一行 description。
+   */
+  "memory_search",
+  /**
    * 两套浏览器是平台原语，不是专家自选工具。
    *
    * customTools 不在 allowlist 里就不会被选中。以前只挂进 sessionToolsFor，
