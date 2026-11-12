@@ -3626,6 +3626,49 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   padding: 8px 10px;
 }
 
+/* ── 翻过去的会话（跨会话检索） ──
+ *
+ * 与 diary-body 同一套视觉：都是"读历史记录"，长得不一样会让人以为是
+ * 两种不同性质的数据。命中条目用卡片分隔，日期与行号置顶 —— 命中是
+ * 证据不是答案，用户要能回去核对出处。 */
+.past-search {
+  display: flex; gap: 6px; align-items: center; margin-bottom: 6px;
+}
+.past-search input {
+  flex: 1; min-width: 0;
+  font-size: 11px; padding: 5px 8px;
+  color: var(--text-body);
+  background: var(--surface-canvas);
+  border: 1px solid var(--line); border-radius: 7px;
+  outline: none;
+}
+.past-search input:focus { border-color: var(--brand-deep); }
+.past-search input::placeholder { color: var(--text-muted); }
+.past-search button {
+  font-size: 11px; padding: 5px 10px; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--surface-raised);
+  color: var(--text-body); cursor: pointer; white-space: nowrap;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 52px;
+}
+.past-search button:hover:not(:disabled) { border-color: var(--brand-deep); }
+.past-search button:disabled { opacity: 0.55; cursor: default; }
+
+.past-hits { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; }
+.past-hit {
+  background: var(--surface-canvas); border: 1px solid var(--line); border-radius: 8px;
+  padding: 7px 9px;
+}
+.past-hit-meta {
+  display: flex; gap: 8px; font-size: 10px; color: var(--text-muted);
+  margin-bottom: 3px; font-family: var(--mono);
+}
+.past-hit-text {
+  font-size: 10.5px; line-height: 1.65; color: var(--text-body);
+  white-space: pre-wrap; word-break: break-word;
+  font-family: var(--mono);
+}
+
 /* ══════════════ 会话列表滚动与删除 ══════════════ */
 /**
  * 会话列表：独占侧栏剩余高度（唯一滚动容器）。

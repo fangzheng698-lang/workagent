@@ -1731,6 +1731,29 @@ export function usePiRuntime(opts: {
     return b.diary();
   }, []);
 
+  /**
+   * 跨会话翻过去说过的话（FTS5 trigram 检索日记 + 本会话轨迹）。
+   *
+   * ## 为什么这里要包一层而不是让组件直接调 bridge
+   *
+   * 桥接调用要处理"桥不存在"（首帧 / 无 Electron）这一档。每个组件各写
+   * 一遍 `if (!b) return ...` 迟早会漏一处，漏的那处就是白屏。
+   * 统一在这里返回空 hits —— 空态由组件说明原因，不编数据。
+   *
+   * ## 为什么空查询直接返回，不发 IPC
+   *
+   * `RecallIndex` 的 `parseRecallQuery` 对空串会走"空产出短路"，但那是
+   * **过了 IPC 之后**才短路。在渲染侧拦掉，每敲一个字的输入法候选过程
+   * 都不会打一次主进程。
+   */
+  const searchHistory = useCallback(async (query: string) => {
+    const q = String(query ?? "").trim();
+    if (!q) return { ok: true, hits: [] as Array<{ file: string; line: number; text: string }> };
+    const b = bridge();
+    if (!b) return { ok: false, error: "无桥接", hits: [] as Array<{ file: string; line: number; text: string }> };
+    return b.searchHistory(q);
+  }, []);
+
   /** 删除会话（连目录一起删；成功后刷新列表）。 */
   const deleteConversation = useCallback(async (id: string) => {
     const b = bridge();
@@ -2292,6 +2315,7 @@ export function usePiRuntime(opts: {
     browserState, browserOpen, browserClose, browserNavigate, browserTakeover, browserRect, browserSecretInput,
     setContextPrune, contextPruneInfo, contextPruneSettings,
     skillCreate, diary, deleteConversation, renameConversation, moveConversation, openConversationWindow, contextBreakdown, compactRecall,
+    searchHistory,
     workspaceStats, workspaceClean, historyCount,
     securityAuditList, securityAuditClear, securityAuditExport, openBackupDir, sandboxProbe,
     attachAgentCost,
