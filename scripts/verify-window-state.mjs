@@ -93,19 +93,25 @@ await test("损坏/旧版本状态文件 → 回默认", async () => {
   );
 });
 
-await test("extractWindowState：全屏时沿用上次 isFullScreen（WorkBuddy 语义）", async () => {
-  const fake = {
+await test("extractWindowState：全屏标记跟窗口当前状态走，退出全屏必须能清掉", async () => {
+  const bounds = { x: 10, y: 10, width: 1200, height: 800 };
+  const base = {
     isDestroyed: () => false,
-    getNormalBounds: () => ({ x: 10, y: 10, width: 1200, height: 800 }),
+    getNormalBounds: () => bounds,
     isMaximized: () => false,
-    isFullScreen: () => true,
   };
-  const shape = mod.extractWindowState(fake, { isFullScreen: true });
-  assert.equal(shape.isFullScreen, true);
-  assert.equal(shape.version, 2);
-  assert.deepEqual(shape.bounds, { x: 10, y: 10, width: 1200, height: 800 });
+  // 当前全屏 → 记 true（bounds 仍是 normal bounds，不存撑满尺寸）
+  const fullscreen = mod.extractWindowState({ ...base, isFullScreen: () => true });
+  assert.equal(fullscreen.isFullScreen, true);
+  assert.equal(fullscreen.version, 2);
+  assert.deepEqual(fullscreen.bounds, bounds);
+  // 已退出全屏 → 必须写成 false。旧实现会因「上次是全屏」粘住 true，
+  // 下次启动 ready-to-show 再 setFullScreen(true)，表现为关了再开永远全屏。
+  const restored = mod.extractWindowState({ ...base, isFullScreen: () => false });
+  assert.equal(restored.isFullScreen, false);
+  assert.deepEqual(restored.bounds, bounds);
   // 销毁的窗口 → null（不写盘）
-  assert.equal(mod.extractWindowState({ ...fake, isDestroyed: () => true }), null);
+  assert.equal(mod.extractWindowState({ ...base, isFullScreen: () => true, isDestroyed: () => true }), null);
 });
 
 await test("main.ts 接线：读状态 + 存状态 + 不再写死默认尺寸", async () => {

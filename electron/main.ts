@@ -740,7 +740,7 @@ function placeOnVisibleDisplay(): void {
 
 /* ─────────── 窗口状态持久化（WorkBuddy window-state.json 方案） ─────────── */
 
-/** 上一次成功读到的状态（用于全屏时沿用 isFullScreen，见 extractWindowState）。 */
+/** 上一次成功读写的状态。只作诊断对照，不再回灌 isFullScreen（粘住全屏的来源）。 */
 let savedWindowState: StateFileShape | null = null;
 let windowStateSaveTimer: NodeJS.Timeout | null = null;
 
@@ -775,7 +775,7 @@ function flushWindowStateSave(): void {
   const w = win;
   if (!w) return;
   try {
-    const shape = extractWindowState(w, savedWindowState ?? undefined);
+    const shape = extractWindowState(w);
     if (!shape) return;
     savedWindowState = shape;
     fs.mkdirSync(path.dirname(windowStateFilePath()), { recursive: true });
