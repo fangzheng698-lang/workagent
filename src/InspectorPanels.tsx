@@ -7,7 +7,7 @@
  *              （filetree）/ 日记（trace 活动记录）/ 技能 / 工具
  */
 import { useEffect, useMemo, useState } from "react";
-import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw } from "lucide-react";
+import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw, Search } from "lucide-react";
 import { CortexAvatar } from "./CortexAvatar";
 import { fmtDuration } from "./components";
 import type { Runtime } from "./usePiRuntime";
@@ -539,6 +539,30 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
   const [dirs, setDirs] = useState<Array<{ name: string; kind: string }>>([]);
   const [skills, setSkills] = useState<SkillInfoLite[]>([]);
   const [diary, setDiary] = useState<{ path: string; exists: boolean; content: string } | null>(null);
+  /**
+   * 跨会话检索状态。
+   *
+   * ## 为什么要有这个入口（2026-11-12）
+   *
+   * 召回管道此前只有一半：模型手里有 `memory_search` 工具，能主动查；
+   * 但**人**没有任何入口。`cerebro:history:search` 这个 IPC 一直在，
+   * `bridge.searchHistory` 也一直在，只是没有任何组件调用它 —— 一条
+   * 通到主进程的路，前端那头空着。
+   *
+   * 结果很反讽：日记每轮都在写，检索索引也建好了，但用户想问
+   * "上次那个 xxx 怎么改的" 只能自己翻文件。
+   *
+   * ## 为什么结果里要显示文件名和行号
+   *
+   * 命中是**证据**，不是答案。只给一段文本，用户无法判断它属于哪天的
+   * 上下文、是否还成立。带上来源文件（`2026-11-12.md`）和行号，
+   * 才能自己回去核对 —— 这与内存列表"不给批量删除"是同一条原则：
+   * 系统负责找，判断权留给人。
+   */
+  const [pastQ, setPastQ] = useState("");
+  const [pastHits, setPastHits] = useState<Array<{ file: string; line: number; text: string }> | null>(null);
+  const [pastBusy, setPastBusy] = useState(false);
+  const [pastError, setPastError] = useState("");
 
   useEffect(() => {
     void (async () => {
@@ -632,6 +656,38 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
       setDiary(d);
     })();
   }, [rt, rt.blocks]);
+
+  /**
+   * 翻过去的会话。
+   *
+   * 不做实时搜索（每敲一个字打一次主进程）：索引是 FTS5 + 整库按 mtime
+   * 重建，虽然快，但输入法组字阶段会发出大量无意义的半截查询。
+   * 按回车或点按钮触发，行为可预期。
+   *
+   * 空查询不发请求，直接把结果清空 —— 让"清空输入框"也是复位手段。
+   */
+  const runPastSearch = async () => {
+    const q = pastQ.trim();
+    if (!q) {
+      setPastHits(null);
+      setPastError("");
+      return;
+    }
+    setPastBusy(true);
+    setPastError("");
+    try {
+      const r = await rt.searchHistory(q);
+      setPastHits(r.hits ?? []);
+      if (!r.ok) setPastError(r.error || "检索失败");
+    } catch (e) {
+      setPastError((e as Error).message);
+      setPastHits([]);
+    } finally {
+      setPastBusy(false);
+    }
+  };
+  /** 文件名 → 日期，方便用户判断"是哪天的上下文"。 */
+  const dayOf = (file: string) => (file.split("/").pop() ?? file).replace(/\.md$/, "");
 
   return (
     <>
@@ -814,6 +870,52 @@ export function ExpertInfoPanel({ rt, notify }: { rt: Runtime; notify: (m: strin
           <p className="muted-text">今天还没有记录——每轮对话结束会自动写一条。</p>
         ) : (
           <div className="diary-body">{diary.content}</div>
+        )}
+      </div>
+
+      {/* 翻过去说过的话（跨会话检索：FTS5 trigram 查日记 + 本会话轨迹） */}
+      <div className="inspector-section">
+        <div className="section-title">
+          <span className="sec-ic"><Search size={12} /></span> 翻过去的会话
+          <span className="muted-text">改述也能搜到</span>
+        </div>
+        {/*
+          为什么要说明"改述也能搜到"：
+          旧的子串匹配必须逐字一致（搜"上周那个 auth bug" 找不到
+          "认证中间件 401"），用户会以为记忆里没有这条。写在这里是为了
+          让人敢用不同的措辞去试，而不是照着原话一个字一个字敲。
+        */}
+        <div className="past-search">
+          <input
+            value={pastQ}
+            placeholder="例如：上次那个构建报错怎么修的"
+            onChange={(e) => setPastQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void runPastSearch();
+              if (e.key === "Escape") { setPastQ(""); setPastHits(null); setPastError(""); }
+            }}
+          />
+          <button onClick={() => void runPastSearch()} disabled={pastBusy}>
+            {pastBusy ? <RefreshCw size={12} className="spin" /> : "搜索"}
+          </button>
+        </div>
+        {pastError && <p className="muted-text">检索失败：{pastError}</p>}
+        {pastHits === null ? (
+          <p className="muted-text">输入关键词后回车。检索的是日记（每轮结论与工具）与当前会话轨迹。</p>
+        ) : pastHits.length === 0 ? (
+          <p className="muted-text">没有命中。换个说法试试——检索按语义片段匹配，不必和当初的原话一致。</p>
+        ) : (
+          <div className="past-hits">
+            {pastHits.map((h, i) => (
+              <div className="past-hit" key={`${h.file}:${h.line}:${i}`}>
+                <div className="past-hit-meta">
+                  <span>{dayOf(h.file)}</span>
+                  <span>第 {h.line} 行</span>
+                </div>
+                <div className="past-hit-text">{h.text}</div>
+              </div>
+            ))}
+          </div>
         )}
       </div>
 

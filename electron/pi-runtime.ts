@@ -9519,12 +9519,35 @@ export class PiRuntime {
    * 每轮 agent_end 时由真实轮次数据落盘：用户问题、回复摘要、
    * 工具调用及结果、产出文件。
    */
+  /**
+   * 日记目录：`<workspace>/<user>/diary/`，一天一个文件。
+   *
+   * 与记忆的区别：记忆是"长期有效的事实"（会注入提示），日记是
+   * "做过什么的流水账"（只读回看，不注入 —— 注入会让上下文膨胀）。
+   * 每轮 agent_end 时由真实轮次数据落盘：用户问题、回复摘要、
+   * 工具调用及结果、产出文件。
+   *
+   * ## ⚠️ 必须走 userKey()，不能判 tenantId 是否为空（2026-11-13 修）
+   *
+   * 原实现是 `if (!this.opts.tenantId) return "";` —— 而 personal 模式下
+   * tenantId **本来就是空串**（ADR-0016：租户概念由账户 workspaceKey 承担，
+   * 兜底常量是 `PERSONAL_TENANT = "local"`）。
+   *
+   * 于是个人用户这边：日记写不进去、`searchPastSessions` 拿到空目录直接
+   * 返回、`diaryInfo` 面板空转。而**索引层本身是好的** —— 我单独喂真实
+   * 日记文件给 RecallIndex，`pptx` 能命中 2 条；走运行时却 0 条。
+   * 就是这一个空串把整条召回链条掐断了。
+   *
+   * 这和 `recallIndex` 的 tmpdir 问题同源：路径推导有几处各写一份判断，
+   * 漏掉 userKey 兜底的那几处就是"功能明明在、就是永远空"。
+   * 现在全部统一走 `userKey()` —— 它只在 tenant 为空时回落 `local`，
+   * 企业语义一字不改。
+   */
   private diaryPath(date = new Date()): string {
-    if (!this.opts.tenantId) return "";
     const y = date.getFullYear();
     const m = String(date.getMonth() + 1).padStart(2, "0");
     const d = String(date.getDate()).padStart(2, "0");
-    return path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "diary", `${y}-${m}-${d}.md`);
+    return path.join(CEREBRO_WORKSPACE, this.userKey(), "diary", `${y}-${m}-${d}.md`);
   }
 
   /**
