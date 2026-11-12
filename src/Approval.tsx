@@ -103,7 +103,7 @@ export function ApprovalCard({
       <div className="approval-head">
         <span className="approval-ic"><AlertTriangle size={16} /></span>
         <div className="approval-head-main">
-          <b>{title}</b>
+          <b className="approval-title">{title}</b>
           {req.parentToolCallId ? (
             <span>
               这是脚本里的内层调用，不是模型直接调的 <b>{req.tool}</b>。
