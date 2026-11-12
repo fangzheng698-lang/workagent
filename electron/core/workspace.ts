@@ -83,6 +83,71 @@ export const CEREBRO_WORKSPACE = process.env.CEREBRO_WORKSPACE_HOST || resolveWo
  */
 export const LEGACY_DEFAULT_TENANT = "tenant-east-gov";
 
+/**
+ * personal 模式下，同一会话 id 在多份目录里选真实落点。
+ *
+ * ## 为什么需要（2026-11-12 用户实测故障）
+ *
+ * 旧兜底租户（`tenant-east-gov`）里的历史会话会列在侧栏。点击切换时
+ * `sessionWorkspace()` 按 ⓪ 分支算出 `local/_conversations/{id}` ——
+ * 那里通常**没有**这个 id 的目录。runtime.start() 的 session_start
+ * 事件会把 `trace.jsonl` 写进一个**凭空新建的空目录**：
+ *
+ *   · 侧栏 toast 说「已切换到会话」，右侧却空白（历史读不到）；
+ *   · 每点一次旧会话就多一个空壳目录，越点越多；
+ *   · 下次再点这条会话，新空壳（mtime 更新）反而排在真目录前面。
+ *
+ * 判据与 `listConversations` 的去重口径一致：**同一 id 的多份目录里，
+ * 有 session jsonl 的那份是真实落点**；其次优先当前租户，最后才轮到
+ * 旧兜底租户。只在 personal 语义下生效（tenant 非空时不掺和，
+ * 企业隔离边界一字不动）。找不到任何真实目录时返回空串，
+ * 调用方按「隔离不可用」原样处理 —— 这里不做兜底建目录。
+ *
+ * **只用于已存在会话的解析，不用于新会话**：新建会话没有历史目录，
+ * 沿用 `sessionWorkspace()` 的正常落点（local/）。
+ */
+export function resolveExistingWorkspace(ctx: WorkspaceContext): string {
+	const base = sessionWorkspace(ctx);
+	if (!base) return "";
+	/* 企业语义不参与：tenant 显式非空时行为与原来完全一致 */
+	if (String(ctx.tenantId || "").trim()) return base;
+	const conv = safeConversationComponent(ctx.conversationId);
+	if (!conv) return base;
+
+	const volume = CEREBRO_WORKSPACE;
+	const candidates = [
+		path.join(volume, "local", IMPLICIT_SUBDIR, conv),
+		path.join(volume, LEGACY_DEFAULT_TENANT, IMPLICIT_SUBDIR, conv),
+	];
+	const hasSession = (dir: string): boolean => {
+		try {
+			const files = fs.readdirSync(path.join(dir, ".cerebro", "sessions"))
+				.filter((f) => f.endsWith(".jsonl"));
+			return files.length > 0;
+		} catch {
+			return false;
+		}
+	};
+	const exists = (dir: string): boolean => {
+		try {
+			return fs.statSync(dir).isDirectory();
+		} catch {
+			return false;
+		}
+	};
+	/* ① 有 session 文件的目录胜出（多个时取 mtime 新的） */
+	const withSession = candidates
+		.filter(hasSession)
+		.map((dir) => ({ dir, mtime: fs.statSync(dir).mtimeMs }))
+		.sort((a, b) => b.mtime - a.mtime);
+	if (withSession.length > 0) return withSession[0].dir;
+	/* ② 没有任何 session：已存在的目录里挑一个（空壳也被认，行为与旧行为衔接） */
+	const present = candidates.filter(exists);
+	if (present.length > 0) return present[0];
+	/* ③ 两处都不存在：新会话，回到正常落点 */
+	return base;
+}
+
 /** 隐式会话目录的子目录名，与 Python `_IMPLICIT_PROJECT_SUBDIR` 一致。 */
 const IMPLICIT_SUBDIR = "_conversations";
 
@@ -216,7 +281,14 @@ type ResolveOutcome = { path: string; note: string; rejected?: boolean };
  * 避免"anchor 与 strict 各写一遍然后慢慢漂移"。
  */
 function resolve(rawPath: string, ctx: WorkspaceContext, mode: ResolveMode): ResolveOutcome {
-	const base = sessionWorkspace(ctx);
+	/**
+	 * base 用「已存在会话的真实落点」而不是盲算：
+	 * personal 模式下旧会话可能真实落在旧兜底租户目录，base 算错会让
+	 * 相对路径重定位到 local 的空目录（2026-11-12 实测）。找不到历史目录
+	 * 时 resolveExistingWorkspace 原样返回 sessionWorkspace 的结果，
+	 * 新会话行为不变。
+	 */
+	const base = resolveExistingWorkspace(ctx);
 	if (!base) return { path: "", note: "无法确定会话工作区（缺少 tenant/conversation）" };
 
 	const raw = String(rawPath || "").trim();
