@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import type { ChatBlock } from "./usePiRuntime";
 import { BlockView, fmtDuration } from "./components";
+import { CortexAvatar } from "./CortexAvatar";
 import { MessageBody } from "./Markdown";
 import { shortFile } from "./edit-group";
 import {
@@ -425,6 +426,16 @@ export function TurnView({
         <div className="message-content">{turn.user.text}</div>
       </div>
 
+      {/*
+        身份行在助手区开头，不挂在答案上。
+
+        挂在答案上会漏掉两种真实轮次：工具失败后没有正文（截图里那轮
+        「今天天气如何」），以及还在跑、答案还没出来。WorkBuddy 是助手
+        一开始输出就有图标，不是等结论落地才出现。
+        只说「是谁」。时长和「正在思考」仍由下面的折叠体负责。
+      */}
+      <AssistantIdentity />
+
       {steps > 0 ? (
         <section className={`turn-process ${phase}${d.open ? " open" : ""}`}>
           <button
@@ -526,6 +537,21 @@ export function TurnView({
           onDisclosureChange={onDisclosureChange}
         />
       ))}
+    </div>
+  );
+}
+
+/**
+ * 一轮答案的身份行：机器人 + 「Cortex」。
+ *
+ * 复用 `CortexAvatar` 的 welcome 变体（只要机器人、不要方框），
+ * 换图仍只改那一处 import。不报时长、不报思考状态 —— 那些归折叠体。
+ */
+function AssistantIdentity() {
+  return (
+    <div className="asst-identity">
+      <CortexAvatar size={22} variant="welcome" />
+      <span>Cortex</span>
     </div>
   );
 }
