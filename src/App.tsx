@@ -23,6 +23,7 @@ import {
   type SessionMeta,
 } from "./session-meta";
 import { groupByProjectPath, projectIdFromPath } from "./project-group";
+import { dedupeSameIdConvs } from "./conv-identity";
 import { collapseEmptySidebarConvs, conversationDateLabel, conversationHoverSnippet, conversationListLabel, conversationUpdatedLabel } from "./conversation-label";
 import { classifyWait, waitStageLabel, type WaitStage } from "./wait-stage";
 import { placeConversationMenu } from "./menu-place";
@@ -549,8 +550,23 @@ export default function App() {
    * 用户在 Finder 里挪一下目录，分组就跟着变，不需要维护归属关系。
    */
   const grouped = useMemo(
-    () => groupByProjectPath(tenantId, rt.conversations, (c) => c.path),
-    [tenantId, rt.conversations],
+    () => groupByProjectPath(tenantId, dedupedConvs, (c) => c.path),
+    [tenantId, dedupedConvs],
+  );
+  /**
+   * 同一 id 的两份目录只留一条（2026-11-12）。
+   *
+   * 侧栏原来按 `key={c.id}` 渲染、按 `id` 判定勾选与删除，而主进程刻意允许
+   * 同 id 两份目录同时存在（`local/` 与旧兜底租户 `tenant-east-gov/`）。
+   * 后果是三行同名条目共用一个红框：点一个全亮、点不动、删一个另一个还在。
+   * 具体判据见 `conv-identity.ts`。
+   */
+  const dedupedConvs = useMemo(
+    () => dedupeSameIdConvs(rt.conversations, {
+      looseRoot: rt.workspace ? `${rt.workspace}/${tenantId || "local"}/_conversations` : "",
+      legacyRoot: rt.workspace ? `${rt.workspace}/tenant-east-gov/_conversations` : "",
+    }),
+    [rt.conversations, rt.workspace, tenantId],
   );
   /**
    * 项目记录已清、目录还在的会话，不能再挂在已消失的项目行下，
@@ -577,7 +593,6 @@ export default function App() {
     }
     return bucketSidebar(sidebarGroups.loose, inProject, sessionMeta, { showArchived });
   }, [sidebarGroups, projects, sessionMeta, showArchived, rt.conversations]);
-
   /** 展开状态：默认只展开第一个有会话的项目（避免侧栏一进来就很长）。 */
   const [openProjects, setOpenProjects] = useState<Record<string, boolean>>({});
 

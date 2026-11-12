@@ -20,8 +20,12 @@
  * 不需要维护一份容易腐坏的归属表。
  */
 
-/** 项目目录名（与主进程 `PROJECTS_DIRNAME` 必须一致）。 */
-export const PROJECTS_DIRNAME = "_projects";
+/**
+ * 项目目录名直接引用主进程常量（原来在这里抄了一份字面量，靠门禁核对）。
+ * project-model 只依赖 node:path 与这个常量，渲染层可以直接 import，
+ * 于是「同一 id 两份目录」的判定与主进程共用同一套路径结构。
+ */
+export { PROJECTS_DIRNAME };
 
 /**
  * 隐式会话目录名。

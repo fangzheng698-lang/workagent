@@ -1652,6 +1652,18 @@ export class PiRuntime {
    *   打包：分发包不带 .env.local。resourcesPath 仍要探，是为了拦住
    *         「密钥被打进 Resources」——有文件就用，没有就显式未配置，
    *         由对方在设置里自填。不要把开发机密钥打进安装包。
+   *
+   * ## 2026-11-12：打包不再带 .env.local
+   *
+   * `build.extraResources` 原本**无条件**拷贝 `.env.local`。当前那个文件里
+   * 没有 key（key 已转到设置页 userData），但有网关地址 —— 一旦带进别人的
+   * 安装包，新用户会看到「地址填好了、key 空着」的半截状态，进而以为
+   * 是产品坏了。而且这份配置属于**开发机**，不该跟着分发。
+   *
+   * 所以把它从 extraResources 移除。这条代码路径仍然保留：
+   * 开发态（appPath）仍会读到项目根的 `.env.local`，行为不变；
+   * 打包态若有人手工往 Resources 放一份，也仍然认（下面的候选顺序没改）。
+   * 缺文件就走「未配置」分支，正好由首次运行向导接管 —— 两处改动互相配合。
    */
   private projectRootForEnv(): string {
     const candidates: string[] = [];
@@ -5633,11 +5645,31 @@ export class PiRuntime {
     return { ok: true, path: dest };
   }
 
-  /** 按会话 id 反查真实目录。删除、改名、移动共用这一道路径校验。 */
+  /**
+   * 按会话 id 反查真实目录。删除、改名、移动共用这一道路径校验。
+   *
+   * ## 同一 id 有两份目录时必须优先当前落点（2026-11-12 用户反馈）
+   *
+   * `task-1793927969791` 在 `local/` 与 `tenant-east-gov/` 各有一份：
+   * 侧栏两条都列（去重按"是否同一会话"，id 相同但 session 文件不同 → 两条）。
+   * 而这里原先是 `find(c.id === id)`，命中的是**排在前面的那条**——
+   * 排序按 updatedAt 倒序，于是用户点上面那条改的、删的，落到了
+   * 下面那条（旧兜底租户）上。症状就是"删一个，另一行还在"、
+   * "改个名，看见的还是原来的名字"。
+   *
+   * 判据：目录直接位于当前用户根（`{ws}/{userKey}/_conversations`）的排前面，
+   * 与 `switchConversation` 的解析口径一致（同 id 优先取当前落点那份）。
+   * 不确定时仍退回列表第一条，保持旧行为。
+   */
   private resolveConversation(id: string): { ok: true; path: string } | { ok: false; error: string } {
     if (!/^[A-Za-z0-9_-]+$/.test(id)) return { ok: false, error: "非法的会话 ID" };
     const volume = path.resolve(CEREBRO_WORKSPACE);
-    const hit = this.listConversations().find((c) => c.id === id);
+    const userLooseRoot = path.resolve(path.join(CEREBRO_WORKSPACE, this.userKey(), "_conversations"));
+    const all = this.listConversations();
+    const preferred = all.find(
+      (c) => c.id === id && path.resolve(path.dirname(path.resolve(c.path))) === userLooseRoot,
+    );
+    const hit = preferred ?? all.find((c) => c.id === id);
     if (!hit) return { ok: false, error: "会话目录不存在" };
     const target = path.resolve(hit.path);
     if (target !== volume && !target.startsWith(volume + path.sep)) {
