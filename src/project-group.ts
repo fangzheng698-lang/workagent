@@ -24,8 +24,14 @@
  * 项目目录名直接引用主进程常量（原来在这里抄了一份字面量，靠门禁核对）。
  * project-model 只依赖 node:path 与这个常量，渲染层可以直接 import，
  * 于是「同一 id 两份目录」的判定与主进程共用同一套路径结构。
+ *
+ * ⚠️ 必须 **import 后再 export**：直接写 `export { PROJECTS_DIRNAME }`
+ * 而没有对应的 import 语句，打包后会变成「引用一个不存在的绑定」，
+ * 运行时 `ReferenceError: PROJECTS_DIRNAME is not defined`，整页白屏。
  */
-export { PROJECTS_DIRNAME };
+export { PROJECTS_DIRNAME } from "../electron/core/project-model";
+/* 本文件内部（marker 拼接）也要用这个值，再单独 import 一次 */
+import { PROJECTS_DIRNAME } from "../electron/core/project-model";
 
 /**
  * 隐式会话目录名。

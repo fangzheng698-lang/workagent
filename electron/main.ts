@@ -661,6 +661,23 @@ function createWindow() {
   win.on("minimize", () => logWindow("minimize"));
   win.on("closed", () => logWindow("closed"));
   /**
+   * 渲染层诊断（2026-11-12 白屏排查）：窗口 show 了但用户看是白的，
+   * 上一版诊断只到窗口生命周期就断了 —— 是「页面没加载」「加载了但
+   * JS 崩了」还是「渲染进程死过」完全分不出来。三件事都落到同一份
+   * /tmp/cortex-window.log：
+   *   · console-message —— renderer 的 console.error / 未捕获异常
+   *   · did-fail-load   —— 页面/资源加载失败（含 file:// 缺文件）
+   *   · render-process-gone —— 渲染进程死亡（已有，这里补齐 reason 细节）
+   */
+  win.webContents.on("console-message", (_e, level, message, line, sourceId) => {
+    if (level < 2) return; // 只记 warn/error，info 太吵
+    appendFile(`renderer-console[${level}] ${message} (${sourceId}:${line})\n`);
+  });
+  win.webContents.on("did-fail-load", (_e, code, desc, url, isMain) => {
+    if (!isMain) return; // 子资源失败单独看，主框架失败必须记
+    appendFile(`did-fail-load code=${code} desc=${desc} url=${url}\n`);
+  });
+  /**
    * 窗口状态持久化：resize/move/maximize/unmaximize/fullscreen 各事件
    * 只标脏，真正写盘走 400ms debounce —— 拖窗口会连发上百个 move，
    * 同步 fs 每次都写会把拖动卡成幻灯片。
@@ -674,11 +691,6 @@ function createWindow() {
   win.on("enter-full-screen", () => scheduleWindowStateSave());
   win.on("leave-full-screen", () => scheduleWindowStateSave());
   win.on("close", () => flushWindowStateSave());
-  win.webContents.on("did-fail-load", (_e, code, desc, url) => {
-    appendFile(
-      `did-fail-load code=${code} desc=${desc} url=${url}\n`,
-    );
-  });
   win.webContents.on("render-process-gone", (_e, d) => {
     appendFile(`render-process-gone reason=${d.reason} exitCode=${d.exitCode}\n`);
   });
