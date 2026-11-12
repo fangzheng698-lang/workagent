@@ -1355,14 +1355,27 @@ export class PiRuntime {
   /**
    * 召回索引（FTS5 trigram + LIKE 回退）。
    * 惰性创建：首次 searchPastSessions 才落库，不用记忆功能就零开销。
+   *
+   * ## 落点必须与 diary / MEMORY.md 同一个用户目录（2026-11-12 修）
+   *
+   * 原来 personal 模式（`tenantId` 为空串）落 `os.tmpdir()/cortex-recall`，
+   * 而日记落 `{ws}/local/diary/`、事实落 `{ws}/local/memory/`。索引是这两处
+   * 的**派生视图**，放在 tmp 的后果是：
+   *
+   *   · 系统清理 / 重启后 tmp 被清空，索引凭空重建一次（可接受）；
+   *   · 更糟的是它**不在工作区备份范围内** —— 用户备份 `{ws}/` 时
+   *     "记忆"和"记忆的索引"被劈成两份资产，一处有档一处没有；
+   *   · 排障时看 `{ws}/local/memory/` 找不到 `recall-index.db`，
+   *     会误判成"召回层没接上"（本次比对就是这么被误判的）。
+   *
+   * 统一走 `userKey()`：与 `memoryPath` / `domainMemoryPath` / `diaryPath`
+   * 同一个函数算出来的同一个目录，不再有第二处路径口径。
+   * 企业语义下 `userKey()` 就是 tenantId，落点与改动前完全一致。
    */
   private _recallIndex: RecallIndex | null = null;
   private get recallIndex(): RecallIndex {
     if (!this._recallIndex) {
-      const dir = this.opts.tenantId
-        ? path.join(CEREBRO_WORKSPACE, this.opts.tenantId, "memory")
-        : path.join(os.tmpdir(), "cortex-recall");
-      this._recallIndex = new RecallIndex(dir);
+      this._recallIndex = new RecallIndex(path.join(CEREBRO_WORKSPACE, this.userKey(), "memory"));
     }
     return this._recallIndex;
   }
@@ -1871,6 +1884,49 @@ export class PiRuntime {
   }
 
   /**
+   * 首次使用时建记忆骨架（幂等，已存在则一个字节都不动）。
+   *
+   * ## 为什么必须有这一步（2026-11-12 实测缺口）
+   *
+   * `saveMemory` 会写 MEMORY.md，但**没有任何代码保证它存在**。新账户
+   * （本机 `local`，workspaceKey 迁移后第一次用）的 memory/ 下只有
+   * USER.md，于是三处同时坏掉，且都不报错：
+   *
+   *   · `migrateMemoryDomains` 读不到源 → 返回"源记忆为空，无需迁移"；
+   *   · 记忆面板显示 exists:false，用户以为功能坏了；
+   *   · `verify-memory-domains` 的前置断言「通用层 MEMORY.md 存在」直接红。
+   *
+   * 第三条最值得记：那不是门禁写错了，是**真实状态错了**。放宽断言
+   * 只会把真问题藏起来，修状态才对。
+   *
+   * ## 为什么放在 start() 而不是放读取侧
+   *
+   * 曾经试过在 `memoryInfo()` 里建 —— 门禁始终红：它压根不打开记忆面板，
+   * 那个函数从未被调用。**"读取时就地修复"只对走那条读路径的调用者
+   * 有效**，而初始化必须覆盖每个会话，只能挂在启动。
+   *
+   * ## 为什么只写一行注释而不是模板
+   *
+   * 通用层的每条 bullet 都会被当作已知事实注入。写标题和示例会污染
+   * 模型认知（它会把示例当成真的约定）。只放一个存在性锚点。
+   *
+   * ## 为什么失败只告警
+   *
+   * 目录不可写时建不了文件，不该让整个会话起不来 —— 记忆是增益不是
+   * 前置条件，`readMemory` 对缺失文件本来就是 fail-open。
+   */
+  ensureMemorySkeleton(): void {
+    const p = this.memoryPath;
+    if (!p || fs.existsSync(p)) return;
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, "# 长期记忆\n\n<!-- 跨域成立的治理边界与约定写在这里 -->\n");
+    } catch (e) {
+      console.warn(`[memory] 初始化 MEMORY.md 失败（不影响对话）：${(e as Error).message}`);
+    }
+  }
+
+  /**
    * 当前沙箱配置（每次执行时读，用户改设置立刻生效）。
    *
    * 为什么给访问器而不是让调用方拿 `this.securityCfg`：沙箱配置在
@@ -2123,6 +2179,11 @@ export class PiRuntime {
      * 放在 start() 最前面（早于任何 LLM 调用），保证第一轮就生效。
      */
     const pruneOpts = this.opts.sessionPrune;
+    /**
+     * 记忆骨架：早于任何读记忆/注入/迁移的代码，且每个会话必经此处。
+     * 幂等，已存在时不产生任何写入（见 ensureMemorySkeleton 的注释）。
+     */
+    this.ensureMemorySkeleton();
     /*
      * 两个分支都要走 setSessionPrune。
      *
@@ -8503,6 +8564,14 @@ export class PiRuntime {
    */
   contextBudgetInfo(): {
     window: number;
+    /**
+     * 模型**自己声明**的窗口（`session.model.contextWindow`），原样透出。
+     *
+     * 与 `window` 的区别：后者是"报告口径"，在拿不到 session 时会回落
+     * `plan.window`。排障时必须能区分"窗口真的变了"和"没读到模型所以
+     * 用了缓存"，否则门禁会把 `0` 当成合法窗口去推期望值（实际踩过）。
+     */
+    declaredWindow: number;
     compaction: {
       reserveTokens: number;
       keepRecentTokens: number;
@@ -8547,6 +8616,7 @@ export class PiRuntime {
 
     return {
       window: liveWindow || plan.window,
+      declaredWindow: this.session?.model?.contextWindow ?? 0,
       compaction:
         plan.window > 0
           ? {
@@ -8769,6 +8839,13 @@ export class PiRuntime {
      */
     const p = this.primaryMemoryPath();
     const up = this.userProfilePath;
+    /*
+     * 骨架初始化不放在这里。
+     *
+     * 曾经写在这（"读取时就地修复"），结果验证门禁始终红 —— 因为它压根
+     * 不打开记忆面板，这段代码从未执行。初始化必须覆盖每个会话，
+     * 已移到 `start()` 里的 ensureMemorySkeleton()。详见那里的注释。
+     */
     let content = "";
     let exists = false;
     if (p && fs.existsSync(p)) {
@@ -10902,7 +10979,37 @@ export class PiRuntime {
      * 一个智能体若只隔离技能却共享记忆，等于"方法论分开、事实混着"——
      * 那是半隔离，比不隔离更难排查。
      */
+    const prevMemoryDomains = this.memoryDomains.join(",");
     this.memoryDomains = [...this.skillDomains];
+
+    /**
+     * ★ 域变了就必须作废记忆快照（2026-11-12 修正）。
+     *
+     * ## 不同步的后果（真实缺陷，不是理论）
+     *
+     * 记忆注入有"会话内冻结"：本轮第一次注入时读盘并缓存，同轮后续请求
+     * 不再读新内容（`resolveMemoryInjection`）。作废条件原来只有
+     * session / manual-save / disabled / budget 四种，**切域不在其中**。
+     *
+     * 于是：coding 域下问一句 → 快照冻住 coding 的 `domains/coding.md`；
+     * 切到 pentest 域 → `memoryDomains` 变了、技能清单也 reload 了，
+     * 但快照代数没变 → 下一轮注入的**仍然是 coding 的事实**。
+     *
+     * 实测证据：`verify-memory-domains` 的反向对照项
+     * 「切域后渗透事实被注入」「切域后编码事实未被注入」双双为假，
+     * 而 `skillFilterInfo()` 已显示 domains=["pentest"]、kept 从 22 降到 6
+     * —— 状态层全对，只有注入层是旧的。这正是"状态对了、请求没变"。
+     *
+     * ## 为什么要比 join 而不是直接作废
+     *
+     * `pi:start` 应用预设时也会调本方法，域常常没变。无条件作废会让
+     * 每次启动多一次读盘（无害）但也会打断"本轮冻结"的语义 ——
+     * 同一轮里被预设重放一次就该换内容，那是错的行为。所以只在
+     * 域集合**真的变了**时作废。
+     */
+    if (prevMemoryDomains !== this.memoryDomains.join(",")) {
+      this.invalidateMemorySnapshot("session");
+    }
     /**
      * index 传的是**用户覆盖层**，不是完整索引 —— 每次都用出厂索引
      * 重新合并。这样升级带来的分类修正会生效，而用户改过的那几条

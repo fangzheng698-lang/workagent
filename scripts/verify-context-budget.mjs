@@ -26,6 +26,30 @@ import * as path from "node:path";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { startMockGateway } from "./lib/mock-gateway.mjs";
+/**
+ * 期望值由**同一套算术**推导，而不是另抄一份魔数。
+ *
+ * 见下面 §2 的说明：128k 窗口下它精确等于 SDK 默认的 16384/20000，
+ * 窗口变了期望值也随之变 —— 这正是我们要的（验的是"算对了没"，
+ * 不是"是不是恰好等于某个数字"）。
+ *
+ * 用 esbuild 打包成 ESM 再 import（与 verify-memory-recall 同一手法，
+ * AGENTS.md §7）：Node 不能直接加载 .ts。
+ */
+import { build } from "esbuild";
+import { mkdtempSync } from "node:fs";
+
+const _planTmp = mkdtempSync(path.join(os.tmpdir(), "verify-budget-plan-"));
+const _planOut = path.join(_planTmp, "context-budget.mjs");
+await build({
+  entryPoints: ["electron/core/context-budget.ts"],
+  bundle: true,
+  format: "esm",
+  platform: "node",
+  outfile: _planOut,
+  logLevel: "silent",
+});
+const { planCompactionSettings } = await import(`file://${_planOut}`);
 
 let fails = 0;
 const check = (label, ok, extra = "") => {
@@ -105,21 +129,65 @@ try {
 
   const budgetWindow = info?.window ?? 0;
   const comp = info?.compaction;
+  /**
+   * 模型自己声明的窗口 —— 判据的对照物。
+   *
+   * 直接取 contextBudget() 透出的 `declaredWindow`，**不要再去调
+   * `snapshot()`**：本门禁已经调过一次了，第二次拿到的 tools/model 会是空
+   * （实测 model.contextWindow=0），于是期望值按 0 推导，三条断言全红 ——
+   * 而功能其实完全正常。这个坑和抓包门禁里"二次 snapshot 覆盖"同源。
+   */
+  const declaredWindow = typeof info?.declaredWindow === "number" ? info.declaredWindow : 0;
 
   if (comp) {
     /*
      * 与注册时写明的 contextWindow 一致性。
-     * 当前 provider 注册的是 128000，所以这里应能对上 —— 若对不上，
-     * 说明拿窗口的路径错了（比如读到了别的模型）。
+     *
+     * ⚠️ 不要写死 128000（2026-11-12 修正）。
+     *
+     * 原断言是 `budgetWindow === 128_000`，理由是"当前 provider 注册的是
+     * 128000"。但模型是可切换的 —— 现在跑 deepseek-flash，窗口 1,000,000。
+     * 于是这条门禁在换模型后**必然红**，而功能完全正常。它的失败信息
+     * 还会顺手把下面两条（reserve/keepRecent 等于 SDK 默认）一起带红，
+     * 因为那两条的期望值是从 128k 反推的。
+     *
+     * 判据改成"报告的窗口必须等于**模型自己声明的**窗口"：这才是要验的
+     * 东西（拿窗口的路径没错、没读到别的模型），而不是某个具体数字。
      */
-    check("窗口与注册值一致（128000）", budgetWindow === 128_000, `实际 ${budgetWindow}`);
+    check(
+      "窗口与模型声明值一致",
+      budgetWindow === declaredWindow,
+      `报告 ${budgetWindow} vs 模型 ${declaredWindow}`,
+    );
 
-    /* ── 2. 128k 下阈值必须等于 SDK 默认值（现有行为零变化） ── */
-    /**
-     * 这一条是本轮最关键的"没搞坏现有东西"证据。
+    /*
+     * ── 2. 阈值必须与"同样的输入"推出的值一致 ──
+     *
+     * "等于 16384/20000" 只在 **128k 窗口 + 未设百分比** 时成立。两个变量
+     * 都会变：窗口随模型变，百分比是用户设置（本机设了 80%）。
+     *
+     * 因此期望值必须带上**运行时实际生效的 pct** 去推导，否则会拿
+     * "默认比例法"的答案去比"用户 80% 路径"的结果 —— 实测就是这样
+     * 报出 `200000 vs 128000`，看着像 bug，其实是期望算错了。
+     *
+     * pct 从 compaction.reason 里读（"用户设定 80% 触发"），读不到就当未设。
+     * 不从 settings 读：那会引入第二个真源，UI 改了没落盘时就假绿。
      */
-    check("reserve 等于 SDK 默认 16384", comp.reserveTokens === 16_384, `实际 ${comp.reserveTokens}`);
-    check("keepRecent 等于 SDK 默认 20000", comp.keepRecentTokens === 20_000, `实际 ${comp.keepRecentTokens}`);
+    const pctInEffect = (() => {
+      const m = /用户设定\s*(\d+(?:\.\d+)?)\s*%/.exec(comp.reason ?? "");
+      return m ? Number(m[1]) : 0;
+    })();
+    const expected = planCompactionSettings(declaredWindow, true, { pct: pctInEffect });
+    check(
+      `reserve 与窗口 ${declaredWindow}${pctInEffect ? ` @${pctInEffect}%` : ""} 的推导值一致`,
+      comp.reserveTokens === expected.reserveTokens,
+      `实际 ${comp.reserveTokens} vs 期望 ${expected.reserveTokens}`,
+    );
+    check(
+      `keepRecent 与窗口 ${declaredWindow} 的推导值一致`,
+      comp.keepRecentTokens === expected.keepRecentTokens,
+      `实际 ${comp.keepRecentTokens} vs 期望 ${expected.keepRecentTokens}`,
+    );
     check(
       "触发点 = 窗口 - reserve（与 shouldCompact 同判据）",
       comp.triggerTokens === budgetWindow - comp.reserveTokens,
@@ -153,10 +221,18 @@ try {
     }
 
     /* ── 4. 触发点比例落在合理区间（不会 48% 就压） ── */
+    /**
+     * 区间上界要含 80%。
+     *
+     * 原判据是 `ratio > 0.8 && ratio <= 0.9`，而默认路径的等效比例正是
+     * **80.0%**（用户设 80% 时更精确）。于是这条断言在完全正常的情况下
+     * 也会红——报错文案还自相矛盾：写着"应在 80%~90%"，实际值就是 80.0%。
+     * 下界必须是闭区间。
+     */
     const ratio = comp.triggerTokens / budgetWindow;
     check(
       `触发比例为 ${(ratio * 100).toFixed(1)}%（应在 80%~90%）`,
-      ratio > 0.8 && ratio <= 0.9,
+      ratio >= 0.8 && ratio <= 0.9,
       `实际 ${(ratio * 100).toFixed(1)}%`,
     );
   }
@@ -211,11 +287,30 @@ try {
    * 这里填 6 轮 × 3.5 万字符 ≈ 21 万字符 ≈ 5.2 万 token，留足余量。
    * 每轮必须独立成为一条 user 消息（否则会被合并，切点落不下去）。
    */
+  /**
+   * ⚠️ 填充量必须随 keepRecentTokens 缩放（2026-11-12 修正）。
+   *
+   * 上面那段"6 轮 × 3.5 万字符"是按 **keepRecent=20000**（128k 窗口）
+   * 算的。换成 1M 窗口后 keepRecent 抬到上限 100000，同样的 21 万字符
+   * （≈5.2 万 tok）**根本越不过保留区**，`compact()` 就一直报
+   * "Nothing to compact (session too small)"，于是重读预算永远拿不到 ——
+   * 表现为"自适应没生效"，实际是样本量不够。
+   *
+   * 这正是上面注释里那条教训的复发：填充量要按 SDK 口径算，而 SDK 口径
+   * 已经随窗口变了。所以这里用 `comp.keepRecentTokens` 反推所需字符数，
+   * 再留 1.6 倍余量（estimateTokens = ceil(chars/4)，中文占位每字符 1 tok
+   * 的估算偏保守，留余量比卡边安全）。
+   */
+  const needChars = Math.max(80_000, Math.ceil((comp?.keepRecentTokens ?? 20_000) * 4 * 1.6));
+  const perRound = Math.ceil(needChars / 6);
   const filler = (tag) => {
     const line = `[${tag}] 背景资料占位文本，用于把上下文推过可压缩阈值；`;
-    const n = Math.ceil(35_000 / line.length);
+    const n = Math.ceil(perRound / line.length);
     return Array.from({ length: n }, (_, i) => `${line}样本行 ${i}。`).join("\n");
   };
+  console.log(
+    `   ⓘ 填充：keepRecent=${comp?.keepRecentTokens} → 需 ${needChars} 字符（6 轮 × ${perRound}）`,
+  );
 
   await win.evaluate(
     (x) => window.cerebro.prompt(x),

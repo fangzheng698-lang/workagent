@@ -67,7 +67,45 @@ function resolveWorkspaceRoot(): string {
 	return next;
 }
 
+/**
+ * 工作区根目录（模块加载时求值一次）。
+ *
+ * ⚠️ 这个值**只在这里算一次**，之后整个进程不再重算。所以"运行时新建了
+ * `~/CortexWorkspace`"不会让本次进程切换目录 —— 但它会让**下次启动**切走。
+ * 这就是下面那条告警存在的原因。
+ */
 export const CEREBRO_WORKSPACE = process.env.CEREBRO_WORKSPACE_HOST || resolveWorkspaceRoot();
+
+/**
+ * 一次性告警：当前在跑**旧工作区名**，而新名字的目录迟早会出现。
+ *
+ * ## 为什么必须喊出来（2026-11-12 用户核对时暴露的风险）
+ *
+ * 回退逻辑本身是对的（老用户零迁移），但它是**静默**的。用户日常只会看到
+ * "会话在侧栏里"，看不到目录名。一旦某个时刻 `~/CortexWorkspace` 被建出来
+ * （新装一个别的构建、手工 mkdir、某个脚本按新名字写文件），下次启动就会
+ * 切到那个**空的**新根 —— 表现是"所有历史会话和记忆一夜之间消失了"，
+ * 而数据其实完好地躺在旧目录里。这种事故排查成本极高（先怀疑数据损坏，
+ * 最后才发现只是换了路径）。
+ *
+ * 所以这里只做一件事：让它在日志里显形。不迁移、不复制、不改行为 ——
+ * 决策留给用户，因为搬 500MB+ 工作区不是启动路径该偷偷做的事。
+ */
+function warnIfOnLegacyRoot(root: string): void {
+	if (process.env.CEREBRO_WORKSPACE_HOST) return;
+	const home = process.env.HOME || "";
+	if (!home) return;
+	if (root !== path.join(home, "CerebroWorkspace")) return;
+	const shadow = path.join(home, "CortexWorkspace");
+	if (fs.existsSync(shadow)) return;
+	console.warn(
+		`[workspace] 正在使用旧工作区根 ${root}（兼容模式）。` +
+			`一旦创建 ${shadow}，下次启动会切过去，历史会话/记忆将"看不见"（数据仍在旧目录）。` +
+			`确定性避免方式：设置 CEREBRO_WORKSPACE_HOST=${root}`,
+	);
+}
+
+warnIfOnLegacyRoot(CEREBRO_WORKSPACE);
 
 /**
  * 双 profile 迁移前，主进程给**所有**用户硬编码的兜底租户。
