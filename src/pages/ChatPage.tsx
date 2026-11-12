@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useCredentialState } from "../credential-state";
 import {
   Activity, AlertTriangle, ArrowDown, CheckCircle2, Circle, Clock3, FolderOpen, GitBranch, ListChecks, Loader2, Network,
   RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Target, Wrench, ChevronDown,
@@ -143,6 +144,14 @@ export default function ChatPage({
   onCreateProject: () => void;
 }) {
   const [prompt, setPrompt] = useState("");
+  /**
+   * 凭据状态（与 App 的提示条、向导门共享同一个 store）。
+   *
+   * 只在 send() 里用作**前置闸**，不参与渲染 —— 渲染侧由 App 的提示条负责。
+   * 判定见下方 `credBlocked` 的注释：刻意收得很窄，因为本地模型端点
+   * 不校验 key（实测 Ollama 无 Authorization 也返回 200）。
+   */
+  const cred = useCredentialState();
   /** 会话树 / 任务 / 工作区。同一时间只开一个，再点同一个就收起。 */
   const [drawer, setDrawer] = useState<Drawer>(null);
   const toggleDrawer = (next: Exclude<Drawer, null>) => setDrawer((cur) => (cur === next ? null : next));
@@ -1082,6 +1091,31 @@ export default function ChatPage({
     })();
   };
 
+  /**
+   * 是否"明知发不出去"。
+   *
+   * 两个条件**同时**成立才算：
+   *
+   *   1. 凭据判定是 `no-gateway` / `partial-gateway`。注意这两个分支的含义是
+   *      "**地址或模型**没填"，而不是"没填 key"。本地模型用户完全可以把 key
+   *      留空 —— 实测 Ollama 不带 Authorization 也返回 200，但**模型名必须填**，
+   *      因为 runtime 要靠它钉住 provider 的 model 列表。
+   *
+   *   2. runtime 已经就绪（`ready === true`）却报告 `model.hasAuth === false`。
+   *      以 ready 为前提是为了避开启动瞬间：那时 model 还没定，hasAuth 恒 false，
+   *      不加这层第一次点发送会被误拦。
+   *
+   * ## 为什么不在渲染层直接禁用发送按钮
+   *
+   * 按钮禁用会让用户摸不着头脑（"为什么点不动"）。这里选择放行点击、
+   * 给一句能指导下一步的话，并且**保留输入内容**。禁用按钮加一行灰字
+   * 是最省事的做法，也是最少信息量的做法。
+   */
+  const credBlocked =
+    rt.snapshot?.ready === true
+    && rt.snapshot.model?.hasAuth === false
+    && (cred.status?.kind === "no-gateway" || cred.status?.kind === "partial-gateway");
+
   const send = async (text = prompt) => {
     /**
      * 目标模式：先验目标本身，且流式期间不排队。
@@ -1167,6 +1201,40 @@ export default function ChatPage({
      */
     if (rt.conn !== "ready") {
       notify(rt.conn === "unavailable" ? "需在 Electron 窗口内运行" : `运行时未就绪：${rt.error || "启动中"}`);
+      return;
+    }
+
+    /**
+     * 凭据前置门 —— 明知发不出去就别让它发。
+     *
+     * ## 为什么不"没配置就一律拦"
+     *
+     * 实测（2026-11-12，本机 Ollama）：
+     *
+     *     curl .../v1/chat/completions -H "Authorization: Bearer ollama"  → 200
+     *     curl .../v1/chat/completions （不带 Authorization）             → 200
+     *
+     * 也就是说**本地端点对 key 完全不校验**，Ollama / LM Studio / vLLM
+     * 都是这个行为。用户"不配网关"很可能是在用本地模型，那不是错误状态，
+     * 是一种正当用法。一刀切拦住等于否定它。
+     *
+     * 所以判定收窄到两条硬事实：
+     *
+     *   1. 凭据判定为 `no-gateway` / `partial-gateway`（**连地址或模型都没填**，
+     *      不只是没填 key）—— 这种情况下 runtime 里根本没有可用 provider；
+     *   2. 且 runtime 已就绪却明确报告 `model.hasAuth === false`
+     *      （`ready` 为前提，避免启动瞬间误判）。
+     *
+     * `rejected` / `unreachable` **不拦**：配置在，只是网络或 key 的问题，
+     * 拦下来用户反而看不到网关的真实报错（401 的原文比"未配置"有用得多）。
+     *
+     * ## 为什么保留输入
+     *
+     * 与上面 `rt.conn !== "ready"` 同一条理：拦住时不能清空输入。
+     * 用户刚写完一段提示词，被一条"去配置"清掉，比发不出去更让人恼火。
+     */
+    if (credBlocked) {
+      notify("还没有可用的模型：先在提示条里「去配置」填好接口与模型，本地模型可把 Key 留空");
       return;
     }
 

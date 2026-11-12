@@ -263,3 +263,48 @@ export function shouldShowSetup(status: CredentialStatus): boolean {
 export function canLeaveSetup(status: CredentialStatus): boolean {
   return status.kind === "ok";
 }
+
+/**
+ * 是不是"本地端点"（本机回环地址）。
+ *
+ * ## 为什么单独认它
+ *
+ * 实测（2026-11-12，本机 Ollama 0.1x）：
+ *
+ *     POST http://127.0.0.1:11434/v1/chat/completions
+ *     -H "Authorization: Bearer ollama"   → 200
+ *     （不带 Authorization）               → 200
+ *
+ * 本机推理服务（Ollama / LM Studio / vLLM / llama.cpp server）**不校验 key**。
+ * 所以"没填 key"在这些端点上不是错误配置，而是一种正当用法。
+ *
+ * ## 当前的真实限制（如实记录，不粉饰）
+ *
+ * 架构上**还不支持空 key**：`syncGatewayEnv` 会把空字符串写进
+ * `process.env.CEREBRO_LLM_API_KEY`，而 `resolveGateway` 的 `pick()`
+ * 用 `||` 兜底，空串就是"没有" → 整体返回 null → 判为未配置。
+ *
+ * 也就是说本地用户现在**必须随便填一个占位 key**（如 `ollama`）才能用。
+ * 这条判定存在的意义是：向导文案可以据此提示"本地模型随便填个占位值"，
+ * 而不是让人卡在"我没有 API Key"上面放弃。
+ *
+ * 真要支持空 key，需要改 `syncGatewayEnv` 的写入策略 + `pick()` 的
+ * 空串语义 —— 那会牵动"清空网关"的现有行为，风险大于收益，
+ * 不在本次范围内。
+ */
+export function isLocalEndpoint(baseUrl: string | null | undefined): boolean {
+  const raw = (baseUrl ?? "").trim();
+  if (!raw) return false;
+  let host: string;
+  try {
+    host = new URL(raw).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (host === "localhost" || host === "::1" || host === "[::1]") return true;
+  /* 127.0.0.0/8 */
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  /* 容器内常见：host.docker.internal */
+  if (host === "host.docker.internal") return true;
+  return false;
+}

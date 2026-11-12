@@ -354,6 +354,11 @@ export interface CredentialReport {
       "settings" | "env" | "env-local" | null>;
     /** 多项来自不同位置时为 true（界面要提示"注意改哪一处"）。 */
     mixed: boolean;
+    /**
+     * 本机端点（127.0.0.1 / localhost / host.docker.internal）。
+     * 这类端点不校验 key，界面应提示"随便填个占位值"而不是要求真 key。
+     */
+    isLocal?: boolean;
   };
   settingsPath: string;
   probe?: GatewayProbeResult;

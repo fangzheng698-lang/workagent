@@ -172,7 +172,7 @@ import {
   readEnvLocalFrom,
   type GatewayConfig,
 } from "./core/gateway.js";
-import { judgeConfigured, judgeProbe } from "./core/credential-status.js";
+import { isLocalEndpoint, judgeConfigured, judgeProbe } from "./core/credential-status.js";
 import { probeGateway } from "./core/gateway-probe.js";
 
 /**
@@ -2443,6 +2443,11 @@ app.whenReady().then(async () => {
           keyHint: resolved.values.apiKey ? `${resolved.values.apiKey.slice(0, 6)}…` : "",
           sources: resolved.sources,
           mixed: resolved.mixed,
+          /**
+           * 本机端点（Ollama / LM Studio / vLLM）。界面据此把 API Key 标成"可填占位"，
+           * 而不是让人卡在"我没有 Key"上放弃。
+           */
+          isLocal: isLocalEndpoint(resolved.values.baseUrl),
         },
         /** 设置文件路径，界面上可"在 Finder 中显示"。 */
         /* 设置文件路径：界面上"在 Finder 中显示"用。取值方式与 settings-store 的 FILE 一致 */

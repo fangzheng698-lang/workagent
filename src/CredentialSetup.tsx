@@ -66,6 +66,7 @@ export function CredentialSetup({ onSave, onSkip }: Props) {
   const [model, setModel] = useState("");
   const [providerId, setProviderId] = useState("");
   const [keyHint, setKeyHint] = useState("");
+  const [isLocal, setIsLocal] = useState(false);
   const [saving, setSaving] = useState(false);
   const [probe, setProbe] = useState<ProbeState>({ state: "idle" });
 
@@ -80,6 +81,7 @@ export function CredentialSetup({ onSave, onSkip }: Props) {
     setModel(r.form.model ?? "");
     setProviderId(r.form.providerId ?? "");
     setKeyHint(r.form.hasKey ? r.form.keyHint : "");
+    setIsLocal(r.form.isLocal === true);
   }, [b]);
 
   useEffect(() => { void load(); }, [load]);
@@ -198,12 +200,27 @@ export function CredentialSetup({ onSave, onSkip }: Props) {
 
             <SetupField
               label="API Key"
-              placeholder={keyHint || "sk-…"}
+              placeholder={keyHint || (looksLocal(baseUrl) ? "ollama" : "sk-…")}
               value={apiKey}
               missing={missing.includes("apiKey")}
               onChange={setApiKey}
               type="password"
-              hint={keyHint ? `已保存一把 key（${keyHint}）。留空则继续用它。` : "只存在本机 userData，不进构建产物"}
+              hint={
+                keyHint
+                  ? `已保存一把 key（${keyHint}）。留空则继续用它。`
+                  : looksLocal(baseUrl) || isLocal
+                    /*
+                     * 本地端点的提示必须说"填占位值"，不能说"可留空"。
+                     *
+                     * 实测：Ollama 不校验 key，`Bearer ollama` 和完全不带
+                     * Authorization 都返回 200。但**当前架构不支持空 key** ——
+                     * syncGatewayEnv 会把空串写进环境变量，resolveGateway 的
+                     * pick() 用 `||` 兜底，空串等于"没有"，整体判为未配置。
+                     * 所以必须给人一个能照做的具体动作：随便填。
+                     */
+                    ? "本地模型（Ollama / LM Studio）不校验 Key，随便填一个占位值即可，例如 ollama"
+                    : "只存在本机 userData，不进构建产物"
+              }
             />
 
             <div className="setup-grid">
@@ -318,4 +335,30 @@ function SetupField({
       {hint ? <small className="setup-hint">{hint}</small> : null}
     </div>
   );
+}
+
+/**
+ * 前端侧的本地端点判断（与主进程 `isLocalEndpoint` 同口径）。
+ *
+ * 为什么前端也要有一份：用户刚敲完地址、还没保存时，主进程返回的
+ * `isLocal` 仍是旧值。要靠输入框里的当前值即时给出"key 随便填"的提示，
+ * 否则他要先保存失败一次才知道。
+ *
+ * 只认回环地址与常见的容器宿主名，不做 DNS 解析 —— 解析失败或超时
+ * 会让提示闪来闪去。
+ */
+function looksLocal(url: string): boolean {
+  const raw = url.trim();
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === "localhost"
+      || host === "::1"
+      || host === "[::1]"
+      || host === "host.docker.internal"
+      || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  } catch {
+    /* 用户还在敲、URL 不完整 —— 不当成本地端点，避免误提示 */
+    return false;
+  }
 }
