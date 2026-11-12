@@ -4,8 +4,20 @@ import App from "./App";
 import { LoginGate } from "./LoginGate";
 import { initFontSize } from "./font-size";
 import { initAutoHideScrollbar } from "./scrollbar-auto-hide";
+import { initTheme } from "./theme";
 import "./styles.css";
 
+/**
+ * 主题必须在**任何渲染之前**应用。
+ *
+ * 放在 `createRoot` 之前而不是放进 React 的 effect 里：effect 在首帧之后
+ * 才跑，暗色用户会先看到一帧白底（闪白）。这件事在 60Hz 屏幕上就是
+ * 一次清晰的闪烁，观感上比"没有暗色模式"更糟。
+ *
+ * 同理也放在 `initFontSize` 之前 —— 字号只影响排版，主题影响整屏底色，
+ * 先定底色再定字号，避免中间态。
+ */
+initTheme();
 initFontSize();
 /* 滚动条滚一下才出现、停手 1 秒淡出（见 scrollbar-auto-hide.ts） */
 initAutoHideScrollbar();

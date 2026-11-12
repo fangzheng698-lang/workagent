@@ -6,7 +6,13 @@ import { DENSITY_META } from "../density";
 import {
   applyFontSize, FONT_SIZE_LEVELS, readFontSizeLevel, type FontSizeLevel,
 } from "../font-size";
-import type { AccountSummary, EgressRouteView, SecurityRuleView } from "../bridge";
+import {
+  DARK_QUERY, readThemeMode, resolveTheme, setThemeMode, THEME_LABEL, THEME_MODES,
+  type ThemeMode,
+} from "../theme";
+import type {
+  AccountSummary, EgressRouteView, ProactiveCompactInfo, SecurityRuleView,
+} from "../bridge";
 
 /**
  * 设置页分区 —— 对齐 WorkBuddy 的分组结构：
@@ -87,9 +93,165 @@ function FontSizeRow() {
   );
 }
 
+/**
+ * 主题三档。
+ *
+ * ## 为什么要显示"当前实际是深色"
+ *
+ * 选了"跟随系统"时，用户看到的分段控件高亮在 auto 上，但界面此刻是深是浅
+ * 取决于系统。不把这层说出来，用户会以为开关没生效（尤其系统偏好和
+ * 界面观感相反时）。所以档位下面补一行"当前：深色（跟随系统）"。
+ */
+function ThemeRow() {
+  const storage = typeof localStorage === "undefined" ? null : localStorage;
+  const mq = typeof window !== "undefined" && window.matchMedia
+    ? window.matchMedia(DARK_QUERY)
+    : null;
+  const [mode, setMode] = useState<ThemeMode>(() => readThemeMode(storage));
+  const [systemDark, setSystemDark] = useState<boolean>(() => mq?.matches ?? false);
+
+  useEffect(() => {
+    if (!mq) return;
+    const onChange = (ev: MediaQueryListEvent) => setSystemDark(ev.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const resolved = resolveTheme(mode, systemDark);
+
+  return (
+    <div className="setting-row setting-row-col">
+      <div>
+        <b>主题</b>
+        <small>
+          当前：{resolved === "dark" ? "深色" : "浅色"}
+          {mode === "auto" ? `（跟随系统，系统现在是${systemDark ? "深色" : "浅色"}）` : ""}
+        </small>
+      </div>
+      <div className="segmented">
+        {THEME_MODES.map((m) => (
+          <button
+            key={m}
+            className={mode === m ? "active" : ""}
+            title={
+              m === "auto"
+                ? "跟着系统偏好走，系统转深色时自动跟随"
+                : m === "light"
+                  ? "固定浅色，不受系统偏好影响"
+                  : "固定深色，不受系统偏好影响"
+            }
+            onClick={() => {
+              setMode(setThemeMode(m, { storage }));
+            }}
+          >
+            {THEME_LABEL[m]}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 压缩触发阈值（对齐 WorkBuddy 的 `preMessageCompactPct`）。
+ *
+ * ## 为什么给用户这个开关
+ *
+ * 阈值此前是代码里的派生常量（窗口的 87.2%），用户改不了。但真实诉求分化：
+ * 用便宜模型想严格控制花费的人希望**更早压**（70%）；做长任务、上下文本身
+ * 是资产的人希望**更晚压**（90%，摘要是有损的）。
+ *
+ * ## 为什么分四档而不是滑杆
+ *
+ * 滑杆看着自由，实际每个百分比都没有可解释的差别（75% 和 78% 对用户意味着
+ * 什么？）。四档各自对应一个明确的取舍，并且**关掉**是一个独立档 ——
+ * 它是产品语义（"我不希望它自动动我的上下文"），不该藏在滑杆最左端。
+ *
+ * ## 两层的顺序要在界面上说清
+ *
+ * 未设定时：L2 在 80% 主动摘要，SDK 兜底在 87.2%（L2 失败时不至于撞溢出）。
+ * 设定之后两层统一按这个数走。不说清的话，用户调到 90% 却发现 87% 就压了，
+ * 会以为是 bug。
+ */
+const COMPACT_PRESETS: Array<{ pct: number; label: string; hint: string }> = [
+  { pct: 0, label: "关闭", hint: "不做自动压缩；上下文满了会直接报错" },
+  { pct: 70, label: "70%", hint: "更早压：省 token，但细节丢得快" },
+  { pct: 80, label: "80%", hint: "默认：对齐 WorkBuddy 的 preMessageCompactPct" },
+  { pct: 90, label: "90%", hint: "更晚压：保住更多原文，代价是接近窗口上限" },
+];
+
+function CompactPctRow() {
+  const b = window.cerebro;
+  const [pct, setPct] = useState<number | null>(null);
+  const [info, setInfo] = useState<ProactiveCompactInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const i = await b?.proactiveCompactInfo?.().catch(() => null);
+      if (!alive || !i) return;
+      setInfo(i);
+      /* 只认四档里的值；其它值（旧配置 / 手改）回落到默认档 80 显示 */
+      const t = i.thresholdPct;
+      setPct(COMPACT_PRESETS.some((p) => p.pct === t) ? t : 80);
+    })();
+    return () => { alive = false; };
+  }, [b]);
+
+  const apply = async (next: number) => {
+    setBusy(true);
+    setPct(next);
+    const r = await b?.setProactiveCompact?.({ pct: next }).catch(() => null);
+    setBusy(false);
+    /* 以主进程返回的值为准 —— 前端乐观更新后显示的值必须能被真实状态覆盖 */
+    if (r && typeof (r as { pct?: number }).pct === "number") {
+      setPct((r as { pct: number }).pct);
+    }
+    const i = await b?.proactiveCompactInfo?.().catch(() => null);
+    if (i) setInfo(i);
+  };
+
+  const active = COMPACT_PRESETS.find((p) => p.pct === pct);
+
+  return (
+    <div className="setting-row setting-row-col">
+      <div>
+        <b>上下文压缩阈值</b>
+        <small>
+          {pct === 0
+            ? "已关闭自动压缩：上下文会在超出窗口时直接失败"
+            : active
+              ? `到 ${pct}% 时把历史换成摘要。${active.hint}`
+              : "未设定，按窗口等比缩放（约 87%）"}
+          {(() => {
+            /* 触发点来自最近一次判定的真实数值（window × pct），不是猜的 */
+            const t = info?.last?.triggerAt;
+            return typeof t === "number" && Number.isFinite(t) && t > 0
+              ? ` · 最近一次判定：约 ${Math.round(t / 1000)}k tokens 触发`
+              : "";
+          })()}
+        </small>
+      </div>
+      <div className="segmented">
+        {COMPACT_PRESETS.map((p) => (
+          <button
+            key={p.pct}
+            className={pct === p.pct ? "active" : ""}
+            title={p.hint}
+            disabled={busy}
+            onClick={() => void apply(p.pct)}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** 规则操作的可读名。 */
 const ACTION_LABEL: Record<SecurityRuleView["action"], string> = { allow: "允许", ask: "确认", deny: "拒绝" };
-
 /** 沙箱配置的兜底默认（与主进程 DEFAULT_SANDBOX_CONFIG 一致）。 */
 const DEFAULT_SBX_VIEW = {
   mode: "off" as const,
@@ -637,6 +799,7 @@ export default function SettingsPage({
           {tab === "外观" && (
             <>
               <h3>外观</h3>
+              <ThemeRow />
               {!rt.settings ? (
                 <EmptyState title="设置不可写" hint="外观偏好要落盘到 userData，浏览器预览下不可用。" />
               ) : (
@@ -729,6 +892,7 @@ export default function SettingsPage({
           {tab === "记忆与进化" && (
             <>
               <h3>记忆与进化</h3>
+              <CompactPctRow />
               <p className="muted-text">
                 记忆是<strong>用户级</strong>的：同一账户的所有会话共享，每轮对话前自动注入系统提示。
                 适合放你的偏好、项目约定、常用路径这类"说一次就该一直记住"的东西。
