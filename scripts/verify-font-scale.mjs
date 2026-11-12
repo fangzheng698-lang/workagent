@@ -74,9 +74,11 @@ check("脏档位归一，不崩", () => {
   assert.equal(font.normalizeFontSizeLevel(3.2), 3);
 });
 
-check("列宽公式：832 / 65% / 60% / min(55%, 1400)", () => {
-  assert.equal(font.computeDynamicChatContentWidth(1000), 832);
-  assert.equal(font.computeDynamicChatContentWidth(1200), 832);
+check("列宽公式：窄窗 92%（≥832）/ 65% / 60% / min(55%, 1400)", () => {
+  /* 2026-11-12：窄窗（≤1200）从固定 832 改为 92%，消除两侧大片空白 */
+  assert.equal(font.computeDynamicChatContentWidth(1000), 920);
+  assert.equal(font.computeDynamicChatContentWidth(1200), 1104);
+  assert.equal(font.computeDynamicChatContentWidth(900), 832); /* 828 → clamp 到 832 */
   assert.equal(font.computeDynamicChatContentWidth(1600), 1040);
   assert.equal(font.computeDynamicChatContentWidth(2000), 1200);
   assert.equal(font.computeDynamicChatContentWidth(3000), 1400);
@@ -138,6 +140,8 @@ check("用户气泡是 15px 文字，不是蓝卡片", () => {
 check("对话列和输入框走动态列宽，拖拽覆盖仍优先", () => {
   assert.match(css, /\.conversation-page \.conversation\s*\{[^}]*max-width:\s*var\(--conv-max,\s*var\(--cb-chat-max-content-width,\s*832px\)\)/);
   assert.match(css, /\.conversation-page \.composer-wrap\s*\{[^}]*max-width:\s*var\(--conv-max,\s*var\(--cb-chat-max-content-width,\s*832px\)\)/);
+  /* 审批卡必须与消息列 / composer 同一条阅读宽（2026-11-12） */
+  assert.match(css, /\.approval-dock\s*\{[^}]*max-width:\s*var\(--conv-max,\s*var\(--cb-chat-max-content-width,\s*832px\)\)/);
 });
 
 check("入口、对话页、设置页都接上了", () => {

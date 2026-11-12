@@ -60,7 +60,13 @@ export function clampedOffset(level: FontSizeLevel): number {
 
 export function computeDynamicChatContentWidth(containerWidth: number): number {
   if (!Number.isFinite(containerWidth) || containerWidth <= 0) return 832;
-  if (containerWidth <= 1200) return 832;
+  /*
+   * 窄窗（≤1200）不再固定 832，改撑到 92%：内容区 ~1080px 时 832px 列
+   * 两侧各剩 120px+ 空白（2026-11-12 用户截图："大片空白"），而 92%
+   * 只留 ~43px 呼吸边，与底部 composer / 审批卡同宽对齐。
+   * 832 下限保住极窄窗口下的最小阅读列；宽窗档位与 WorkBuddy 原版一致。
+   */
+  if (containerWidth <= 1200) return Math.max(832, Math.round(containerWidth * 0.92));
   if (containerWidth <= 1600) return containerWidth * 0.65;
   if (containerWidth <= 2000) return containerWidth * 0.6;
   return Math.min(containerWidth * 0.55, 1400);
