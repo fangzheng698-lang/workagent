@@ -61,6 +61,7 @@ function bundle(entry, outName, external = []) {
 const cred = await import(bundle("electron/core/credential-status.ts", "cred.mjs"));
 const {
   judgeConfigured, judgeProbe, shouldShowSetup, canLeaveSetup, resolveParts,
+  isLocalEndpoint,
 } = cred;
 
 /*
@@ -320,6 +321,103 @@ console.log("── D. 跳过向导后的提醒链路 ──");
   check("横幅样带走文档流（不与审批横幅重叠）",
     /\.model-banner\s*\{[^}]*flex:\s*none/.test(css) && !/\.model-banner\s*\{[^}]*position:\s*absolute/.test(css));
   check("横幅两种色彩状态都有", /\.model-banner\.warn/.test(css) && /\.model-banner\.danger/.test(css));
+}
+
+/* ══════════════════════════════════════════════════════════
+ * E. 本地端点不能被当成"配错了"
+ * ══════════════════════════════════════════════════════════ */
+console.log("── E. 本地端点（Ollama / LM Studio）──");
+
+{
+  /*
+   * 这一段的依据是实测，不是推断（2026-11-12 本机 Ollama）：
+   *   Bearer ollama → 200；不带 Authorization → 200。
+   * 本地推理服务不校验 key，所以"没填真 key"不是错误。
+   */
+  const local = [
+    "http://127.0.0.1:11434/v1",
+    "http://localhost:1234/v1",
+    "http://[::1]:8000/v1",
+    "http://host.docker.internal:11434/v1",
+    "https://127.0.0.1/v1",
+  ];
+  for (const u of local) {
+    check(`认得本地端点 ${u}`, isLocalEndpoint(u) === true);
+  }
+  const remote = [
+    "https://api.openai.com/v1",
+    "https://your-gateway.example.com/api/openai",
+    "https://192.168.1.10:8080/v1",
+    /* 127 开头但不是回环写法（域名）—— 不该误判 */
+    "https://127.example.com/v1",
+    "",
+    "not-a-url",
+  ];
+  for (const u of remote) {
+    check(`不把 ${u || "(空)"} 当本地端点`, isLocalEndpoint(u) === false);
+  }
+
+  /* 渲染层也有一份同口径实现，必须行为一致 */
+  const setup = fs.readFileSync(path.resolve("src/CredentialSetup.tsx"), "utf-8");
+  check("向导里有前端侧的本地判定", setup.includes("function looksLocal"));
+  check("本地端点提示是「填占位值」而不是「可留空」",
+    setup.includes("随便填一个占位值"), 
+    /* 说"可留空"会是错的：架构不支持空 key */);
+  check("向导提示不给假的「留空也能用」承诺", !/本地模型[^"]*留空/.test(setup));
+
+  const main = fs.readFileSync(path.resolve("electron/main.ts"), "utf-8");
+  check("IPC 回传 isLocal", main.includes("isLocal: isLocalEndpoint"));
+}
+
+/* ══════════════════════════════════════════════════════════
+ * F. 发送前置闸的判定（不能一刀切拦本地用户）
+ * ══════════════════════════════════════════════════════════ */
+console.log("── F. 发送前置闸 ──");
+
+{
+  const chat = fs.readFileSync(path.resolve("src/pages/ChatPage.tsx"), "utf-8");
+  check("send() 里有凭据前置闸", chat.includes("credBlocked"));
+  check("闸门以 ready 为前提（避免启动瞬间误拦）", /rt\.snapshot\?\.ready === true/.test(chat));
+  check("闸门同时要求 hasAuth === false", chat.includes("hasAuth === false"));
+  check("闸门只认 no-gateway / partial 两种", 
+    chat.includes('cred.status?.kind === "no-gateway"') && chat.includes('cred.status?.kind === "partial-gateway"'));
+  /* 关键：rejected / unreachable 不能进闸 —— 那会把网络问题误判成"没配置" */
+  check("rejected 与 unreachable 不进闸",
+    !/cred\.status\?\.kind === "rejected"\s*\|\|/.test(chat));
+  check("拦住时保留输入（不清 prompt）",
+    /还没有可用的模型[\s\S]{0,120}return;/.test(chat));
+  /*
+   * 位置断言要看**使用点**，不是定义点。
+   *
+   * `credBlocked` 是组件级变量，声明在 send() 之前（这是对的 ——
+   * 每次 render 算一次，而不是每次发送算一次）。所以要用
+   * `if (credBlocked)` 那处判断，它在 "conn 检查" 与 "清空输入" 之间。
+   */
+  const iConn = chat.indexOf('if (rt.conn !== "ready")');
+  const iUse = chat.indexOf("if (credBlocked)");
+  check("闸门位于 conn 检查之后", iConn > 0 && iUse > iConn, `conn@${iConn} use@${iUse}`);
+
+  /*
+   * 「拦住时不丢输入」要断言的是**闸门自身那一段**里没有清空动作。
+   *
+   * 不能在全文里找"闸门之后有没有 setPrompt" —— 闸门之后本来就是正常
+   * 发送流程（会清输入）。也不能往前找第一个 setPrompt：那是斜杠命令
+   * 分支（`/rewind` / `/compact`）里的，那些命令本来就不该受凭据闸约束
+   * （`/undo` `/compact` 不需要模型）。
+   *
+   * 正确的检查：从 `if (credBlocked) {` 到它的 `return;` 之间，只能有
+   * notify，不能有 setPrompt / saveDraft / setAttachments。
+   */
+  const blockStart = chat.indexOf("if (credBlocked) {");
+  const blockEnd = chat.indexOf("return;", blockStart);
+  const block = blockStart >= 0 && blockEnd > blockStart ? chat.slice(blockStart, blockEnd) : "";
+  check("闸门块存在且有 return", block.length > 0);
+  check("闸门块内只 notify、不清输入",
+    block.includes("notify(")
+    && !block.includes("setPrompt(")
+    && !block.includes("saveDraft(")
+    && !block.includes("setAttachments("),
+    block.replace(/\s+/g, " ").slice(0, 120));
 }
 
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 项失败`);
