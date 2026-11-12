@@ -544,6 +544,26 @@ export default function App() {
   }, [rt.conversations.length]);
 
   /**
+   * 同一 id 的两份目录只留一条（2026-11-12）。
+   *
+   * 侧栏原来按 `key={c.id}` 渲染、按 `id` 判定勾选与删除，而主进程刻意允许
+   * 同 id 两份目录同时存在（`local/` 与旧兜底租户 `tenant-east-gov/`）。
+   * 后果是三行同名条目共用一个红框：点一个全亮、点不动、删一个另一个还在。
+   * 具体判据见 `conv-identity.ts`。
+   *
+   * ⚠️ 必须排在 `grouped` **之前**：`const` 有暂时性死区，下面的 useMemo
+   * 依赖它，声明在后会让整个 App 首次渲染就抛
+   * `Cannot access 'dedupedConvs' before initialization` —— 界面全白。
+   * 压缩后变量被重命名（报错一度显示成 `Ye`），极难认出来。
+   */
+  const dedupedConvs = useMemo(
+    () => dedupeSameIdConvs(rt.conversations, {
+      looseRoot: rt.workspace ? `${rt.workspace}/${tenantId || "local"}/_conversations` : "",
+      legacyRoot: rt.workspace ? `${rt.workspace}/tenant-east-gov/_conversations` : "",
+    }),
+    [rt.conversations, rt.workspace, tenantId],
+  );
+  /**
    * 会话按项目分组。
    *
    * 判据是**路径**（`_projects/{id}/_conversations/...`），不是查表：
@@ -552,21 +572,6 @@ export default function App() {
   const grouped = useMemo(
     () => groupByProjectPath(tenantId, dedupedConvs, (c) => c.path),
     [tenantId, dedupedConvs],
-  );
-  /**
-   * 同一 id 的两份目录只留一条（2026-11-12）。
-   *
-   * 侧栏原来按 `key={c.id}` 渲染、按 `id` 判定勾选与删除，而主进程刻意允许
-   * 同 id 两份目录同时存在（`local/` 与旧兜底租户 `tenant-east-gov/`）。
-   * 后果是三行同名条目共用一个红框：点一个全亮、点不动、删一个另一个还在。
-   * 具体判据见 `conv-identity.ts`。
-   */
-  const dedupedConvs = useMemo(
-    () => dedupeSameIdConvs(rt.conversations, {
-      looseRoot: rt.workspace ? `${rt.workspace}/${tenantId || "local"}/_conversations` : "",
-      legacyRoot: rt.workspace ? `${rt.workspace}/tenant-east-gov/_conversations` : "",
-    }),
-    [rt.conversations, rt.workspace, tenantId],
   );
   /**
    * 项目记录已清、目录还在的会话，不能再挂在已消失的项目行下，
