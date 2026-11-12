@@ -68,6 +68,10 @@
   --brand: #9cc2f3;
   --brand-deep: #315fcb;
   --brand-soft: #e8efff;
+  /* 用户气泡贴着白画布：比画布深半档的冷灰，边线用分隔线色，字跟正文同色。 */
+  --user-bubble: #f4f7fb;
+  --user-bubble-border: #e6ecf6;
+  --user-bubble-ink: #1c2b45;
 
   /* ── 语义色 ── */
   --green: #35a87c;
@@ -151,6 +155,9 @@ html[data-theme="dark"] {
   --brand: #8fb4ff;
   --brand-deep: #a8c6ff;
   --brand-soft: #1b2740;
+  --user-bubble: #1a212c;
+  --user-bubble-border: #2b3442;
+  --user-bubble-ink: #e8edf7;
 
   --green: #4ec79a;
   --green-deep: #7bd9b5;
@@ -211,6 +218,9 @@ html[data-theme="dark"] {
     --brand: #8fb4ff;
     --brand-deep: #a8c6ff;
     --brand-soft: #1b2740;
+    --user-bubble: #1a212c;
+    --user-bubble-border: #2b3442;
+    --user-bubble-ink: #e8edf7;
 
     --green: #4ec79a;
     --green-deep: #7bd9b5;
@@ -1392,6 +1402,15 @@ code { font-family: var(--mono); }
 }
 .message { display: flex; gap: 10px; align-items: flex-start; }
 .message.user { justify-content: flex-end; position: relative; }
+/*
+ * 每轮助手区的身份行：机器人 + Cortex，挂在用户气泡下面、过程折叠体上面。
+ * 不挂在答案块里 —— 失败轮和还在跑的轮都没有答案，挂那儿就整轮看不见。
+ */
+.asst-identity {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 14px; font-weight: 650; color: var(--text-strong); line-height: 1;
+}
+.asst-identity .cortex-avatar { flex-shrink: 0; border-radius: 0; }
 /**
  * 用户消息上的「编辑」入口：hover 气泡才显形（默认隐藏，避免每轮都挂一行按钮）。
  * 样式复用答案操作栏的低对比常驻观感，但只在 hover/focus 时出现。
@@ -1411,15 +1430,19 @@ code { font-family: var(--mono); }
   border-radius: 13px; background: var(--surface-canvas); border: 1px solid #e7edf7; color: var(--ink-2);
   box-shadow: 0 3px 12px #284a8010;
 }
-/* 用户气泡对齐 WorkBuddy（asar src-BduJv2i0.css 实证）：
-   WorkBuddy 用户气泡 13px/19px，比助手正文（loose p 15px）小一号 —— 问句是
-   "引用"，答案才是正文。Cortex 对齐这个层级差：气泡 = root × 0.76
-   （level2 = 13px），行高 19px。之前写死 15px 与助手同大，用户反馈显大。 */
+/* 用户气泡：浅蓝卡片（2026-11-12 按用户要求恢复；11-04 对齐 WorkBuddy 时被改成透明右对齐文字）。
+   字号仍比助手正文小一号：气泡 = root × 0.76（level2 = 13px），行高 19px。
+   之前写死 15px 与助手同大，用户反馈显大。 */
 .message.user .message-content {
-  background: transparent; border: 0; box-shadow: none; color: var(--text-strong);
+  width: fit-content;
+  background: var(--user-bubble);
+  border: 1px solid var(--user-bubble-border);
+  box-shadow: none;
+  color: var(--user-bubble-ink);
   font-size: calc(var(--cb-md-root, 17.143px) * 0.76); line-height: 19px;
   font-weight: 400;
-  padding: 8px 0 8px 16px; border-radius: 0;
+  padding: 10px 14px;
+  border-radius: 13px;
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
   font-synthesis: none;
 }
@@ -4020,7 +4043,8 @@ body { min-width: 0; min-height: 560px; }
 /* ══════════════ 对话区撑满 ══════════════ */
 /* 阅读列已经限宽，消息不再各自再卡 1100/900。 */
 .conversation .message-content { max-width: 100%; }
-.conversation .message.user .message-content { max-width: 100%; }
+/* 气泡按内容收缩，长消息不超过阅读列的 88%，避免铺满整列。 */
+.conversation .message.user .message-content { max-width: min(88%, 720px); }
 /* 工具卡 / 错误卡 / 说明卡一律撑满容器 */
 .conversation .tool-call,
 .conversation .error-note,

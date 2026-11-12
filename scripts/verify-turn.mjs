@@ -1861,6 +1861,31 @@ check("源码里不再存在「已允许执行」文案（允许不留痕是结�
   assert.deepEqual(hits, []);
 });
 
+/* ══════════ 助手身份行：一轮一个，只在答案上 ══════════ */
+
+const turnViewSrc = fs.readFileSync(path.resolve("src/TurnView.tsx"), "utf8")
+  .replace(/\/\*[\s\S]*?\*\//g, " ")
+  .replace(/\/\/.*$/gm, " ");
+
+check("★ 身份行在用户消息之后、过程折叠体之前（没答案的失败轮也要有）", () => {
+  const userIdx = turnViewSrc.indexOf('className="message user"');
+  const idIdx = turnViewSrc.indexOf("<AssistantIdentity");
+  const processIdx = turnViewSrc.indexOf("turn-process");
+  assert.ok(userIdx > 0 && idIdx > userIdx, "身份行必须在用户消息之后");
+  assert.ok(processIdx > idIdx, "身份行必须在过程折叠体之前，不能等答案落地");
+  assert.equal(turnViewSrc.split("<AssistantIdentity").length - 1, 1, "一轮只能挂一次");
+  assert.ok(/variant="welcome"/.test(turnViewSrc), "必须复用 welcome 变体，不另引一张图");
+  assert.ok(/>Cortex</.test(turnViewSrc), "名字写死 Cortex");
+});
+
+check("★ 身份行不报时长、不报思考状态（那些归折叠体）", () => {
+  const start = turnViewSrc.indexOf("function AssistantIdentity");
+  assert.ok(start > 0, "找不到 AssistantIdentity");
+  const fn = turnViewSrc.slice(start, start + 400);
+  assert.ok(!/turnElapsed|phaseLabel|已处理|正在思考/.test(fn),
+    "身份行再报时长或思考状态，就会和折叠体 header 各说一套");
+});
+
 /* ── 收尾 ── */
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 项失败`);
