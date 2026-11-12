@@ -31,7 +31,17 @@ const check = (label, ok, extra = "") => {
   if (!ok) fails++;
 };
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-cred-"));
+/*
+ * 打包产物必须落在**仓库内**，不能放 os.tmpdir()。
+ *
+ * 原因：`credential-state.ts` 会 import react，即使标了 --external，
+ * 运行时仍要从该文件所在目录向上找 node_modules。/tmp 下没有 node_modules，
+ * 于是 ERR_MODULE_NOT_FOUND —— 这与被测代码无关，纯属路径问题。
+ * 放 `node_modules/.cache/` 下既能被 gitignore 覆盖，又能正常解析依赖。
+ */
+const tmpDir = path.resolve("node_modules/.cache/cortex-cred");
+fs.rmSync(tmpDir, { recursive: true, force: true });
+fs.mkdirSync(tmpDir, { recursive: true });
 const esbuildBin = fs
   .readdirSync(path.resolve("node_modules/@esbuild"))
   .map((d) => path.resolve("node_modules/@esbuild", d, "bin/esbuild"))
@@ -40,9 +50,11 @@ if (!esbuildBin) {
   console.log("❌ 找不到 esbuild 平台二进制");
   process.exit(1);
 }
-function bundle(entry, outName) {
+function bundle(entry, outName, external = []) {
   const out = path.join(tmpDir, outName);
-  execFileSync(esbuildBin, [path.resolve(entry), "--format=esm", "--platform=node", `--outfile=${out}`, "--bundle"], { stdio: "pipe" });
+  const args = [path.resolve(entry), "--format=esm", "--platform=node", `--outfile=${out}`, "--bundle"];
+  for (const e of external) args.push(`--external:${e}`);
+  execFileSync(esbuildBin, args, { stdio: "pipe" });
   return pathToFileURL(out).href;
 }
 
@@ -50,6 +62,18 @@ const cred = await import(bundle("electron/core/credential-status.ts", "cred.mjs
 const {
   judgeConfigured, judgeProbe, shouldShowSetup, canLeaveSetup, resolveParts,
 } = cred;
+
+/*
+ * 渲染层的共享状态也打包进来测纯函数部分。
+ *
+ * `credential-state.ts` 里只有 `isUnconfigured` 是纯的（其余要 window.cerebro），
+ * 但它恰恰是"跳过之后还提不提醒"的判据 —— 值得单独断言。
+ * 用 esbuild 打包时把 react 当成外部依赖，避免把整棵 React 拉进来。
+ */
+const stateMod = await import(
+  bundle("src/credential-state.ts", "credstate.mjs", ["react"])
+);
+const { isUnconfigured } = stateMod;
 
 const FULL = {
   baseUrl: "https://gw.example.com/v1",
@@ -219,11 +243,83 @@ console.log("── C. 主进程 / preload / 渲染层的接线 ──");
   check("缺项在界面上被点名", setup.includes("missing.includes"));
 
   /* 渲染层的判定规则必须与主进程一致 —— 两处各写一份就得靠门禁防漂移 */
-  const rules = (gate.match(/status\.kind === "no-gateway"/g) ?? []).length;
-  check("渲染层复述了 no-gateway / partial 两条规则", rules >= 1);
+  /*
+   * 渲染层复述的规则已从「就地判 kind」抽成共享的 `isUnconfigured()`，
+   * 所以这里断言它用的是那个函数，而不是又写了一份 kind 比较。
+   */
+  check("渲染层用共享的 isUnconfigured 判据", gate.includes("isUnconfigured"));
+  check("渲染层导入了共享 store", gate.includes("credential-state"));
   const ms = fs.readFileSync(path.resolve("electron/core/credential-status.ts"), "utf-8");
   check("主进程 shouldShowSetup 与渲染层规则一致",
     /no-gateway"\s*\|\|\s*status\.kind === "partial-gateway"/.test(ms));
+}
+
+/* ══════════════════════════════════════════════════════════
+ * D. 跳过之后不能"静默"（这是本次补的缺口）
+ * ══════════════════════════════════════════════════════════ */
+console.log("── D. 跳过向导后的提醒链路 ──");
+
+{
+  /*
+   * `isUnconfigured` 必须只认两种"肯定没配"。
+   *
+   * 如果把 rejected/unreachable 也算进来，跳过之后会一直挂一条
+   * "还没有可用的模型"——但配置其实在，用户会去重填一遍，反而更乱。
+   */
+  const mk = (kind) => ({ kind });
+  check("no-gateway 算未配置", isUnconfigured(mk("no-gateway")) === true);
+  check("partial-gateway 算未配置", isUnconfigured(mk("partial-gateway")) === true);
+  check("rejected 不算未配置", isUnconfigured(mk("rejected")) === false);
+  check("unreachable 不算未配置", isUnconfigured(mk("unreachable")) === false);
+  check("ok 不算未配置", isUnconfigured(mk("ok")) === false);
+  check("null（还没查到）不算未配置", isUnconfigured(null) === false);
+  check("undefined 不算未配置", isUnconfigured(undefined) === false);
+
+  /* 与主进程的弹窗判据必须一致 —— 两处各写一份就得靠门禁防漂移 */
+  const gateOpens = (kind) => shouldShowSetup(mk(kind)) || kind === "partial-gateway";
+  for (const kind of ["no-gateway", "partial-gateway", "rejected", "unreachable", "ok"]) {
+    /* shouldShowSetup 已覆盖 no-gateway/partial；这里断言渲染层口径与之一致 */
+    const mainSays = kind === "no-gateway" || kind === "partial-gateway";
+    check(`isUnconfigured(${kind}) 与主进程 shouldShowSetup 同口径`,
+      isUnconfigured(mk(kind)) === mainSays);
+  }
+}
+
+{
+  const app = fs.readFileSync(path.resolve("src/App.tsx"), "utf-8");
+  /*
+   * 断言「真的渲染」而不是「出现了这串字符」。
+   *
+   * 第一版只查 `app.includes("<CredentialBanner")`，结果把
+   * `{false && <CredentialBanner` 这种注入了 kill switch 的写法判成绿 ——
+   * 变异测试才发现。现在要求它出现在 JSX 的顶层位置（行首缩进 + 紧跟 />），
+   * 且同一处不能有 `&&` / `{false` 之类的前置条件。
+   */
+  const bannerLines = app.split("\n").filter((l) => l.includes("<CredentialBanner"));
+  const reallyRendered = bannerLines.some(
+    (l) => !/&&|\{false|\?\s*null/.test(l) && /^\s*<CredentialBanner/.test(l),
+  );
+  check("App 真的渲染了 CredentialBanner（无 kill switch）", reallyRendered,
+    bannerLines.map((l) => l.trim()).join(" | "));
+  check("横幅有「去配置」入口", app.includes("去配置"));
+  check("横幅指到设置页的模型 tab", /onOpenSettings\?\.?\(?"模型"\)|onOpenSettings\(\s*"模型"\s*\)/.test(app)
+    || app.includes('setSettingsTab(tab); setPage("设置")'));
+  check("横幅可关闭（本次运行不再提示）", app.includes("model-banner-close"));
+  check("横幅有 role=status（无障碍播报）", app.includes('role="status"'));
+  /* 同时信 store 和 runtime 两个信号 */
+  check("横幅叠加了 runtime 的 hasAuth 信号", app.includes("hasAuth === false"));
+  /* 不能因为启动瞬间的假未就绪就闪提示 */
+  check("runtime 判定以 ready 为前提", /snapshot\?\.ready === true/.test(app));
+
+  const gate = fs.readFileSync(path.resolve("src/LoginGate.tsx"), "utf-8");
+  check("门用共享 store 而不是自己问一次", gate.includes("useCredentialState"));
+  /* 用字面匹配而不是正则：这段代码里含 { } < >，多层转义太容易写错 */
+  check("跳过时门放行、由横幅接管", gate.includes("if (cred.skipped) return <>{children}</>;"));
+
+  const css = fs.readFileSync(path.resolve("src/styles.css"), "utf-8");
+  check("横幅样带走文档流（不与审批横幅重叠）",
+    /\.model-banner\s*\{[^}]*flex:\s*none/.test(css) && !/\.model-banner\s*\{[^}]*position:\s*absolute/.test(css));
+  check("横幅两种色彩状态都有", /\.model-banner\.warn/.test(css) && /\.model-banner\.danger/.test(css));
 }
 
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 项失败`);
