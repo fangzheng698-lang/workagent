@@ -1463,15 +1463,15 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   box-shadow: 0 3px 12px #284a8010;
 }
 /* 用户气泡：浅蓝卡片（2026-11-12 按用户要求恢复；11-04 对齐 WorkBuddy 时被改成透明右对齐文字）。
-   字号仍比助手正文小一号：气泡 = root × 0.76（level2 = 13px），行高 19px。
-   之前写死 15px 与助手同大，用户反馈显大。 */
+   字号与助手正文同档：root × 0.875（level2 = 15px），行高跟正文 22px。
+   曾收成 root × 0.76（13px），用户要求与左侧正文对齐后改回。 */
 .message.user .message-content {
   width: fit-content;
   background: var(--user-bubble);
   border: 1px solid var(--user-bubble-border);
   box-shadow: none;
   color: var(--user-bubble-ink);
-  font-size: calc(var(--cb-md-root, 17.143px) * 0.76); line-height: 19px;
+  font-size: calc(var(--cb-md-root, 17.143px) * 0.875); line-height: 22px;
   font-weight: 400;
   padding: 10px 14px;
   border-radius: 13px;
