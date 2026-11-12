@@ -37,6 +37,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { AccountState, AccountSummary } from "./bridge";
 import { CortexAvatar } from "./CortexAvatar";
 import { CredentialSetup } from "./CredentialSetup";
+import { isUnconfigured, useCredentialState } from "./credential-state";
 
 type Mode = "loading" | "claim" | "create" | "login" | "switch";
 
@@ -287,55 +288,55 @@ export function LoginGate({ children }: { children: React.ReactNode }) {
  * 跳过则记住"本次运行已跳过"，避免存储层反复弹。用 sessionStorage
  * 而不是 localStorage：下次启动仍要提醒一次，但不该在本次运行里反复打断。
  */
-const SKIP_KEY = "cortex:setup-skipped";
-
+/**
+ * 凭据门 —— 没有可用模型配置时先引导填写。
+ *
+ * ## 状态从共享 store 读，不自己问一次
+ *
+ * 原因见 `credential-state.ts`：向导、主区横幅、发送按钮三处必须看到
+ * **同一份**状态。各问一次的症状是"向导里刚配好，退出后横幅还挂着"——
+ * 因为横幅手里是旧快照。
+ *
+ * ## 什么时候拦、什么时候放行
+ *
+ *   · 用户点过"稍后配置"（`skipped`）→ **放行**，改由主区横幅提醒
+ *   · 没有可用配置且没跳过        → 拦在向导页
+ *   · 已配置 / 网络或 key 问题     → 放行（后者该去设置里换 key，不是重填）
+ */
 function CredentialGate({ children }: { children: React.ReactNode }) {
   const b = window.cerebro;
-  const [checking, setChecking] = useState(true);
-  const [needSetup, setNeedSetup] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    void (async () => {
-      let skipped = false;
-      try { skipped = sessionStorage.getItem(SKIP_KEY) === "1"; } catch { /* 隐私模式 */ }
-      if (skipped) { if (alive) setChecking(false); return; }
-      const r = await b?.credentialStatus?.().catch(() => null);
-      if (!alive) return;
-      setChecking(false);
-      if (!r) return;
-      /*
-       * 就地判，而不是 import 主进程的 shouldShowSetup ——
-       * 渲染层不能 import 主进程模块（会把 Node 依赖拖进浏览器包）。
-       * 规则很短，重复一份并在门禁里断言与主进程一致。
-       */
-      setNeedSetup(r.status.kind === "no-gateway" || r.status.kind === "partial-gateway");
-    })();
-    return () => { alive = false; };
-  }, [b]);
+  const cred = useCredentialState();
 
   const save = useCallback(
     async (cfg: { baseUrl: string; apiKey: string; model: string; providerId: string; api: "openai-completions" | "anthropic-messages" }) => {
       const next = await b?.saveSettings?.({ gateway: cfg }).catch(() => null);
       if (!next) return false;
-      setNeedSetup(false);
+      /* 配好了：清掉跳过标记，让下次启动重新判定 */
+      cred.configured();
+      void cred.refresh();
       return true;
     },
-    [b],
+    [b, cred],
   );
 
   const skip = useCallback(() => {
-    try { sessionStorage.setItem(SKIP_KEY, "1"); } catch { /* 隐私模式 */ }
-    setNeedSetup(false);
-  }, []);
+    cred.skip();
+  }, [cred]);
 
-  if (checking) {
+  if (cred.loading) {
     return (
       <div className="login-gate">
         <div className="login-card"><p className="muted-text">正在检查模型凭据…</p></div>
       </div>
     );
   }
-  if (needSetup) return <CredentialSetup onSave={save} onSkip={skip} />;
+  /*
+   * 跳过之后放行，不在这里挂横幅 —— 横幅属于主区（App），
+   * 因为用户可能在主区里切页面，横幅要跟着主区走而不是跟着门走。
+   */
+  if (cred.shouldWarn || (isUnconfigured(cred.status) && !cred.skipped)) {
+    if (cred.skipped) return <>{children}</>;
+    return <CredentialSetup onSave={save} onSkip={skip} />;
+  }
   return <>{children}</>;
 }

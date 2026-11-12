@@ -5,7 +5,7 @@ import {
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
   PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
   CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput, ListChecks, Globe,
-  LogOut,
+  LogOut, AlertCircle,
 } from "lucide-react";
 import type { Page } from "./data";
 import { usePiRuntime } from "./usePiRuntime";
@@ -33,6 +33,7 @@ import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
 import SchedulesPage from "./pages/SchedulesPage";
 import SettingsPage from "./pages/SettingsPage";
+import { isUnconfigured, useCredentialState } from "./credential-state";
 
 /**
  * id 是给自动化用的稳定锚点（e2e 靠 [data-nav] 驱动导航）。
@@ -1231,6 +1232,24 @@ export default function App() {
 
       {/* ══════ 主区域 ══════ */}
       <main className="main-area">
+        {/*
+          模型未配置横幅。
+          
+          ## 为什么跳过向导之后还要有这条
+          
+          用户在向导里点"稍后配置"后进入了主界面，但那时**发不出任何消息**。
+          没有这条横幅的话，他会以为已经能用了 —— 直到按下发送才撞墙，
+          而那时离"我刚才跳过了什么"已经很远。
+          
+          这条与 `confirm-banner` 是互斥的两种紧急提示：
+          审批需要人立刻回来（会话可能停在等确认），模型未配置是
+          持续状态、可以稍后。两者同时出现时审批优先（它在上面一层，
+          且宽度更窄居中），不会互相遮挡。
+        */}
+        <CredentialBanner
+          rt={rt}
+          onOpenSettings={(tab) => { setSettingsTab(tab); setPage("设置"); }}
+        />
         {confirmTarget && (page !== "新建任务" || confirmTarget.id !== activeConvId) && (
           <button
             type="button"
@@ -1875,3 +1894,91 @@ function ConversationRow({
   );
 }
 
+
+/**
+ * 模型未配置 / 连接异常 的常驻横幅。
+ *
+ * ## 两种状态、两种入口
+ *
+ *   · **未配置**（全空 / 缺项）→ 点"去配置"打开设置页的模型 tab。
+ *     不能切回向导页 —— 向导是门，跳过后它就卸载了，
+ *     所以这里提供一个**等价入口**（设置页里同样的四项表单）。
+ *
+ *   · **配置在但连不上 / 被拒** → 提示去检查地址或换 key。
+ *     这种情况下重开向导反而误导（用户会以为要重新填一遍）。
+ *
+ * ## 为什么用 snapshot 兜底而不是只信 store
+ *
+ * `credential-status` 的判定基于"配置里有没有值"，而 runtime 真正拿到
+ * 模型后 `snapshot.model.hasAuth` 才是"现在这把 key 到底行不行"。
+ * 两个信号叠加：store 说未配置 → 提示；store 说配置了但
+ * snapshot 说没凭据 → 说明配置没生效（例如写盘成功但没重启），
+ * 这是**最容易被忽略的一种**，也要提示。
+ */
+function CredentialBanner({
+  rt,
+  onOpenSettings,
+}: {
+  rt: ReturnType<typeof usePiRuntime>;
+  onOpenSettings: (tab: string) => void;
+}) {
+  const cred = useCredentialState();
+  const [dismissed, setDismissed] = useState(false);
+
+  /*
+   * 配置在、但运行时拿不到凭据 —— 配置没生效。
+   * 只在 runtime 真的起来过之后才判（`ready` 为真），
+   * 否则启动瞬间会闪一条假的"配置未生效"。
+   */
+  const runtimeSaysNoAuth =
+    rt.snapshot?.ready === true
+    && rt.snapshot.model != null
+    && rt.snapshot.model.hasAuth === false;
+
+  const unconfigured = isUnconfigured(cred.status);
+  if (dismissed) return null;
+  if (!unconfigured && !runtimeSaysNoAuth) return null;
+
+  const rejected = cred.status?.kind === "rejected" || cred.status?.kind === "unreachable";
+  const message = unconfigured
+    ? "还没有可用的模型，现在发消息会失败"
+    : rejected
+      ? (cred.status as { message?: string })?.message || "模型连接异常"
+      : "模型配置未生效，检查后重启运行时";
+
+  return (
+    <div className={`model-banner ${unconfigured ? "warn" : "danger"}`} role="status">
+      <AlertCircle size={15} />
+      <div className="model-banner-copy">
+        <b>{message}</b>
+        <small>
+          {unconfigured
+            ? "填好接口地址、API Key 和模型 ID 就能开始对话。"
+            : "已有配置，但当前运行时拿不到可用凭据。"}
+        </small>
+      </div>
+      <button
+        type="button"
+        className="model-banner-action"
+        onClick={() => {
+          /*
+           * 走设置页而不是重开向导：向导是门、跳过后已卸载。
+           * 设置页的模型 tab 有同样的四项，且能顺手改其他配置。
+           */
+          onOpenSettings?.("模型");
+        }}
+      >
+        去配置
+      </button>
+      <button
+        type="button"
+        className="model-banner-close"
+        title="本次运行不再提示"
+        aria-label="关闭提示"
+        onClick={() => setDismissed(true)}
+      >
+        <X size={13} />
+      </button>
+    </div>
+  );
+}
