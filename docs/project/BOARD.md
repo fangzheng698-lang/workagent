@@ -60,9 +60,17 @@
 | 路径审批 / 外部路径 | — | `verify-path-approval` / `verify-external-path` |
 | 外部浏览器（独立窗口 + 本机 CDP，与内置浏览器分开） | — | `verify-external-browser` |
 
+### 产品化下限（2026-11-12 补齐）
+
+| 功能 | 说明 | 门禁 |
+|---|---|---|
+| 首次运行凭据向导 | 无可用模型时整页引导，先测后存，缺项点名；账户门→凭据门串联 | `verify-credsetup` |
+| 暗色模式三档 | auto/light/dark；令牌化 1273 处色值（541 色 → 13 令牌） | `verify-theme` / `verify-themevisual` |
+| 压缩阈值可配置 | 四档 0/70/80/90；同一值下发 SDK 层与 L2，消除隐形第二触发点 | `verify-compact-pct` |
+| 动效降级总闸 | 全局 `animation/transition-duration` 压制 + spinner 白名单放慢 | `verify-reducedmotion` |
+
 ## 进行中 / 待办
 
-- **暗色模式**（差距文档 2.3 基础设施层，尚未开工）
 - **国际化（i18n）**
 - **长对话虚拟化**（渲染性能）
 - **数学公式渲染**
