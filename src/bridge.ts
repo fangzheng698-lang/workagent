@@ -309,6 +309,56 @@ export interface ContextBreakdown {
   compactionCount: number;
 }
 
+/**
+ * 凭据诊断视图（镜像 `electron/core/credential-status.ts` 的 CredentialStatus）。
+ *
+ * ⚠️ 与主进程是镜像关系，改字段必须两处同步 —— 不一致的症状是
+ * 向导里某个分支永远走不到，而不会有类型报错。
+ */
+export type CredentialStatusView =
+  | {
+      kind: "ok";
+      providerId: string;
+      model: string;
+      baseUrl: string;
+      source: "settings" | "env" | "env-local";
+    }
+  | { kind: "no-gateway"; message: string; action: "open-setup" }
+  | {
+      kind: "partial-gateway";
+      message: string;
+      missing: Array<"baseUrl" | "apiKey" | "model" | "providerId">;
+      action: "complete-form";
+    }
+  | { kind: "unreachable"; message: string; detail?: string; action: "check-url" }
+  | {
+      kind: "rejected";
+      message: string;
+      httpStatus?: number;
+      detail?: string;
+      action: "replace-key" | "top-up";
+    };
+
+/** `credentialStatus()` 的完整返回。 */
+export interface CredentialReport {
+  status: CredentialStatusView;
+  form: {
+    baseUrl: string;
+    model: string;
+    providerId: string;
+    api: ProviderApi;
+    hasKey: boolean;
+    /** 只有前 6 位 —— 让用户确认是哪把 key，但不回传全文。 */
+    keyHint: string;
+    sources: Record<"baseUrl" | "apiKey" | "model" | "providerId",
+      "settings" | "env" | "env-local" | null>;
+    /** 多项来自不同位置时为 true（界面要提示"注意改哪一处"）。 */
+    mixed: boolean;
+  };
+  settingsPath: string;
+  probe?: GatewayProbeResult;
+}
+
 export interface Settings {
   tenantId: string;
   conversationId: string;
@@ -833,6 +883,15 @@ export interface CerebroBridge {
 
   settings(): Promise<Settings>;
   saveSettings(patch: Partial<Settings>): Promise<Settings>;
+  /**
+   * 凭据诊断（首次运行向导的数据源）。
+   *
+   * `probe: true` 会真发一次最小请求判连通性；默认不发网络请求，
+   * 只翻译"各来源里有没有值"。启动期调用一律用默认值 ——
+   * 冷启动不该多等一个外部 RTT。
+   */
+  credentialStatus(opts?: { probe?: boolean }): Promise<CredentialReport>;
+
   /** 用传入的当前值直连网关测一次，不写设置、不影响运行中的会话。 */
   testGateway(cfg: {
     baseUrl: string;

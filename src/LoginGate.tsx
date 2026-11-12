@@ -1,5 +1,15 @@
 /**
- * 登录门 —— 本机账户的第一道关（ADR-0016 P2）。
+ * 登录门 —— 本机账户的第一道关（ADR-0016 P2），并串上凭据门。
+ *
+ * ## 两道门的顺序：账户 → 凭据
+ *
+ * 账户必须在前。会话目录按用户分区，没登录就没有"谁的会话"；
+ * 而模型配置是应用级（存 userData），换了账户也该复用同一份网关。
+ * 反过来的话，未登录用户会先被要求填 API Key，填完才发现还要建账户 ——
+ * 两次打断，第二次更没道理。
+ *
+ * 凭据门的判定见 `credential-status.ts` 的 `shouldShowSetup`：
+ * 只在**确定没有可用配置**时弹，拿不准一律不弹。
  *
  * ## 为什么是「门」而不是「页」
  *
@@ -26,6 +36,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { AccountState, AccountSummary } from "./bridge";
 import { CortexAvatar } from "./CortexAvatar";
+import { CredentialSetup } from "./CredentialSetup";
 
 type Mode = "loading" | "claim" | "create" | "login" | "switch";
 
@@ -123,8 +134,20 @@ export function LoginGate({ children }: { children: React.ReactNode }) {
     await run(() => b!.loginAccount({ id: selected, password: pw }));
   };
 
-  /* 主进程已登录 = 门已开。这里是"记住我"的等价物：本机账户本身就是可信的。 */
-  if (unlocked && (state?.activeUserId || state?.tenantMode)) return <>{children}</>;
+  /* 主进程已登录 = 账户门已开。这里是"记住我"的等价物：本机账户本身就是可信的。 */
+  const accountOpen = unlocked && (state?.activeUserId || state?.tenantMode);
+  if (accountOpen) {
+    /*
+     * 账户门之后是凭据门。用独立的子组件（`CredentialGate`）包一层，
+     * 而不是在这个组件里塞一堆凭据状态 —— 两者关注点完全不同，
+     * 混在一起会让"登录流程"和"配置流程"的状态互相干扰。
+     */
+    return (
+      <CredentialGate>
+        {children}
+      </CredentialGate>
+    );
+  }
 
   if (!state) {
     return (
@@ -250,4 +273,69 @@ export function LoginGate({ children }: { children: React.ReactNode }) {
       </div>
     </div>
   );
+}
+
+/**
+ * 凭据门 —— 没有可用模型配置时先引导填写。
+ *
+ * ## 判定一次就够，但要能重判
+ *
+ * 挂载时问一次主进程（不探测，避免冷启动多等一个 RTT）。
+ * 用户在向导里保存成功后不需要重判 —— 直接放行，因为保存链路
+ * 已经验证过四项齐全（`onSave` 返回 true 才走这一步）。
+ *
+ * 跳过则记住"本次运行已跳过"，避免存储层反复弹。用 sessionStorage
+ * 而不是 localStorage：下次启动仍要提醒一次，但不该在本次运行里反复打断。
+ */
+const SKIP_KEY = "cortex:setup-skipped";
+
+function CredentialGate({ children }: { children: React.ReactNode }) {
+  const b = window.cerebro;
+  const [checking, setChecking] = useState(true);
+  const [needSetup, setNeedSetup] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      let skipped = false;
+      try { skipped = sessionStorage.getItem(SKIP_KEY) === "1"; } catch { /* 隐私模式 */ }
+      if (skipped) { if (alive) setChecking(false); return; }
+      const r = await b?.credentialStatus?.().catch(() => null);
+      if (!alive) return;
+      setChecking(false);
+      if (!r) return;
+      /*
+       * 就地判，而不是 import 主进程的 shouldShowSetup ——
+       * 渲染层不能 import 主进程模块（会把 Node 依赖拖进浏览器包）。
+       * 规则很短，重复一份并在门禁里断言与主进程一致。
+       */
+      setNeedSetup(r.status.kind === "no-gateway" || r.status.kind === "partial-gateway");
+    })();
+    return () => { alive = false; };
+  }, [b]);
+
+  const save = useCallback(
+    async (cfg: { baseUrl: string; apiKey: string; model: string; providerId: string; api: "openai-completions" | "anthropic-messages" }) => {
+      const next = await b?.saveSettings?.({ gateway: cfg }).catch(() => null);
+      if (!next) return false;
+      setNeedSetup(false);
+      return true;
+    },
+    [b],
+  );
+
+  const skip = useCallback(() => {
+    try { sessionStorage.setItem(SKIP_KEY, "1"); } catch { /* 隐私模式 */ }
+    setNeedSetup(false);
+  }, []);
+
+  if (checking) {
+    return (
+      <div className="login-gate">
+        <div className="login-card"><p className="muted-text">正在检查模型凭据…</p></div>
+      </div>
+    );
+  }
+  if (needSetup) return <CredentialSetup onSave={save} onSkip={skip} />;
+  return <>{children}</>;
 }
