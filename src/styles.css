@@ -407,8 +407,37 @@ code { font-family: var(--mono); }
 .recent-item:hover .recent-when,
 .recent-item:hover > small:not(.recent-tag) { visibility: hidden; }
 .recent-item .recent-tag { margin-left: 0; }
-.recent-item.selected { background: var(--surface-subtle); color: var(--brand-deep); }
-.recent-item.selected .recent-title { color: var(--brand-deep); }
+/*
+ * 当前会话必须和白底侧栏拉开。surface-subtle 几乎贴白，扫一眼分不出是哪条。
+ * 浅色 #d6e4ff + 左侧色条；暗色在主题块里覆盖。悬停不把选中底洗掉。
+ */
+.recent-item.selected,
+.recent-item.selected:hover {
+  background: #d6e4ff;
+  color: var(--brand-deep);
+  font-weight: 600;
+  box-shadow: inset 3px 0 0 #4779f5;
+}
+.recent-item.selected .recent-title { color: var(--brand-deep); font-weight: 600; }
+.recent-item.selected .recent-when { color: var(--brand-deep); }
+.recent-item.selected .recent-more,
+.recent-item.selected:hover .recent-more { background: #d6e4ff; }
+html[data-theme="dark"] .recent-item.selected,
+html[data-theme="dark"] .recent-item.selected:hover,
+html[data-theme="dark"] .recent-item.selected .recent-more,
+html[data-theme="dark"] .recent-item.selected:hover .recent-more {
+  background: #2a3d66;
+  box-shadow: inset 3px 0 0 #8fb4ff;
+}
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) .recent-item.selected,
+  html:not([data-theme="light"]) .recent-item.selected:hover,
+  html:not([data-theme="light"]) .recent-item.selected .recent-more,
+  html:not([data-theme="light"]) .recent-item.selected:hover .recent-more {
+    background: #2a3d66;
+    box-shadow: inset 3px 0 0 #8fb4ff;
+  }
+}
 .recent-item.empty-group { width: 100%; color: var(--text-soft); }
 .recent-item.empty-group .recent-title { color: var(--text-muted); }
 .conv-hover-card {
@@ -3637,7 +3666,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   position: static; transform: none; display: grid; flex-shrink: 0;
   width: 20px; height: 20px; opacity: 1;
 }
-.recent-item.selected .recent-more { background: var(--surface-subtle); }
+.recent-item.selected .recent-more { background: #d6e4ff; }
 /*
  * 运行中是一枚星标，和日期占同一个槽。
  * 悬停只让出三点，星标留在三点左边，不能藏起来。
