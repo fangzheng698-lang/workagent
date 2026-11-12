@@ -3159,6 +3159,15 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   max-height: min(420px, 52vh); overflow: visible; margin: 0 0 10px;
   flex-shrink: 0;
   /*
+   * 与消息列 / composer 走同一条阅读宽（2026-11-12 用户截图：
+   * 消息列 832 居中、审批卡却通栏，上下割裂像两套布局）。
+   * 拖窄时跟 --conv-max，否则跟动态列宽，二者与 .conversation /
+   * .composer-wrap 完全一致。
+   */
+  max-width: var(--conv-max, var(--cb-chat-max-content-width, 832px));
+  margin-left: auto; margin-right: auto;
+  width: 100%;
+  /*
    * 技能草案的步骤预览和命令审批共用这张黄卡。
    * 外层不能裁：裁了会把步骤压成一条黄边，看起来像盖在输入框上。
    * 长内容只在卡片自己的步骤区里滚，按钮始终留在卡片底部。
