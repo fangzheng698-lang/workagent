@@ -129,14 +129,15 @@ check("正文容器用 --cb-md-root，段落仍是 0.875em，字体走系统栈"
   assert.doesNotMatch(css, /\.md-body\s*\{[^}]*Noto Sans SC/);
 });
 
-check("用户气泡是 root×0.76（level2=13px）浅蓝卡片，不是 15px 透明文字", () => {
-  /* 2026-11-12：按用户要求恢复浅蓝气泡（11-04 曾改透明右对齐）；
-     字号层级差保留：气泡比助手正文小一号，root×0.76。 */
+check("用户气泡与助手正文同档 root×0.875（level2=15px）浅蓝卡片", () => {
+  /* 2026-11-12：浅蓝气泡保留；字号按用户要求与左侧正文对齐，
+     不再用 root×0.76（13px）。 */
   const m = css.match(/\.message\.user \.message-content\s*\{([^}]+)\}/);
   assert.ok(m, "缺用户气泡规则");
-  assert.match(m[1], /font-size:\s*calc\(var\(--cb-md-root,\s*17\.143px\)\s*\*\s*0\.76\)/);
+  assert.match(m[1], /font-size:\s*calc\(var\(--cb-md-root,\s*17\.143px\)\s*\*\s*0\.875\)/);
+  assert.match(m[1], /line-height:\s*22px/);
   assert.match(m[1], /background:\s*var\(--user-bubble\)/);
-  assert.doesNotMatch(m[1], /font-size:\s*15px/);
+  assert.doesNotMatch(m[1], /\*\s*0\.76/);
 });
 
 check("对话列和输入框走动态列宽，拖拽覆盖仍优先", () => {
