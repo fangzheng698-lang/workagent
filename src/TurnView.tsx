@@ -35,7 +35,7 @@ import {
 } from "lucide-react";
 import type { ChatBlock } from "./usePiRuntime";
 import { BlockView, fmtDuration } from "./components";
-import { CortexAvatar } from "./CortexAvatar";
+import bearUrl from "./assets/cortex-bear.png";
 import { MessageBody } from "./Markdown";
 import { shortFile } from "./edit-group";
 import {
@@ -542,15 +542,16 @@ export function TurnView({
 }
 
 /**
- * 一轮答案的身份行：机器人 + 「Cortex」。
+ * 一轮的身份行：熊 + 「Cortex」。
  *
- * 复用 `CortexAvatar` 的 welcome 变体（只要机器人、不要方框），
- * 换图仍只改那一处 import。不报时长、不报思考状态 —— 那些归折叠体。
+ * 不走 `CortexAvatar`。那个组件是应用图标（侧栏、欢迎页、菜单都用它），
+ * 对话里换脸不应该把那些地方一起换掉。这张图只服务这一行。
+ * 不报时长、不报思考状态 —— 那些归折叠体。
  */
 function AssistantIdentity() {
   return (
     <div className="asst-identity">
-      <CortexAvatar size={22} variant="welcome" />
+      <img className="asst-mark" src={bearUrl} width={22} height={22} alt="" draggable={false} />
       <span>Cortex</span>
     </div>
   );

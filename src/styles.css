@@ -1410,7 +1410,10 @@ code { font-family: var(--mono); }
   display: flex; align-items: center; gap: 8px;
   font-size: 14px; font-weight: 650; color: var(--text-strong); line-height: 1;
 }
-.asst-identity .cortex-avatar { flex-shrink: 0; border-radius: 0; }
+.asst-mark {
+  flex-shrink: 0; display: block; width: 22px; height: 22px;
+  border-radius: 6px; object-fit: cover;
+}
 /**
  * 用户消息上的「编辑」入口：hover 气泡才显形（默认隐藏，避免每轮都挂一行按钮）。
  * 样式复用答案操作栏的低对比常驻观感，但只在 hover/focus 时出现。

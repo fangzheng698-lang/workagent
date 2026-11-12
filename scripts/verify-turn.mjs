@@ -1874,7 +1874,8 @@ check("★ 身份行在用户消息之后、过程折叠体之前（没答案的
   assert.ok(userIdx > 0 && idIdx > userIdx, "身份行必须在用户消息之后");
   assert.ok(processIdx > idIdx, "身份行必须在过程折叠体之前，不能等答案落地");
   assert.equal(turnViewSrc.split("<AssistantIdentity").length - 1, 1, "一轮只能挂一次");
-  assert.ok(/variant="welcome"/.test(turnViewSrc), "必须复用 welcome 变体，不另引一张图");
+  assert.ok(/cortex-bear\.png/.test(turnViewSrc), "身份行用熊图");
+  assert.ok(!/CortexAvatar/.test(turnViewSrc), "身份行不走应用图标，侧栏和欢迎页保持机器人");
   assert.ok(/>Cortex</.test(turnViewSrc), "名字写死 Cortex");
 });
 
