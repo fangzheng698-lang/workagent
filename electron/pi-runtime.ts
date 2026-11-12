@@ -170,6 +170,14 @@ import {
   DEFAULT_MEMORY_BUDGET_BYTES,
   type MemoryFact,
 } from "./plugins/enterprise/memory/memory-budget.js";
+import {
+  PROBATION_PROMOTE_HITS,
+  injectProbationMark,
+  probationExpired,
+  readProbationStatus,
+  removeProbationMark,
+  shouldPromoteProbation,
+} from "./core/skill-probation.js";
 import { skillNameFromPath, findPruneCandidates, summarizeUsage } from "./core/skill-usage.js";
 import { flywheelState, decideAdmission, archiveSkillDir, type FlywheelCandidate } from "./core/skill-flywheel.js";
 import { buildCompactionInstructions } from "./core/compaction-instructions.js";
@@ -1443,6 +1451,8 @@ export class PiRuntime {
   private turnSkillHits: string[] = [];
   /** 本轮 skill_manage 签发的 SKILL.md 绝对路径。没签发的技能库写入一律拒绝。 */
   private skillWriteGrants = new Set<string>();
+  /** 本轮经 skill_manage create 新建的技能路径（落盘时打试用期标记用）。 */
+  private skillSedimentNewborn = new Set<string>();
   /** 本轮已经自己写成技能。收尾不再用次数门槛补一张确认卡。 */
   private turnSelfSedimented = false;
   /** 技能使用统计（懒建，工作区就绪后才有落点）。 */
@@ -2861,6 +2871,7 @@ export class PiRuntime {
           if (skillName) {
             this.turnSkillHits.push(skillName);
             this.skillUsage?.recordHit(skillName, p, this.skillDomains);
+            this.promoteSkillOnHit(skillName);
           }
         }
         this.emit({ type: "tool-start", callId, tool, arg });
@@ -6580,6 +6591,17 @@ export class PiRuntime {
 
     if (!markdown.trim()) return { ok: false, stage: "source", error: "SKILL.md 内容为空" };
 
+    /**
+     * 对话内沉淀（generated = skill-draft 确认卡产物）也走试用期。
+     *
+     * 与 skill_manage 主路径同一规则：沉淀 ≠ 生效。市场/git 导入不打标
+     * ——那是用户显式选择安装的技能，本来就带人工确认。
+     */
+    let finalMarkdown = markdown;
+    if (req.source === "generated") {
+      finalMarkdown = injectProbationMark(markdown);
+    }
+
     // 如果前面已经审过目录（含附属脚本），把 markdown 的审查合并进来
     const fromMd = auditContentForSkill(markdown, req.name);
     const mergedAudit = audit ? mergeAudits([audit, fromMd]) : fromMd;
@@ -6594,7 +6616,7 @@ export class PiRuntime {
     const r = installSkill({
       skillsRoot: this.skillsRoot(),
       name: req.name,
-      markdown,
+      markdown: finalMarkdown,
       confirmed: true,        // 上面的闸已经做过确认判定
       trust,
     });
@@ -6607,7 +6629,7 @@ export class PiRuntime {
      * 读不回来按 write 失败处理 —— rename 竞态/磁盘满可能留下半个文件，
      * 只查"存在"发现不了截断损坏。
      */
-    if (r.file && !verifyWrittenFile(r.file, markdown, (p) => {
+    if (r.file && !verifyWrittenFile(r.file, finalMarkdown, (p) => {
       try { return fs.readFileSync(p, "utf-8"); } catch { return null; }
     })) {
       return { ok: false, stage: "write", error: "写入后回读不一致（可能磁盘故障），技能未生效", audit: mergedAudit, changed: false, application: "failed" };
@@ -6775,7 +6797,24 @@ export class PiRuntime {
     const loader = this.resourceLoader;
     if (!loader) return [];
     const res = loader.getSkills();
-    return ((res?.skills ?? []) as CatalogSkill[]).filter((s) => Boolean(s?.name));
+    /**
+     * 试用期标注：带 x-cortex-probation 标记的技能不进常驻目录。
+     *
+     * 每个文件读一次 frontmatter（前 400 字符），技能库几十个量级、
+     * 每轮一次，开销可忽略。没有批量缓存是因为落盘/转正随时发生，
+     * 缓存会让"刚转正的技能下一轮才可见"变成"重启才可见"。
+     */
+    return ((res?.skills ?? []) as CatalogSkill[])
+      .filter((s) => Boolean(s?.name))
+      .map((s) => {
+        if (!s.filePath) return s;
+        try {
+          const head = fs.readFileSync(s.filePath, "utf-8").slice(0, 400);
+          return readProbationStatus(head).probation ? { ...s, onProbation: true } : s;
+        } catch {
+          return s;
+        }
+      });
   }
 
   capabilityServerList(): CatalogMcpServer[] {
@@ -9761,16 +9800,63 @@ export class PiRuntime {
   }
 
   /**
+   * 命中驱动的试用期转正。
+   *
+   * 命中数来自跨会话聚合（不是本会话快照）：试用期技能可能是在另一条
+   * 会话里沉淀的，按单会话统计会让"第一次复用"永远凑不齐 2 次。
+   * read 本身必计 1 次；聚合数已经含它，所以这里直接比较。
+   */
+  private promoteSkillOnHit(skillName: string): void {
+    try {
+      const root = this.skillsRoot();
+      const file = path.join(root, skillName, "SKILL.md");
+      if (!fs.existsSync(file)) return;
+      const status = readProbationStatus(fs.readFileSync(file, "utf-8"));
+      if (!status.probation) return;
+      const hits = this.skillUsage?.aggregate().usages.find((u) => u.name === skillName)?.hits ?? 1;
+      if (!shouldPromoteProbation(hits)) return;
+      const promoted = removeProbationMark(fs.readFileSync(file, "utf-8"));
+      fs.writeFileSync(file, promoted, "utf-8");
+      this.skillSedimentNewborn.delete(path.resolve(file));
+      void this.resourceLoader?.reload().catch(() => undefined);
+      this.emit({ type: "notice", text: `技能「${skillName}」被第 ${hits} 次复用，已转正进入常驻目录。` });
+    } catch {
+      /* 转正失败不影响本轮对话 */
+    }
+  }
+
+  /**
+   * 用户手动转正（技能面板按钮）。pin 语义：立即生效，不等复用次数。
+   */
+  promoteSkill(name: string): { ok: boolean; error?: string } {
+    try {
+      const file = path.join(this.skillsRoot(), name, "SKILL.md");
+      if (!fs.existsSync(file)) return { ok: false, error: "技能不存在" };
+      const raw = fs.readFileSync(file, "utf-8");
+      if (!readProbationStatus(raw).probation) return { ok: false, error: "该技能不在试用期" };
+      fs.writeFileSync(file, removeProbationMark(raw), "utf-8");
+      void this.resourceLoader?.reload().catch(() => undefined);
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+  }
+
+  /**
    * 启动时整理一次技能。
    *
    * 14 天未用只记过期，30 天未用才搬到归档目录。
    * 不删除。从未用过的新技能不动，避免把刚建立的骨架收走。
+   * 试用期技能另有到期线：进入试用超过 PROBATION_EXPIRY_DAYS 天且
+   * 零命中就归档——那是"沉淀了但从没被复用过"的死重，比普通
+   * 技能的 30 天线更严格（试用期本来就是观察期）。
    */
   curateSkills(): { stale: string[]; archived: string[] } {
     const root = this.skillsRoot();
     if (!root || !fs.existsSync(root)) return { stale: [], archived: [] };
     const archiveRoot = path.join(root, ".archive");
     const usage = new Map((this.skillUsage?.aggregate().usages ?? []).map((u) => [u.name, u.lastHitAt]));
+    const hits = new Map((this.skillUsage?.aggregate().usages ?? []).map((u) => [u.name, u.hits]));
     const skills = fs.readdirSync(root, { withFileTypes: true })
       .filter((d) => d.isDirectory() && d.name !== ".archive")
       .map((d) => ({
@@ -9789,10 +9875,30 @@ export class PiRuntime {
     } catch (e) {
       console.warn(`[skill-curation] 归档失败：${(e as Error).message}`);
     }
-    if (plan.stale.length || archived.length) {
-      console.log(`[skill-curation] 过期 ${plan.stale.length}，归档 ${archived.length}`);
+    /** 试用期到期归档（零命中才收）。 */
+    const probationArchived: string[] = [];
+    try {
+      for (const s of skills) {
+        if (archived.includes(s.dir)) continue;
+        const file = path.join(s.dir, "SKILL.md");
+        if (!fs.existsSync(file)) continue;
+        const st = readProbationStatus(fs.readFileSync(file, "utf-8"));
+        if (!st.probation) continue;
+        if (probationExpired(st.since, hits.get(s.name) ?? 0)) {
+          const dest = archiveSkillDir(root, s.name);
+          if (dest) {
+            probationArchived.push(s.name);
+            console.log(`[skill-probation] 试用期到期零命中，已归档：${s.name}`);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn(`[skill-probation] 到期归档失败：${(e as Error).message}`);
     }
-    return { stale: plan.stale, archived };
+    if (plan.stale.length || archived.length || probationArchived.length) {
+      console.log(`[skill-curation] 过期 ${plan.stale.length}，归档 ${archived.length}，试用期到期 ${probationArchived.length}`);
+    }
+    return { stale: plan.stale, archived: [...archived, ...probationArchived] };
   }
 
   /** 日记面板数据：最近 2 天的文件内容（新的在前）。 */
@@ -9847,6 +9953,8 @@ export class PiRuntime {
       };
     }
     this.skillWriteGrants.add(path.resolve(file));
+    /** 新建即入试用期：write 落盘时按这个集合打 x-cortex-probation 标记。 */
+    this.skillSedimentNewborn.add(path.resolve(file));
     return { ok: true, dir, file, template: this.skillSedimentTemplate(safe) };
   }
 
@@ -9901,7 +10009,11 @@ export class PiRuntime {
    * 没拿到 skill_manage 许可就拒绝。拿到许可也要过结构、质量和安全评审，
    * 不过就 block，不把半成品写进下次会当指令用的技能库。
    */
-  admitSkillWrite(tool: string, filePath: string, content: string): { ok: true } | { ok: false; error: string } {
+  /**
+   * 技能写入准入。返回 content 改写时（新技能打试用期标记），调用方
+   * 必须把改写后的全文写回 input.content，否则落盘的是未标记版本。
+   */
+  admitSkillWrite(tool: string, filePath: string, content: string): { ok: true; content?: string } | { ok: false; error: string } {
     const resolved = path.resolve(filePath);
     const root = path.resolve(this.skillsRoot());
     if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) return { ok: true };
@@ -9919,9 +10031,25 @@ export class PiRuntime {
     if (!/^agent_created:\s*true\s*$/m.test(content)) {
       return { ok: false, error: "frontmatter 必须保留 agent_created: true，否则下次不能再修改这个技能。" };
     }
+    /**
+     * 新建技能落盘时打试用期标记。
+     *
+     * 沉淀 ≠ 生效：首次成功只是"候选做法"，不进常驻目录。真正被复用
+     * （read ≥2 次或用户手动转正）才进入 available_skills。在这里改写
+     * 全文、由 gateSkillWrite 写回 input.content 是唯一可靠的注入点——
+     * 模型自己写正文时不会带这个键，等它写完再补就要二次 IO。
+     *
+     * modify（改已有技能）不打标：试用期状态由盘上现有 frontmatter
+     * 继承，命中时的 promoteSkillOnHit 会负责校正。
+     */
+    const isNewborn = this.skillSedimentNewborn.has(resolved);
+    const finalContent = isNewborn && tool === "write"
+      ? injectProbationMark(content)
+      : content;
+    if (isNewborn) this.skillSedimentNewborn.delete(resolved);
     this.turnSelfSedimented = true;
     void this.resourceLoader?.reload().catch(() => undefined);
-    return { ok: true };
+    return { ok: true, content: finalContent === content ? undefined : finalContent };
   }
 
   private locateAgentSkill(name: string):
@@ -9989,8 +10117,12 @@ export class PiRuntime {
       return { block: true, reason: "无法预览 edit 后的技能全文，已拒绝写入。改用 write 覆盖整份 SKILL.md。" };
     }
     const admitted = this.admitSkillWrite(tool, resolved, next);
-    if (admitted.ok) return undefined;
-    return { block: true, reason: admitted.error };
+    if (!admitted.ok) return { block: true, reason: admitted.error };
+    /** 新建技能的试用期标记在这里写回，与 path-guard 改写 input.path 同一机制。 */
+    if (typeof admitted.content === "string" && tool === "write") {
+      input.content = admitted.content;
+    }
+    return undefined;
   }
 
   /** 用即将执行的替换预览全文。匹配失败就拒绝，不把半份技能写进去。 */
@@ -12295,6 +12427,7 @@ export class PiRuntime {
     this.turnToolCalls = [];
     this.turnSkillHits = [];
     this.skillWriteGrants.clear();
+    this.skillSedimentNewborn.clear();
     this.turnSelfSedimented = false;
     this.turnAssistantText = "";
     this.turnAborted = false;

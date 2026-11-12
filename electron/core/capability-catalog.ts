@@ -18,6 +18,15 @@ export interface CatalogSkill {
   description: string;
   filePath?: string;
   disableModelInvocation?: boolean;
+  /**
+   * 试用期技能（skill_manage 新沉淀、尚未被复用转正）。
+   *
+   * true = 不进常驻目录（renderSkillCatalog 过滤掉），但 capability_search
+   * 仍能搜到——试用期技能若连搜索都不参与，就永远等不到第一次命中，
+   * 转正机制死锁。数据流上常驻目录与搜索共用 capabilitySkillList()，
+   * 所以过滤发生在各自渲染函数里，而不是数据源上。
+   */
+  onProbation?: boolean;
 }
 
 export interface CatalogMcpServer {
@@ -92,7 +101,7 @@ export function selectSkillCatalog(
   pinned: readonly string[] = [],
   limit = SKILL_CATALOG_LIMIT,
 ): { shown: CatalogSkill[]; omitted: number } {
-  const visible = skills.filter((s) => s.name && !s.disableModelInvocation);
+  const visible = skills.filter((s) => s.name && !s.disableModelInvocation && !s.onProbation);
   const pin = new Set(pinned);
   const ranked = [...visible].sort((a, b) => {
     const ap = pin.has(a.name) ? 0 : 1;
