@@ -188,6 +188,52 @@ export async function launchApp(opts = {}) {
   });
 
   const page = await app.firstWindow();
+
+  /**
+   * ★ 页面报错必须**当场收集**，而且不能让门禁变绿。
+   *
+   * ## 为什么加（2026-11-12 白屏事故）
+   *
+   * 那天 App 首次渲染抛 `Cannot access 'dedupedConvs' before initialization`
+   * （const 暂时性死区，tsc 检查不出来），React 挂载失败 → 整页白。
+   * 而 harness 的就绪判据只问 `snapshot()`：页面崩了，这个调用永远等不到，
+   * 轮询跑满 120 秒后 `ready=false`，调用方统一 `c.skip("运行时未就绪")`
+   * —— **门禁报告里显示"跳过"，而不是"失败"**。
+   *
+   * 于是"白屏"在这个仓库里是可重复交付的绿。这条把页面异常抬成硬失败：
+   * 只要渲染进程抛过错，`launchApp` 直接抛异常，调用方的 skip 分支走不到。
+   *
+   * ## 只收集、不立即抛
+   *
+   * 报错可能发生在 `firstWindow()` 之前，也可能在 ready 之后由某个交互触发；
+   * 统一在 `launchApp` 末尾与轮询循环里检查，报错信息带 `sourceId:line`，
+   * 使用者不用再靠猜（那天没有这行日志，排查绕了四小时）。
+   */
+  const pageErrors = [];
+  const isIgnorable = (text) => {
+    const t = String(text || "");
+    return (
+      /* 空 window.cerebro 时登录门自己会处理，不属缺陷 */
+      t.includes("Error invoking remote method") ||
+      /* CSP 提示是打包态已知项，不是崩溃 */
+      t.includes("Electron Security Warning") ||
+      /* 无网关时的显式降级提示 */
+      t.includes("模型运行时未就绪")
+    );
+  };
+  page.on("pageerror", (err) => {
+    const text = err?.message || String(err);
+    if (!isIgnorable(text)) pageErrors.push(`[pageerror] ${text}`);
+  });
+  page.on("console", (msg) => {
+    if (msg.type() !== "error") return;
+    const text = msg.text();
+    if (isIgnorable(text)) return;
+    const loc = msg.location?.() ?? {};
+    const where = loc.url ? ` (${loc.url.split("/").pop()}:${loc.lineNumber ?? "?"})` : "";
+    pageErrors.push(`[console.error] ${text}${where}`);
+  });
+
   await page.waitForLoadState("domcontentloaded");
 
   /**
@@ -223,8 +269,25 @@ export async function launchApp(opts = {}) {
       /* 两个条件都要：workspace 说明目录建好了，isReady 说明模型能跑。 */
       return Boolean(s?.workspace) && (s?.runtimeReady ?? s?.isReady) !== false;
     }).catch(() => false);
+    /**
+     * 轮询里也要看：页面已经报错就立刻停，不用陪着等满 120 秒。
+     * 抛出去比"超时后 skip"有价值得多 —— 后者会被读成环境问题。
+     */
+    if (pageErrors.length > 0) {
+      await app.close().catch(() => {});
+      throw new Error(
+        `渲染进程报错，应用不可能正常使用（不是环境问题，是代码缺陷）：\n  - ${pageErrors.join("\n  - ")}`,
+      );
+    }
     if (ready) break;
     await page.waitForTimeout(2000);
+  }
+  /* ready 也可能在报错同时成立：先判报错，硬失败优先于"能用" */
+  if (pageErrors.length > 0) {
+    await app.close().catch(() => {});
+    throw new Error(
+      `渲染进程报错，应用不可能正常使用（不是环境问题，是代码缺陷）：\n  - ${pageErrors.join("\n  - ")}`,
+    );
   }
 
   const ws = ready
