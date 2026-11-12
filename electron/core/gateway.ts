@@ -34,8 +34,14 @@ export interface GatewayConfig {
   api?: "openai-completions" | "anthropic-messages";
 }
 
-/** 解析 .env.local（极简实现，不引依赖：只要 KEY=VALUE + # 注释）。 */
-function readEnvLocal(root: string): Record<string, string> {
+/**
+ * 解析 .env.local（极简实现，不引依赖：只要 KEY=VALUE + # 注释）。
+ *
+ * 导出是给凭据诊断用的：向导要在**不启动 runtime** 的情况下判断
+ * ".env.local 里有没有配好"，所以需要直接读这个文件。
+ * 判定逻辑不能靠 `resolveGateway` 的话就绕不出"必须建 runtime"的循环。
+ */
+export function readEnvLocal(root: string): Record<string, string> {
   const p = path.join(root, ".env.local");
   if (!fs.existsSync(p)) return {};
   const out: Record<string, string> = {};
@@ -58,6 +64,35 @@ function readEnvLocal(root: string): Record<string, string> {
  *        注意 override 是**整体替换**某一项：baseUrl 覆盖不影响从 env 来的 apiKey，
  *        各字段独立取值。
  */
+/**
+ * 找到 `.env.local` 所在目录并读出内容（找不到就返回空对象）。
+ *
+ * 候选顺序与 `PiRuntime.projectRootForEnv` 保持一致 —— 两处不一致会导致
+ * "runtime 说配好了、向导说没配"这类自相矛盾。这里把顺序集中一处，
+ * runtime 那边继续用自己的私有实现（它还要返回目录本身），但顺序写在
+ * 下面这份文档里，改一处必须同步另一处。
+ *
+ * 顺序：appPath（开发时的项目根）→ resourcesPath（打包后的可替换位置）→ cwd。
+ */
+export function envLocalCandidates(appPath?: string, resourcesPath?: string): string[] {
+  const out: string[] = [];
+  if (appPath) out.push(appPath);
+  if (resourcesPath) out.push(resourcesPath);
+  out.push(process.cwd());
+  return out;
+}
+
+export function readEnvLocalFrom(candidates: string[]): Record<string, string> {
+  for (const dir of candidates) {
+    try {
+      if (fs.existsSync(path.join(dir, ".env.local"))) return readEnvLocal(dir);
+    } catch {
+      /* 不可读就试下一个 */
+    }
+  }
+  return {};
+}
+
 export function resolveGateway(
   root: string,
   override?: Partial<GatewayConfig> | null,

@@ -166,7 +166,13 @@ import { probeDocker, probeImage, describeIsolation } from "./core/sandbox-exec.
 import { DEFAULT_SANDBOX_CONFIG } from "./core/sandbox-policy.js";
 import { runGoalCheck } from "./plugins/enterprise/goal-check.js";
 import { GoalObserveStore } from "./plugins/enterprise/goal-observe.js";
-import { gatewaySignature, type GatewayConfig } from "./core/gateway.js";
+import {
+  envLocalCandidates,
+  gatewaySignature,
+  readEnvLocalFrom,
+  type GatewayConfig,
+} from "./core/gateway.js";
+import { judgeConfigured, judgeProbe } from "./core/credential-status.js";
 import { probeGateway } from "./core/gateway-probe.js";
 
 /**
@@ -2377,6 +2383,93 @@ app.whenReady().then(async () => {
   });
 
   /* ─────────── L2 阈值主动压缩 ─────────── */
+
+  /**
+   * 凭据诊断 —— 首次运行向导的唯一数据源。
+   *
+   * ## 为什么不能只看 runtime 有没有报错
+   *
+   * runtime 只有在**建会话之后**才会探测（`pi-runtime.ts:2521` 的自检），
+   * 而首次运行向导要在**建会话之前**就决定弹不弹。所以这里直接读
+   * 各来源的原始值做判定，不依赖 runtime 状态。
+   *
+   * ## 三层来源都要读
+   *
+   *   1. `settings.gateway` —— 设置页 / 向导保存的
+   *   2. 进程环境变量 —— 用户自己 `export` 的，或应用启动时从 .env.local 灌的
+   *   3. `.env.local` —— 开发者手动放的
+   *
+   * 只读第一层会漏掉"用户用 .env.local 已经配好了"的情况，于是每次启动
+   * 都弹向导；只读环境变量又会漏掉".env.local 存在但这次没启动过"的情况。
+   *
+   * ## 为什么 `probe: true` 才发网络请求
+   *
+   * 这个 IPC 会在渲染层启动时调一次。默认不探测 —— 启动期打一次外部请求
+   * 会让冷启动多等一个 RTT，而且公司内网环境可能一直超时。
+   * 向导里的"测试连接"按钮显式传 `probe: true`。
+   */
+  ipcMain.handle(
+    "cerebro:credentials:status",
+    async (_e, opts?: { probe?: boolean }) => {
+      const env = {
+        baseUrl: process.env.CEREBRO_LLM_BASE_URL,
+        apiKey: process.env.CEREBRO_LLM_API_KEY,
+        model: process.env.CEREBRO_LLM_MODEL,
+        providerId: process.env.CEREBRO_LLM_PROVIDER_ID,
+      };
+      /* .env.local 的候选顺序与 PiRuntime.projectRootForEnv 一致（见 gateway.ts 注释） */
+      const fileEnv = readEnvLocalFrom(
+        envLocalCandidates(
+          (() => { try { return app.getAppPath(); } catch { return undefined; } })(),
+          process.resourcesPath,
+        ),
+      );
+      const { status, resolved } = judgeConfigured({
+        settings: settings.gateway ?? null,
+        env,
+        fileEnv,
+      });
+
+      const base = {
+        status,
+        /** 回填表单用（**不含**完整 key，只给"已填"标记与前缀）。 */
+        form: {
+          baseUrl: resolved.values.baseUrl,
+          model: resolved.values.model,
+          providerId: resolved.values.providerId,
+          api: settings.gateway?.api ?? "openai-completions",
+          hasKey: !!resolved.values.apiKey,
+          /** 只回前 6 位，让用户确认"是不是这把 key"，但不泄露全文。 */
+          keyHint: resolved.values.apiKey ? `${resolved.values.apiKey.slice(0, 6)}…` : "",
+          sources: resolved.sources,
+          mixed: resolved.mixed,
+        },
+        /** 设置文件路径，界面上可"在 Finder 中显示"。 */
+        /* 设置文件路径：界面上"在 Finder 中显示"用。取值方式与 settings-store 的 FILE 一致 */
+        settingsPath: path.join(app.getPath("userData"), "cerebro-settings.json"),
+      };
+
+      if (!opts?.probe || status.kind !== "ok") return base;
+
+      /* 只在不缺项时探测；缺项时探测结果没有信息量 */
+      const probe = await probeGateway({
+        baseUrl: resolved.values.baseUrl,
+        apiKey: resolved.values.apiKey,
+        model: resolved.values.model,
+        providerId: resolved.values.providerId,
+        api: (settings.gateway?.api ?? "openai-completions"),
+      });
+      return {
+        ...base,
+        status: judgeProbe({
+          ok: probe.ok,
+          httpStatus: probe.status ?? undefined,
+          detail: probe.detail ?? probe.message,
+        }),
+        probe,
+      };
+    },
+  );
 
   /**
    * 设置 L2 阈值（1..100，0 = 关闭）。
