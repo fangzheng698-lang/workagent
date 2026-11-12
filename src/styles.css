@@ -347,6 +347,13 @@ code { font-family: var(--mono); }
   transition: background .15s, color .15s;
 }
 .nav-item:hover, .recent-item:hover { background: var(--surface-canvas); }
+/**
+ * 「新建任务」高亮时按钮本身就是渐变蓝胶囊，再吃全局 focus-visible
+ * 的 3px #b9d1ff 外环 + 2px offset（露出白底缝隙），视觉上就成了
+ * "双层描边"。导航项用 active 底色即可表达焦点态，键盘 Tab 导航
+ * 不受影响（focus-visible 环只在纯键盘场景还有意义时才全局保留）。
+ */
+.nav-item:focus-visible { outline: none; }
 .nav-item.active { color: var(--text-on-dark); background: linear-gradient(110deg, #477fff, #5b6cf6); font-weight: 600;
   box-shadow: 0 5px 12px #4b77f530; }
 .nav-item.active .nav-ic { background: var(--surface-canvas-a); color: var(--text-on-dark); }
