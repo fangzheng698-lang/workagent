@@ -320,6 +320,7 @@ import {
   CEREBRO_WORKSPACE,
   LEGACY_DEFAULT_TENANT,
   isUnder,
+  resolveExistingWorkspace,
   resolvePathStrict,
   sessionWorkspace,
   type WorkspaceContext,
@@ -1753,7 +1754,14 @@ export class PiRuntime {
 
   /** 会话工作区绝对路径。未配置时为 ""（调用方必须拒绝）。 */
   get workspace(): string {
-    return sessionWorkspace(this.wctx);
+    /**
+     * 已存在会话走 `resolveExistingWorkspace`：personal 模式下同一 id
+     * 可能真实落在旧兜底租户（tenant-east-gov），按 sessionWorkspace 的
+     * ⓪ 分支盲算 local 会新建一个空目录 —— 「已切换到会话」但右侧空白、
+     * 每点一次多一个空壳（2026-11-12 实测）。新会话两处都不存在时该函数
+     * 原样返回正常落点，行为不变；`||` 只是防御性兜底（理论上恒命中）。
+     */
+    return resolveExistingWorkspace(this.wctx) || sessionWorkspace(this.wctx);
   }
 
   /**
@@ -2069,7 +2077,14 @@ export class PiRuntime {
   }
 
   async start(): Promise<void> {
-    const ws = sessionWorkspace(this.wctx);
+    /**
+     * 与 `get workspace` 同源：已存在会话优先解析到真实落点。
+     *
+     * 直接用 sessionWorkspace 的返回值 mkdir，会在 local 下凭空造出
+     * 空壳目录（历史读不到、每点一次多一个）。resolveExistingWorkspace
+     * 对「两处都不存在」的新会话原样回落，mkdir 行为不变。
+     */
+    const ws = resolveExistingWorkspace(this.wctx) || sessionWorkspace(this.wctx);
     if (!ws) {
       // personal profile 下 workspace 只缺会话 id（tenantId 可空）；
       // 企业语义（显式传了租户）才要求两者齐备。
@@ -3897,7 +3912,8 @@ export class PiRuntime {
             .join("\n");
           const decision = shouldSpill({ toolName, text });
           if (!decision.spill) return;
-          const ws = sessionWorkspace(this.wctx);
+          /* 与 get workspace 同源：溢写要落进真实落点，不能造新目录 */
+          const ws = resolveExistingWorkspace(this.wctx);
           if (!ws) return;
           const callId = (event as { toolCallId?: string }).toolCallId ?? "";
           const argsSummary = JSON.stringify((event as { input?: unknown }).input ?? {}).slice(0, 80);
@@ -4340,7 +4356,7 @@ export class PiRuntime {
       this.approvalRules,
       tool,
       ruleValue,
-      this.wctx ? sessionWorkspace(this.wctx) || null : null,
+      this.wctx ? resolveExistingWorkspace(this.wctx) || null : null,
     );
     if (byRule && byRule.action === "deny") {
       this.turnAudit.shellBlocked++;
@@ -13205,7 +13221,11 @@ export function readConversationHistory(input: {
   conversationId: string;
   projectRoot?: string;
 }): HistoryMessage[] {
-  const ws = sessionWorkspace({
+  /**
+   * 与 get workspace 同源：personal 模式下旧租户会话的历史必须读真实落点，
+   * 否则点侧栏旧会话「已切换」却读不到任何消息（右侧空白）。
+   */
+  const ws = resolveExistingWorkspace({
     tenantId: input.tenantId,
     conversationId: input.conversationId,
     projectRoot: input.projectRoot,
