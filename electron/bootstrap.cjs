@@ -148,11 +148,33 @@ try {
  *
  * 所以做成可关闭：真冲突很少见，而"起不来"是致命的。
  */
-if (process.env.CEREBRO_ALLOW_MULTI_INSTANCE !== "1") {
-  if (!app.requestSingleInstanceLock()) {
-    app.quit();
-    process.exit(0);
+if (process.env.CEREBRO_ALLOW_MULTI_INSTANCE !== "1" && !app.requestSingleInstanceLock()) {
+  /**
+   * ★ 不能静默退出（2026-11-12 实测代价：排查白屏多花两小时）。
+   *
+   * 原来是 `app.quit(); process.exit(0)` —— 双击图标毫无反应、终端零输出，
+   * 用户以为"应用坏了"，而真实原因是**上一个实例僵死但仍持有
+   * SingletonLock**（用户看到的白窗口就是它）。没有任何线索指向这一点。
+   *
+   * 现在两条线索都留：
+   *   · stderr 一行（从终端启动时直接可见）
+   *   · 系统弹窗（双击启动时报出锁的持有者，含路径与建议）
+   * 弹窗是异步的，必须先等它再做退出动作，否则窗口来不及显示。
+   */
+  const lockDir = app.getPath("userData");
+  const msg =
+    "聆析已经在运行了。\n\n" +
+    `如果屏幕上没有窗口，说明上一个实例卡住了 —— 它占着单实例锁：\n${lockDir}/SingletonLock\n\n` +
+    "解决办法：在「活动监视器」里结束名为 Electron / 聆析 的进程，然后重新打开。";
+  console.error(`[cerebro] 单实例锁被占用（${lockDir}/SingletonLock），本次启动放弃。`);
+  try {
+    dialog.showErrorBox("聆析已在运行", msg);
+  } catch {
+    /* 无窗口系统时忽略，stderr 已经输出过 */
   }
+  app.quit();
+  /* 给错误框一点显示时间；直接 exit 用户什么都看不到 */
+  setTimeout(() => process.exit(0), 300);
 }
 
 process.on("uncaughtException", (err) => {

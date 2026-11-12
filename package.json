@@ -12,7 +12,7 @@
     "electron:build-watch": "tsc -b tsconfig.electron.json --watch --preserveWatchOutput",
     "electron:start": "electron .",
     "typecheck": "tsc -b --pretty && node scripts/fix-preload.mjs",
-    "verify": "node scripts/verify-runtime.mjs",
+    "verify": "node scripts/verify-app-boot.mjs && node scripts/verify-runtime.mjs",
     "verify:goal-check": "node scripts/verify-goal-check.mjs",
     "verify:goal-observe": "node scripts/verify-goal-observe.mjs",
     "verify:goal-e2e": "node scripts/verify-goal-e2e.mjs",
@@ -196,7 +196,8 @@
     "test:convidx": "node --experimental-strip-types --test scripts/verify-conversation-index.test.mjs",
     "verify:convidx": "node scripts/verify-conversation-index.mjs",
     "test:tasklease": "node --experimental-strip-types --test scripts/verify-task-lease.test.mjs",
-    "verify:tasklease": "node scripts/verify-lease-integration.mjs"
+    "verify:tasklease": "node scripts/verify-lease-integration.mjs",
+    "verify:boot": "node scripts/verify-app-boot.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.5.2",
@@ -219,6 +220,7 @@
     "concurrently": "^9.1.2",
     "electron": "^40.10.6",
     "electron-builder": "^25.1.8",
+    "playwright": "^1.65.0",
     "typescript": "~5.7.2",
     "vite": "^6.0.5",
     "wait-on": "^8.0.1"
