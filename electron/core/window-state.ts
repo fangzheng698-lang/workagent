@@ -7,7 +7,8 @@
  *   window-state.json version=2 存 {bounds,isMaximized,isFullScreen}
  *   load：文件缺失/损坏/版本不对 → 默认尺寸在主屏居中；
  *         存的 bounds 不在任何显示器工作区内 → 居中兜底（不丢大小）。
- *   save：getNormalBounds()（最大化/全屏时不存撑满的尺寸）+ isMaximized/isFullScreen。
+ *   save：getNormalBounds()（最大化/全屏时不存撑满的尺寸）+ 窗口当前的
+ *         isMaximized/isFullScreen。标记必须能被退出全屏清掉，不能粘住。
  *
  * 我们加的适配：
  *   - 默认高度 920（Cortex 内容区更高一点），其余对齐。
@@ -147,8 +148,21 @@ export function resolveWindowState(
 }
 
 /**
- * 从 BrowserWindow 形状的对象提取要持久化的状态（对应 WorkBuddy saveWindowState
- * 的取值部分）。window 用结构化最小接口，门禁无需起真 Electron。
+ * 从 BrowserWindow 形状的对象提取要持久化的状态。
+ * window 用结构化最小接口，门禁无需起真 Electron。
+ *
+ * isFullScreen / isMaximized 一律取窗口**当前**值。
+ *
+ * 2026-11-09 移植 WorkBuddy 时写反了：原文是「非关闭保存沿用文件里已有的
+ * isFullScreen，只有 close（force=true）才读窗口真实状态」。我们做成了
+ * 「当前不是全屏、但上次是，就继续写成 true」。macOS 绿色按钮常被 Electron
+ * 报成 isFullScreen()===true，点一次这个标记就粘死：用户缩回普通窗口再关，
+ * close 仍按「曾经全屏」落盘，下次启动 ready-to-show 再 setFullScreen(true)。
+ * 实测 window-state.json 停在 isFullScreen:true + 普通 bounds，日志三次都是
+ * 先按 1104x728 出来、约 150ms 后被拉成全屏。
+ *
+ * bounds 仍取 getNormalBounds()：全屏/最大化时不把撑满的尺寸写进去，
+ * 退出后恢复的是窗口本身的大小。
  */
 export interface SaveableWindow {
   isDestroyed(): boolean;
@@ -157,16 +171,12 @@ export interface SaveableWindow {
   isFullScreen(): boolean;
 }
 
-export function extractWindowState(win: SaveableWindow, prev?: { isFullScreen: boolean }): StateFileShape | null {
+export function extractWindowState(win: SaveableWindow): StateFileShape | null {
   if (win.isDestroyed()) return null;
-  // WorkBuddy：全屏时 getNormalBounds 拿不到合理值，沿用上一次的 isFullScreen，
-  // bounds 仍取 normal bounds（退出全屏后恢复的是窗口本身的大小）。
-  let isFullScreen = win.isFullScreen();
-  if (!isFullScreen && prev?.isFullScreen) isFullScreen = prev.isFullScreen;
   return {
     version: WINDOW_STATE_VERSION,
     bounds: win.getNormalBounds(),
     isMaximized: win.isMaximized(),
-    isFullScreen,
+    isFullScreen: win.isFullScreen(),
   };
 }
