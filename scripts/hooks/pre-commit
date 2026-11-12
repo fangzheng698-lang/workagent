@@ -1,0 +1,94 @@
+#!/bin/bash
+#
+# 提交前门禁 —— 只跑**能挡住白屏这一类**的两步，不是全量 gate。
+#
+# ## 为什么是这两步（2026-11-12 白屏事故复盘）
+#
+# 那天 App 首次渲染抛 `Cannot access 'dedupedConvs' before initialization`
+# （const 暂时性死区），React 挂载失败 → 整页白，用户连报四次。
+# 而当时能跑的检查一个都没挡住：
+#
+#   · `tsc -b`      —— TDZ 在类型系统里完全合法，0 error
+#   · `unit.test`   —— 不涉及 App 挂载
+#   · `npm run gate`—— 97 步全量，没人每次提交都跑
+#
+# 只有 `verify:boot`（真实启动 + 断言主壳渲染 + 零渲染报错）能挡住，
+# 但它没被放进任何自动路径，所以等于没有。
+#
+# ## 为什么要"条件触发"而不是每次都跑
+#
+# 全量跑一次约 40 秒。改文档、改看板、改脚本时这 40 秒纯浪费，
+# 而浪费会让人养成 `--no-verify` 的习惯 —— 那比没有 hook 更糟。
+# 所以只在这个改动**真的可能弄白界面**时才跑：
+#
+#   src/**            渲染层（React 挂载、组件顺序、样式）
+#   electron/**       主进程（preload 契约、IPC handler）
+#   scripts/build-ui.mjs / vite.config.ts   产物怎么打
+#   package.json      preload 改名、依赖变化
+#
+# ## 为什么还要跑 typecheck
+#
+# `verify:boot` 用的是**已构建的 dist2 产物**。产物是旧的，门禁测的就是
+# 旧代码 —— 这个假绿在 2026-11-12 真实发生过（我改了源码没重构建，
+# 门禁全绿，用户看到的还是旧版本的 bug）。
+# 所以顺序必须是：typecheck → 构建 → verify:boot。
+#
+# 逃生舱：`git commit --no-verify`（明确知道自己在跳过什么时用）。
+#
+set -uo pipefail
+
+STAGED=$(git diff --cached --name-only)
+
+if [ -z "$STAGED" ]; then
+  exit 0
+fi
+
+# 需要跑门禁的路径（改动落在这些地方才可能弄白界面）
+NEEDS_GATE=$(echo "$STAGED" | grep -E \
+  '^(src/|electron/|scripts/build-ui\.mjs$|vite\.config\.(ts|js)$|package\.json$|scripts/e2e-harness\.mjs$|scripts/verify-app-boot\.mjs$)' \
+  || true)
+
+if [ -z "$NEEDS_GATE" ]; then
+  echo "⏭  提交前门禁：本次改动不涉及渲染层/主进程，跳过（$(echo "$STAGED" | wc -l | tr -d ' ') 个文件）"
+  exit 0
+fi
+
+echo "🔍 提交前门禁：改动涉及 $(echo "$NEEDS_GATE" | wc -l | tr -d ' ') 个渲染/主进程文件，开始检查…"
+
+# ── ① 类型检查（含 preload 改名）────────────────────────────────
+# 漏掉 fix-preload 的症状是"窗口能开、但 window.cerebro 停在上一个版本"，
+# 类型检查全绿 —— 所以这一步不能换成裸 tsc。
+echo
+echo "== ① 类型检查 =="
+if ! npm run typecheck --silent; then
+  echo
+  echo "❌ 类型检查失败。修复后重新提交；确认无误要强行提交用：git commit --no-verify"
+  exit 1
+fi
+
+# ── ② 重新构建产物 ────────────────────────────────────────────
+# verify:boot 测的是 dist2/ 里的产物。不重建 = 测旧代码 = 假绿。
+echo
+echo "== ② 构建 UI 产物 =="
+if ! node scripts/build-ui.mjs; then
+  echo
+  echo "❌ 构建失败（产物不完整，无法验证）"
+  exit 1
+fi
+
+# ── ③ 启动门禁 ────────────────────────────────────────────────
+echo
+echo "== ③ 启动门禁（真实 Electron）=="
+# ⚠️ 本机常见 ELECTRON_RUN_AS_NODE=1，会让 Electron 退化成纯 Node、窗口不创建。
+#    门禁脚本内部已 delete 这个变量，这里保留 unset 是给子进程兜底。
+if ! env -u ELECTRON_RUN_AS_NODE node scripts/verify-app-boot.mjs; then
+  echo
+  echo "❌ 启动门禁失败：应用起不来或渲染进程报错。"
+  echo "   这不是环境问题（环境问题会显示「跳过」而不是「失败」）。"
+  echo "   临时跳过：git commit --no-verify"
+  exit 1
+fi
+
+echo
+echo "✅ 提交前门禁通过"
+exit 0
