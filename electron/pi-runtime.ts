@@ -1222,6 +1222,25 @@ export class PiRuntime {
    * 缺省 80，对齐 WorkBuddy 的 `preMessageCompactPct`。
    */
   private proactiveCompactPct: number = DEFAULT_COMPACT_THRESHOLD_PCT;
+  /**
+   * 同一个百分比同时下发给 **SDK 层**（`planCompactionSettings` 的 tuning）。
+   *
+   * ## 为什么必须是同一个数，而不是两个开关
+   *
+   * 两层压缩并存：SDK 自己的 `shouldCompact()`（window - reserveTokens）与
+   * 我们的 L2（按有效窗口 × 百分比）。此前 SDK 那一层的 reserve 是
+   * 派生常量（窗口的 12.8%），于是界面上写「80% 触发」时，实际有两次
+   * 触发机会：L2 的 80%，和 SDK 的 87.2%。用户把数字调到 70%，只有 L2
+   * 提前，SDK 仍在 87.2% 兜底 —— 用户以为调了、其实只调了一半。
+   *
+   * 所以设置只有一份（`proactiveCompactPct`），两层都按它算。
+   * 设为 0 时两层一起关（`plan.enabled=false`）。
+   *
+   * 注意：这个值在**建会话时读取**，改完需要重建 runtime 才对已钉住的
+   * 会话生效 —— 与网关配置同一性质，main.ts 的 saveSettings 会同步热更
+   * 到所有活着的 runtime（见 setCompactionPct）。
+   */
+  private compactionPctSetting: number | undefined;
   /** 上一次主动压缩结束的时间戳（冷却判据）。 */
   private lastProactiveCompactAt: number | null = null;
   /** 上一次主动压缩时的历史条目数（用于"有无实质新内容"判定）。 */
@@ -2088,6 +2107,12 @@ export class PiRuntime {
     this.proactiveCompactPct = normalizeThresholdPct(
       this.opts.proactiveCompactPct ?? DEFAULT_COMPACT_THRESHOLD_PCT,
     );
+    /*
+     * SDK 层跟着同一个值走。undefined 表示"用户没设过"，
+     * 此时 context-budget 走原来的比例法（128k 精确等于 SDK 默认值）。
+     * 这里不能把 0 或默认值写进去 —— 那会让"没设过"与"设成 80"不可区分。
+     */
+    this.compactionPctSetting = this.opts.proactiveCompactPct;
 
     const agentDir = this.gateway ? path.join(app.getPath("userData"), "agent") : getAgentDir();
     fs.mkdirSync(agentDir, { recursive: true });
@@ -2360,7 +2385,14 @@ export class PiRuntime {
      * `inMemory()` 只在本进程内存里生效，天然跟随"当前这个会话用哪个模型"。
      */
     const modelWindow = pinnedModel?.contextWindow ?? 0;
-    const compactionPlan = planCompactionSettings(modelWindow);
+    /**
+     * 用户显式设定的触发百分比（0 = 关闭自动压缩）。
+     * 从 settings 读回，不接收渲染层在 pi:start 里传的值 —— 理由同 policy：
+     * pi:start 每次新建 runtime，只放运行时字段一次重启就回默认。
+     */
+    const compactionPlan = planCompactionSettings(modelWindow, true, {
+      pct: this.compactionPctSetting,
+    });
     this.lastCompactionBudget = compactionPlan;
     if (compactionPlan.window > 0 && compactionPlan.scaled) {
       console.log(
@@ -2638,7 +2670,14 @@ export class PiRuntime {
     this.resumedWithHistory = sessionManager.getEntryCount() > 0;
 
     const modelWindow = this.pinnedModelRef.contextWindow ?? 0;
-    const compactionPlan = planCompactionSettings(modelWindow);
+    /**
+     * 用户显式设定的触发百分比（0 = 关闭自动压缩）。
+     * 从 settings 读回，不接收渲染层在 pi:start 里传的值 —— 理由同 policy：
+     * pi:start 每次新建 runtime，只放运行时字段一次重启就回默认。
+     */
+    const compactionPlan = planCompactionSettings(modelWindow, true, {
+      pct: this.compactionPctSetting,
+    });
     this.lastCompactionBudget = compactionPlan;
     const settingsManager = SettingsManager.inMemory({
       compaction: {
@@ -7838,7 +7877,53 @@ export class PiRuntime {
   /** 设置 L2 主动压缩阈值（1..100，0 = 关闭）。 */
   setProactiveCompactThreshold(pct: number): number {
     this.proactiveCompactPct = normalizeThresholdPct(pct);
+    /**
+     * 同步给 SDK 层。注意这里**只改内存字段**：已建的 session 里
+     * `settingsManager` 是建会话时用 inMemory 快照的，改不了。
+     * 也就是说这一轮不会立刻改变 SDK 的判定，要等下次重建会话
+     * （换模型 / 重启 Runtime / 新建会话）才生效。
+     *
+     * 刻意不在这里强行重建会话：用户坐在对话中间调阈值，把会话拆掉
+     * 重来是更坏的体验。L2 那一层是即时生效的，所以调高调低的
+     * 主要效果立刻可见；SDK 兜底那一层稍后跟上，不至于矛盾。
+     */
+    this.compactionPctSetting = this.proactiveCompactPct > 0 ? this.proactiveCompactPct : 0;
     return this.proactiveCompactPct;
+  }
+
+  /**
+   * 供界面展示的压缩预算现状：两层各是多少、以谁为准。
+   *
+   * 之所以要一次说清两层，是因为用户只看到"80% 触发"这一条时，
+   * 一旦发现 SDK 在 87% 又压了一次，会以为是 bug。
+   */
+  compactionBudgetView(): {
+    pct: number;
+    pctUserSet: boolean;
+    triggerTokens: number;
+    window: number;
+    reserveTokens: number;
+    keepRecentTokens: number;
+    reason: string;
+  } {
+    const plan = this.lastCompactionBudget
+      ?? planCompactionSettings(this.modelWindowForBudget(), true, { pct: this.compactionPctSetting });
+    return {
+      pct: plan.pct,
+      pctUserSet: plan.pctUserSet,
+      triggerTokens: compactionTriggerTokens(plan),
+      window: plan.window,
+      reserveTokens: plan.reserveTokens,
+      keepRecentTokens: plan.keepRecentTokens,
+      reason: plan.reason,
+    };
+  }
+
+  /** 当前窗口：优先已钉住的模型，其次活跃会话的模型。0 = 未知。 */
+  private modelWindowForBudget(): number {
+    return this.pinnedModelRef?.contextWindow
+      ?? (this.session?.model as { contextWindow?: number } | undefined)?.contextWindow
+      ?? 0;
   }
 
   /**
@@ -8344,7 +8429,8 @@ export class PiRuntime {
   } {
     const liveWindow =
       this.session?.model?.contextWindow ?? this.lastCompactionBudget?.window ?? 0;
-    const plan = this.lastCompactionBudget ?? planCompactionSettings(liveWindow);
+    const plan = this.lastCompactionBudget
+      ?? planCompactionSettings(liveWindow, true, { pct: this.compactionPctSetting });
     /**
      * SDK 侧实测值。
      *

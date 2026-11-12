@@ -83,6 +83,38 @@ const MIN_KEEP_RECENT = 2_048;
  */
 const MAX_KEEP_RECENT = 100_000;
 
+/**
+ * 用户设定的触发百分比（对齐 WorkBuddy 的 `preMessageCompactPct`）。
+ *
+ * ## 为什么要让用户改这个数
+ *
+ * 比例法保证了"触发点落在窗口的 87%"，但那 87% 是我们替用户选的。
+ * 真实诉求是分化的：
+ *
+ *   · 换便宜模型 / 想严格控制花费的人，希望**更早压**（70%）——
+ *     压缩本身要花一次完整摘要请求，早压能压住后续每轮都带全历史的钱；
+ *   · 做长任务、上下文本身就是资产的人，希望**更晚压**（90%）——
+ *     摘要是有损的，压一次丢一次细节。
+ *
+ * WorkBuddy 把这个做成 `preMessageCompactPct`（0 = 关闭自动压缩），
+ * 我们此前的值是代码里的派生常量，用户改不了。这是产品能力差距。
+ *
+ * ## 0 的语义必须与 L2 保持一致
+ *
+ * 0 = 关闭**自动**压缩，不是"每 0% 就压"。两处（L2 的
+ * `normalizeThresholdPct` 与本模块）对 0 的解释必须相同，否则会出现
+ * "L2 关着、SDK 层却因为 0 而每轮都压"的分裂行为。
+ */
+export interface CompactionTuning {
+  /** 触发百分比 1..100；0 = 关闭自动压缩；缺省按 80。 */
+  pct?: number;
+}
+
+/** 由百分比反推 reserveTokens 时用到的下限。 */
+const MIN_USER_RESERVE = 512;
+/** 由百分比反推 reserveTokens 时用到的上限（避免大窗口下 reserve 大到永不触发）。 */
+const MAX_USER_RESERVE = 512_000;
+
 /** 压缩设置（与 SDK 的同名结构一致）。 */
 export interface CompactionSettings {
   enabled: boolean;
@@ -96,8 +128,56 @@ export interface CompactionSettingsPlan extends CompactionSettings {
   window: number;
   /** 是否按窗口缩放过（false = 用的是 SDK 原默认值）。 */
   scaled: boolean;
+  /** 实际生效的触发百分比（用户设定，或按 bench 反推的默认值）。 */
+  pct: number;
+  /** 百分比是否是用户显式设定的（false = 默认 80%）。 */
+  pctUserSet: boolean;
   /** 一句话说明，写进日志/界面。 */
   reason: string;
+}
+
+/**
+ * 把用户填的百分比夹到合法区间。
+ *
+ * 与 `proactive-compact.ts` 的 `normalizeThresholdPct` 是**刻意重复**的：
+ * 那一个在 core/proactive-compact.ts，本模块不能反向依赖 L2 模块
+ * （context-budget 更底层，被 L2 复用）。两处必须保持同一语义 ——
+ * 关键是 **0 表示关闭，不抬到 1**，否则"关掉它"会变成"每 1% 就压"。
+ *
+ * ## NaN 必须归一成"未设"，不能归一成 0
+ *
+ * 0 的语义是"关闭自动压缩"，是一个**用户决定**。而 NaN / null / 缺字段
+ * 的语义是"用户没给"，此时该走默认比例法。把后者归一成 0，会让一次
+ * 脏数据（设置文件被手改成 `"pct": "abc"`）静默关掉压缩 —— 用户不会
+ * 收到任何提示，只会发现"上下文怎么突然爆了"。
+ *
+ * 所以这里返回 0 表示"未设"，并由 `planCompactionSettings` 区分：
+ * 只有 `tuning.pct` 显式传入且 > 0 才算用户设定。
+ * 这也与 `normalizeThresholdPct(NaN) === DEFAULT_COMPACT_THRESHOLD_PCT`（80）
+ * 一致 —— 它给的默认值是 80，本函数给的"未设"最终也落到 80% 的比例法上，
+ * 两者在**最终生效的触发点**上是同一个结果，门禁断言的是这一点。
+ */
+export function normalizeUserPct(pct: number | null | undefined): number {
+  if (typeof pct !== "number" || !Number.isFinite(pct)) return 0;
+  if (pct <= 0) return 0;
+  return Math.min(100, Math.round(pct));
+}
+
+/**
+ * 由百分比反推 reserveTokens。
+ *
+ * 触发点 = window - reserve，要求触发点 = window × pct/100
+ *   ⇒  reserve = window × (1 - pct/100)
+ *
+ * pct = 0 时返回 `null`（调用方据此关闭压缩），而不是算出一个等于窗口的
+ * reserve —— 那在 SDK 里等价于"第 0 个 token 就触发"。
+ */
+export function reserveForPct(window: number, pct: number): number | null {
+  const p = normalizeUserPct(pct);
+  if (p === 0) return null;
+  if (!Number.isFinite(window) || window <= 0) return null;
+  const raw = Math.round(window * (1 - p / 100));
+  return Math.min(MAX_USER_RESERVE, Math.max(MIN_USER_RESERVE, raw));
 }
 
 /**
@@ -108,12 +188,26 @@ export interface CompactionSettingsPlan extends CompactionSettings {
  * `window <= 0`（拿不到模型信息）→ **原样返回 SDK 默认值**。
  * 不猜、不编一个"看起来合理"的数字：阈值算小了会让压缩过于频繁，
  * 算大了会撞溢出，两者都比"保持 SDK 默认"更糟。
+ *
+ * ## 两条路径（顺序不能换）
+ *
+ *   1. **用户显式设了 pct** → 以 pct 为准。这是用户意图，优先级最高：
+ *      用户说 70% 就该 70%，不能因为"算出来的 reserve 不像 12.8%"而回落。
+ *      pct = 0 → `enabled: false`（关闭 SDK 层自动压缩）。
+ *   2. **没设** → 走原来的比例法，128k 窗口精确等于 SDK 默认值。
+ *
+ * 两条路径都必须保留 `keepRecentTokens` 的收敛逻辑：它管的是"压缩后
+ * 保留多少原文"，与触发点无关，用户调触发点不该连带改变它。
  */
 export function planCompactionSettings(
   window: number,
   enabled = true,
+  tuning: CompactionTuning = {},
 ): CompactionSettingsPlan {
   const w = Number.isFinite(window) && window > 0 ? Math.floor(window) : 0;
+  const userPct = normalizeUserPct(tuning.pct);
+  const pctUserSet = userPct > 0;
+
   if (w === 0) {
     return {
       enabled,
@@ -121,10 +215,79 @@ export function planCompactionSettings(
       keepRecentTokens: DEFAULT_KEEP_RECENT_TOKENS,
       window: 0,
       scaled: false,
+      pct: pctUserSet ? userPct : Math.round((1 - RESERVE_RATIO) * 100),
+      pctUserSet,
       reason: "窗口未知，沿用 SDK 默认阈值",
     };
   }
 
+  /**
+   * keepRecent 的收敛（两条路径共用）。
+   *
+   * 上限 MAX_KEEP_RECENT、下限 MIN_KEEP_RECENT、以及"不超过窗口的
+   * MAX_FIXED_RATIO"三条约束与触发点无关，抽出来避免两处各写一遍漂移。
+   */
+  const clampKeepRecent = (reserve: number): number => {
+    let keep = Math.round(w * KEEP_RECENT_RATIO);
+    keep = Math.max(keep, MIN_KEEP_RECENT);
+    keep = Math.min(keep, MAX_KEEP_RECENT);
+    const maxFixed = Math.floor(w * MAX_FIXED_RATIO);
+    if (reserve + keep > maxFixed) {
+      keep = Math.max(MIN_KEEP_RECENT, maxFixed - reserve);
+    }
+    return keep;
+  };
+
+  /* ── 路径 1：用户显式设定的百分比 ───────────────────────────── */
+  if (pctUserSet) {
+    const reserve = reserveForPct(w, userPct);
+    if (reserve === null) {
+      /* 不可达（pctUserSet 已排除 0），保留分支让类型收窄，不静默吞掉 */
+      return {
+        enabled: false,
+        reserveTokens: DEFAULT_RESERVE_TOKENS,
+        keepRecentTokens: DEFAULT_KEEP_RECENT_TOKENS,
+        window: w,
+        scaled: true,
+        pct: userPct,
+        pctUserSet: true,
+        reason: `用户设为 ${userPct}%，但窗口 ${w} 无法换算，已关闭自动压缩`,
+      };
+    }
+    const keepRecent = clampKeepRecent(reserve);
+    const trigger = Math.max(1, w - reserve);
+    return {
+      enabled,
+      reserveTokens: reserve,
+      keepRecentTokens: keepRecent,
+      window: w,
+      scaled: true,
+      pct: userPct,
+      pctUserSet: true,
+      reason: `用户设定 ${userPct}% 触发（窗口 ${w}，触发点 ${trigger} tok）`,
+    };
+  }
+
+  /* ── 路径 2：没设 → 原比例法（128k 精确回到 SDK 默认值） ──────── */
+  /**
+   * ## 这里的 87.2% 与 L2 的默认 80% 是**故意不同**的，但必须解释清楚
+   *
+   * 两层职责不同，触发点也就不同，这是设计而不是漂移：
+   *
+   *   · **L2（80%，`proactive-compact.ts`）** 是"主动摘要历史"。它一旦触发
+   *     就花一次完整摘要请求，所以**要早**、要断断续续地清历史条数；
+   *     80% 对齐 WorkBuddy 的 `preMessageCompactPct`。
+   *   · **SDK 层（87.2%，本函数）** 是 `shouldCompact()` 的兜底。它的语义
+   *     是"再不做点什么就要撑爆了"，所以**必须晚**；87.2% 是从 SDK 默认
+   *     `reserveTokens: 16384 / 128k` 反推出来的，等于说"和 SDK 原生行为
+   *     完全一致"，换模型换窗口都不会突然变凶。
+   *
+   * 顺序上 80% 先到，SDK 的 87.2% 只在前者没跑成（冷却中 / 判定为退化摘要
+   * / L2 被关）时才兜底。**两层同时存在是特性**：L2 失败时不能直接撞溢出。
+   *
+   * 一旦用户显式设了 pct，两层就统一按用户的数走（见上面的路径 1）——
+   * 用户说 70% 就是 70%，不留 87.2% 这个"隐形第二触发点"。
+   */
   let reserve = Math.round(w * RESERVE_RATIO);
   let keepRecent = Math.round(w * KEEP_RECENT_RATIO);
 
@@ -167,6 +330,9 @@ export function planCompactionSettings(
     keepRecentTokens: keepRecent,
     window: w,
     scaled: true,
+    /* 默认路径的等效百分比：由 reserve 反推，界面展示用 */
+    pct: Math.round(((w - reserve) / w) * 100),
+    pctUserSet: false,
     reason: exact
       ? `窗口 ${w} 与基准一致，阈值等于 SDK 默认值`
       : overPhysical
@@ -181,8 +347,12 @@ export function planCompactionSettings(
  * 单独导出是为了让界面能说清"多少 token 时会压缩"，而不是让用户
  * 去猜一个看不到的阈值。这里等于 `window - reserveTokens`，
  * 并保证**永不为负** —— 负数会让调用方误以为"任何时刻都该压缩"。
+ *
+ * 关闭压缩时返回 `Infinity`：调用方拿它和用量比大小，任何有限用量
+ * 都小于 Infinity，于是自然不触发。返回 0 会让"关掉"变成"永远触发"。
  */
 export function compactionTriggerTokens(plan: CompactionSettingsPlan): number {
+  if (!plan.enabled) return Number.POSITIVE_INFINITY;
   if (plan.window <= 0) return Number.POSITIVE_INFINITY;
   return Math.max(1, plan.window - plan.reserveTokens);
 }
