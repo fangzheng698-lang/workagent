@@ -738,6 +738,67 @@ export interface TrajectoryView {
   summary: { total: number; toolCalls: number; failures: number; blocked: number };
 }
 
+/** 逐请求 token 用量（与主进程 TrajectoryRequestUsage 镜像）。 */
+export interface TrajectoryRequestUsage {
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  reasoning?: number;
+  totalTokens?: number;
+  cost?: number;
+}
+
+/** 一次 assistant 响应的请求级事实。 */
+export interface TrajectoryAssistantRequest {
+  turn: number;
+  at: string;
+  provider?: string;
+  model?: string;
+  stopReason?: string;
+  errorMessage?: string;
+  durationMs?: number;
+  usage?: TrajectoryRequestUsage;
+}
+
+/** 一段思考原文（session 里的 thinking content）。 */
+export interface TrajectoryThinkingBlock {
+  turn: number;
+  at: string;
+  text: string;
+  truncated?: boolean;
+}
+
+/** 一条工具结果全文（session 里的 toolResult message）。 */
+export interface TrajectoryToolResultBlock {
+  turn: number;
+  at: string;
+  toolCallId: string;
+  isError: boolean;
+  text: string;
+  truncated?: boolean;
+}
+
+/**
+ * 轨迹深度详情 —— 对齐 deepseek-harness Trajectory 检查器的数据面。
+ *
+ * trace.jsonl 只有元数据；thinking 原文、工具结果全文、逐请求 usage、
+ * 系统提示词都存在 Pi session 里（sessionManager.getBranch()）。
+ * 打开轨迹时取一次，展开详情时按类型就地查。
+ */
+export interface TrajectoryDeepView {
+  /** 当前生效的系统提示词全文。 */
+  systemPrompt: string | null;
+  /** 命名 section（画像/记忆等注入块）。 */
+  systemSections: Record<string, string> | null;
+  /** 工具清单。 */
+  toolsAdded: Array<{ name: string; description?: string }> | null;
+  assistantRequests: TrajectoryAssistantRequest[];
+  thinkingBlocks: TrajectoryThinkingBlock[];
+  toolResults: TrajectoryToolResultBlock[];
+  sessionFile: string | null;
+}
+
 /** 安装前审查的一条结论。 */
 export interface AuditFinding {
   rule: string;
@@ -989,6 +1050,8 @@ export interface CerebroBridge {
   snapshot(): Promise<RuntimeSnapshot | null>;
   /** 轨迹事件流（只读投影，回放/导出用）。 */
   trajectory(): Promise<TrajectoryView>;
+  /** 轨迹深度详情（thinking 原文 / 工具结果全文 / 逐请求 usage / 系统提示词）。 */
+  trajectoryDeep(): Promise<TrajectoryDeepView>;
   history(req?: { conversationId?: string; projectId?: string }): Promise<HistoryMessage[]>;
   skills(): Promise<SkillInfo[]>;
   /** 技能域过滤的真实结果（总数 / 保留 / 被隐去的条目 / 是否 fail-open）。 */

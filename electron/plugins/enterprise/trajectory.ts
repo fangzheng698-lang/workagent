@@ -295,3 +295,88 @@ export function summarize(events: TrajectoryEvent[]): {
     blocked: events.filter((e) => e.type === "blocked").length,
   };
 }
+
+/* ══════════════ 深度详情（trajectoryDeep 的数据契约） ══════════════ */
+
+/**
+ * 轨迹深度详情 —— 对齐 deepseek-harness Trajectory 检查器的数据面。
+ *
+ * 数据源是 Pi session（sessionManager.getBranch()），不是 trace.jsonl：
+ * session 里本来就存着 thinking 原文、工具结果全文、逐请求 usage、
+ * 完整系统提示词。这里只定义形状，读取逻辑在 pi-runtime.trajectoryDeep()。
+ *
+ * 边界不变：只读投影。trace.jsonl 仍只记元数据；这里是"用户主动打开
+ * 详情时的一次查看"，不改变落盘策略。
+ */
+
+/** 单条深度详情的截断上限。比 trace 的 MAX_DETAIL（4k）宽：详情是按需单条拉取。 */
+export const MAX_DETAIL_DEEP = 24_000;
+
+/** 截断并标记，UI 据此如实显示"未完"。 */
+export function clipDeep(s: string, max = MAX_DETAIL_DEEP): { text: string; truncated: boolean } {
+  return s.length > max
+    ? { text: `${s.slice(0, max)}…`, truncated: true }
+    : { text: s, truncated: false };
+}
+
+/** 逐请求 token 用量（与 pi-ai Usage 对齐，只挑 UI 需要的字段）。 */
+export interface TrajectoryRequestUsage {
+  input?: number;
+  output?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  /** 推理 token（provider 上报时才有）。 */
+  reasoning?: number;
+  totalTokens?: number;
+  /** 本请求成本（网关计费时才有）。 */
+  cost?: number;
+}
+
+/** 一次 assistant 响应的请求级事实。 */
+export interface TrajectoryAssistantRequest {
+  /** 第几轮用户输入（从 1 起）。 */
+  turn: number;
+  at: string;
+  provider?: string;
+  model?: string;
+  stopReason?: string;
+  errorMessage?: string;
+  durationMs?: number;
+  usage?: TrajectoryRequestUsage;
+}
+
+/** 一段思考原文（session 里的 thinking content）。 */
+export interface TrajectoryThinkingBlock {
+  turn: number;
+  at: string;
+  text: string;
+  truncated?: boolean;
+}
+
+/** 一条工具结果全文（session 里的 toolResult message）。 */
+export interface TrajectoryToolResultBlock {
+  turn: number;
+  at: string;
+  toolCallId: string;
+  isError: boolean;
+  text: string;
+  truncated?: boolean;
+}
+
+/** trajectoryDeep() 的返回形状。 */
+export interface TrajectoryDeepView {
+  /** 当前生效的系统提示词全文（sections 重放后）。 */
+  systemPrompt: string | null;
+  /** 命名 section（画像/记忆等注入块），名 → 内容。 */
+  systemSections: Record<string, string> | null;
+  /** 工具清单（toolsAdded 重放后）。 */
+  toolsAdded: Array<{ name: string; description?: string }> | null;
+  /** 逐请求用量与计时（按轮分组）。 */
+  assistantRequests: TrajectoryAssistantRequest[];
+  /** 思考原文（按轮）。 */
+  thinkingBlocks: TrajectoryThinkingBlock[];
+  /** 工具结果全文（按轮）。 */
+  toolResults: TrajectoryToolResultBlock[];
+  /** session 文件路径（溯源用）。 */
+  sessionFile: string | null;
+}

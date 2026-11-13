@@ -1880,6 +1880,20 @@ app.whenReady().then(async () => {
   });
 
   /**
+   * 轨迹深度详情（只读）。
+   *
+   * 与 cerebro:trajectory 分开：它读的是 Pi session（内存），可能带回
+   * 几 MB 的 thinking / 工具结果原文。跟着 trajectory 一起返回会让
+   * "只想看事件链"的调用也背上全量原文的体积。用户展开详情时才取。
+   */
+  ipcMain.handle("cerebro:trajectory:deep", () => {
+    return runtime?.trajectoryDeep() ?? {
+      systemPrompt: null, systemSections: null, toolsAdded: null,
+      assistantRequests: [], thinkingBlocks: [], toolResults: [], sessionFile: null,
+    };
+  });
+
+  /**
    * 导出轨迹为 Markdown（写入 .cerebro/exports/，不改动 trace.jsonl）。
    *
    * 导出后直接把文件在系统里揭示出来 —— 用户点"导出"的意图是
