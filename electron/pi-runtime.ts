@@ -3259,6 +3259,9 @@ export class PiRuntime {
     const entries = this.session?.sessionManager?.getEntries() ?? [];
 
     // 按来源归集字符量
+    // toolsDef / injections 是 system 的细分（dsh-context 的「工具定义/注入内容」）：
+    // 工具定义按 toolsAdded 的 JSON 长度计量；注入内容按 sections 值的长度计量。
+    // 它们不重复计入 system 桶（system 只算 content 正文），避免双算。
     const acc: Record<string, { chars: number; count: number }> = {
       system: { chars: 0, count: 0 },
       user: { chars: 0, count: 0 },
@@ -3266,6 +3269,8 @@ export class PiRuntime {
       thinking: { chars: 0, count: 0 },
       toolResult: { chars: 0, count: 0 },
       toolCall: { chars: 0, count: 0 },
+      toolsDef: { chars: 0, count: 0 },
+      injections: { chars: 0, count: 0 },
     };
     let compactionCount = 0;
 
@@ -3294,7 +3299,25 @@ export class PiRuntime {
         acc.toolResult.chars += JSON.stringify(msg.content ?? "").length;
         acc.toolResult.count += 1;
       } else if (role === "system") {
-        acc.system.chars += flattenContent(msg.content).length;
+        /**
+         * system 消息三分：
+         *   content → system 桶（正文；真实 session 常为空串）
+         *   sections 值 → injections 桶（画像/记忆/技能目录等注入段）
+         *   toolsAdded 的 JSON → toolsDef 桶（工具 schema 定义）
+         * null section（删除标记）不计字符；count 仍记 1 条系统消息。
+         */
+        const m2 = msg as unknown as {
+          content?: unknown;
+          sections?: Record<string, string | null> | null;
+          toolsAdded?: unknown;
+        };
+        acc.system.chars += flattenContent(m2.content).length;
+        for (const v of Object.values(m2.sections ?? {})) {
+          if (typeof v === "string") acc.injections.chars += v.length;
+        }
+        if (m2.toolsAdded !== undefined) acc.toolsDef.chars += JSON.stringify(m2.toolsAdded).length;
+        acc.injections.count += 1;
+        acc.toolsDef.count += 1;
         acc.system.count += 1;
       }
     }
@@ -3315,12 +3338,14 @@ export class PiRuntime {
     const scale = realTokens && sum > 0 ? realTokens / sum : 0;
 
     const labels: Record<string, string> = {
-      system: "系统提示",
+      system: "系统提示词",
       user: "你的消息",
       assistant: "模型回复",
       thinking: "思考过程",
       toolCall: "工具调用参数",
       toolResult: "工具结果",
+      toolsDef: "工具定义",
+      injections: "注入内容",
     };
     const buckets = Object.keys(acc).map((k) => ({
       key: k,

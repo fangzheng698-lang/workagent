@@ -15,7 +15,7 @@ import { RewindMenu, type RewindItem } from "../RewindMenu";
 import { SkillDraftCard } from "../SkillDraftCard";
 import { ContextPopover } from "../ContextPopover";
 import { ModelPicker } from "../ModelPicker";
-import { TraceFullscreen } from "../InspectorPanels";
+import { TraceShell } from "../TraceTabs";
 import { PlusMenu } from "../PlusMenu";
 import { BackgroundTasks } from "../BackgroundTasks";
 import { streamingWaitLine } from "../wait-stage";
@@ -2481,11 +2481,13 @@ export default function ChatPage({
         </div>
       )}
       {/*
-        轨迹全屏回放（dsh"对话/轨迹"切换）：从会话菜单"查看轨迹"进入。
+        轨迹页（对齐 dsh-context 的会话多页签）：从会话菜单"查看轨迹"进入。
+        tab 行在 TraceShell 里；"对话"tab 显示聊天流（trace-mode 不再隐藏
+        conversation，由 activeTab 决定），其余 tab 各自渲染面板。
         只在非 home 时生效（home 没有会话可看）。
       */}
       {!isHome && traceViewConvId ? (
-        <TraceFullscreen rt={rt} title={traceViewConvId} onExit={onExitTraceView} />
+        <TraceShell rt={rt} title={traceViewConvId} onExit={onExitTraceView} />
       ) : null}
       <div
         className="conversation"
