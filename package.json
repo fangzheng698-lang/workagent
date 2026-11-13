@@ -185,6 +185,7 @@
     "verify:accountmanage": "env -u ELECTRON_RUN_AS_NODE node scripts/verify-account-manage.mjs",
     "verify:pluginmanifest": "node scripts/verify-plugin-manifest.mjs",
     "verify:pluginadapt": "node scripts/verify-plugin-adapt.mjs",
+    "verify:plugin-e2e": "node scripts/verify-plugin-e2e.mjs",
     "verify:bashtimeout": "node scripts/verify-bash-timeout.mjs",
     "verify:plugininstall": "node scripts/verify-plugin-install.mjs",
     "verify:resultspill": "node scripts/verify-result-spill.mjs",
