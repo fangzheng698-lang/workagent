@@ -11,7 +11,7 @@ import {
   type ThemeMode,
 } from "../theme";
 import type {
-  AccountSummary, EgressRouteView, ProactiveCompactInfo, SecurityRuleView,
+  AccountSummary, EgressRouteView, PluginStatusItem, ProactiveCompactInfo, SecurityRuleView,
 } from "../bridge";
 
 /**
@@ -29,8 +29,8 @@ import type {
  *
  * 分区可以被左下角头像菜单深链（App.tsx 传 initialTab）。
  */
-type Tab = "个人主页" | "通用" | "外观" | "快捷键" | "记忆与进化" | "模型" | "数据管理" | "安全中心" | "应用管理";
-const TABS: Tab[] = ["个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "应用管理"];
+type Tab = "个人主页" | "通用" | "外观" | "快捷键" | "记忆与进化" | "模型" | "数据管理" | "安全中心" | "插件" | "应用管理";
+const TABS: Tab[] = ["个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "插件", "应用管理"];
 
 /** 快捷键页的数据：只列真实实现的键位，没有的不写。 */
 const SHORTCUTS: { keys: string; desc: string }[] = [
@@ -44,6 +44,76 @@ const SHORTCUTS: { keys: string; desc: string }[] = [
   { keys: "⌘/Ctrl -", desc: "聊天字号减小一档" },
   { keys: "⌘/Ctrl 0", desc: "聊天字号回到默认（第 2 档，正文 15px）" },
 ];
+
+function PluginPanel({ notify }: { notify: (msg: string) => void }) {
+  const [items, setItems] = useState<PluginStatusItem[] | null>(null);
+  const [note, setNote] = useState("");
+
+  const load = useCallback(async () => {
+    const api = window.cerebro?.pluginsList;
+    if (!api) {
+      setItems([]);
+      setNote("需要 Electron 主进程提供。");
+      return;
+    }
+    const list = await api().catch(() => null);
+    if (!list) {
+      setItems([]);
+      setNote("读不到插件状态。");
+      return;
+    }
+    setItems(list);
+    setNote(list.length === 0 ? "还没有安装插件。装上之后，这里能看出是没装、被域滤掉，还是钩子没开。" : "");
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+
+  const toggle = async (item: PluginStatusItem) => {
+    const api = window.cerebro?.setPluginHooks;
+    if (!api) return;
+    const r = await api(item.id, !item.hooksEnabled).catch(() => ({ ok: false as const, error: "设置没写上" }));
+    if (!r.ok) {
+      notify(r.error);
+      return;
+    }
+    notify(r.enabled ? "钩子已打开，下次启动生效" : "钩子已关闭，下次启动生效");
+    await load();
+  };
+
+  return (
+    <>
+      <h3>插件</h3>
+      <p className="muted-text">
+        只显示已经装进本机的插件。技能按声明的域过滤，MCP 登记后要调用才连接，钩子开关写在这里，安装时不再改掉。
+      </p>
+      {note && <EmptyState title={items?.length === 0 ? "没有插件" : "读不到插件"} hint={note} />}
+      {(items ?? []).map((item) => (
+        <div className="setting-row setting-row-col" key={item.id}>
+          <div>
+            <b>{item.name}</b>
+            <small>
+              {item.loaded ? "已装载" : "未装载"}
+              {item.issues.length > 0 ? ` · ${item.issues.join("；")}` : ""}
+            </small>
+            {item.skills.map((s) => (
+              <small key={s.dir}>{s.dir} · {s.domain} · {s.loaded ? "技能在" : "技能缺文件"}</small>
+            ))}
+            {item.mcp.map((m) => (
+              <small key={m.name}>{m.name} · 已登记，调用时才连接</small>
+            ))}
+          </div>
+          {item.hooksDeclared > 0 ? (
+            <button className={`switch ${item.hooksEnabled ? "on" : ""}`} onClick={() => void toggle(item)}>
+              {item.hooksEnabled ? <><Check size={12} /> 钩子开</> : "钩子关"}
+            </button>
+          ) : (
+            <span>未声明钩子</span>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
 
 function formatBytes(n: number): string {
   if (!n) return "0 B";
@@ -1940,6 +2010,8 @@ export default function SettingsPage({
               )}
             </>
           )}
+
+          {tab === "插件" && <PluginPanel notify={notify} />}
 
           {tab === "应用管理" && (
             <>

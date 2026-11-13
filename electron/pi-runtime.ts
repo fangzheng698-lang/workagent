@@ -98,7 +98,7 @@ import {
   runHooks,
   summarizeHookRun,
 } from "./core/user-hooks-runner.js";
-import { collectPluginMcpEntries, listPlugins, mergePluginMcpEntries, pluginsRoot, loadPlugin, PLUGIN_MANIFEST_FILENAME, type LoadedPlugin } from "./core/plugin-manifest.js";
+import { adaptForeignPluginRepo, collectPluginMcpEntries, listPlugins, mergePluginMcpEntries, pluginSkillDomainIndex, pluginsRoot, loadPlugin, PLUGIN_MANIFEST_FILENAME, type LoadedPlugin } from "./core/plugin-manifest.js";
 import type { HookEvent } from "./core/user-hooks.js";
 import { DEFAULT_HOOK_TIMEOUT_MS } from "./core/user-hooks.js";
 import {
@@ -1040,6 +1040,8 @@ export class PiRuntime {
   private userHooks: HookParseResult = { enabled: false, hooks: [], errors: [] };
   /** 插件 manifest（P0）装载出的技能目录 —— 资源重扫时并入扫描范围。 */
   private pluginSkillDirs: string[] = [];
+  /** 插件 manifest 声明的域。过滤时盖过默认索引，缺标签也不会掉进 general。 */
+  private pluginSkillIndex: Record<string, string> = {};
   /** P1：本轮成功装载的插件（供 collectPluginMcpEntries 收集 MCP 声明）。 */
   private pluginMcpSource: LoadedPlugin[] = [];
   /**
@@ -1573,6 +1575,7 @@ export class PiRuntime {
      * 整个应用打不开。技能目录进 this.pluginSkillDirs，供资源重扫并入。
      */
     this.pluginSkillDirs = [];
+    this.pluginSkillIndex = {};
     this.pluginMcpSource = [];
     try {
       const proot = pluginsRoot(opts.userDataDir);
@@ -1582,6 +1585,7 @@ export class PiRuntime {
       }
       for (const p of loaded) {
         this.pluginSkillDirs.push(...p.skillDirs);
+        Object.assign(this.pluginSkillIndex, pluginSkillDomainIndex([p]));
         this.pluginMcpSource.push(p);
         if (p.hooksEnabled && p.hooks.length > 0) {
           this.userHooks.enabled = true;
@@ -2427,7 +2431,7 @@ export class PiRuntime {
         const filtered = filterSkillsByDomain(
           merged,
           this.skillDomains,
-          this.skillDomainIndex,
+          { ...this.skillDomainIndex, ...this.pluginSkillIndex },
         );
         if (filtered.failOpen) {
           console.warn(
@@ -7000,7 +7004,18 @@ export class PiRuntime {
       const c = cloneSkillRepo(repoUrl.trim(), tmp);
       if (!c.ok) return { ok: false, error: `克隆失败：${c.error}` };
 
-      // manifest 校验 + id 对账
+      // 没有 Cortex 清单时才抽技能。已有清单校验失败就拒绝，不改写。
+      let adaptedNote = "";
+      if (!fs.existsSync(path.join(tmp, PLUGIN_MANIFEST_FILENAME))) {
+        const adapted = adaptForeignPluginRepo(tmp, expectedId);
+        if (!adapted.adapted) {
+          return { ok: false, error: `不能适配：${adapted.skipped.join("；") || "没有可搬的部分"}` };
+        }
+        const general = adapted.skills.filter((s) => s.domain === "general").map((s) => s.name);
+        adaptedNote = `已抽出 ${adapted.skills.length} 个技能` +
+          (general.length ? `，其中 ${general.join("、")} 的域没推断出来，确认前会进通用域` : "") +
+          (adapted.skipped.length ? `。未搬：${adapted.skipped.join("；")}` : "");
+      }
       const loaded = loadPlugin(tmp);
       if (!loaded.ok) {
         return { ok: false, error: `manifest 校验失败：${loaded.issues.map((i) => i.message).join("；")}` };
@@ -7017,7 +7032,7 @@ export class PiRuntime {
         return { ok: false, error: `静态审查未通过：${msgs.slice(0, 300)}` };
       }
 
-      // 落盘：pluginsRoot/<id>/，hooks 强制改写为默认关
+      // 落盘：pluginsRoot/<id>/。钩子开关保持 manifest 原样，设置页再改。
       const destRoot = pluginsRoot(app.getPath("userData"));
       if (!destRoot) return { ok: false, error: "userData 未就绪，插件无处落盘" };
       const dest = path.join(destRoot, expectedId);
@@ -7025,27 +7040,16 @@ export class PiRuntime {
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.cpSync(tmp, dest, { recursive: true });
 
-      if (loaded.hooksEnabled) {
-        const mfPath = path.join(dest, PLUGIN_MANIFEST_FILENAME);
-        try {
-          const mf = JSON.parse(fs.readFileSync(mfPath, "utf-8"));
-          mf.hooks = { ...mf.hooks, enabled: false };
-          const tmpFile = `${mfPath}.tmp-${process.pid}`;
-          fs.writeFileSync(tmpFile, JSON.stringify(mf, null, 2), "utf-8");
-          fs.renameSync(tmpFile, mfPath);
-        } catch {
-          /* 改写失败不致命：装载侧 loadPlugin 也会因 hooksEnabled 而保持关 */
-        }
-      }
-
       const counts = [
         loaded.skillDirs.length ? `${loaded.skillDirs.length} 个技能目录` : "",
         loaded.manifest.mcp ? `${Object.keys(loaded.manifest.mcp).length} 台 MCP` : "",
-        loaded.hooksEnabled ? `${loaded.hooks.length} 个 hooks（已改回默认关，需手动启用）` : "",
+        loaded.manifest.hooks?.on?.length
+          ? `${loaded.manifest.hooks.on.length} 个钩子（${loaded.hooksEnabled ? "已开" : "已关"}，可在设置里改，重启后生效）`
+          : "",
       ].filter(Boolean).join("、");
       return {
         ok: true,
-        detail: `插件 ${expectedId} 已安装（${counts || "空声明"}）。重启 Cortex 后生效——插件在启动时装载，热插拔待 P2。`,
+        detail: `插件 ${expectedId} 已安装（${counts || "空声明"}）。${adaptedNote ? adaptedNote + "。" : ""}重启后生效。`,
       };
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });

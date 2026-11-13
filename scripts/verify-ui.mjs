@@ -151,7 +151,7 @@ check("首页无演示任务与假分叉",
   !t.includes("重构 data_pipeline") && !t.includes("定位到第 12 行整数除法截断"));
 
 await nav("设置");
-const tabs = ["个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "应用管理"];
+const tabs = ["个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "插件", "应用管理"];
 let tabOk = true;
 for (const tab of tabs) {
   await page.locator(".settings-menu button", { hasText: tab }).first().click();
@@ -159,7 +159,7 @@ for (const tab of tabs) {
   const body = await page.locator(".settings-panel").innerText();
   if (!body || body.includes("待实现")) tabOk = false;
 }
-check("设置九个分区都有真实内容", tabOk);
+check("设置分区都有真实内容", tabOk);
 
 /* ⑦a2 多层记忆：画像层 / 自动萃取 / 立即萃取 必须真实存在（不是空承诺） */
 await page.locator(".settings-menu button", { hasText: "记忆与进化" }).first().click();

@@ -1878,7 +1878,7 @@ td b { color: var(--text-strong); font-weight: 600; }
 
 /* 设置 */
 .settings-layout { display: grid; grid-template-columns: 170px 1fr; gap: 18px; }
-.settings-menu { display: flex; flex-direction: column; gap: 5px; }
+.settings-menu { display: flex; flex-direction: column; gap: 5px; max-height: calc(100vh - 150px); overflow: auto; }
 .settings-menu button {
   border: 0; background: transparent; text-align: left; padding: 11px 13px;
   color: var(--text-muted); border-radius: 8px; font-size: 11px;
