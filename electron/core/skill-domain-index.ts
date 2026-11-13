@@ -50,6 +50,15 @@ export const DEFAULT_SKILL_DOMAIN_INDEX: Readonly<Record<string, string>> = {
   "verification-before-completion": "coding",
   "writing-plans": "coding",
   "writing-skills": "coding",
+  /**
+   * mattpocock/skills 的摘录（2026-11-13）。frontmatter 已标 domain: coding，
+   * 这里再登记一层：标签被剥掉或旧副本没标签时，也不能掉进 general。
+   * grill-me 是用户显式调用，仍归编码域，不给投标专家看。
+   */
+  "diagnosing-bugs": "coding",
+  "tdd": "coding",
+  "grilling": "coding",
+  "grill-me": "coding",
 
   /* ── 文档 / 办公（Anthropic 官方四件套，2026-11-01 引入）──
    * pptx/docx/xlsx/pdf 名字直接命中 DOMAIN_KEYWORDS 的 office 域，

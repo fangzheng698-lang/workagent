@@ -116,6 +116,7 @@
     "verify:turn": "node scripts/verify-turn.mjs",
     "e2e:turn": "node scripts/e2e-turn.mjs",
     "verify:officeskills": "node scripts/verify-office-bundle.mjs",
+    "verify:engskills": "node scripts/verify-engineering-skills.mjs",
     "verify:officefiles": "node scripts/verify-office-files.mjs",
     "verify:shellenv": "node scripts/verify-shell-env.mjs",
     "verify:fontscale": "node scripts/verify-font-scale.mjs",

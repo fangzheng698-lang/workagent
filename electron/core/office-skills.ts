@@ -21,6 +21,15 @@ import * as path from "node:path";
 /** 出厂四件套的目录名，与 frontmatter name 一致。 */
 export const OFFICE_SKILL_NAMES = ["pptx", "docx", "xlsx", "pdf"] as const;
 
+/**
+ * 工程纪律四件套。来自 mattpocock/skills 的摘录，不是整仓。
+ *
+ * 只留 Cortex 能消费的：诊断环、接缝上的 TDD、追问正文、用户显式调用的入口。
+ * 不带 issue-tracker 工作流（implement / to-spec / triage / wayfinder）。
+ * grill-me 自带 disable-model-invocation，不会进每轮提示。
+ */
+export const ENGINEERING_SKILL_NAMES = ["diagnosing-bugs", "tdd", "grilling", "grill-me"] as const;
+
 export type OfficeSkillName = (typeof OFFICE_SKILL_NAMES)[number];
 
 export interface OfficeSkillSeedResult {
@@ -32,12 +41,6 @@ export interface OfficeSkillSeedResult {
   missing: string[];
 }
 
-/**
- * 把 `sourceDir/<name>` 补进 `skillsRoot/<name>`。
- *
- * 只在目标没有 SKILL.md 时拷贝。源缺失记入 missing，不抛 ——
- * 缺一件办公技能不该让整个运行时起不来。
- */
 /**
  * 出厂副本在哪。
  *
@@ -64,11 +67,30 @@ export function resolveBundledOfficeSkillsDir(opts: {
 }
 
 export function seedOfficeSkills(skillsRoot: string, sourceDir: string): OfficeSkillSeedResult {
+  return seedNamedSkills(skillsRoot, sourceDir, OFFICE_SKILL_NAMES);
+}
+
+/** 与办公四件套同一条规则：缺才补，已有不覆盖，源缺失不抛。 */
+export function seedEngineeringSkills(skillsRoot: string, sourceDir: string): OfficeSkillSeedResult {
+  return seedNamedSkills(skillsRoot, sourceDir, ENGINEERING_SKILL_NAMES);
+}
+
+/**
+ * 把 `sourceDir/<name>` 补进 `skillsRoot/<name>`。
+ *
+ * 只在目标没有 SKILL.md 时拷贝。源缺失记入 missing，不抛 ——
+ * 缺一件技能不该让整个运行时起不来。
+ */
+function seedNamedSkills(
+  skillsRoot: string,
+  sourceDir: string,
+  names: readonly string[],
+): OfficeSkillSeedResult {
   const seeded: string[] = [];
   const skipped: string[] = [];
   const missing: string[] = [];
 
-  for (const name of OFFICE_SKILL_NAMES) {
+  for (const name of names) {
     const src = path.join(sourceDir, name);
     const dest = path.join(skillsRoot, name);
     const srcSkill = path.join(src, "SKILL.md");
