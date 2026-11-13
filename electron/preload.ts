@@ -342,6 +342,8 @@ contextBridge.exposeInMainWorld("cerebro", {
   reloadHooks: () => ipcRenderer.invoke("cerebro:reload-hooks"),
   /** 用户 hooks 当前状态（含配置错误）。 */
   hooksInfo: () => ipcRenderer.invoke("cerebro:hooks-info"),
+  pluginsList: () => ipcRenderer.invoke("cerebro:plugins:list"),
+  setPluginHooks: (id: string, enabled: boolean) => ipcRenderer.invoke("cerebro:plugins:set-hooks", id, enabled),
   /** 门禁专用：用真实判定链路问一次"会不会被拦"。 */
   e2eGate: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate", req),
   /** 门禁专用：跑 task 工具的参数校验与形态判定（不真的派子代理）。 */

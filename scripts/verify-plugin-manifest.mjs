@@ -4,7 +4,7 @@
 // 磁盘真实装载（临时目录里造真插件）。纯逻辑用 esbuild 打包真跑（ADR-0003 模板）。
 
 import { build } from "esbuild";
-import { writeFileSync, rmSync, mkdtempSync, mkdirSync } from "node:fs";
+import { writeFileSync, readFileSync, rmSync, mkdtempSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import assert from "node:assert";
@@ -26,13 +26,13 @@ test("validate：合法 manifest 通过且字段归一", () => {
 	const { manifest, issues } = pm.validateManifestShape({
 		id: "acme-pack",
 		name: "Acme",
-		skills: [{ dir: "skills/alpha" }],
+		skills: [{ dir: "skills/alpha", domain: "coding" }],
 		mcp: { "acme-server": { command: "npx", args: ["-y", "acme-mcp"], description: "d" } },
 		hooks: { enabled: true, on: [{ event: "tool_execution_end", command: "echo hi", tool: "bash", timeoutMs: 999_999 }] },
 	});
 	assert.equal(issues.length, 0, issues.map((i) => i.message).join("; "));
 	assert.equal(manifest.id, "acme-pack");
-	assert.deepEqual(manifest.skills, [{ dir: "skills/alpha" }]);
+	assert.deepEqual(manifest.skills, [{ dir: "skills/alpha", domain: "coding" }]);
 	assert.equal(manifest.hooks.on[0].timeoutMs, 60_000, "超时钳到 60s 上限");
 });
 
@@ -69,7 +69,7 @@ test("loadPlugin：磁盘真实装载（技能目录在位 + hooks enabled）", 
 	writeFileSync(path.join(root, "skills", "alpha", "SKILL.md"), "---\nname: alpha\ndescription: x\n---\n");
 	writeFileSync(path.join(root, "plugin.json"), JSON.stringify({
 		id: "good-pack",
-		skills: [{ dir: "skills/alpha" }],
+		skills: [{ dir: "skills/alpha", domain: "coding" }],
 		hooks: { enabled: true, on: [{ event: "session_start", command: "echo start" }] },
 	}));
 	const r = pm.loadPlugin(root);
@@ -92,10 +92,56 @@ test("loadPlugin：hooks 未 enabled → 装载成功但 hooks 为空（继承�
 	assert.deepEqual(r.hooks, []);
 });
 
+test("validate：技能缺 domain 不得装载，也不能靠缺省掉进 general", () => {
+	const r = pm.validateManifestShape({
+		id: "no-domain",
+		skills: [{ dir: "skills/alpha" }, { dir: "skills/beta", domain: "not-a-domain" }],
+	});
+	assert.equal(r.manifest.skills, undefined);
+	assert.equal(r.issues.filter((i) => i.rule === "skills").length, 2);
+});
+
+test("setPluginHooksEnabled：只改开关，不改命令", () => {
+	const root = path.join(dir, "switch", "plugins");
+	const pack = path.join(root, "switch-pack");
+	mkdirSync(pack, { recursive: true });
+	writeFileSync(path.join(pack, "plugin.json"), JSON.stringify({
+		id: "switch-pack",
+		hooks: { enabled: true, on: [{ event: "session_start", command: "echo keep-me" }] },
+	}));
+	const off = pm.setPluginHooksEnabled(root, "switch-pack", false);
+	assert.equal(off.ok, true);
+	assert.equal(off.enabled, false);
+	const loaded = pm.loadPlugin(pack);
+	assert.equal(loaded.hooksEnabled, false);
+	assert.equal(loaded.hooks.length, 0);
+	assert.match(readFileSync(path.join(pack, "plugin.json"), "utf8"), /echo keep-me/);
+	const none = pm.setPluginHooksEnabled(root, "missing-pack", true);
+	assert.equal(none.ok, false);
+});
+
+test("snapshot：没装插件是空列表；缺技能文件能看见原因", () => {
+	assert.deepEqual(pm.snapshotPlugins(path.join(dir, "no-plugins")), []);
+	const root = path.join(dir, "snap", "plugins");
+	const pack = path.join(root, "snap-pack");
+	mkdirSync(path.join(pack, "skills", "gone"), { recursive: true });
+	writeFileSync(path.join(pack, "plugin.json"), JSON.stringify({
+		id: "snap-pack",
+		skills: [{ dir: "skills/gone", domain: "coding" }],
+		mcp: { tools: { command: "npx", args: ["x"] } },
+	}));
+	const items = pm.snapshotPlugins(root);
+	assert.equal(items.length, 1);
+	assert.equal(items[0].loaded, true);
+	assert.equal(items[0].skills.length, 0);
+	assert.match(items[0].issues.join("\n"), /缺 SKILL.md/);
+	assert.equal(items[0].mcp[0].state, "deferred");
+});
+
 test("loadPlugin：技能目录缺 SKILL.md → 记 issue 不进 skillDirs", () => {
 	const root = path.join(dir, "empty-skill", "plugins", "empty-skill");
 	mkdirSync(path.join(root, "skills", "ghost"), { recursive: true });
-	writeFileSync(path.join(root, "plugin.json"), JSON.stringify({ id: "empty-skill", skills: [{ dir: "skills/ghost" }] }));
+	writeFileSync(path.join(root, "plugin.json"), JSON.stringify({ id: "empty-skill", skills: [{ dir: "skills/ghost", domain: "coding" }] }));
 	const r = pm.loadPlugin(root);
 	assert.equal(r.ok, true, "manifest 本身合法仍可装载");
 	assert.deepEqual(r.skillDirs, [], "空技能目录不得进装载计划");

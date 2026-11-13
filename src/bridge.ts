@@ -1100,6 +1100,10 @@ export interface CerebroBridge {
     error?: string;
   }>;
   memory(): Promise<MemoryInfo>;
+  /** 已装插件的只读快照。空目录返回空数组，不是错误。 */
+  pluginsList(): Promise<PluginStatusItem[]>;
+  /** 只改该插件的钩子开关。下次启动生效，不改钩子命令。 */
+  setPluginHooks(id: string, enabled: boolean): Promise<{ ok: true; enabled: boolean; declared: number } | { ok: false; error: string }>;
   /** 记忆分域迁移：默认只出计划（dryRun），确认后才落盘。 */
   memoryMigrate(payload?: { dryRun?: boolean }): Promise<{
     ok: boolean;
@@ -1519,6 +1523,17 @@ export type AccountState = {
   tenantId?: string;
   workspaceRoot: string;
 };
+
+export interface PluginStatusItem {
+  id: string;
+  name: string;
+  loaded: boolean;
+  issues: string[];
+  skills: Array<{ dir: string; domain: string; loaded: boolean }>;
+  mcp: Array<{ name: string; state: "deferred" }>;
+  hooksDeclared: number;
+  hooksEnabled: boolean;
+}
 
 export type AccountMutation =
   | { ok: true; account: { id: string; name: string; workspaceKey: string } | null }

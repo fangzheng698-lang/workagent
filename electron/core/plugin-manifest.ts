@@ -30,6 +30,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { inferSkillDomain, SKILL_DOMAIN_LABELS } from "./skill-domains.js";
 
 /** manifest 文件名。放插件目录根部，与 package.json 无关（不要求 npm 包）。 */
 export const PLUGIN_MANIFEST_FILENAME = "plugin.json";
@@ -37,9 +38,17 @@ export const PLUGIN_MANIFEST_FILENAME = "plugin.json";
 /** 插件插件根目录名（userData 下），与技能/MCP/hooks 的既有位置区分。 */
 export const PLUGINS_DIRNAME = "plugins";
 
+/** 插件技能允许声明的域。与技能过滤同一张表，不另造一套名字。 */
+const KNOWN_SKILL_DOMAINS = new Set<string>(SKILL_DOMAIN_LABELS.map((d) => d.id));
+
 export interface ManifestSkillRef {
 	/** 相对插件根的技能目录名（内含 SKILL.md）。 */
 	dir: string;
+	/**
+	 * 必填。没写就记失败，不放进 general。
+	 * general 可以显式写，但不能靠缺省混进每个智能体。
+	 */
+	domain: string;
 }
 
 export interface ManifestMcpServer {
@@ -86,9 +95,33 @@ export interface LoadedPlugin {
 	manifest: PluginManifest;
 	/** 解析后的技能目录绝对路径列表。 */
 	skillDirs: string[];
+	/** 域契约已经成立、SKILL.md 也在的技能。过滤索引用它，不靠猜。 */
+	skills: PluginSkillRecord[];
+	/** 不致命的问题（缺技能文件、缺域）。插件仍装载，但快照必须能看见。 */
+	issues: ManifestIssue[];
 	/** 校验通过、随 manifest 启用的 hooks（manifest.hooks.enabled 为真才非空）。 */
 	hooksEnabled: boolean;
 	hooks: ManifestHook[];
+}
+
+export interface PluginSkillRecord {
+	dir: string;
+	abs: string;
+	domain: string;
+	/** frontmatter name；没有时用目录名，供域索引按两个键回查。 */
+	name: string;
+}
+
+export interface PluginStatusItem {
+	id: string;
+	name: string;
+	/** manifest 能装载。false 表示整包没进去。 */
+	loaded: boolean;
+	issues: string[];
+	skills: Array<{ dir: string; domain: string; loaded: boolean }>;
+	mcp: Array<{ name: string; state: "deferred" }>;
+	hooksDeclared: number;
+	hooksEnabled: boolean;
 }
 
 export type PluginLoadResult = LoadedPlugin | { ok: false; id: string; root: string; issues: ManifestIssue[] };
@@ -133,7 +166,17 @@ export function validateManifestShape(raw: unknown): { manifest?: PluginManifest
 					issues.push({ rule: "skills", message: `技能目录引用不合法：${JSON.stringify(dir)}` });
 					continue;
 				}
-				refs.push({ dir });
+				const domain = String((s as Record<string, unknown>)?.domain ?? "").trim().toLowerCase();
+				if (!KNOWN_SKILL_DOMAINS.has(domain)) {
+					issues.push({
+						rule: "skills",
+						message: domain
+							? `技能 ${dir} 的 domain 不在已知域里：${domain}`
+							: `技能 ${dir} 缺 domain。不写就不会装，避免掉进 general 后每个智能体都看见。`,
+					});
+					continue;
+				}
+				refs.push({ dir, domain });
 			}
 			if (refs.length) manifest.skills = refs;
 		}
@@ -226,20 +269,216 @@ export function loadPlugin(root: string): PluginLoadResult {
 	if (!manifest) return { ok: false, id: idGuess, root, issues };
 
 	// 技能目录必须真实存在（SKILL.md 在位），否则记 issue 跳过该项
-	const skillDirs: string[] = [];
+	const skills: PluginSkillRecord[] = [];
 	for (const ref of manifest.skills ?? []) {
 		const abs = path.resolve(root, ref.dir);
-		if (!fs.existsSync(path.join(abs, "SKILL.md"))) {
+		const skillMd = path.join(abs, "SKILL.md");
+		if (!fs.existsSync(skillMd)) {
 			issues.push({ rule: "skills", message: `技能目录缺 SKILL.md：${ref.dir}` });
 			continue;
 		}
-		skillDirs.push(abs);
+		skills.push({
+			dir: ref.dir,
+			abs,
+			domain: ref.domain,
+			name: readDeclaredSkillName(skillMd) || path.basename(abs),
+		});
 	}
+	const skillDirs = skills.map((s) => s.abs);
 
 	const hooksEnabled = manifest.hooks?.enabled === true;
 	const hooks = hooksEnabled ? (manifest.hooks?.on ?? []) : [];
 
-	return { ok: true, id: manifest.id, root, manifest, skillDirs, hooksEnabled, hooks };
+	return { ok: true, id: manifest.id, root, manifest, skillDirs, skills, issues, hooksEnabled, hooks };
+}
+
+function readDeclaredSkillName(skillMd: string): string {
+	try {
+		const head = fs.readFileSync(skillMd, "utf-8").replace(/^\uFEFF/, "").slice(0, 512);
+		const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head);
+		const m = fm && /^\s*name\s*:\s*(.+)$/m.exec(fm[1]);
+		return m ? m[1].trim().replace(/^["']|["']$/g, "") : "";
+	} catch {
+		return "";
+	}
+}
+
+/**
+ * 插件技能的域索引。frontmatter 没标时，过滤用这张表，不再掉进 general。
+ * 键同时放目录名和 frontmatter name，因为两者经常不一致。
+ */
+export function pluginSkillDomainIndex(loaded: readonly LoadedPlugin[]): Record<string, string> {
+	const index: Record<string, string> = {};
+	for (const p of loaded) {
+		for (const s of p.skills) {
+			index[path.basename(s.abs)] = s.domain;
+			if (s.name) index[s.name] = s.domain;
+		}
+	}
+	return index;
+}
+
+/** 设置页用的只读快照。目录不存在就是空列表，不是故障。 */
+export function snapshotPlugins(pluginsRootDir: string | undefined): PluginStatusItem[] {
+	const { loaded, failed } = listPlugins(pluginsRootDir);
+	const items: PluginStatusItem[] = loaded.map((p) => ({
+		id: p.id,
+		name: p.manifest.name || p.id,
+		loaded: true,
+		issues: p.issues.map((i) => i.message),
+		skills: p.skills.map((s) => ({ dir: s.dir, domain: s.domain, loaded: true })),
+		mcp: Object.keys(p.manifest.mcp ?? {}).map((name) => ({ name, state: "deferred" as const })),
+		hooksDeclared: p.manifest.hooks?.on?.length ?? 0,
+		hooksEnabled: p.hooksEnabled,
+	}));
+	for (const f of failed) {
+		items.push({
+			id: f.id,
+			name: f.id,
+			loaded: false,
+			issues: f.issues.map((i) => i.message),
+			skills: [],
+			mcp: [],
+			hooksDeclared: 0,
+			hooksEnabled: false,
+		});
+	}
+	items.sort((a, b) => a.id.localeCompare(b.id));
+	return items;
+}
+
+/**
+ * 只改 hooks.enabled。不改命令、不在安装时偷偷关掉。
+ * 没声明钩子就拒绝，避免造出一个开着但没有命令的空开关。
+ */
+const FOREIGN_RUNTIME_FILES = ["cordis.patch.yml", "cordis.patch.yaml"];
+
+export interface ForeignImportReport {
+	/** 写成了 Cortex 清单。没有可搬的技能时为 false。 */
+	adapted: boolean;
+	id: string;
+	skills: Array<{ dir: string; domain: string; name: string }>;
+	/** 看见了但没执行、没搬的东西。 */
+	skipped: string[];
+}
+
+/**
+ * 把 DeepSeek Harness / 只有技能目录的仓库收成 Cortex 清单。
+ *
+ * 只搬 SKILL.md。对方的补丁、入口脚本和运行时注册一律不执行。
+ * 域先按名字和描述推断，推断不出就标 general，调用方必须让人确认。
+ * 仓库已经有合法的 Cortex plugin.json 时不改写。
+ */
+export function adaptForeignPluginRepo(root: string, expectedId: string): ForeignImportReport {
+	const skipped: string[] = [];
+	const report: ForeignImportReport = { adapted: false, id: expectedId, skills: [], skipped };
+	if (!ID_RE.test(expectedId)) {
+		skipped.push("插件 id 不合法，不能生成清单");
+		return report;
+	}
+	const existing = path.join(root, PLUGIN_MANIFEST_FILENAME);
+	if (fs.existsSync(existing)) {
+		skipped.push("仓库已有 plugin.json，不改写");
+		return report;
+	}
+	for (const name of FOREIGN_RUNTIME_FILES) {
+		if (fs.existsSync(path.join(root, name))) skipped.push(`${name} 未执行`);
+	}
+	for (const rel of ["lib/index.js", "index.js"]) {
+		if (fs.existsSync(path.join(root, rel))) skipped.push(`${rel} 未执行。里面的工具注册不会生效`);
+	}
+	const pkgPath = path.join(root, "package.json");
+	if (fs.existsSync(pkgPath)) {
+		try {
+			const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as { dsh?: unknown };
+			if (pkg.dsh) skipped.push("package.json 的 dsh 补丁声明未执行");
+		} catch {
+			skipped.push("package.json 读不了，已跳过");
+		}
+	}
+
+	const found = findSkillFiles(root);
+	if (found.length === 0) {
+		skipped.push("没有找到 SKILL.md，没有可搬的部分");
+		return report;
+	}
+	const skills: ManifestSkillRef[] = [];
+	for (const file of found) {
+		const relDir = path.relative(root, path.dirname(file));
+		const declared = readDeclaredSkillName(file);
+		const description = readDeclaredSkillDescription(file);
+		const domain = inferSkillDomain(declared || path.basename(path.dirname(file)), description);
+		skills.push({ dir: relDir, domain });
+		report.skills.push({ dir: relDir, domain, name: declared || path.basename(path.dirname(file)) });
+	}
+	const manifest: PluginManifest = { id: expectedId, skills };
+	const tmp = path.join(root, `${PLUGIN_MANIFEST_FILENAME}.tmp-${process.pid}`);
+	fs.writeFileSync(tmp, JSON.stringify(manifest, null, 2), "utf-8");
+	fs.renameSync(tmp, existing);
+	report.adapted = true;
+	return report;
+}
+
+function findSkillFiles(root: string): string[] {
+	const out: string[] = [];
+	const walk = (dir: string, depth: number) => {
+		if (depth > 4 || out.length >= 40) return;
+		let entries: fs.Dirent[] = [];
+		try {
+			entries = fs.readdirSync(dir, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const ent of entries) {
+			if (ent.name === "node_modules" || ent.name === ".git" || ent.name.startsWith(".")) continue;
+			const abs = path.join(dir, ent.name);
+			if (ent.isDirectory()) walk(abs, depth + 1);
+			else if (ent.isFile() && ent.name === "SKILL.md") out.push(abs);
+		}
+	};
+	walk(root, 0);
+	return out.sort();
+}
+
+function readDeclaredSkillDescription(skillMd: string): string {
+	try {
+		const head = fs.readFileSync(skillMd, "utf-8").replace(/^\uFEFF/, "").slice(0, 1024);
+		const fm = /^---\r?\n([\s\S]*?)\r?\n---/.exec(head);
+		const m = fm && /^\s*description\s*:\s*(.+)$/m.exec(fm[1]);
+		return m ? m[1].trim().replace(/^["']|["']$/g, "") : "";
+	} catch {
+		return "";
+	}
+}
+
+export function setPluginHooksEnabled(
+	pluginsRootDir: string,
+	id: string,
+	enabled: boolean,
+): { ok: true; enabled: boolean; declared: number } | { ok: false; error: string } {
+	if (!ID_RE.test(id)) return { ok: false, error: "插件 id 不合法" };
+	const root = path.join(pluginsRootDir, id);
+	const file = path.join(root, PLUGIN_MANIFEST_FILENAME);
+	if (!fs.existsSync(file)) return { ok: false, error: "插件不存在，或还没安装" };
+	let raw: Record<string, unknown>;
+	try {
+		raw = JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, unknown>;
+	} catch (e) {
+		return { ok: false, error: `manifest 解析失败：${(e as Error).message}` };
+	}
+	const hooks = raw.hooks;
+	if (!hooks || typeof hooks !== "object" || Array.isArray(hooks)) {
+		return { ok: false, error: "这个插件没有声明钩子，没有可开的开关" };
+	}
+	const on = (hooks as { on?: unknown }).on;
+	const declared = Array.isArray(on) ? on.length : 0;
+	if (declared === 0) return { ok: false, error: "这个插件没有声明钩子，没有可开的开关" };
+	const next = { ...(hooks as Record<string, unknown>), enabled: enabled === true };
+	raw.hooks = next;
+	const tmp = `${file}.tmp-${process.pid}`;
+	fs.writeFileSync(tmp, JSON.stringify(raw, null, 2), "utf-8");
+	fs.renameSync(tmp, file);
+	return { ok: true, enabled: enabled === true, declared };
 }
 
 /**

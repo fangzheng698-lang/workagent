@@ -2018,6 +2018,17 @@ app.whenReady().then(async () => {
    * （他就是想先看看配置对不对）。直接读磁盘，判断依据与 runtime 一致
    * （同一个 `loadUserHooks`），所以两边不会给出不同答案。
    */
+  ipcMain.handle("cerebro:plugins:list", async () => {
+    const { pluginsRoot, snapshotPlugins } = await import("./core/plugin-manifest.js");
+    return snapshotPlugins(pluginsRoot(app.getPath("userData")) ?? undefined);
+  });
+  ipcMain.handle("cerebro:plugins:set-hooks", async (_e, id: string, enabled: boolean) => {
+    const { pluginsRoot, setPluginHooksEnabled } = await import("./core/plugin-manifest.js");
+    const root = pluginsRoot(app.getPath("userData"));
+    if (!root) return { ok: false as const, error: "userData 未就绪" };
+    return setPluginHooksEnabled(root, String(id ?? ""), enabled === true);
+  });
+
   ipcMain.handle("cerebro:hooks-info", async () => {
     const { loadUserHooks, hooksPath } = await import("./core/user-hooks-runner.js");
     const dir = process.env.CEREBRO_USER_DATA ?? app.getPath("userData");

@@ -112,6 +112,7 @@ const AVATAR_MENU: {
     group: "数据与安全",
     items: [
       { label: "数据管理", page: "设置", tab: "数据管理", icon: Database },
+      { label: "插件", page: "设置", tab: "插件", icon: AppWindow },
       { label: "应用管理", page: "设置", tab: "应用管理", icon: LayoutGrid },
       { label: "安全中心", page: "设置", tab: "安全中心", icon: ShieldCheck },
     ],
