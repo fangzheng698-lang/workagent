@@ -6,13 +6,21 @@
  *   专家信息 —— 简介（activePreset）/ 记忆（用户 MEMORY.md，可编辑）/ 目录
  *              （filetree）/ 日记（trace 活动记录）/ 技能 / 工具
  */
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw, Search, ChevronDown, ChevronRight } from "lucide-react";
 import { CortexAvatar } from "./CortexAvatar";
 import { fmtDuration } from "./components";
 import type { Runtime } from "./usePiRuntime";
 import type { WorkspaceStats, MemoryInfo, CurationItem, TrajectoryDeepView } from "./bridge";
+import { aggregateUsage, metricsOf, pct, type UsageItem } from "./usage-metrics";
 import { SessionFiles } from "./SessionFiles";
+
+/** token 数紧凑格式化（1.2k / 34.5k / 1.2M）。 */
+function fmtTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
 
 /* ══════════════ 对话信息 ══════════════ */
 
@@ -270,6 +278,17 @@ export function TraceFullscreen({
     buckets.push(tones.slice(i, i + Math.max(1, Math.ceil(tones.length / 40))));
   }
 
+  /**
+   * 会话级用量（对齐 DSH RequestUsagePanel 的「会话累计」）。
+   * 拿不到就说拿不到：无 usage 时整块不渲染（agent-cost.ts 的硬规则）。
+   */
+  const sessionUsage = useMemo(
+    () => (deep && deep.assistantRequests.length > 0
+      ? aggregateUsage(deep.assistantRequests)
+      : null),
+    [deep],
+  );
+
   return (
     <div
       className="trace-fullscreen"
@@ -286,6 +305,19 @@ export function TraceFullscreen({
         <span style={{ fontSize: 11.5, color: "#8b98ac" }}>
           {liveChain.length} 步 · {rt.snapshot?.trace.count ?? 0} 条证据
         </span>
+        {/* 会话累计用量（缓存命中率是文章里"96% 命中"那个数的 Cortex 版） */}
+        {sessionUsage && sessionUsage.inputTotal > 0 ? (
+          <span
+            style={{
+              fontSize: 11.5, color: "#534AB7", background: "#EEEDFE",
+              padding: "2px 10px", borderRadius: 10,
+            }}
+            title={`输入 ${sessionUsage.inputTotal.toLocaleString()} · 输出 ${sessionUsage.outputTotal.toLocaleString()}（推理 ${sessionUsage.reasoningTotal.toLocaleString()}）· 缓存读占比 ${pct(sessionUsage.cacheHitRate)}`}
+          >
+            累计 {fmtTokens(sessionUsage.inputTotal + sessionUsage.outputTotal)} tok
+            {sessionUsage.cacheHitRate !== null && ` · 缓存 ${pct(sessionUsage.cacheHitRate)}`}
+          </span>
+        ) : null}
         <span style={{ flex: 1 }} />
         <button
           type="button"
@@ -296,86 +328,42 @@ export function TraceFullscreen({
         </button>
       </div>
 
-      {/* 色带总览（dsh 式） */}
-      {liveChain.length > 0 ? (
-        <div style={{ display: "flex", gap: 2, padding: "2px 18px 10px", alignItems: "center" }}>
-          {buckets.map((bucket, i) => {
-            const tone = bucket.includes("bad") ? "bad" : bucket.includes("warn") ? "warn" : bucket.includes("user") ? "user" : bucket.includes("run") ? "run" : bucket[0] ?? "info";
-            return (
-              <span
-                key={i}
-                className={`tl-dot ${tone}`}
-                style={{ flex: 1, height: 8, borderRadius: 3 }}
-                title={`第 ${i + 1} 段`}
-              />
-            );
-          })}
-        </div>
-      ) : null}
-
-      {/* 逐条列表：同 conv-timeline 行形制，加可展开详情 */}
-      <div style={{ flex: 1, overflow: "auto", padding: "0 18px 12px", minHeight: 0 }}>
+      {/* 内容车道（dsh 880px lane 语义）：所有区块对齐同一条中轴 */}
+      <div className="tj-lane">
         {/* ── 请求头：系统提示词 + 工具清单（dsh request-header 对齐） ── */}
         {(deep?.systemPrompt || deep?.toolsAdded?.length) ? (
-          <div style={{ marginBottom: 8, border: "1px solid rgba(15,23,42,0.08)", borderRadius: 10, background: "#fbfcfe" }}>
-            <button
-              type="button"
-              onClick={() => setShowHeader(!showHeader)}
-              style={{
-                width: "100%", textAlign: "left", border: 0, background: "transparent",
-                cursor: "pointer", padding: "8px 12px", fontSize: 12, lineHeight: 1.6,
-                display: "flex", alignItems: "center", gap: 8, color: "#1f2937",
-              }}
-            >
-              {showHeader ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              <b style={{ fontWeight: 500 }}>系统提示词</b>
-              <span style={{ color: "#8b98ac", fontSize: 11.5 }}>
+          <div className={`tj-header-card ${showHeader ? "tj-open" : ""}`}>
+            <button type="button" className="tj-header-toggle" onClick={() => setShowHeader(!showHeader)}>
+              {showHeader ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              <span className="tj-tag tj-tag-system">系统</span>
+              <span className="tj-header-title">系统提示词与工具清单</span>
+              <span className="tj-header-meta">
                 {deep?.systemPrompt ? `${deep.systemPrompt.length} 字` : "无"}
-                {deep?.systemSections ? ` · ${Object.keys(deep.systemSections).length} 个注入段` : ""}
-                {deep?.toolsAdded?.length ? ` · ${deep.toolsAdded.length} 个工具` : ""}
+                {deep?.systemSections ? ` · ${Object.keys(deep.systemSections).length} 段注入` : ""}
+                {deep?.toolsAdded?.length ? ` · ${deep.toolsAdded.length} 工具` : ""}
               </span>
             </button>
             {showHeader ? (
-              <div style={{ padding: "0 12px 10px" }}>
-                {deep?.systemPrompt ? (
-                  <pre style={deepPreStyle}>{deep.systemPrompt}</pre>
-                ) : null}
-                {deep?.systemSections ? (
-                  <div style={{ marginTop: 8 }}>
-                    {Object.entries(deep.systemSections).map(([name, content]) => (
-                      <div key={name} style={{ marginBottom: 8 }}>
-                        <div style={{ fontSize: 11.5, color: "#534AB7", marginBottom: 4 }}>
-                          注入段 · {name}（{content.length} 字）
-                        </div>
-                        <pre style={deepPreStyle}>{content}</pre>
-                      </div>
-                    ))}
+              <div className="tj-header-body">
+                {deep?.systemPrompt ? <pre className="tj-pre">{deep.systemPrompt}</pre> : null}
+                {deep?.systemSections ? Object.entries(deep.systemSections).map(([name, content]) => (
+                  <div key={name} className="tj-section">
+                    <div className="tj-section-title">注入段 · {name}<em>{content.length} 字</em></div>
+                    <pre className="tj-pre">{content}</pre>
                   </div>
-                ) : null}
+                )) : null}
                 {deep?.toolsAdded?.length ? (
-                  <div style={{ marginTop: 8 }}>
-                    <div style={{ fontSize: 11.5, color: "#8b98ac", marginBottom: 4 }}>工具清单</div>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                  <div className="tj-section">
+                    <div className="tj-section-title">工具清单<em>{deep.toolsAdded.length} 个</em></div>
+                    <div className="tj-tools">
                       {deep.toolsAdded.map((t) => (
-                        <span
-                          key={t.name}
-                          title={t.description ?? ""}
-                          style={{
-                            fontSize: 11, padding: "2px 8px", borderRadius: 6,
-                            background: "#eef2f8", color: "#1f2937",
-                            border: "1px solid rgba(15,23,42,0.06)",
-                          }}
-                        >
-                          {t.name}
-                        </span>
+                        <span key={t.name} className="tj-tool-chip" title={t.description ?? ""}>{t.name}</span>
                       ))}
                     </div>
                   </div>
                 ) : null}
                 {deep?.sessionFile ? (
-                  <div style={{ marginTop: 8, fontSize: 11, color: "#8b98ac", wordBreak: "break-all" }}>
-                    数据源：{deep.sessionFile}
-                  </div>
+                  <div className="tj-src">数据源：{deep.sessionFile}</div>
                 ) : null}
               </div>
             ) : null}
@@ -383,147 +371,185 @@ export function TraceFullscreen({
         ) : null}
 
         {liveChain.length === 0 ? (
-          <p className="muted-text" style={{ padding: 20 }}>这个会话还没有轨迹。</p>
+          <p className="tj-empty">这个会话还没有轨迹。</p>
         ) : (
-          /* 面板版 .conv-timeline 有 max-height:260px——全屏视图外层
-             已自带滚动且要占满对话区，必须覆盖掉这个限制 */
-          <div className="conv-timeline" style={{ borderTop: "1px solid rgba(15,23,42,0.06)", paddingTop: 8, maxHeight: "none", overflow: "visible" }}>
-            {liveChain.map((e) => {
-              const tone = eventTone(e.type, e.status);
-              const key = `t-${e.key}`;
-              const isOpen = openDetail === key;
-              /**
-               * 深度详情关联（按轮）：
-               *   agent_decision → 该轮全部 assistant 请求（usage/模型/停止原因）
-               *   thinking       → 该轮思考原文（session 直读，非元数据）
-               *   tool_call      → 该轮工具结果全文（session 的 toolResult）
-               */
-              const turnReqs = e.turn && deep
-                ? deep.assistantRequests.filter((r) => r.turn === e.turn)
+          /* ── 按轮分组渲染（dsh turn 语义：sticky 轮次头 + 38px 行） ── */
+          (() => {
+            /** 轮次边界：user_message 开新轮；首条若不是 user 也归入"序章"组。 */
+            const turns: Array<{ turn: number | null; events: typeof liveChain }> = [];
+            for (const e of liveChain) {
+              if (e.type === "user_message" || turns.length === 0) {
+                turns.push({ turn: e.type === "user_message" ? e.turn ?? null : null, events: [] });
+              } else if (turns[turns.length - 1].turn !== e.turn && e.turn !== undefined) {
+                turns.push({ turn: e.turn, events: [] });
+              }
+              turns[turns.length - 1].events.push(e);
+            }
+            return turns.map((t, ti) => {
+              const toolCount = t.events.filter((e) => e.type === "tool_call").length;
+              const failCount = t.events.filter((e) => e.status === "fail").length;
+              const blockedCount = t.events.filter((e) => e.status === "blocked").length;
+              const turnReqsAll = t.turn && deep
+                ? deep.assistantRequests.filter((r) => r.turn === t.turn)
                 : [];
-              const turnThinks = e.type === "thinking" && e.turn && deep
-                ? deep.thinkingBlocks.filter((t) => t.turn === e.turn)
-                : [];
-              const turnToolResults = e.type === "tool_call" && e.turn && deep
-                ? deep.toolResults.filter((t) => t.turn === e.turn)
-                : [];
-              const hasDeep =
-                (e.type === "agent_decision" && turnReqs.some((r) => r.usage || r.durationMs))
-                || turnThinks.length > 0
-                || turnToolResults.length > 0;
-              const usageBadge = e.type === "agent_decision" && turnReqs.length > 0
-                ? turnReqs[turnReqs.length - 1].usage
-                : undefined;
+              const turnUsage = turnReqsAll.some((r) => r.usage) ? aggregateUsage(turnReqsAll) : null;
+              const headTitle = t.turn === null ? "上下文" : `第 ${t.turn} 轮`;
               return (
-                <div key={key} style={{ marginBottom: 2 }}>
-                  <button
-                    type="button"
-                    className={`tl-row tl-${tone}`}
-                    onClick={() => setOpenDetail(isOpen ? null : key)}
-                    style={{
-                      width: "100%", textAlign: "left", border: 0,
-                      background: isOpen ? "#f4f7fd" : "transparent",
-                      cursor: e.detail || hasDeep ? "pointer" : "default",
-                      padding: "6px 8px", borderRadius: 8,
-                      fontSize: 12, lineHeight: 1.6,
-                      alignItems: "baseline",
-                    }}
-                  >
-                    <span className={`tl-dot ${tone}`} style={{ marginTop: 0 }} />
-                    <span className="tl-seq" style={{ fontSize: 11 }}>{e.seq}</span>
-                    <span className="tl-text" style={{ display: "inline", WebkitLineClamp: "unset", fontSize: 12 }}>
-                      <b className="tl-kind">{eventLabel(e.type)}</b>
-                      {e.tool && <code style={{ fontSize: 10.5 }}>{e.tool}</code>}
-                      <span className="tl-sum">{e.summary ?? ""}</span>
-                      {typeof e.durationMs === "number" && e.durationMs > 0 && <em className="tl-dur">{fmtDuration(e.durationMs)}</em>}
-                      {/* 逐请求用量徽标（dsh usage tab 的行内摘要） */}
-                      {usageBadge?.totalTokens !== undefined && (
-                        <em className="tl-dur" style={{ color: "#534AB7" }}>
-                          {usageBadge.totalTokens} tok
-                          {usageBadge.reasoning ? `（推理 ${usageBadge.reasoning}）` : ""}
-                        </em>
-                      )}
-                      {e.live && <em className="tl-live">进行中</em>}
+                <section key={ti} className="tj-turn">
+                  <div className="tj-turn-head">
+                    <span className="tj-turn-title">{headTitle}</span>
+                    <span className="tj-turn-meta">
+                      {t.events.length} 步
+                      {toolCount > 0 && ` · ${toolCount} 工具`}
+                      {failCount > 0 && <em className="tj-turn-bad"> · {failCount} 失败</em>}
+                      {blockedCount > 0 && <em className="tj-turn-warn"> · {blockedCount} 拦截</em>}
                     </span>
-                  </button>
-                  {isOpen ? (
-                    <div style={{ margin: "2px 0 8px 40px" }}>
-                      {e.detail ? (
-                        <pre style={deepPreStyle}>{e.detail}</pre>
-                      ) : null}
-                      {/* 思考原文（session 直读） */}
-                      {turnThinks.map((t, i) => (
-                        <div key={i} style={{ marginBottom: 6 }}>
-                          <div style={{ fontSize: 11, color: "#7F77DD", marginBottom: 2 }}>
-                            思考原文 · 第 {t.turn} 轮{t.truncated ? "（已截断）" : ""}
-                          </div>
-                          <pre style={deepPreStyle}>{t.text}</pre>
-                        </div>
-                      ))}
-                      {/* 工具结果全文（session 直读，比 trace 的 4k 摘要全） */}
-                      {turnToolResults.length > 0 ? (
-                        <div style={{ marginBottom: 6 }}>
-                          <div style={{ fontSize: 11, color: "#1D9E75", marginBottom: 2 }}>
-                            工具输出全文 · 第 {e.turn} 轮（{turnToolResults.length} 条，按调用顺序）
-                          </div>
-                          {turnToolResults.map((t, i) => (
-                            <pre key={i} style={{ ...deepPreStyle, borderLeft: t.isError ? "3px solid #E24B4A" : "3px solid #97C459" }}>
-                              {t.isError ? "[错误] " : ""}{t.text}{t.truncated ? "\n…（已截断）" : ""}
-                            </pre>
-                          ))}
-                        </div>
-                      ) : null}
-                      {/* 逐请求用量（dsh usage/timing tab 对齐） */}
-                      {e.type === "agent_decision" && turnReqs.length > 0 ? (
-                        <div style={{ marginBottom: 4 }}>
-                          {turnReqs.map((r, i) => (
-                            <div
-                              key={i}
-                              style={{
-                                display: "flex", flexWrap: "wrap", gap: "4px 12px",
-                                fontSize: 11.5, color: "#44546a",
-                                background: "#f6f8fb", borderRadius: 8,
-                                padding: "5px 10px", marginBottom: 4,
-                              }}
-                            >
-                              <span>{r.provider || "?"} / {r.model || "?"}</span>
-                              {r.usage?.totalTokens !== undefined && <span>共 {r.usage.totalTokens} tok</span>}
-                              {r.usage?.input !== undefined && <span>入 {r.usage.input}</span>}
-                              {r.usage?.output !== undefined && <span>出 {r.usage.output}</span>}
-                              {r.usage?.cacheRead ? <span>缓存读 {r.usage.cacheRead}</span> : null}
-                              {r.usage?.reasoning ? <span>推理 {r.usage.reasoning}</span> : null}
-                              {typeof r.durationMs === "number" && <span>耗时 {fmtDuration(r.durationMs)}</span>}
-                              {r.stopReason && <span>停止：{r.stopReason}</span>}
-                              {r.errorMessage && <span style={{ color: "#E24B4A" }}>{r.errorMessage}</span>}
+                    {turnUsage && turnUsage.inputTotal + turnUsage.outputTotal > 0 ? (
+                      <span className="tj-turn-usage">
+                        {fmtTokens(turnUsage.inputTotal + turnUsage.outputTotal)} tok
+                        {turnUsage.cacheHitRate !== null && ` · 缓存 ${pct(turnUsage.cacheHitRate)}`}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="tj-rows">
+                    {t.events.map((e) => {
+                      const tone = eventTone(e.type, e.status);
+                      const key = `t-${e.key}`;
+                      const isOpen = openDetail === key;
+                      const turnReqs = e.turn && deep
+                        ? deep.assistantRequests.filter((r) => r.turn === e.turn)
+                        : [];
+                      const turnThinks = e.type === "thinking" && e.turn && deep
+                        ? deep.thinkingBlocks.filter((x) => x.turn === e.turn)
+                        : [];
+                      const turnToolResults = e.type === "tool_call" && e.turn && deep
+                        ? deep.toolResults.filter((x) => x.turn === e.turn)
+                        : [];
+                      const hasDeep =
+                        (e.type === "agent_decision" && turnReqs.some((r) => r.usage || r.durationMs))
+                        || turnThinks.length > 0
+                        || turnToolResults.length > 0;
+                      const usageBadge = e.type === "agent_decision" && turnReqs.length > 0
+                        ? turnReqs[turnReqs.length - 1].usage
+                        : undefined;
+                      const badgeMetrics = usageBadge ? metricsOf(usageBadge as UsageItem) : null;
+                      const kindClass = e.type === "user_message" ? "tj-tag-user"
+                        : e.type === "agent_decision" ? "tj-tag-msg"
+                        : e.type === "thinking" ? "tj-tag-think"
+                        : e.type === "compaction" ? "tj-tag-sys"
+                        : tone === "bad" ? "tj-tag-bad"
+                        : tone === "warn" ? "tj-tag-warn"
+                        : "tj-tag-tool";
+                      const timeLabel = (() => {
+                        const d = new Date(e.at);
+                        if (Number.isNaN(d.getTime())) return "";
+                        return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+                      })();
+                      return (
+                        <div key={key}>
+                          <button
+                            type="button"
+                            className={`tj-row ${isOpen ? "tj-row-open" : ""} ${tone === "bad" ? "tj-row-bad" : ""}`}
+                            onClick={() => (e.detail || hasDeep) && setOpenDetail(isOpen ? null : key)}
+                            style={{ cursor: e.detail || hasDeep ? "pointer" : "default" }}
+                          >
+                            <span className="tj-row-seq">{e.seq}</span>
+                            <span className={`tj-tag ${kindClass}`}>{eventLabel(e.type)}</span>
+                            <span className="tj-row-text">
+                              {e.tool && <code>{e.tool}</code>}
+                              <span className="tj-row-sum">{e.summary ?? ""}</span>
+                              {e.live && <em className="tj-live">进行中</em>}
+                            </span>
+                            <span className="tj-row-trailing">
+                              {usageBadge?.totalTokens !== undefined && (
+                                <em className="tj-row-metric" title={`入 ${usageBadge.input ?? 0} · 缓存 ${usageBadge.cacheRead ?? 0}${badgeMetrics?.cacheHitRate !== null && badgeMetrics?.cacheHitRate !== undefined ? `（命中率 ${pct(badgeMetrics.cacheHitRate)}）` : ""} · 出 ${usageBadge.output ?? 0}`}>
+                                  {fmtTokens(usageBadge.totalTokens)} tok
+                                  {badgeMetrics?.cacheHitRate !== null && badgeMetrics?.cacheHitRate !== undefined
+                                    && ` ${pct(badgeMetrics.cacheHitRate)}`}
+                                </em>
+                              )}
+                              {typeof e.durationMs === "number" && e.durationMs > 0 && (
+                                <em className="tj-row-time">{fmtDuration(e.durationMs)}</em>
+                              )}
+                              <em className="tj-row-time tj-row-clock">{timeLabel}</em>
+                            </span>
+                          </button>
+                          {isOpen ? (
+                            <div className="tj-detail">
+                              {e.detail ? <pre className="tj-pre">{e.detail}</pre> : null}
+                              {turnThinks.map((x, i) => (
+                                <div key={i} className="tj-section">
+                                  <div className="tj-section-title tj-think-title">思考原文 · 第 {x.turn} 轮{x.truncated ? "（已截断）" : ""}</div>
+                                  <pre className="tj-pre tj-pre-think">{x.text}</pre>
+                                </div>
+                              ))}
+                              {turnToolResults.length > 0 ? (
+                                <div className="tj-section">
+                                  <div className="tj-section-title">工具输出全文 · {turnToolResults.length} 条</div>
+                                  {turnToolResults.map((x, i) => (
+                                    <pre key={i} className={`tj-pre ${x.isError ? "tj-pre-bad" : "tj-pre-ok"}`}>
+                                      {x.isError ? "[错误] " : ""}{x.text}{x.truncated ? "\n…（已截断）" : ""}
+                                    </pre>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {e.type === "agent_decision" && turnReqs.length > 0 ? (
+                                <div className="tj-section">
+                                  {turnReqs.map((r, i) => {
+                                    const m = r.usage ? metricsOf(r.usage as UsageItem) : null;
+                                    const cacheWriteKnown = r.usage?.cacheWrite !== undefined;
+                                    return (
+                                      <div key={i} className="tj-req">
+                                        <span className="tj-req-model">{r.provider || "?"} / {r.model || "?"}</span>
+                                        {r.usage?.totalTokens !== undefined && <span>共 {fmtTokens(r.usage.totalTokens)}</span>}
+                                        {m && m.inputTotal > 0 && (
+                                          <span title={`未命中 ${(r.usage?.input ?? 0).toLocaleString()} + 缓存读 ${(r.usage?.cacheRead ?? 0).toLocaleString()}${cacheWriteKnown ? ` + 缓存写 ${(r.usage?.cacheWrite ?? 0).toLocaleString()}` : ""}`}>
+                                            入 {fmtTokens(m.inputTotal)}{m.cacheHitRate !== null && ` · 缓存 ${pct(m.cacheHitRate)}`}
+                                          </span>
+                                        )}
+                                        {r.usage?.output !== undefined && <span>出 {fmtTokens(r.usage.output)}</span>}
+                                        {r.usage?.reasoning ? <span>推理 {fmtTokens(r.usage.reasoning)}</span> : null}
+                                        {typeof r.durationMs === "number" && <span>耗时 {fmtDuration(r.durationMs)}</span>}
+                                        {r.stopReason && <span>停止：{r.stopReason}</span>}
+                                        {r.errorMessage && <span className="tj-bad-text">{r.errorMessage}</span>}
+                                      </div>
+                                    );
+                                  })}
+                                  {deep && deep.assistantRequests.length > 0 && turnReqs.some((r) => r.usage) ? (() => {
+                                    const tu = aggregateUsage(turnReqs);
+                                    const all = aggregateUsage(deep.assistantRequests);
+                                    if (all.inputTotal + all.outputTotal === 0) return null;
+                                    const cell = (label: string, m: ReturnType<typeof aggregateUsage>) => (
+                                      <span>
+                                        {label} {fmtTokens(m.inputTotal + m.outputTotal)} tok
+                                        {m.cacheHitRate !== null && `（缓存 ${pct(m.cacheHitRate)}）`}
+                                      </span>
+                                    );
+                                    return (
+                                      <div className="tj-cumrow">
+                                        {cell("本轮", tu)}
+                                        <span className="tj-dim">·</span>
+                                        {cell("会话累计", all)}
+                                      </div>
+                                    );
+                                  })() : null}
+                                </div>
+                              ) : null}
                             </div>
-                          ))}
+                          ) : null}
                         </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                </div>
+                      );
+                    })}
+                  </div>
+                </section>
               );
-            })}
-          </div>
+            });
+          })()
         )}
       </div>
     </div>
   );
 }
-
-/** 深度详情 pre 的共用样式（与旧行内 pre 同形，抽出来复用）。 */
-const deepPreStyle: CSSProperties = {
-  margin: 0,
-  padding: "10px 12px",
-  background: "#f6f8fb",
-  borderRadius: 8,
-  fontSize: 12,
-  lineHeight: 1.6,
-  whiteSpace: "pre-wrap",
-  wordBreak: "break-all",
-  maxHeight: 320,
-  overflow: "auto",
-};
 
 /** liveChain 合并逻辑抽出（ConvInfoPanel 与 TraceFullscreen 共用）。 */
 function useConvChain(rt: Runtime) {
@@ -534,6 +560,8 @@ function useConvChain(rt: Runtime) {
     tool?: string; summary?: string; detail?: string; durationMs?: number; live?: boolean;
     /** 第几轮用户输入（从 1 起）。trajectoryDeep 的按轮数据靠它关联。 */
     turn?: number;
+    /** ISO 时间戳（行右侧时钟列）。 */
+    at: string;
   }> = [];
   /**
    * 轮次归属：每条 user_message 开新轮，其后事件继承。
@@ -548,7 +576,7 @@ function useConvChain(rt: Runtime) {
     out.push({
       key: `s${e.seq}-${e.at}`, seq: e.seq, type: e.type, status: e.status,
       tool: e.tool, summary: e.summary, detail: e.detail, durationMs: e.durationMs,
-      turn: turn > 0 ? turn : undefined,
+      turn: turn > 0 ? turn : undefined, at: e.at,
     });
   }
   let seq = out.length;
@@ -556,23 +584,23 @@ function useConvChain(rt: Runtime) {
     if (b.at <= lastStoredAt + 1000) continue;
     if (b.kind === "user") {
       turn++;
-      out.push({ key: `b${b.id}`, seq: ++seq, type: "user_message", summary: (b.text ?? "").slice(0, 80), detail: b.text, turn });
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "user_message", summary: (b.text ?? "").slice(0, 80), detail: b.text, turn, at: new Date(b.at).toISOString() });
     } else if (b.kind === "assistant" && b.text) {
-      out.push({ key: `b${b.id}`, seq: ++seq, type: "agent_decision", summary: (b.text ?? "").slice(0, 80), detail: b.text, live: rt.streaming && b === rt.blocks[rt.blocks.length - 1], turn: turn > 0 ? turn : undefined });
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "agent_decision", summary: (b.text ?? "").slice(0, 80), detail: b.text, live: rt.streaming && b === rt.blocks[rt.blocks.length - 1], turn: turn > 0 ? turn : undefined, at: new Date(b.at).toISOString() });
     } else if (b.kind === "thinking") {
       const chars = (b.text ?? "").length;
-      out.push({ key: `b${b.id}`, seq: ++seq, type: "thinking", summary: `${Math.max(1, Math.ceil(chars / 70))} 段 / ${chars} 字`, live: !b.done, turn: turn > 0 ? turn : undefined });
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "thinking", summary: `${Math.max(1, Math.ceil(chars / 70))} 段 / ${chars} 字`, live: !b.done, turn: turn > 0 ? turn : undefined, at: new Date(b.at).toISOString() });
     } else if (b.kind === "tool" && b.call) {
       const c = b.call;
       if (c.blocked) {
-        out.push({ key: `b${b.id}`, seq: ++seq, type: "blocked", tool: c.tool, status: "blocked", summary: c.blocked.requested || c.arg, detail: c.blocked.reason, live: c.phase === "running", turn: turn > 0 ? turn : undefined });
+        out.push({ key: `b${b.id}`, seq: ++seq, type: "blocked", tool: c.tool, status: "blocked", summary: c.blocked.requested || c.arg, detail: c.blocked.reason, live: c.phase === "running", turn: turn > 0 ? turn : undefined, at: new Date(b.at).toISOString() });
       } else {
-        out.push({ key: `b${b.id}`, seq: ++seq, type: "tool_call", tool: c.tool, status: c.phase === "running" ? "pending" : c.phase === "error" ? "fail" : "ok", summary: c.arg, detail: c.result ?? c.error, durationMs: c.durationMs, live: c.phase === "running", turn: turn > 0 ? turn : undefined });
+        out.push({ key: `b${b.id}`, seq: ++seq, type: "tool_call", tool: c.tool, status: c.phase === "running" ? "pending" : c.phase === "error" ? "fail" : "ok", summary: c.arg, detail: c.result ?? c.error, durationMs: c.durationMs, live: c.phase === "running", turn: turn > 0 ? turn : undefined, at: new Date(b.at).toISOString() });
       }
     } else if (b.kind === "error") {
-      out.push({ key: `b${b.id}`, seq: ++seq, type: "error", status: "fail", summary: (b.text ?? "").slice(0, 80), detail: b.text, turn: turn > 0 ? turn : undefined });
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "error", status: "fail", summary: (b.text ?? "").slice(0, 80), detail: b.text, turn: turn > 0 ? turn : undefined, at: new Date(b.at).toISOString() });
     } else if (b.kind === "compaction") {
-      out.push({ key: `b${b.id}`, seq: ++seq, type: "compaction", summary: (b.text ?? "").slice(0, 80), turn: turn > 0 ? turn : undefined });
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "compaction", summary: (b.text ?? "").slice(0, 80), turn: turn > 0 ? turn : undefined, at: new Date(b.at).toISOString() });
     }
   }
   return out;

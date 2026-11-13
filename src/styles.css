@@ -5482,3 +5482,170 @@ body { min-width: 0; min-height: 560px; }
   color: var(--text-muted);
 }
 .model-banner-close:hover { background: var(--surface-raised); color: var(--text-body); }
+
+/* ── 轨迹全屏视图（tj-*，对齐 dsh Trajectory 的成品感） ──
+   设计语言：880px 内容车道、38px 行卡片、类型标签槽、右侧 metric/time 双列
+   对齐、sticky 轮次头。只用主题变量，浅暗两色自动成立。 */
+.tj-lane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  width: 100%;
+  max-width: 880px;
+  margin: 0 auto;
+  padding: 10px 16px 40px;
+  box-sizing: border-box;
+}
+
+/* 请求头卡片 */
+.tj-header-card {
+  border: 0.5px solid var(--border-line);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  margin-bottom: 14px;
+  overflow: hidden;
+}
+.tj-header-card.tj-open { background: var(--surface-canvas); }
+.tj-header-toggle {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%; border: 0; background: transparent;
+  padding: 9px 12px; cursor: pointer; text-align: left;
+  color: var(--text-strong); font-size: 12.5px;
+}
+.tj-header-toggle:hover { background: var(--surface-subtle); }
+.tj-header-title { font-weight: 500; }
+.tj-header-meta { margin-left: auto; font-size: 11px; color: var(--text-muted); font-family: var(--mono); }
+.tj-header-body { padding: 0 12px 12px; border-top: 0.5px solid var(--border-line); padding-top: 10px; }
+.tj-section { margin-bottom: 10px; }
+.tj-section-title { font-size: 11px; color: var(--violet-deep); margin-bottom: 4px; }
+.tj-section-title em { margin-left: 6px; font-style: normal; color: var(--text-soft); font-family: var(--mono); }
+.tj-think-title { color: var(--violet-deep); }
+.tj-tools { display: flex; flex-wrap: wrap; gap: 5px; }
+.tj-tool-chip {
+  font-family: var(--mono); font-size: 11px;
+  padding: 3px 9px; border-radius: 6px;
+  background: var(--surface-panel); color: var(--text-strong);
+  border: 0.5px solid var(--border-line);
+}
+.tj-src { margin-top: 8px; font-size: 10.5px; color: var(--text-soft); word-break: break-all; }
+.tj-empty { padding: 28px 20px; color: var(--text-soft); font-size: 12px; }
+
+/* 轮次：sticky 头 + 行列表 */
+.tj-turn { margin-bottom: 18px; }
+.tj-turn-head {
+  position: sticky; top: 0; z-index: 1;
+  display: flex; align-items: center; gap: 12px;
+  height: 34px;
+  background: var(--surface-canvas-a);
+  backdrop-filter: blur(6px);
+  border-bottom: 0.5px solid var(--border-line);
+  padding: 0 4px;
+}
+.tj-turn-title { font-size: 12.5px; font-weight: 600; color: var(--text-strong); flex: none; }
+.tj-turn-meta { font-size: 11px; color: var(--text-muted); font-family: var(--mono); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tj-turn-meta em { font-style: normal; }
+.tj-turn-bad { color: var(--red-deep); }
+.tj-turn-warn { color: var(--amber-deep); }
+.tj-turn-usage { font-size: 11px; color: var(--violet-deep); font-family: var(--mono); flex: none; }
+.tj-rows { display: flex; flex-direction: column; gap: 4px; padding-top: 8px; }
+
+/* 行卡片：38px 高、标签槽、右对齐双列 */
+.tj-row {
+  display: flex; align-items: center;
+  width: 100%; box-sizing: border-box;
+  min-height: 38px;
+  padding: 0 10px 0 8px;
+  gap: 10px;
+  border: 0.5px solid var(--border-line);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  text-align: left;
+  font-size: 12px;
+  color: var(--text-body);
+}
+.tj-row:hover { border-color: var(--border-strong); background: var(--surface-canvas); }
+.tj-row-open { border-color: var(--brand-deep); background: var(--surface-canvas); box-shadow: inset 0 0 0 1px var(--brand-soft); }
+.tj-row-bad { border-color: color-mix(in srgb, var(--red-deep) 35%, var(--border-line)); }
+.tj-row-seq {
+  flex: none; width: 22px; text-align: right;
+  font-family: var(--mono); font-size: 10.5px; color: var(--text-soft);
+}
+.tj-row-text { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; }
+.tj-row-text code {
+  font-family: var(--mono); font-size: 10.5px; flex: none;
+  background: var(--surface-panel); color: var(--brand-deep);
+  padding: 1px 6px; border-radius: 4px;
+}
+.tj-row-sum { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-body); }
+.tj-row-trailing { flex: none; display: flex; align-items: center; gap: 12px; }
+.tj-row-metric {
+  font-style: normal; flex: none; width: 88px;
+  font-family: var(--mono); font-size: 10.5px; color: var(--violet-deep);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tj-row-time {
+  font-style: normal; flex: none; width: 56px;
+  font-family: var(--mono); font-size: 10.5px; color: var(--text-soft);
+  white-space: nowrap; text-align: left;
+}
+.tj-row-clock { width: 52px; }
+
+/* 类型标签：dsh tag 槽（80px）语义 */
+.tj-tag {
+  flex: none; width: 58px;
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 20px; padding: 0 6px; box-sizing: border-box;
+  border-radius: 5px; font-size: 10.5px; font-weight: 500;
+  white-space: nowrap; overflow: hidden;
+}
+.tj-tag-user { color: var(--brand-deep); background: var(--brand-soft); }
+.tj-tag-msg { color: var(--green-deep); background: var(--green-soft); }
+.tj-tag-think { color: var(--violet-deep); background: var(--violet-soft); }
+.tj-tag-tool { color: var(--text-body); background: var(--surface-panel); }
+.tj-tag-bad { color: var(--red-deep); background: var(--red-soft); }
+.tj-tag-warn { color: var(--amber-deep); background: var(--amber-soft); }
+.tj-tag-sys { color: var(--text-muted); background: var(--surface-panel); }
+.tj-tag-system { flex: none; width: auto; height: 20px; color: var(--text-muted); background: var(--surface-panel); }
+
+/* 详情区 */
+.tj-detail { margin: 2px 0 6px 44px; display: flex; flex-direction: column; gap: 6px; }
+.tj-pre {
+  margin: 0; padding: 10px 12px;
+  background: var(--surface-subtle);
+  border: 0.5px solid var(--border-line);
+  border-radius: 8px;
+  font-family: var(--mono); font-size: 11.5px; line-height: 1.6;
+  color: var(--text-body);
+  white-space: pre-wrap; word-break: break-all;
+  max-height: 320px; overflow: auto;
+}
+.tj-pre-think { border-left: 3px solid var(--violet); }
+.tj-pre-ok { border-left: 3px solid var(--green); }
+.tj-pre-bad { border-left: 3px solid var(--red); }
+
+/* 逐请求用量行 */
+.tj-req {
+  display: flex; flex-wrap: wrap; gap: 4px 12px;
+  font-size: 11px; color: var(--text-muted);
+  background: var(--surface-subtle);
+  border: 0.5px solid var(--border-line);
+  border-radius: 8px;
+  padding: 6px 10px; margin-bottom: 4px;
+  font-family: var(--mono);
+}
+.tj-req-model { color: var(--text-strong); font-weight: 500; }
+.tj-bad-text { color: var(--red-deep); }
+.tj-cumrow {
+  display: flex; gap: 12px; flex-wrap: wrap;
+  font-size: 10.5px; color: var(--text-muted);
+  padding: 2px 10px; font-family: var(--mono);
+}
+.tj-dim { color: var(--text-soft); }
+.tj-live {
+  flex: none; font-style: normal; font-size: 10px;
+  color: var(--amber-deep); background: var(--amber-soft);
+  border-radius: 4px; padding: 0 5px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tj-turn-head { backdrop-filter: none; }
+}
