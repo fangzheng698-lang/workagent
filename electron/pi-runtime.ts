@@ -302,7 +302,7 @@ import { createSandboxedBashTool } from "./core/sandboxed-bash.js";
 import { selfReview } from "./plugins/enterprise/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult } from "./plugins/enterprise/completion-gate.js";
 import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./plugins/enterprise/bypass-audit.js";
-import { normalizeTrace, summarize, appendOutcomeEvents, type TrajectoryEvent, type TraceRow } from "./plugins/enterprise/trajectory.js";
+import { normalizeTrace, summarize, appendOutcomeEvents, clipDeep, MAX_DETAIL_DEEP, type TrajectoryEvent, type TrajectoryDeepView, type TraceRow } from "./plugins/enterprise/trajectory.js";
 import { OutcomeStore } from "./core/outcome-store.js";
 import { gatewaySignature, resolveGateway, type GatewayConfig } from "./core/gateway.js";
 
@@ -4975,6 +4975,155 @@ export class PiRuntime {
       return { events, summary: summarize(events) };
     } catch (e) {
       console.warn(`[trajectory] 读取失败：${(e as Error).message}`);
+      return empty;
+    }
+  }
+
+  /**
+   * 轨迹深度详情（对齐 deepseek-harness Trajectory 的检查器）。
+   *
+   * ## 数据从哪来（这是本函数的核心价值）
+   *
+   * trace.jsonl 只有元数据（入参摘要 / ok / 耗时），但 **Pi 的 session
+   * 文件里早就存着全部原文**（实测 task-1794493296584：45 段思考原文
+   * 34823 字、54 条工具结果最长 51KB、逐请求 usage、完整系统提示词）。
+   * 之前轨迹视图看不到这些，不是数据缺失，而是没人去读 session。
+   *
+   * 数据源：`this.session.sessionManager.getBranch()` —— SDK 公开字段，
+   * 内存直读，不解析磁盘文件（磁盘解析是 history() 的活，那是给
+   * "切会话回填"用的；这里永远跟当前会话走）。
+   *
+   * ## 与 trace.jsonl 的边界（不变）
+   *
+   * 这依然是**只读投影**：读 session 不写 trace，导出/审计语义不变。
+   * thinking 原文从 session 取是**查看**行为 —— 用户明确打开某条记录
+   * 才拉详情，与"落盘外泄"是两回事；trace.jsonl 的元数据边界保持原样。
+   *
+   * ## 体积控制
+   *
+   * 一次 IPC 返回全量 thinking + toolResult 会把长会话撑到几十 MB。
+   * 每条按 MAX_DETAIL_DEEP 截断并带 truncated 标记（与 normalizeTrace
+   * 的 clip 同一原则），UI 如实显示"未完"。usage / 系统提示词都是
+   * 小对象，不截。
+   */
+  trajectoryDeep(): TrajectoryDeepView {
+    const empty: TrajectoryDeepView = {
+      systemPrompt: null,
+      systemSections: null,
+      toolsAdded: null,
+      assistantRequests: [],
+      thinkingBlocks: [],
+      toolResults: [],
+      sessionFile: null,
+    };
+    const sm = (this.session as unknown as { sessionManager?: { getBranch(): unknown[]; getSessionFile?(): string } | null })?.sessionManager;
+    if (!sm || typeof sm.getBranch !== "function") return empty;
+    try {
+      const branch = sm.getBranch() as Array<Record<string, unknown>>;
+      /* ── 系统提示词：取最后一条 system message（sections 重放后的现状） ── */
+      const sysMsgs = branch.filter((e) =>
+        (e as { type?: string }).type === "message"
+        && (e as { message?: { role?: string } }).message?.role === "system") as Array<{
+          timestamp?: string; message?: { content?: string | Array<{ type?: string; text?: string }>; sections?: Record<string, string | null>; toolsAdded?: Array<{ name?: string; description?: string }> };
+        }>;
+      if (sysMsgs.length > 0) {
+        const last = sysMsgs[sysMsgs.length - 1];
+        const m = last.message ?? {};
+        /**
+         * 系统提示词全文 = content + 全部 section 拼接。
+         *
+         * ⚠️ 实测（task-1794493296584）：真实 Pi session 的 system content
+         * 是**空字符串**，正文全在 sections 里（preamble/tools/rules/docs/
+         * skills/cwd/mcp_servers）。只看 content 会得到"0 字"的假数据 ——
+         * 门禁用真实 session 回放抓住了这个 bug（fixture 写成 DSH 形态
+         * 也一并暴露）。UI 展示 content + sections 两个块，各归其位。
+         */
+        const contentText = typeof m.content === "string" ? m.content
+          : Array.isArray(m.content)
+            ? m.content.filter((c) => c?.type === "text").map((c) => String(c.text ?? "")).join("\n")
+            : "";
+        /* sections 重放：后面的同名 section 覆盖前面，null 删除 */
+        const sections: Record<string, string> = {};
+        for (const s of sysMsgs) {
+          for (const [k, v] of Object.entries(s.message?.sections ?? {})) {
+            if (v === null) delete sections[k];
+            else sections[k] = v;
+          }
+        }
+        const tools: Array<{ name: string; description?: string }> = [];
+        for (const s of sysMsgs) {
+          for (const t of s.message?.toolsAdded ?? []) {
+            if (t?.name) {
+              const i = tools.findIndex((x) => x.name === t.name);
+              if (i >= 0) tools[i] = { name: t.name, description: t.description };
+              else tools.push({ name: t.name, description: t.description });
+            }
+          }
+        }
+        const sectionTotal = Object.values(sections).reduce((n, v) => n + v.length, 0);
+        empty.systemPrompt = (contentText || sectionTotal > 0)
+          ? [contentText, ...Object.entries(sections).map(([k, v]) => `<section name="${k}">\n${v}\n</section>`)].filter((x) => x).join("\n\n")
+          : null;
+        empty.systemSections = Object.keys(sections).length > 0 ? sections : null;
+        empty.toolsAdded = tools.length > 0 ? tools : null;
+      }
+
+      /* ── 逐请求 usage / thinking 原文 / 工具结果全文 ── */
+      let turnSeq = 0;
+      for (const e of branch) {
+        const type = (e as { type?: string }).type;
+        if (type === "message") {
+          const m = (e as { message?: Record<string, unknown> }).message ?? {};
+          const role = m.role as string | undefined;
+          const ts = (e as { timestamp?: string }).timestamp ?? "";
+          if (role === "user") turnSeq++;
+          if (role === "assistant") {
+            const usage = m.usage as
+              | { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; reasoning?: number; totalTokens?: number; cost?: { total?: number } }
+              | undefined;
+            const contents = Array.isArray(m.content) ? m.content as Array<Record<string, unknown>> : [];
+            empty.assistantRequests.push({
+              turn: turnSeq,
+              at: ts,
+              provider: String(m.provider ?? ""),
+              model: String(m.model ?? ""),
+              stopReason: String(m.stopReason ?? ""),
+              errorMessage: typeof m.errorMessage === "string" ? m.errorMessage : undefined,
+              durationMs: typeof m.durationMs === "number" ? m.durationMs : undefined,
+              usage: usage ? {
+                input: usage.input, output: usage.output,
+                cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite,
+                reasoning: usage.reasoning, totalTokens: usage.totalTokens,
+                cost: usage.cost?.total,
+              } : undefined,
+            });
+            for (const c of contents) {
+              if (c?.type === "thinking" && typeof c.thinking === "string" && c.thinking) {
+                const clip = clipDeep(c.thinking, MAX_DETAIL_DEEP);
+                empty.thinkingBlocks.push({ turn: turnSeq, at: ts, text: clip.text, truncated: clip.truncated });
+              }
+            }
+          }
+          if (role === "toolResult") {
+            const contents = Array.isArray(m.content) ? m.content as Array<Record<string, unknown>> : [];
+            const text = contents.filter((c) => c?.type === "text").map((c) => String(c.text ?? "")).join("\n");
+            if (text) {
+              const clip = clipDeep(text, MAX_DETAIL_DEEP);
+              empty.toolResults.push({
+                turn: turnSeq,
+                at: ts,
+                toolCallId: String((e as { toolCallId?: unknown }).toolCallId ?? ""),
+                isError: Boolean((e as { isError?: unknown }).isError),
+                text: clip.text, truncated: clip.truncated,
+              });
+            }
+          }
+        }
+      }
+      empty.sessionFile = sm.getSessionFile?.() ?? null;
+      return empty;
+    } catch (e) {
+      console.warn(`[trajectory-deep] 读取失败：${(e as Error).message}`);
       return empty;
     }
   }

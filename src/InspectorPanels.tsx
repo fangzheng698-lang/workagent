@@ -6,12 +6,12 @@
  *   专家信息 —— 简介（activePreset）/ 记忆（用户 MEMORY.md，可编辑）/ 目录
  *              （filetree）/ 日记（trace 活动记录）/ 技能 / 工具
  */
-import { useEffect, useMemo, useState } from "react";
-import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw, Search } from "lucide-react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
+import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw, Search, ChevronDown, ChevronRight } from "lucide-react";
 import { CortexAvatar } from "./CortexAvatar";
 import { fmtDuration } from "./components";
 import type { Runtime } from "./usePiRuntime";
-import type { WorkspaceStats, MemoryInfo, CurationItem } from "./bridge";
+import type { WorkspaceStats, MemoryInfo, CurationItem, TrajectoryDeepView } from "./bridge";
 import { SessionFiles } from "./SessionFiles";
 
 /* ══════════════ 对话信息 ══════════════ */
@@ -228,6 +228,16 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
  * 从会话"⋯"菜单的"查看轨迹"进入：主区替换成整条事件链（落盘轨迹 +
  * 实时 blocks 合并，与 ConvInfoPanel 的 conv-timeline 同一套合并逻辑），
  * 事件色带在顶部做总览，下面是逐条列表。右上角退出回对话视图。
+ *
+ * ## 深度详情（对齐 deepseek-harness Trajectory 检查器）
+ *
+ * 事件链只有 trace.jsonl 的元数据。打开本视图时另取一次
+ * trajectoryDeep()（Pi session 直读，只读投影），补齐四类深度信息：
+ *   · 系统提示词全文 + 工具清单（dsh 的 request-header cell）
+ *   · 逐请求 token 用量 / 模型 / 耗时（dsh 的 usage/timing tab）
+ *   · 思考原文（dsh 检查器的 thinking 紧凑 Markdown）
+ *   · 工具结果全文（dsh 检查器的 output 树/原文）
+ * 都是"用户点开才显示"的查看行为，不改变 trace 只记元数据的落盘边界。
  */
 export function TraceFullscreen({
   rt, title, onExit,
@@ -238,6 +248,20 @@ export function TraceFullscreen({
 }) {
   const liveChain = useConvChain(rt);
   const [openDetail, setOpenDetail] = useState<string | null>(null);
+  /** 深度详情：打开视图时取一次（switchConversation 后重开视图会重新取）。 */
+  const [deep, setDeep] = useState<TrajectoryDeepView | null>(null);
+  /** 顶部「系统提示词 / 工具清单」区是否展开。 */
+  const [showHeader, setShowHeader] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    const b = (typeof window !== "undefined" ? window.cerebro : undefined);
+    if (!b?.trajectoryDeep) return;
+    b.trajectoryDeep()
+      .then((v) => { if (alive) setDeep(v); })
+      .catch(() => { /* 取不到就让深度区缺席，事件链照常显示 */ });
+    return () => { alive = false; };
+  }, []);
 
   // 顶部色带：按 40 条一桶聚合 tone，形成 dsh 式的"轨迹条"
   const tones = liveChain.map((e) => eventTone(e.type, e.status));
@@ -291,6 +315,73 @@ export function TraceFullscreen({
 
       {/* 逐条列表：同 conv-timeline 行形制，加可展开详情 */}
       <div style={{ flex: 1, overflow: "auto", padding: "0 18px 12px", minHeight: 0 }}>
+        {/* ── 请求头：系统提示词 + 工具清单（dsh request-header 对齐） ── */}
+        {(deep?.systemPrompt || deep?.toolsAdded?.length) ? (
+          <div style={{ marginBottom: 8, border: "1px solid rgba(15,23,42,0.08)", borderRadius: 10, background: "#fbfcfe" }}>
+            <button
+              type="button"
+              onClick={() => setShowHeader(!showHeader)}
+              style={{
+                width: "100%", textAlign: "left", border: 0, background: "transparent",
+                cursor: "pointer", padding: "8px 12px", fontSize: 12, lineHeight: 1.6,
+                display: "flex", alignItems: "center", gap: 8, color: "#1f2937",
+              }}
+            >
+              {showHeader ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              <b style={{ fontWeight: 500 }}>系统提示词</b>
+              <span style={{ color: "#8b98ac", fontSize: 11.5 }}>
+                {deep?.systemPrompt ? `${deep.systemPrompt.length} 字` : "无"}
+                {deep?.systemSections ? ` · ${Object.keys(deep.systemSections).length} 个注入段` : ""}
+                {deep?.toolsAdded?.length ? ` · ${deep.toolsAdded.length} 个工具` : ""}
+              </span>
+            </button>
+            {showHeader ? (
+              <div style={{ padding: "0 12px 10px" }}>
+                {deep?.systemPrompt ? (
+                  <pre style={deepPreStyle}>{deep.systemPrompt}</pre>
+                ) : null}
+                {deep?.systemSections ? (
+                  <div style={{ marginTop: 8 }}>
+                    {Object.entries(deep.systemSections).map(([name, content]) => (
+                      <div key={name} style={{ marginBottom: 8 }}>
+                        <div style={{ fontSize: 11.5, color: "#534AB7", marginBottom: 4 }}>
+                          注入段 · {name}（{content.length} 字）
+                        </div>
+                        <pre style={deepPreStyle}>{content}</pre>
+                      </div>
+                    ))}
+                  </div>
+                ) : null}
+                {deep?.toolsAdded?.length ? (
+                  <div style={{ marginTop: 8 }}>
+                    <div style={{ fontSize: 11.5, color: "#8b98ac", marginBottom: 4 }}>工具清单</div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                      {deep.toolsAdded.map((t) => (
+                        <span
+                          key={t.name}
+                          title={t.description ?? ""}
+                          style={{
+                            fontSize: 11, padding: "2px 8px", borderRadius: 6,
+                            background: "#eef2f8", color: "#1f2937",
+                            border: "1px solid rgba(15,23,42,0.06)",
+                          }}
+                        >
+                          {t.name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+                {deep?.sessionFile ? (
+                  <div style={{ marginTop: 8, fontSize: 11, color: "#8b98ac", wordBreak: "break-all" }}>
+                    数据源：{deep.sessionFile}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
         {liveChain.length === 0 ? (
           <p className="muted-text" style={{ padding: 20 }}>这个会话还没有轨迹。</p>
         ) : (
@@ -301,6 +392,28 @@ export function TraceFullscreen({
               const tone = eventTone(e.type, e.status);
               const key = `t-${e.key}`;
               const isOpen = openDetail === key;
+              /**
+               * 深度详情关联（按轮）：
+               *   agent_decision → 该轮全部 assistant 请求（usage/模型/停止原因）
+               *   thinking       → 该轮思考原文（session 直读，非元数据）
+               *   tool_call      → 该轮工具结果全文（session 的 toolResult）
+               */
+              const turnReqs = e.turn && deep
+                ? deep.assistantRequests.filter((r) => r.turn === e.turn)
+                : [];
+              const turnThinks = e.type === "thinking" && e.turn && deep
+                ? deep.thinkingBlocks.filter((t) => t.turn === e.turn)
+                : [];
+              const turnToolResults = e.type === "tool_call" && e.turn && deep
+                ? deep.toolResults.filter((t) => t.turn === e.turn)
+                : [];
+              const hasDeep =
+                (e.type === "agent_decision" && turnReqs.some((r) => r.usage || r.durationMs))
+                || turnThinks.length > 0
+                || turnToolResults.length > 0;
+              const usageBadge = e.type === "agent_decision" && turnReqs.length > 0
+                ? turnReqs[turnReqs.length - 1].usage
+                : undefined;
               return (
                 <div key={key} style={{ marginBottom: 2 }}>
                   <button
@@ -310,7 +423,7 @@ export function TraceFullscreen({
                     style={{
                       width: "100%", textAlign: "left", border: 0,
                       background: isOpen ? "#f4f7fd" : "transparent",
-                      cursor: e.detail ? "pointer" : "default",
+                      cursor: e.detail || hasDeep ? "pointer" : "default",
                       padding: "6px 8px", borderRadius: 8,
                       fontSize: 12, lineHeight: 1.6,
                       alignItems: "baseline",
@@ -323,13 +436,70 @@ export function TraceFullscreen({
                       {e.tool && <code style={{ fontSize: 10.5 }}>{e.tool}</code>}
                       <span className="tl-sum">{e.summary ?? ""}</span>
                       {typeof e.durationMs === "number" && e.durationMs > 0 && <em className="tl-dur">{fmtDuration(e.durationMs)}</em>}
+                      {/* 逐请求用量徽标（dsh usage tab 的行内摘要） */}
+                      {usageBadge?.totalTokens !== undefined && (
+                        <em className="tl-dur" style={{ color: "#534AB7" }}>
+                          {usageBadge.totalTokens} tok
+                          {usageBadge.reasoning ? `（推理 ${usageBadge.reasoning}）` : ""}
+                        </em>
+                      )}
                       {e.live && <em className="tl-live">进行中</em>}
                     </span>
                   </button>
-                  {isOpen && e.detail ? (
-                    <pre style={{ margin: "2px 0 8px 40px", padding: "10px 12px", background: "#f6f8fb", borderRadius: 8, fontSize: 12, lineHeight: 1.6, whiteSpace: "pre-wrap", wordBreak: "break-all", maxHeight: 320, overflow: "auto" }}>
-                      {e.detail}
-                    </pre>
+                  {isOpen ? (
+                    <div style={{ margin: "2px 0 8px 40px" }}>
+                      {e.detail ? (
+                        <pre style={deepPreStyle}>{e.detail}</pre>
+                      ) : null}
+                      {/* 思考原文（session 直读） */}
+                      {turnThinks.map((t, i) => (
+                        <div key={i} style={{ marginBottom: 6 }}>
+                          <div style={{ fontSize: 11, color: "#7F77DD", marginBottom: 2 }}>
+                            思考原文 · 第 {t.turn} 轮{t.truncated ? "（已截断）" : ""}
+                          </div>
+                          <pre style={deepPreStyle}>{t.text}</pre>
+                        </div>
+                      ))}
+                      {/* 工具结果全文（session 直读，比 trace 的 4k 摘要全） */}
+                      {turnToolResults.length > 0 ? (
+                        <div style={{ marginBottom: 6 }}>
+                          <div style={{ fontSize: 11, color: "#1D9E75", marginBottom: 2 }}>
+                            工具输出全文 · 第 {e.turn} 轮（{turnToolResults.length} 条，按调用顺序）
+                          </div>
+                          {turnToolResults.map((t, i) => (
+                            <pre key={i} style={{ ...deepPreStyle, borderLeft: t.isError ? "3px solid #E24B4A" : "3px solid #97C459" }}>
+                              {t.isError ? "[错误] " : ""}{t.text}{t.truncated ? "\n…（已截断）" : ""}
+                            </pre>
+                          ))}
+                        </div>
+                      ) : null}
+                      {/* 逐请求用量（dsh usage/timing tab 对齐） */}
+                      {e.type === "agent_decision" && turnReqs.length > 0 ? (
+                        <div style={{ marginBottom: 4 }}>
+                          {turnReqs.map((r, i) => (
+                            <div
+                              key={i}
+                              style={{
+                                display: "flex", flexWrap: "wrap", gap: "4px 12px",
+                                fontSize: 11.5, color: "#44546a",
+                                background: "#f6f8fb", borderRadius: 8,
+                                padding: "5px 10px", marginBottom: 4,
+                              }}
+                            >
+                              <span>{r.provider || "?"} / {r.model || "?"}</span>
+                              {r.usage?.totalTokens !== undefined && <span>共 {r.usage.totalTokens} tok</span>}
+                              {r.usage?.input !== undefined && <span>入 {r.usage.input}</span>}
+                              {r.usage?.output !== undefined && <span>出 {r.usage.output}</span>}
+                              {r.usage?.cacheRead ? <span>缓存读 {r.usage.cacheRead}</span> : null}
+                              {r.usage?.reasoning ? <span>推理 {r.usage.reasoning}</span> : null}
+                              {typeof r.durationMs === "number" && <span>耗时 {fmtDuration(r.durationMs)}</span>}
+                              {r.stopReason && <span>停止：{r.stopReason}</span>}
+                              {r.errorMessage && <span style={{ color: "#E24B4A" }}>{r.errorMessage}</span>}
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
                   ) : null}
                 </div>
               );
@@ -341,6 +511,20 @@ export function TraceFullscreen({
   );
 }
 
+/** 深度详情 pre 的共用样式（与旧行内 pre 同形，抽出来复用）。 */
+const deepPreStyle: CSSProperties = {
+  margin: 0,
+  padding: "10px 12px",
+  background: "#f6f8fb",
+  borderRadius: 8,
+  fontSize: 12,
+  lineHeight: 1.6,
+  whiteSpace: "pre-wrap",
+  wordBreak: "break-all",
+  maxHeight: 320,
+  overflow: "auto",
+};
+
 /** liveChain 合并逻辑抽出（ConvInfoPanel 与 TraceFullscreen 共用）。 */
 function useConvChain(rt: Runtime) {
   const stored = rt.trajectory.events;
@@ -348,31 +532,47 @@ function useConvChain(rt: Runtime) {
   const out: Array<{
     key: string; seq: number; type: string; status?: string;
     tool?: string; summary?: string; detail?: string; durationMs?: number; live?: boolean;
-  }> = stored.map((e) => ({
-    key: `s${e.seq}-${e.at}`, seq: e.seq, type: e.type, status: e.status,
-    tool: e.tool, summary: e.summary, detail: e.detail, durationMs: e.durationMs,
-  }));
+    /** 第几轮用户输入（从 1 起）。trajectoryDeep 的按轮数据靠它关联。 */
+    turn?: number;
+  }> = [];
+  /**
+   * 轮次归属：每条 user_message 开新轮，其后事件继承。
+   *
+   * 落盘事件（trace）不带 turn，只能按 user_message 边界**数出来**——
+   * 这与 trajectoryDeep 里数 session user message 的口径一致（同一份
+   * 历史的两个视图），展开详情时按 turn 关联即可对上。
+   */
+  let turn = 0;
+  for (const e of stored) {
+    if (e.type === "user_message") turn++;
+    out.push({
+      key: `s${e.seq}-${e.at}`, seq: e.seq, type: e.type, status: e.status,
+      tool: e.tool, summary: e.summary, detail: e.detail, durationMs: e.durationMs,
+      turn: turn > 0 ? turn : undefined,
+    });
+  }
   let seq = out.length;
   for (const b of rt.blocks) {
     if (b.at <= lastStoredAt + 1000) continue;
     if (b.kind === "user") {
-      out.push({ key: `b${b.id}`, seq: ++seq, type: "user_message", summary: (b.text ?? "").slice(0, 80), detail: b.text });
+      turn++;
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "user_message", summary: (b.text ?? "").slice(0, 80), detail: b.text, turn });
     } else if (b.kind === "assistant" && b.text) {
-      out.push({ key: `b${b.id}`, seq: ++seq, type: "agent_decision", summary: (b.text ?? "").slice(0, 80), detail: b.text, live: rt.streaming && b === rt.blocks[rt.blocks.length - 1] });
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "agent_decision", summary: (b.text ?? "").slice(0, 80), detail: b.text, live: rt.streaming && b === rt.blocks[rt.blocks.length - 1], turn: turn > 0 ? turn : undefined });
     } else if (b.kind === "thinking") {
       const chars = (b.text ?? "").length;
-      out.push({ key: `b${b.id}`, seq: ++seq, type: "thinking", summary: `${Math.max(1, Math.ceil(chars / 70))} 段 / ${chars} 字`, live: !b.done });
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "thinking", summary: `${Math.max(1, Math.ceil(chars / 70))} 段 / ${chars} 字`, live: !b.done, turn: turn > 0 ? turn : undefined });
     } else if (b.kind === "tool" && b.call) {
       const c = b.call;
       if (c.blocked) {
-        out.push({ key: `b${b.id}`, seq: ++seq, type: "blocked", tool: c.tool, status: "blocked", summary: c.blocked.requested || c.arg, detail: c.blocked.reason, live: c.phase === "running" });
+        out.push({ key: `b${b.id}`, seq: ++seq, type: "blocked", tool: c.tool, status: "blocked", summary: c.blocked.requested || c.arg, detail: c.blocked.reason, live: c.phase === "running", turn: turn > 0 ? turn : undefined });
       } else {
-        out.push({ key: `b${b.id}`, seq: ++seq, type: "tool_call", tool: c.tool, status: c.phase === "running" ? "pending" : c.phase === "error" ? "fail" : "ok", summary: c.arg, detail: c.result ?? c.error, durationMs: c.durationMs, live: c.phase === "running" });
+        out.push({ key: `b${b.id}`, seq: ++seq, type: "tool_call", tool: c.tool, status: c.phase === "running" ? "pending" : c.phase === "error" ? "fail" : "ok", summary: c.arg, detail: c.result ?? c.error, durationMs: c.durationMs, live: c.phase === "running", turn: turn > 0 ? turn : undefined });
       }
     } else if (b.kind === "error") {
-      out.push({ key: `b${b.id}`, seq: ++seq, type: "error", status: "fail", summary: (b.text ?? "").slice(0, 80), detail: b.text });
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "error", status: "fail", summary: (b.text ?? "").slice(0, 80), detail: b.text, turn: turn > 0 ? turn : undefined });
     } else if (b.kind === "compaction") {
-      out.push({ key: `b${b.id}`, seq: ++seq, type: "compaction", summary: (b.text ?? "").slice(0, 80) });
+      out.push({ key: `b${b.id}`, seq: ++seq, type: "compaction", summary: (b.text ?? "").slice(0, 80), turn: turn > 0 ? turn : undefined });
     }
   }
   return out;
