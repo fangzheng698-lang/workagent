@@ -154,7 +154,7 @@ import {
   type SkillMeta,
 } from "./core/skill-installer.js";
 import { filterSkillsByDomain } from "./core/skill-domains.js";
-import { resolveBundledOfficeSkillsDir, seedOfficeSkills } from "./core/office-skills.js";
+import { resolveBundledOfficeSkillsDir, seedEngineeringSkills, seedOfficeSkills } from "./core/office-skills.js";
 import { renderCapabilityNotice, type CatalogMcpServer, type CatalogSkill } from "./core/capability-catalog.js";
 import { residentToolNames, withBrowserTools } from "./core/capability-install.js";
 /** 工作图默认关闭。开着时才动态加载挂载入口，默认路径不建库。 */
@@ -2251,6 +2251,30 @@ export class PiRuntime {
     } catch (e) {
       console.warn(`[cerebro] 办公技能补种失败：${(e as Error).message}`);
     }
+    /**
+     * 工程纪律四件套，和办公技能走同一条补种。
+     * 源就是 resources/skills，所以解析函数不用另写一份。
+     * 失败只记日志：缺一件工程技能不该挡住对话。
+     */
+    try {
+      const seededEng = seedEngineeringSkills(
+        path.join(agentDir, "skills"),
+        resolveBundledOfficeSkillsDir({
+          isPackaged: app.isPackaged,
+          resourcesPath: process.resourcesPath,
+          appPath: app.getAppPath(),
+          cwd: process.cwd(),
+        }),
+      );
+      if (seededEng.seeded.length > 0) {
+        console.log(`[cerebro] 已补种工程技能：${seededEng.seeded.join(", ")}`);
+      }
+      if (seededEng.missing.length > 0) {
+        console.warn(`[cerebro] 出厂工程技能缺失：${seededEng.missing.join(", ")}`);
+      }
+    } catch (e) {
+      console.warn(`[cerebro] 工程技能补种失败：${(e as Error).message}`);
+    }
 
     /**
      * 模型运行时。
@@ -2401,7 +2425,7 @@ export class PiRuntime {
           }
         }
         const filtered = filterSkillsByDomain(
-          base.skills ?? [],
+          merged,
           this.skillDomains,
           this.skillDomainIndex,
         );
