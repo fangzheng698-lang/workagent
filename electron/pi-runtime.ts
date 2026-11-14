@@ -22,7 +22,6 @@
  * 不复制第二份规则（否则两边漂移，审计里会出现两个 cwd）。
  */
 
-import { app } from "electron";
 import * as fs from "node:fs";
 import { spawn } from "node:child_process";
 import * as path from "node:path";
@@ -246,7 +245,14 @@ import {
 } from "./plugins/enterprise/memory/memory-curation.js";
 import { RecallIndex, parseRecallQuery } from "./plugins/enterprise/memory/memory-recall.js";
 import { buildMemorySearchTool } from "./plugins/enterprise/memory/memory-search-tool.js";
-import type { BrowserWindow } from "electron";
+/**
+ * 这里**不能**有 `import type { BrowserWindow } from "electron"`。
+ *
+ * 在 Node ESM 里 `import type` 虽然被 tsc 擦除，但只要 tsc 把它留下
+ * （或有人手改成值导入），宿主进程（utilityProcess，不是完整 Electron）
+ * 链接期就会抛 `does not provide an export named 'BrowserWindow'`，
+ * 整个 pi-runtime 加载失败。该类型在本文件里没有任何使用点，直接不留。
+ */
 import { BrowserHost } from "./core/browser/browser-host.js";
 import { buildBrowserTools } from "./core/browser/browser-tool-bridge.js";
 import { ExternalBrowser } from "./core/browser/external-browser.js";
@@ -348,6 +354,63 @@ import {
   type Project,
   type ProjectStore,
 } from "./core/project-model.js";
+
+/**
+ * 不写 `import { app } from "electron"`（历史写法见 git 记录）。
+ *
+ * ADR-0017 之后本文件跑在 utilityProcess（会话宿主）里，而宿主**不是**
+ * 完整 Electron：electron 包对 ESM 只暴露 default（实测导出仅
+ * ["default", "module.exports"]）。命名导入会让整个模块加载失败，报
+ *   The requested module 'electron' does not provide an export named 'BrowserWindow'
+ * （连 import type 的 BrowserWindow 也会被 ESM 链接期一并解析），
+ * 于是 `await import("./pi-runtime.js")` 抛错 → init 失败 → runtime 恒为
+ * null → 界面上所有 IPC 都变成「Pi Runtime 未启动」。
+ *
+ * 改成运行时兜底：拿得到 Electron app 就用真的（主进程内仍是原语义），
+ * 拿不到就用环境变量 / 标准目录推导。宿主路径由 session-host 的
+ * bootstrapPaths 注入 CEREBRO_APP_ROOT / CEREBRO_USER_DATA。
+ */
+type AppLike = {
+  getPath: (name: string) => string;
+  getAppPath: () => string;
+  isPackaged: boolean;
+  /** Electron app 才有；兜底替身恒为 false。 */
+  isReady?: boolean;
+};
+
+function electronApp(): AppLike | null {
+  try {
+    /* ESM 下没有 require：借 eval 拿到当前上下文的 CJS require，拿不到就返回 null。 */
+    const req = (0, eval)("typeof require === 'function' ? require : null") as
+      | ((id: string) => unknown)
+      | null;
+    const m = req?.("electron") as { app?: AppLike } | undefined;
+    return m?.app && typeof m.app.getPath === "function" ? m.app : null;
+  } catch {
+    return null;
+  }
+}
+
+const app: AppLike = electronApp() ?? {
+  getPath(name: string): string {
+    const env = process.env;
+    switch (name) {
+      case "temp":
+        return os.tmpdir();
+      case "appData":
+        return env.CEREBRO_APP_DATA || path.join(os.homedir(), "Library", "Application Support");
+      case "userData":
+      default:
+        return env.CEREBRO_USER_DATA || path.join(os.homedir(), ".cortex");
+    }
+  },
+  getAppPath(): string {
+    return process.env.CEREBRO_APP_ROOT || process.cwd();
+  },
+  get isPackaged(): boolean {
+    return process.env.CEREBRO_PACKAGED === "1";
+  },
+};
 
 /**
  * 一次工具调用的运行时视图。
@@ -13728,7 +13791,14 @@ export function shutdownExternalBrowser(): void {
 /** 主进程级单例：window 由 main.ts 注入（避免 PiRuntime 依赖 BrowserWindow）。 */
 let sharedBrowserHost: BrowserHost | null = null;
 let sharedBrowserRoot: string | null = null;
-export function initSharedBrowserHost(mainWindow: BrowserWindow, rootDir: string): BrowserHost {
+/**
+ * BrowserWindow 只作形参类型，但不能写 `import type { BrowserWindow }`：
+ * 宿主进程（utilityProcess，非完整 Electron）在 ESM 链接期会解析该导入并抛
+ * 「does not provide an export named 'BrowserWindow'」，整个 pi-runtime 挂掉。
+ * 用 `typeof import("electron")` 取同一类型，不产生任何 electron 命名导出。
+ */
+type BrowserWindowLike = import("electron").BrowserWindow;
+export function initSharedBrowserHost(mainWindow: BrowserWindowLike, rootDir: string): BrowserHost {
   if (!sharedBrowserHost || sharedBrowserRoot !== rootDir) {
     sharedBrowserHost = new BrowserHost(mainWindow, rootDir);
     sharedBrowserRoot = rootDir;

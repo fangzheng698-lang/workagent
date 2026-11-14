@@ -17,7 +17,37 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type BrowserWindow, session as electronSession, type Session, WebContentsView } from "electron";
+/**
+ * electron 必须**延迟**取，不能静态命名导入。
+ *
+ * 本文件被 pi-runtime.ts 静态引入，而 pi-runtime 在 ADR-0017 之后跑在
+ * utilityProcess（会话宿主，不是完整 Electron）。electron 包对 ESM 只暴露
+ * default，命名导入会在链接期直接抛
+ *   The requested module 'electron' does not provide an export named 'BrowserWindow'
+ * 于是会话宿主 init 失败、runtime 恒为 null，界面上所有 IPC 都变成
+ * 「Pi Runtime 未启动」。宿主里根本不会创建浏览器视图，延迟到真正需要时
+ * 再 require 既能加载又能保住主进程原有行为。
+ */
+type ElectronBrowserApi = {
+  session: typeof import("electron").session;
+  WebContentsView: typeof import("electron").WebContentsView;
+  BrowserWindow: typeof import("electron").BrowserWindow;
+};
+
+let electronBrowserApi: ElectronBrowserApi | null = null;
+function electronBrowser(): ElectronBrowserApi {
+  if (!electronBrowserApi) {
+    const req = (0, eval)("typeof require === 'function' ? require : null") as
+      | ((id: string) => unknown)
+      | null;
+    const m = req?.("electron") as ElectronBrowserApi | undefined;
+    if (!m?.session || !m?.WebContentsView) {
+      throw new Error("浏览器工具只能在 Electron 主进程中使用");
+    }
+    electronBrowserApi = m;
+  }
+  return electronBrowserApi;
+}
 import { BrowserCdp, type BrowserSnapshot } from "./browser-cdp.js";
 import { BrowserRecorder, type RecordingArtifact } from "./browser-recorder.js";
 import type { BrowserTarget } from "./browser-schema.js";
@@ -44,7 +74,7 @@ export const SHARED_PARTITION = "persist:cortex-browser";
 
 interface HostTab {
   id: string;
-  view: WebContentsView;
+  view: import("electron").WebContentsView;
   cdp: BrowserCdp;
   /** 持久化用的 URL（剥 OAuth 凭据、只记 http/https）。 */
   requestedUrl: string;
@@ -114,7 +144,7 @@ export class BrowserHost {
   private activeDownloads = 0;
   private destroying = false;
   private sweepTimer: NodeJS.Timeout | null = null;
-  private configuredSessions = new Set<Session>();
+  private configuredSessions = new Set<import("electron").Session>();
   private attachedViewId: string | null = null;
   private browserRect: { x: number; y: number; width: number; height: number } | null = null;
   private persistTimer: NodeJS.Timeout | null = null;
@@ -122,7 +152,7 @@ export class BrowserHost {
   private readonly recorder: BrowserRecorder;
 
   constructor(
-    private readonly mainWindow: BrowserWindow,
+    private readonly mainWindow: import("electron").BrowserWindow,
     /** state 文件与下载数据根目录（默认 userData/browser）。 */
     private readonly rootDir: string,
   ) {
@@ -166,8 +196,8 @@ export class BrowserHost {
     return SHARED_PARTITION;
   }
 
-  private sessionFor(partition: string): Session {
-    const session = electronSession.fromPartition(partition);
+  private sessionFor(partition: string): import("electron").Session {
+    const session = electronBrowser().session.fromPartition(partition);
     if (!this.configuredSessions.has(session)) {
       this.configuredSessions.add(session);
       this.configureSession(session);
@@ -176,9 +206,9 @@ export class BrowserHost {
   }
 
   /** 对分区施加统一策略（UA/权限/下载）。每分区一次。 */
-  private configureSession(session: Session): void {
+  private configureSession(session: import("electron").Session): void {
     // Electron 无 app.getUserAgent()：从默认 session 取 UA 再剥自标识
-    session.setUserAgent(sessionBrowserUserAgent(electronSession.defaultSession.getUserAgent()));
+    session.setUserAgent(sessionBrowserUserAgent(electronBrowser().session.defaultSession.getUserAgent()));
     session.setPermissionRequestHandler((_wc, permission, callback) =>
       callback(isAllowedBrowserPermission(permission)),
     );
@@ -209,7 +239,7 @@ export class BrowserHost {
     const partition = opts.partition ?? this.partitionFor(ctx.agentId);
     const session = this.sessionFor(partition);
 
-    const view = new WebContentsView({
+    const view = new (electronBrowser().WebContentsView)({
       webPreferences: {
         sandbox: true,
         contextIsolation: true,
