@@ -124,6 +124,16 @@ import {
   type TraceRecord,
 } from "./pi-runtime.js";
 import { initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
+import { spawnSessionHost } from "./session-spawn.js";
+import { type RuntimeLike, type RuntimeHost } from "./runtime-proxy.js";
+
+/**
+ * 主进程侧持有的 runtime 形态（ADR-0017）：真实例活在宿主进程里，
+ * 这里是代理。旧式直调（prompt/abort/dispose…）由 RuntimeHost 的
+ * 动态转发承载：proxy.prompt(x) ≡ proxy.call("prompt", x)。
+ * 原生 PiRuntime 类型只保留给类型导入（RuntimeEvent 等纯类型）。
+ */
+type RuntimeHostAlias = RuntimeHost;
 import { ScheduleStore, type ScheduleEntry } from "./core/schedule-store.js";
 import { scanLocalExperts, expertPersonaMaterial } from "./plugins/enterprise/expert-scanner.js";
 import { attachSkillToExpert } from "./core/expert-growth.js";
@@ -198,13 +208,10 @@ function conversationFromArgv(argv: string[]): string {
  * 同一应用里可以有多条会话同时在跑或等审批。那些运行时留在
  * `parked` 里，不因为切走就被拆掉。事件只从当前这条送给界面。
  */
-let runtime: PiRuntime | null = null;
-const parked = new Map<string, PiRuntime>();
+let runtime: RuntimeHost | null = null;
 
 /**
  * 统一调用入口 —— 兼容「直连实例」与「进程代理」两种 runtime。
- *
- * ## 为什么需要这一层
  *
  * 会话可以活在两种形态里：
  *   · 直连：主进程里就是 PiRuntime 实例，`rt.prompt(x)` 直接调；
@@ -218,20 +225,31 @@ const parked = new Map<string, PiRuntime>();
  * 代理收尾后可以把这里收窄成纯 call()，调用点不用再改。
  */
 async function callRuntime<T = unknown>(
-  rt: PiRuntime,
+  rt: unknown,
   method: string,
   ...args: unknown[]
 ): Promise<T> {
-  const viaCall = (rt as unknown as { call?: (m: string, ...a: unknown[]) => Promise<T> }).call;
+  const viaCall = (rt as { call?: (m: string, ...a: unknown[]) => Promise<T> }).call;
   if (typeof viaCall === "function") {
     return await viaCall.call(rt, method, ...args);
   }
-  const fn = (rt as unknown as Record<string, (...a: unknown[]) => T>)[method];
+  const fn = (rt as Record<string, (...a: unknown[]) => T>)[method];
   if (typeof fn !== "function") {
     throw new Error(`运行时没有方法 ${method}`);
   }
   return await fn.apply(rt, args);
 }
+const parked = new Map<string, RuntimeHost>();
+/**
+ * 会话宿主进程登记表（ADR-0017）。
+ *
+ * key 与 parked 相同（conversationKey）。每条被停放/待接回的会话都有
+ * 一个活着的 utilityProcess；runtime 字段的那条也不例外（createRuntime
+ * 时就登记）。宿主崩溃时在这里收到通知并做清场。
+ */
+const sessionHosts = new Map<string, RuntimeLike>();
+/** 宿主进程上限（LRU 淘汰空闲宿主，防 100 条会话把内存吃穿）。 */
+const MAX_SESSION_HOSTS = 12;
 /**
  * 当前所有活着的 runtime 是按哪一份网关配置建的。
  *
@@ -250,16 +268,114 @@ function linkPeers(): void {
 }
 
 /**
+ * 在独立宿主进程里建一条 runtime（ADR-0017 治本方案）。
+ *
+ * 替代原先的 `new PiRuntime(...)` 直构造：worker 池 / createAgentSession
+ * 的进程级副作用被进程边界挡住，任意两条会话可以同时在跑，互不 abort。
+ *
+ * opts 与原构造完全同源；onExpertGrew 这种函数回调不能过 postMessage，
+ * 转成宿主内的 `call("persistExpertGrew")` 回传主进程落盘。
+ */
+async function createRuntime(hostOpts: {
+  tenantId: string;
+  conversationId: string;
+  trust: TrustLevel;
+  cwd?: string;
+  projectId?: string;
+}): Promise<RuntimeHost> {
+  const key = hostOpts.projectId
+    ? `${hostOpts.projectId}::${hostOpts.conversationId}`
+    : hostOpts.conversationId;
+  const proxy = spawnSessionHost({
+    conversationId: hostOpts.conversationId,
+    onClose: (code) => {
+      /**
+       * 宿主退出（崩溃 / 被杀）。正在看这条会话的话给界面一条错误；
+       * 停放中则只清登记。原审批卡随进程消失——崩溃即丢，与旧单进程
+       * 行为（dispose 丢卡）一致。
+       */
+      sessionHosts.delete(key);
+      if (runtime && (runtime as unknown as RuntimeLike).conversationKey?.() === key) {
+        runtime = null;
+        win?.webContents.send("pi:event", {
+          type: "error",
+          message: `会话宿主进程异常退出（code ${code}），该会话已终止。可从侧栏重新打开（历史仍在磁盘）。`,
+        });
+      } else {
+        parked.delete(key);
+      }
+      linkPeers();
+    },
+  });
+
+  const rt = proxy as unknown as RuntimeHost;
+  sessionHosts.set(key, proxy);
+  attachProxyEventSinkTo(proxy, (e) => pushFrom(rt, e));
+
+  /**
+   * init 是一次性握手，不能用长任务上限（12h）等它：宿主侧任何早期失败
+   * （例如 import 崩了）都会让界面永久停在「正在启动」，用户完全没有线索。
+   * 60s 足够 SDK 冷启动，超时就报清楚是哪一步。
+   */
+  await Promise.race([
+    proxy.call("init", {
+    tenantId: hostOpts.tenantId,
+    conversationId: hostOpts.conversationId,
+    trust: hostOpts.trust,
+    cwd: hostOpts.cwd,
+    projectId: hostOpts.projectId,
+    gateway: settings.gateway ?? undefined,
+    fallbackChain: settings.fallbackChain ?? [],
+    savedModels: settings.models ?? [],
+    memoryEnabled: settings.memoryEnabled !== false,
+    memoryAutoExtract: settings.memoryAutoExtract !== false,
+    skillWriteApproval: settings.skillWriteApproval !== false,
+    skillFlywheel: {
+      enabled: settings.skillFlywheel?.enabled === true,
+      budget: settings.skillFlywheel?.budget ?? 40,
+    },
+    activeAgentId: settings.activeAgentId,
+    conversationAgents: settings.conversationAgents ?? {},
+    sessionPrune: {
+      enabled: settings.sessionPruneEnabled !== false,
+      keepRecent: settings.sessionPruneKeepRecent,
+      maxCharsPerResult: settings.sessionPruneMaxChars,
+    },
+    proactiveCompactPct: settings.proactiveCompactPct,
+    security: settings.security,
+    policy: settings.policy,
+    workGraphEnabled: settings.workGraphEnabled === true,
+    userDataDir: app.getPath("userData"),
+    /**
+     * onExpertGrew 无法过进程边界：宿主侧把它转成 call("persistExpertGrew")。
+     * 主进程收到后走与原先闭包完全相同的 attachSkillToExpert 逻辑。
+     */
+    }),
+    new Promise((_, reject) => {
+      const t = setTimeout(() => reject(new Error("会话宿主初始化超时（60s）")), 60_000);
+      /* 不让计时器吊住进程退出 */
+      (t as unknown as { unref?: () => void }).unref?.();
+    }),
+  ]);
+  return rt;
+}
+
+/** proxy 的事件出口 → pushFrom。供 createRuntime / 事件转发层使用。 */
+function attachProxyEventSinkTo(proxy: RuntimeLike, fn: (e: RuntimeEvent) => void): void {
+  (proxy as unknown as { setEventSink(fn: (e: RuntimeEvent) => void): void }).setEventSink(fn);
+}
+
+/**
  * 停放键必须和侧栏会话 id 一致。
  *
  * 运行时内部键带项目前缀，而「查看会话」只传侧栏上的 id。
  * 两边对不上时，切回会新建一份运行时，原来那张审批卡留在被拆掉的那份里。
  */
-function parkKey(rt: PiRuntime): string {
+function parkKey(rt: RuntimeHost): string {
   return rt.conversationKey().split("::").pop() || rt.conversationKey();
 }
 
-function parkRuntime(rt: PiRuntime): void {
+function parkRuntime(rt: RuntimeHost): void {
   parked.set(parkKey(rt), rt);
   rt.setEventSink(() => {});
 }
@@ -270,7 +386,7 @@ function parkRuntime(rt: PiRuntime): void {
  * 项目会话的键是 `项目::会话`。项目对不上就不要接：
  * 两个项目里的同名会话接错，审批卡会留在另一边。
  */
-function takeParked(conversationId: string, projectId?: string): PiRuntime | undefined {
+function takeParked(conversationId: string, projectId?: string): RuntimeHost | undefined {
   const matches = [...parked.entries()].filter(([, rt]) => {
     const key = rt.conversationKey();
     return key === conversationId || key.endsWith(`::${conversationId}`);
@@ -385,31 +501,33 @@ function projectRootFor(projectId: string, tenantId: string): string | undefined
   }
 }
 
-function anyRuntimeBusy(): boolean {
-  if (runtime?.sessionBusy()) return true;
-  for (const rt of parked.values()) {
-    if (rt.sessionBusy()) return true;
+/**
+ * 忙 / 执行判定（ADR-0017 后为异步 RPC）。
+ *
+ * 状态源在宿主进程里，这里 await 逐条宿主询问。两个调用点
+ * （pi:start 网关重建、pi:prompt 拦截）都已是 async，不引入新竞态。
+ * 宿主崩溃 / 未 init 的代理按空闲处理（不拦真实用户操作）。
+ */
+async function anyRuntimeBusy(): Promise<boolean> {
+  const all = [...(runtime ? [runtime] : []), ...parked.values()];
+  for (const rt of all) {
+    try {
+      if (await rt.call<boolean>("sessionBusy")) return true;
+    } catch {
+      /* 宿主不可达 = 不忙 */
+    }
   }
   return false;
 }
 
-/**
- * 新建 runtime 之前的唯一门禁。
- *
- * 42e5d91 修的是：新建 PiRuntime 会走 SDK 的 createAgentSession，
- * 那一步把进程里正在跑的 codemode 脚本 abort 掉（worker 池按进程共享），
- * 界面上就是「Script aborted: This operation was aborted」。这条保护必须留。
- *
- * 但它当初用 sessionBusy() 判忙，把「只挂着一张等人点的确认卡」也算了进去。
- * 那种会话没有脚本在跑、也没有未完成的模型流，新建另一条不会打断它，
- * 却让 8808a1a 的多会话审批（两条各自等确认）整个退化成只读查看。
- * 所以这里只看真正在跑的态：等确认的会话会被 parkRuntime 留着，
- * 切回来 takeParked 接回原实例，原卡原样重放。
- */
-function anyRuntimeExecuting(): boolean {
-  if (runtime?.sessionExecuting()) return true;
-  for (const rt of parked.values()) {
-    if (rt.sessionExecuting()) return true;
+async function anyRuntimeExecuting(): Promise<boolean> {
+  const all = [...(runtime ? [runtime] : []), ...parked.values()];
+  for (const rt of all) {
+    try {
+      if (await rt.call<boolean>("sessionExecuting")) return true;
+    } catch {
+      /* 宿主不可达 = 不执行 */
+    }
   }
   return false;
 }
@@ -419,12 +537,12 @@ function anyRuntimeExecuting(): boolean {
  * 但侧栏的会话列表还要每秒刷新。列表本身与「正在看哪条」无关，
  * 用任意一条活着的运行时来算即可 —— 停放中的实例照样知道全部会话。
  */
-function anyLiveRuntime(): PiRuntime | null {
+function anyLiveRuntime(): RuntimeHost | null {
   return runtime ?? [...parked.values()][0] ?? null;
 }
 
 /** 只有当前正在看的运行时才能往界面推事件。停在一边的会话继续跑，但不改当前画面。 */
-function pushFrom(source: PiRuntime, e: RuntimeEvent) {
+function pushFrom(source: RuntimeHost, e: RuntimeEvent) {
   if (source !== runtime) return;
   win?.webContents.send("pi:event", e);
   /**
@@ -448,7 +566,7 @@ function pushFrom(source: PiRuntime, e: RuntimeEvent) {
  * 系统提示（before_agent_start 注入画像）。三者都改完再把 SDK 的真实
  * 状态读回来返回 —— 界面显示的是应用结果，不是应用意图。
  */
-function applyPreset(
+async function applyPreset(
   preset: AgentPreset,
   opts?: {
     /**
@@ -465,7 +583,7 @@ function applyPreset(
      */
     overrideTrust?: boolean;
   },
-): { activeTools: string[]; trust: TrustLevel; persona: string; skillDomains: string[] } {
+): Promise<{ activeTools: string[]; trust: TrustLevel; persona: string; skillDomains: string[] }> {
   if (!runtime) throw new Error("Pi Runtime 未启动");
   const overrideTrust = opts?.overrideTrust !== false;
   /**
@@ -478,8 +596,8 @@ function applyPreset(
       "会话尚未就绪（runtime.start 未建出 session）：预设的工具集 / 信任 / persona / 技能域均未应用",
     );
   }
-  const trust = overrideTrust ? preset.trust : (runtime.currentTrust ?? preset.trust);
-  if (overrideTrust) runtime.setTrust(preset.trust);
+  const trust = overrideTrust ? preset.trust : ((await runtime.call<TrustLevel>("currentTrust")) ?? preset.trust);
+  if (overrideTrust) await runtime.call("setTrust", preset.trust);
   /**
    * 底座语义：Cortex 编码（coding 预设）是所有专家的底层能力。
    *
@@ -494,18 +612,19 @@ function applyPreset(
     : "你是 Cortex 编码底座上的领域专家：文件读写、代码编写、命令执行、" +
       "检查点回退等工程能力继承自 Cortex 编码智能体，请像编码智能体一样" +
       "主动使用工具完成任务；领域方法论只决定你『怎么把活干好』。\n\n";
-  runtime.setPersona(preset.id === "coding" ? preset.persona : BASE_IDENTITY + preset.persona);
+  await runtime.call("setPersona", preset.id === "coding" ? preset.persona : BASE_IDENTITY + preset.persona);
   /**
    * 域 MCP 只在专家域命中时追加。
    * 未标域的服务器不注入；没有命中时，名字与预设逐项相同。
    * 连接仍由 Pi 读 mcp.json 完成，这里只决定这一轮看见哪些名字。
    */
+  const mcpPath = await runtime.call<string>("mcpConfigPath");
   const visibleTools = toolsVisibleToExpert(
     preset.tools,
-    readMcpCatalog(runtime.mcpConfigPath()),
+    readMcpCatalog(mcpPath),
     preset.domains,
   );
-  const activeTools = runtime.setActiveTools(visibleTools);
+  const activeTools = await runtime.call<string[]>("setActiveTools", visibleTools);
   /**
    * 技能域跟着预设切换。
    *
@@ -519,7 +638,7 @@ function applyPreset(
    */
   // 传用户覆盖索引：技能页"移到域"写的 settings.userSkillDomainIndex 要真实参与过滤，
   // 否则用户的归属调整只是存了数字（merge 顺序：frontmatter > 用户覆盖 > 出厂索引 > general）。
-  runtime.setSkillDomains(preset.domains, settings.userSkillDomainIndex);
+  await runtime.call("setSkillDomains", preset.domains, settings.userSkillDomainIndex);
   return { activeTools, trust, persona: preset.persona, skillDomains: preset.domains ?? [] };
 }
 
@@ -966,14 +1085,16 @@ app.whenReady().then(async () => {
     path.join(app.getPath("userData"), "schedules.json"),
     async (entry: ScheduleEntry) => {
       // 目标会话 ≠ 当前会话时，走与 pi:start 相同的重建路径
-      const identityOk = runtime?.sessionIdentity.tenantId === entry.tenantId && runtime?.sessionIdentity.conversationId === entry.conversationId;
+      // ADR-0017：identity 从代理构造参数回显（conversationKey = [projectId::]conversationId）
+      const ck = runtime?.conversationKey() ?? "";
+      const identityOk = ck === entry.conversationId || ck.endsWith(`::${entry.conversationId}`);
       if (!runtime || !identityOk) {
         const r = await handlePiStart(null, { tenantId: entry.tenantId, conversationId: entry.conversationId });
         if (!r.ok) throw new Error(r.error ?? "start failed");
         /*
-         * 有任务在跑时 pi:start 只返回 viewedOnly（只换视图，不建 runtime）。
-         * 这时没有可投递 prompt 的实例 —— 硬抛错让调度器记成失败，
-         * 不能把消息打进别的会话，更不能在 null 上调 prompt。
+         * ADR-0017 后 pi:start 不再返回 viewedOnly（进程隔离，永远能建）。
+         * 保留兜底：万一命中（异常路径），硬抛错让调度器记成失败，
+         * 绝不把消息打进别的会话。
          */
         if ("viewedOnly" in r && r.viewedOnly) {
           throw new Error("另一条会话还在执行，定时任务已跳过本轮（未发送）");
@@ -1060,7 +1181,7 @@ app.whenReady().then(async () => {
     const known = new Set((settings.agents ?? []).map((a) => a.name));
     return scanLocalExperts(known);
   });
-  ipcMain.handle("cerebro:experts:import", (_e, dir: string) => {
+  ipcMain.handle("cerebro:experts:import", async (_e, dir: string) => {
     try {
       const root = path.join(os.homedir(), ".qclaw", "agents");
       const abs = path.join(root, path.basename(String(dir)));
@@ -1082,7 +1203,7 @@ app.whenReady().then(async () => {
         domains: [] as string[],
       };
       settings = writeSettings({ ...settings, agents: [...settings.agents, preset] });
-      if (runtime) runtime.setMemoryBudget(settings.memoryBudgetBytes ?? 24 * 1024);
+      if (runtime) await runtime.call("setMemoryBudget", settings.memoryBudgetBytes ?? 24 * 1024);
       return { ok: true as const, preset };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
@@ -1215,11 +1336,17 @@ app.whenReady().then(async () => {
     applyAccountToIdentity(account);
     settings = readSettings();
     if (opts?.resetRuntime !== false) {
+      /* ADR-0017：实例在宿主进程里，dispose 改 kill 整个宿主 */
       for (const [key, rt] of [...parked.entries()]) {
-        rt.dispose();
+        rt.kill();
         parked.delete(key);
+        sessionHosts.delete(key);
       }
-      runtime?.dispose();
+      if (runtime) {
+        const rk = runtime.conversationKey();
+        runtime.kill();
+        sessionHosts.delete(rk);
+      }
       runtime = null;
       linkPeers();
       /* 会话 id 也重置：否则 B 会拿着 A 的会话 id 去 start，落到 B 的目录里 */
@@ -1473,7 +1600,27 @@ app.whenReady().then(async () => {
    * 启动失败必须把**原始错误**回给 Renderer —— 静默降级成"演示模式"
    * 是本项目明确拒绝的失败形态。
    */
-  const handlePiStart = async (_e: unknown, opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }) => {
+  /**
+   * pi:start 必须串行。
+   *
+   * 两个入口会同时打进来：渲染层连上后的 pi:start，以及启动恢复 / 定时任务
+   * 里的 handlePiStart。并发两次就是**两个宿主进程 + 两份 runtime**，
+   * 后者覆盖 runtime 变量，先建的那份随即被 onClose 判成「异常退出」清空 ——
+   * 症状是 init 明明成功（宿主日志有 init-done），主进程却报
+   * 「宿主未初始化 / Pi Runtime 未启动」。
+   */
+  let startChain: Promise<unknown> = Promise.resolve();
+  const handlePiStart = (
+    _e: unknown,
+    opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string },
+  ) => {
+    const run = startChain.then(() => startRuntime(_e, opts));
+    /* 链断也要继续，否则一次失败会把后续 start 全部挂住 */
+    startChain = run.catch(() => undefined);
+    return run;
+  };
+
+  const startRuntime = async (_e: unknown, opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }) => {
       try {
         const tenantId = opts.tenantId || identity.tenantId;
         const conversationId = opts.conversationId || identity.conversationId;
@@ -1505,27 +1652,35 @@ app.whenReady().then(async () => {
            * 去哪停它的路径。
            */
           for (const [key, rt] of [...parked.entries()]) {
-            if (await rt.abortIfStale()) {
-              rt.dispose();
+            if (await rt.call<boolean>("abortIfStale")) {
+              rt.kill();
               parked.delete(key);
+              sessionHosts.delete(key);
             }
           }
-          if (runtime && await runtime.abortIfStale()) {
-            runtime.dispose();
+          if (runtime && await runtime.call<boolean>("abortIfStale")) {
+            const rk = runtime.conversationKey();
+            runtime.kill();
+            sessionHosts.delete(rk);
             runtime = null;
             linkPeers();
           }
-          if (anyRuntimeBusy()) {
+          if (await anyRuntimeBusy()) {
             return {
               ok: false as const,
               error: "新配置已保存，新 Key 已即时生效；但还有会话正在执行。回到那条会话点停止按钮，或等它结束后再点一次「保存并重启」",
             };
           }
           for (const [key, rt] of [...parked.entries()]) {
-            rt.dispose();
+            rt.kill();
             parked.delete(key);
+            sessionHosts.delete(key);
           }
-          runtime?.dispose();
+          if (runtime) {
+            const rk = runtime.conversationKey();
+            runtime.kill();
+            sessionHosts.delete(rk);
+          }
           runtime = null;
           linkPeers();
         }
@@ -1553,7 +1708,7 @@ app.whenReady().then(async () => {
           && (!opts.projectId || current.conversationKey().startsWith(`${opts.projectId}::`))
           && (opts.projectId || !current.conversationKey().includes("::"))
         ) {
-          current.setEventSink((e) => pushFrom(current, e));
+          current.setEventSink((e: RuntimeEvent) => pushFrom(current, e));
           linkPeers();
           current.replayPendingApprovals();
           current.replayTaskList();
@@ -1569,7 +1724,7 @@ app.whenReady().then(async () => {
              * 「正在处理」而不是「已完成」—— 历史回填不带执行态，
              * 先画已完成、等下一个事件再翻回执行中，人会以为任务做完了。
              */
-            executing: current.sessionBusy(),
+            executing: await current.call<boolean>("sessionBusy"),
           };
         }
         /**
@@ -1587,7 +1742,7 @@ app.whenReady().then(async () => {
              */
             parkRuntime(current);
           }
-          parkedHit.setEventSink((e) => pushFrom(parkedHit, e));
+          parkedHit.setEventSink((e: RuntimeEvent) => pushFrom(parkedHit, e));
           runtime = parkedHit;
           linkPeers();
           parkedHit.replayPendingApprovals();
@@ -1601,7 +1756,7 @@ app.whenReady().then(async () => {
             model: parkedHit.modelName,
             reused: true as const,
             /** 同 current 分支：接回停放中的实例时，它的真实忙态要一起回界面。 */
-            executing: parkedHit.sessionBusy(),
+            executing: await parkedHit.call<boolean>("sessionBusy"),
           };
         }
         /**
@@ -1618,94 +1773,39 @@ app.whenReady().then(async () => {
           linkPeers();
         }
 
-        /*
-         * 真有脚本在跑时，禁止新建 runtime（Script aborted 保护）。
-         *
-         * 停放只是不拆旧实例。后面的 new PiRuntime + start() 仍会初始化
-         * 一份新的 agent session，SDK 这一步会 abort 进程里正在跑的脚本。
-         * 这里只换视图：目标会话的历史走只读，等那条跑完再切回来接原实例。
-         *
-         * 只停在审批卡的会话不在拦截范围内：没有脚本可 abort，它被 parkRuntime
-         * 留着，切回来 takeParked 接回原实例并 replayPendingApprovals。
-         * 否则「A 等确认时切到 B」会变成只读，两条会话没法各自等确认。
+        /**
+         * ADR-0017：worker 池已按进程隔离，viewedOnly 门禁（Script aborted
+         * 保护）不再需要——任何时刻都可以新建宿主进程。
+         * 保留原注释供历史追溯：42e5d91 的问题在新架构下不存在。
          */
-        if (anyRuntimeExecuting()) {
-          return {
-            ok: true as const,
-            workspace: "",
-            tenantId,
-            conversationId,
-            viewedOnly: true as const,
-          };
+
+        /**
+         * 旧的 runtime（可能是同会话重建，也可能是空闲实例）：
+         * 有宿主进程就先收掉，再建新的。
+         */
+        if (runtime) {
+          const oldKey = runtime.conversationKey();
+          const oldProxy = sessionHosts.get(oldKey);
+          if (oldProxy) {
+            sessionHosts.delete(oldKey);
+            oldProxy.kill();
+          } else {
+            /* 无宿主登记的兜底（不应发生）；代理的 kill 走到这里等价 */
+            runtime.kill();
+          }
+          runtime = null;
+          linkPeers();
         }
 
-        runtime?.dispose();
-
-        let created!: PiRuntime;
-        created = new PiRuntime(
-          {
-            tenantId,
-            conversationId,
-            trust: opts.trust ?? settings.trust,
-            cwd: opts.cwd,
-            /**
-             * 所属项目：只传 id，路径由主进程按项目清单推导。
-             * 让渲染层传路径等于给它一个能绕开工作卷约束的入口
-             * （sessionWorkspace 校验失败时是**静默回落**，
-             * 用户会以为自己在项目里而实际写在租户级目录）。
-             */
-            projectId: opts.projectId,
-            // 网关覆盖（设置页写入的优先于 .env.local / 环境变量）
-            gateway: settings.gateway ?? undefined,
-            fallbackChain: settings.fallbackChain ?? [],
-            savedModels: settings.models ?? [],
-            memoryEnabled: settings.memoryEnabled !== false,
-            memoryAutoExtract: settings.memoryAutoExtract !== false,
-            skillWriteApproval: settings.skillWriteApproval !== false,
-            // 技能飞轮（ADR-0013 P1）：默认关，用户在设置里显式开启
-            skillFlywheel: {
-              enabled: settings.skillFlywheel?.enabled === true,
-              budget: settings.skillFlywheel?.budget ?? 40,
-            },
-            activeAgentId: settings.activeAgentId,
-            conversationAgents: settings.conversationAgents ?? {},
-            onExpertGrew: (expertId, skillName) => {
-              const grown = attachSkillToExpert(settings.agents, expertId, skillName);
-              if (!grown) return null;
-              if (grown.attached) {
-                settings = writeSettings({ ...settings, agents: grown.agents });
-              }
-              const owned = grown.agents.find((a) => a.id === expertId)?.ownedSkills ?? [];
-              return { expertName: grown.expertName, ownedSkills: owned };
-            },
-            /**
-             * L1 轻量清理开关。从 settings 读回，**不接收渲染层在
-             * pi:start 里传的值** —— 理由同 memoryBudget / policy：
-             * pi:start 每次新建 runtime，只放运行时字段一次重启就回默认。
-             */
-            sessionPrune: {
-              enabled: settings.sessionPruneEnabled !== false,
-              keepRecent: settings.sessionPruneKeepRecent,
-              maxCharsPerResult: settings.sessionPruneMaxChars,
-            },
-            proactiveCompactPct: settings.proactiveCompactPct,
-            // 安全中心：配置 + 审计/备份落盘根
-            security: settings.security,
-            /**
-             * 自治度策略：从 settings 读回，**不接收渲染层在 pi:start 里传的值**。
-             * 理由同 memoryBudget —— pi:start 每次新建 runtime，
-             * 只放运行时字段的话一次重启就回默认值。运行期改动走
-             * `pi:policy`（setPolicy）并同步写回 settings。
-             */
-            policy: settings.policy,
-            workGraphEnabled: settings.workGraphEnabled === true,
-            userDataDir: app.getPath("userData"),
-          },
-          (e) => pushFrom(created, e),
-        );
+        const created = await createRuntime({
+          tenantId,
+          conversationId,
+          trust: opts.trust ?? settings.trust,
+          cwd: opts.cwd,
+          projectId: opts.projectId,
+        });
         runtime = created;
         linkPeers();
-        await runtime.start();
         /* 只有真的用这份配置建起来了，才把它记成「已应用」 */
         appliedGatewaySignature = nextSig;
         /**
@@ -1717,8 +1817,12 @@ app.whenReady().then(async () => {
          *
          * 只在测试环境下暴露（`CEREBRO_E2E=1`），正常启动不挂：
          * 一个能直接改文件、绕审批的句柄不该常驻在真实用户进程里。
+         * 代理层：CEREBRO_E2E 下给代理补 __debugExpose 兼容（原方法在宿主内）。
          */
-        if (process.env.CEREBRO_E2E === "1") runtime.__debugExpose();
+        if (process.env.CEREBRO_E2E === "1") {
+          (runtime as unknown as { __debugExpose?: () => void }).__debugExpose?.() ??
+            (await runtime.call("__debugExpose"));
+        }
         /**
          * 预算必须在 start() 之后立刻套上。
          *
@@ -1726,7 +1830,7 @@ app.whenReady().then(async () => {
          * 预算若只存运行时字段，一次重启就回默认值。这里从 settings 读回，
          * 保证"改过就一直生效"。
          */
-        runtime.setMemoryBudget(settings.memoryBudgetBytes ?? 24 * 1024);
+        await runtime.call("setMemoryBudget", settings.memoryBudgetBytes ?? 24 * 1024);
 
         // 启动后接着应用当前预设（预设是本进程持有的真实状态，不是 UI 装饰）
         const preset = settings.agents.find((a) => a.id === settings.activeAgentId);
@@ -1739,7 +1843,7 @@ app.whenReady().then(async () => {
              * 门禁/集成脚本），而预设是"上次保存的偏好"。启动时让偏好
              * 覆盖刚下达的指令，等于指令无效。
              */
-            applyPreset(preset, { overrideTrust: opts.trust === undefined });
+            await applyPreset(preset, { overrideTrust: opts.trust === undefined });
             /**
              * ★ 必须等技能重扫完成再让 start() 返回。
              *
@@ -1751,7 +1855,7 @@ app.whenReady().then(async () => {
              * 只在这一处等待：它是"会话刚开始"的唯一时机，等一次几十毫秒
              * 换"首轮就正确"；日常切域仍走不等待版（不能让界面假死）。
              */
-            await runtime.reloadSkills();
+            await runtime.call("reloadSkills");
           } catch (e) {
             console.warn(`[cerebro] 应用预设失败：${(e as Error).message}`);
           }
@@ -1767,6 +1871,8 @@ app.whenReady().then(async () => {
           executing: false as const,
         };
       } catch (e) {
+        /* 会话宿主化后 start 的失败点更多（代理调用/事件回灌），必须留痕。 */
+        console.error(`[cerebro] pi:start 失败：${(e as Error)?.stack ?? String(e)}`);
         runtime = null;
         return { ok: false as const, error: (e as Error).message };
       }
@@ -1777,9 +1883,9 @@ app.whenReady().then(async () => {
     if (!runtime) {
       return {
         ok: false,
-        error: anyRuntimeExecuting()
+        error: (await anyRuntimeExecuting())
           ? "另一条会话还在执行，等它结束后再发送"
-          : anyRuntimeBusy()
+          : (await anyRuntimeBusy())
             ? "另一条会话还在等你确认，切回它处理完再发送"
             : "Pi Runtime 未启动",
       };
@@ -1832,43 +1938,50 @@ app.whenReady().then(async () => {
     }
   });
 
-  ipcMain.handle("pi:task-hold", (_e, id: string, action: "pause" | "resume") => {
+  ipcMain.handle("pi:task-hold", async (_e, id: string, action: "pause" | "resume") => {
     if (!runtime) return { ok: false as const, error: "Pi Runtime 未启动" };
-    return runtime.holdTask(String(id ?? ""), action === "resume" ? "resume" : "pause");
+    return await runtime.call("holdTask",String(id ?? ""), action === "resume" ? "resume" : "pause");
   });
 
   ipcMain.handle("pi:steer", async (_e, text: string) => {
     if (!runtime) return { ok: false as const, error: "Pi Runtime 未启动" };
     try {
+      /* 代理只暴露 call()：直调会在运行时抛 TypeError 并被下面的 catch 吞成静默失败。 */
       return await callRuntime(runtime, "steer", String(text ?? ""));
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
   });
 
-  ipcMain.handle("pi:thinking", (_e, level: string) => {
+  ipcMain.handle("pi:thinking", async (_e, level: string) => {
     if (!runtime) return { ok: false as const, error: "Pi Runtime 未启动" };
-    return runtime.setThinkingLevel(String(level ?? ""));
+    return await runtime.call("setThinkingLevel",String(level ?? ""));
   });
 
-  ipcMain.handle("pi:thinking:get", () => runtime?.thinkingLevel() ?? null);
+  ipcMain.handle("pi:thinking:get", async () => await runtime?.call("thinkingLevel") ?? null);
+
+  ipcMain.handle("pi:steer:clear", async () => {
+    if (!runtime) return [] as string[];
+    try {
+      return await runtime.call("clearSteerQueue");
+    } catch {
+      return [] as string[];
+    }
+  });
 
   ipcMain.handle("pi:abort", async () => {
     /*
      * 只中止当前正在看的这一条。
      * 没有 runtime 说明正在看的是只读历史，停靠中的任务不能被顺手 abort。
-     *
-     * restored：abort 会把未送达的插话从队列里取回来，原文回给界面填回
-     * 输入框。不给的话这些消息既没送达也不会再发，用户完全看不到它们去哪了。
      */
     if (!runtime) return { ok: true as const, skipped: true as const, restored: [] as string[] };
     const restored = await callRuntime<string[]>(runtime, "abort");
     return { ok: true as const, restored: restored ?? [] };
   });
 
-  ipcMain.handle("pi:undo", () => {
+  ipcMain.handle("pi:undo", async () => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.undoLastEdit();
+    return await runtime.call("undoLastEdit");
   });
 
   ipcMain.handle("pi:compact", async (_e, instructions?: string) => {
@@ -1897,10 +2010,10 @@ app.whenReady().then(async () => {
    * 日志）。没有可观测出口时，"重读没生效"和"重读跳过了所有文件"在
    * 外部表现完全一样 —— 都只是"上下文里没有文件内容"。
    */
-  ipcMain.handle("pi:compact:recall", () => runtime?.recallInfo() ?? null);
+  ipcMain.handle("pi:compact:recall", async () => await runtime?.call("recallInfo") ?? null);
 
-  ipcMain.handle("pi:trust", (_e, trust: TrustLevel) => {
-    runtime?.setTrust(trust);
+  ipcMain.handle("pi:trust", async (_e, trust: TrustLevel) => {
+    await runtime?.call("setTrust",trust);
     settings = writeSettings({ ...settings, trust });
     return { ok: true as const };
   });
@@ -1918,28 +2031,28 @@ app.whenReady().then(async () => {
     return runtime.setWorkGraphMode(enabled === true);
   });
 
-  ipcMain.handle("pi:policy", (_e, policy: unknown, opts?: { persist?: boolean }) => {
+  ipcMain.handle("pi:policy", async (_e, policy: unknown, opts?: { persist?: boolean }) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    const applied = runtime.setPolicy(policy);
+    const applied = await runtime.call("setPolicy",policy);
     /**
      * 规划模式的 plan-only 是停留期间的临时闸，不是用户改档。
      * persist=false 时只改运行时：当下拒绝写和执行，退出后由调用方
      * 再下发原来的档。若这里也落盘，重开窗口会停在「仅规划」。
      */
     if (opts?.persist !== false) {
-      settings = writeSettings({ ...settings, policy: applied });
+      settings = writeSettings({ ...settings, policy: applied as never });
     }
     return { ok: true as const, policy: applied };
   });
 
   /** 当前策略（重开/切页后回读，避免 UI 与主进程各存一份）。 */
-  ipcMain.handle("pi:policy:get", () => ({
-    policy: runtime?.currentPolicy() ?? settings.policy,
-    summary: runtime?.policySummaryText() ?? "",
-    allowed: runtime?.policyAllowStats() ?? [],
+  ipcMain.handle("pi:policy:get", async () => ({
+    policy: (await runtime?.call("currentPolicy")) ?? settings.policy,
+    summary: (await runtime?.call("policySummaryText")) ?? "",
+    allowed: (await runtime?.call("policyAllowStats")) ?? [],
   }));
 
-  ipcMain.handle("pi:fork-points", () => runtime?.getUserMessages() ?? []);
+  ipcMain.handle("pi:fork-points", async () => await runtime?.call("getUserMessages") ?? []);
 
   ipcMain.handle("pi:navigate", async (_e, entryId: string) => {
     try {
@@ -1960,8 +2073,8 @@ app.whenReady().then(async () => {
    * 而轨迹是全量历史（可能上千行），跟着轮询会白读磁盘。
    * 只在用户主动打开回放/导出时才取。
    */
-  ipcMain.handle("cerebro:trajectory", () => {
-    return runtime?.trajectory() ?? { events: [], summary: { total: 0, toolCalls: 0, failures: 0, blocked: 0 } };
+  ipcMain.handle("cerebro:trajectory", async () => {
+    return await runtime?.call("trajectory") ?? { events: [], summary: { total: 0, toolCalls: 0, failures: 0, blocked: 0 } };
   });
 
   /**
@@ -1971,8 +2084,8 @@ app.whenReady().then(async () => {
    * 几 MB 的 thinking / 工具结果原文。跟着 trajectory 一起返回会让
    * "只想看事件链"的调用也背上全量原文的体积。用户展开详情时才取。
    */
-  ipcMain.handle("cerebro:trajectory:deep", () => {
-    return runtime?.trajectoryDeep() ?? {
+  ipcMain.handle("cerebro:trajectory:deep", async () => {
+    return await runtime?.call("trajectoryDeep") ?? {
       systemPrompt: null, systemSections: null, toolsAdded: null,
       assistantRequests: [], thinkingBlocks: [], toolResults: [], sessionFile: null,
     };
@@ -1990,7 +2103,11 @@ app.whenReady().then(async () => {
     return r ?? { ok: false as const, error: "运行时未启动" };
   });
 
-  ipcMain.handle("cerebro:snapshot", (): RuntimeSnapshot | null => runtime?.snapshot() ?? null);
+  ipcMain.handle("cerebro:snapshot", async (): Promise<RuntimeSnapshot | null> => {
+    if (!runtime) return null;
+    /* ADR-0017：代理动态转发返回 Promise，必须 await 拿真快照 */
+    return (await runtime.call<RuntimeSnapshot | null>("snapshot")) ?? null;
+  });
 
   /**
    * 检查点列表 —— 「回退」菜单的数据源。
@@ -2076,21 +2193,21 @@ app.whenReady().then(async () => {
    * 不需要 E2E 门控 —— 它只读文件、不执行任何操作，最坏情况是把
    * 用户自己写错的规则读成"没有规则"，那等同于该功能未启用。
    */
-  ipcMain.handle("cerebro:reload-rules", () => {
+  ipcMain.handle("cerebro:reload-rules", async () => {
     if (!runtime) return { ok: false, rules: 0, path: null as string | null };
     try {
-      const n = runtime.reloadApprovalRules();
-      return { ok: true, rules: n, path: runtime.approvalRulesPath() };
+      const n = await runtime.call("reloadApprovalRules");
+      return { ok: true, rules: n, path: await runtime.call("approvalRulesPath") };
     } catch (e) {
       return { ok: false, rules: 0, path: null, reason: (e as Error).message };
     }
   });
 
   /** 用户 hooks：重载配置（改完不必重启）。 */
-  ipcMain.handle("cerebro:reload-hooks", () => {
+  ipcMain.handle("cerebro:reload-hooks", async () => {
     if (!runtime) return { enabled: false, count: 0, errors: ["运行时未启动"] };
     try {
-      return runtime.reloadUserHooks();
+      return await runtime.call("reloadUserHooks");
     } catch (e) {
       return { enabled: false, count: 0, errors: [(e as Error).message] };
     }
@@ -2122,12 +2239,13 @@ app.whenReady().then(async () => {
   });
 
   /** 当前生效的规则条数与文件路径（UI 展示）。 */
-  ipcMain.handle("cerebro:rules-info", () => {
+  ipcMain.handle("cerebro:rules-info", async () => {
     if (!runtime) return { rules: 0, path: null as string | null, items: [] as string[] };
+    const rules = (await runtime.call("currentApprovalRules") as Array<{ action: string; raw: string }>) ?? [];
     return {
-      rules: runtime.currentApprovalRules().length,
-      path: runtime.approvalRulesPath(),
-      items: runtime.currentApprovalRules().map((r) => `${r.action} ${r.raw}`),
+      rules: rules.length,
+      path: await runtime.call("approvalRulesPath") as string | null,
+      items: rules.map((r: { action: string; raw: string }) => `${r.action} ${r.raw}`),
     };
   });
 
@@ -2186,11 +2304,12 @@ app.whenReady().then(async () => {
     },
   );
 
-  ipcMain.handle("cerebro:history", (_e, req?: { conversationId?: string; projectId?: string }): HistoryMessage[] => {
+  ipcMain.handle("cerebro:history", async (_e, req?: { conversationId?: string; projectId?: string }): Promise<HistoryMessage[]> => {
     const id = String(req?.conversationId ?? "").trim();
-    if (!id) return runtime?.history() ?? [];
-    const viewing = runtime?.conversationKey() === id || runtime?.conversationKey().endsWith(`::${id}`);
-    if (viewing) return runtime?.history() ?? [];
+    if (!id) return await runtime?.call("history") ?? [];
+    const ck = (await runtime?.call<string>("conversationKey")) ?? "";
+    const viewing = ck === id || ck.endsWith(`::${id}`);
+    if (viewing) return await runtime?.call("history") ?? [];
     const parkedHit = [...parked.values()].find((rt) => rt.conversationKey() === id || rt.conversationKey().endsWith(`::${id}`));
     if (parkedHit) return parkedHit.history();
     const root = projectRootFor(String(req?.projectId ?? ""), identity.tenantId);
@@ -2205,7 +2324,7 @@ app.whenReady().then(async () => {
    * 可用技能（skills）。输入框 `/` 补全的数据源。
    * 来自 Pi 的资源加载器扫描结果，没装技能就是空数组。
    */
-  ipcMain.handle("cerebro:skills", () => runtime?.listSkills() ?? []);
+  ipcMain.handle("cerebro:skills", async () => await runtime?.call("listSkills") ?? []);
 
   /* ─────────── 长期记忆（租户级 MEMORY.md，每轮注入系统提示） ─────────── */
 
@@ -2221,7 +2340,7 @@ app.whenReady().then(async () => {
    * 两者不一致正是缺陷所在（项目事实收集到了但渲染阶段漏掉），
    * 所以需要一个能看到"最终形态"的口。
    */
-  ipcMain.handle("cerebro:memory:injection", () => runtime?.memoryInjectionProbe() ?? "");
+  ipcMain.handle("cerebro:memory:injection", async () => await runtime?.call("memoryInjectionProbe") ?? "");
 
   /**
    * 记忆分域迁移（默认 dryRun，只出计划不落盘）。
@@ -2230,33 +2349,33 @@ app.whenReady().then(async () => {
    * 分类错了虽不毁数据（只复制不删），但会让模型读到错位的域事实。
    * 让用户先看一眼"哪条归到哪域"，是这类操作唯一负责任的做法。
    */
-  ipcMain.handle("cerebro:memory:migrate", (_e, payload?: { dryRun?: boolean }) => {
+  ipcMain.handle("cerebro:memory:migrate", async (_e, payload?: { dryRun?: boolean }) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
     try {
-      return runtime.migrateMemoryDomains({ dryRun: payload?.dryRun !== false });
+      return await runtime.call("migrateMemoryDomains",{ dryRun: payload?.dryRun !== false });
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
   });
 
   /** 日记（agent_end 自动落盘的轮次记录，读最近 2 天）。 */
-  ipcMain.handle("cerebro:diary", () =>
-    runtime?.diaryInfo() ?? { path: "", exists: false, content: "" },
+  ipcMain.handle("cerebro:diary", async () => 
+    await runtime?.call("diaryInfo") ?? { path: "", exists: false, content: "" },
   );
 
   /** 删除会话（连目录一起删；当前活跃会话会被拒绝）。 */
-  ipcMain.handle("cerebro:conversations:delete", (_e, id: string) =>
-    runtime?.deleteConversation(id) ?? { ok: false as const, error: "运行时未启动" },
+  ipcMain.handle("cerebro:conversations:delete", async (_e, id: string) => 
+    await runtime?.call("deleteConversation",id) ?? { ok: false as const, error: "运行时未启动" },
   );
 
   /** 重命名只改显示名。目录名保持不变，日期和 id 都不跟着变。 */
-  ipcMain.handle("cerebro:conversations:rename", (_e, id: string, title: string) =>
-    runtime?.renameConversation(id, title) ?? { ok: false as const, error: "运行时未启动" },
+  ipcMain.handle("cerebro:conversations:rename", async (_e, id: string, title: string) => 
+    await runtime?.call("renameConversation",id, title) ?? { ok: false as const, error: "运行时未启动" },
   );
 
   /** 把未归属会话搬进已有工作空间。当前会话拒绝移动。 */
-  ipcMain.handle("cerebro:conversations:move", (_e, id: string, projectId: string) =>
-    runtime?.moveConversationToProject(id, projectId) ?? { ok: false as const, error: "运行时未启动" },
+  ipcMain.handle("cerebro:conversations:move", async (_e, id: string, projectId: string) => 
+    await runtime?.call("moveConversationToProject",id, projectId) ?? { ok: false as const, error: "运行时未启动" },
   );
 
   /**
@@ -2284,31 +2403,31 @@ app.whenReady().then(async () => {
   });
 
   /** 工作区空间占用（真实递归统计，按类分）。 */
-  ipcMain.handle("cerebro:workspace-stats", () =>
-    runtime?.workspaceStats() ?? { root: "", totalBytes: 0, totalFiles: 0, buckets: [] },
+  ipcMain.handle("cerebro:workspace-stats", async () => 
+    await runtime?.call("workspaceStats") ?? { root: "", totalBytes: 0, totalFiles: 0, buckets: [] },
   );
 
   /** 清理可清理项（会话快照 / 证据链日志）。 */
-  ipcMain.handle("cerebro:workspace-clean", (_e, key: string) =>
-    runtime?.cleanWorkspace(key) ?? { ok: false as const, error: "运行时未启动" },
+  ipcMain.handle("cerebro:workspace-clean", async (_e, key: string) => 
+    await runtime?.call("cleanWorkspace",key) ?? { ok: false as const, error: "运行时未启动" },
   );
 
   /** 上下文用量分布（按消息来源分类，含估算标注）。 */
-  ipcMain.handle("cerebro:context-breakdown", () =>
-    runtime?.contextBreakdown() ?? null,
+  ipcMain.handle("cerebro:context-breakdown", async () => 
+    await runtime?.call("contextBreakdown") ?? null,
   );
 
-  ipcMain.handle("cerebro:memory:save", (_e, payload: { content: string; enabled: boolean }) => {
+  ipcMain.handle("cerebro:memory:save", async (_e, payload: { content: string; enabled: boolean }) => {
     // 开关也要落盘：下次启动保持用户的选择
     settings = writeSettings({ ...settings, memoryEnabled: payload.enabled });
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.saveMemory(payload.content, payload.enabled);
+    return await runtime.call("saveMemory",payload.content, payload.enabled);
   });
 
   /** 用户画像层（USER.md）保存。 */
-  ipcMain.handle("cerebro:memory:save-profile", (_e, payload: { content: string }) => {
+  ipcMain.handle("cerebro:memory:save-profile", async (_e, payload: { content: string }) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.saveUserProfile(payload.content);
+    return await runtime.call("saveUserProfile",payload.content);
   });
 
   /** 手动触发一次自动萃取（force=true 绕过节流）。 */
@@ -2319,12 +2438,12 @@ app.whenReady().then(async () => {
   });
 
   /** 自动萃取开关：落盘 + 即时生效。 */
-  ipcMain.handle("cerebro:memory:auto", (_e, payload: { enabled: boolean }) => {
+  ipcMain.handle("cerebro:memory:auto", async (_e, payload: { enabled: boolean }) => {
     settings = writeSettings({
       ...settings,
       memoryAutoExtract: payload.enabled === true,
     });
-    runtime?.setMemoryAutoExtract(payload.enabled === true);
+    await runtime?.call("setMemoryAutoExtract",payload.enabled === true);
     return { ok: true as const, enabled: payload.enabled === true };
   });
 
@@ -2334,13 +2453,13 @@ app.whenReady().then(async () => {
    * 默认开。关了之后重复做法会直接安装，用户看不到确认卡。
    * 所以这里必须把显式 false 写进设置文件，不能只改运行时。
    */
-  ipcMain.handle("cerebro:skill:approval", (_e, payload: { enabled: boolean }) => {
+  ipcMain.handle("cerebro:skill:approval", async (_e, payload: { enabled: boolean }) => {
     const enabled = payload.enabled !== false;
     settings = writeSettings({
       ...settings,
       skillWriteApproval: enabled,
     });
-    runtime?.setSkillWriteApproval(enabled);
+    await runtime?.call("setSkillWriteApproval",enabled);
     return { ok: true as const, enabled };
   });
 
@@ -2351,7 +2470,7 @@ app.whenReady().then(async () => {
    * 写死会让记忆多但重要的用户无故丢事实；可调也让排查时能把它
    * 摘掉做对照 —— 这是定位"为什么这条记忆没进来"的必要手段。
    */
-  ipcMain.handle("cerebro:memory:budget", (_e, payload: { bytes: number }) => {
+  ipcMain.handle("cerebro:memory:budget", async (_e, payload: { bytes: number }) => {
     try {
       /**
        * 落盘 + 即时生效。只改运行时字段的话，一次 `pi:start` 就回到默认 ——
@@ -2361,7 +2480,7 @@ app.whenReady().then(async () => {
         ...settings,
         memoryBudgetBytes: payload.bytes,
       });
-      runtime?.setMemoryBudget(settings.memoryBudgetBytes ?? 24 * 1024);
+      runtime && void await runtime.call("setMemoryBudget", settings.memoryBudgetBytes ?? 24 * 1024);
       return { ok: true as const, bytes: settings.memoryBudgetBytes };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
@@ -2377,18 +2496,18 @@ app.whenReady().then(async () => {
    * 这是有意的。界面上能点到"一次清干净"的入口，用户就会那么做，
    * 而过期 ≠ 错误：一条三个月前的 pandoc 版本事实很可能仍然成立。
    */
-  ipcMain.handle("cerebro:memory:curation", () => {
+  ipcMain.handle("cerebro:memory:curation", async () => {
     try {
-      return runtime?.memoryCurationList() ?? { items: [], total: 0 };
+      return await runtime?.call("memoryCurationList") ?? { items: [], total: 0 };
     } catch (e) {
       return { items: [], total: 0, error: (e as Error).message };
     }
   });
 
   /** 确认一条「仍然成立」：只刷新人工确认时间，不改事实文本。 */
-  ipcMain.handle("cerebro:memory:confirm", (_e, payload: { text: string }) => {
+  ipcMain.handle("cerebro:memory:confirm", async (_e, payload: { text: string }) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.memoryConfirm(payload?.text ?? "");
+    return await runtime.call("memoryConfirm",payload?.text ?? "");
   });
 
   /**
@@ -2397,9 +2516,9 @@ app.whenReady().then(async () => {
    * 只接受 `text`，**不接受路径** —— 路径由运行时按当前事实现查。
    * 让渲染层传路径的话，一个过期的界面状态就能让删除落到错误文件上。
    */
-  ipcMain.handle("cerebro:memory:delete", (_e, payload: { text: string }) => {
+  ipcMain.handle("cerebro:memory:delete", async (_e, payload: { text: string }) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.memoryDelete(payload?.text ?? "");
+    return await runtime.call("memoryDelete",payload?.text ?? "");
   });
 
   /**
@@ -2408,10 +2527,10 @@ app.whenReady().then(async () => {
    * 存在的理由：这两个数字原本完全不可见。换模型后压缩频率变了，
    * 用户只能觉得"这模型怎么老在压缩"，无法归因到阈值算错。
    */
-  ipcMain.handle("cerebro:context:budget", () => {
+  ipcMain.handle("cerebro:context:budget", async () => {
     if (!runtime) return { window: 0, compaction: null, recall: null };
     try {
-      return runtime.contextBudgetInfo();
+      return await runtime.call("contextBudgetInfo");
     } catch (e) {
       return { window: 0, compaction: null, recall: null, error: (e as Error).message };
     }
@@ -2423,10 +2542,10 @@ app.whenReady().then(async () => {
    * 判断价值的。只给单次的话，用户看到一次净收益为负会以为坏了，
    * 而它可能只是为换话题而手动压。
    */
-  ipcMain.handle("cerebro:context:payoff", () => {
+  ipcMain.handle("cerebro:context:payoff", async () => {
     if (!runtime) return { last: null, trend: null, history: [], loss: null };
     try {
-      return runtime.compactionPayoff();
+      return await runtime.call("compactionPayoff");
     } catch (e) {
       return { last: null, trend: null, history: [], loss: null, error: (e as Error).message };
     }
@@ -2439,7 +2558,7 @@ app.whenReady().then(async () => {
    * 默认开启。缓存省钱判据只写进 reason，不再挡清理。
    * 关了它，大工具结果会原样进模型。
    */
-  ipcMain.handle("cerebro:context:prune", (_e, payload: { enabled: boolean; keepRecent?: number; maxCharsPerResult?: number }) => {
+  ipcMain.handle("cerebro:context:prune", async (_e, payload: { enabled: boolean; keepRecent?: number; maxCharsPerResult?: number }) => {
     /**
      * ## 落盘 + 即时生效，两步都必须做
      *
@@ -2469,13 +2588,13 @@ app.whenReady().then(async () => {
     }
     if (!runtime) return { ok: true as const, enabled };
     try {
-      runtime.setSessionPrune(enabled, {
+      await runtime.call("setSessionPrune",enabled, {
         ...(typeof payload?.keepRecent === "number" ? { keepRecent: payload.keepRecent } : {}),
         ...(typeof payload?.maxCharsPerResult === "number"
           ? { maxCharsPerResult: payload.maxCharsPerResult }
           : {}),
       });
-      return { ok: true as const, enabled, info: runtime.sessionPruneInfo() };
+      return { ok: true as const, enabled, info: await runtime.call("sessionPruneInfo") };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
@@ -2488,17 +2607,17 @@ app.whenReady().then(async () => {
    * 来自当前 runtime，未启动会话时恒为 false。混用会让开关在未开会话
    * 时显示关闭，用户以为设置丢了。
    */
-  ipcMain.handle("cerebro:context:prune:settings", () => ({
+  ipcMain.handle("cerebro:context:prune:settings", async () => ({
     enabled: settings.sessionPruneEnabled !== false,
     keepRecent: settings.sessionPruneKeepRecent ?? 5,
     maxCharsPerResult: settings.sessionPruneMaxChars ?? 1_500,
   }));
 
   /** L1 的可观测状态：为什么清理/为什么没清理。 */
-  ipcMain.handle("cerebro:context:prune:info", () => {
+  ipcMain.handle("cerebro:context:prune:info", async () => {
     if (!runtime) return { enabled: false, options: null, last: null, cache: { lastCacheRead: 0, msSinceLastResponse: null, ttlMs: null } };
     try {
-      return runtime.sessionPruneInfo();
+      return await runtime.call("sessionPruneInfo");
     } catch (e) {
       return { enabled: false, options: null, last: null, cache: { lastCacheRead: 0, msSinceLastResponse: null, ttlMs: null }, error: (e as Error).message };
     }
@@ -2604,7 +2723,7 @@ app.whenReady().then(async () => {
    * 与 L1 开关同样两步：先落盘（重启后不丢），再改运行时（本轮生效）。
    * 只做其中一步都会产生"界面显示的值与实际行为不一致"。
    */
-  ipcMain.handle("cerebro:context:proactive", (_e, payload: { pct: number }) => {
+  ipcMain.handle("cerebro:context:proactive", async (_e, payload: { pct: number }) => {
     const pct = typeof payload?.pct === "number" && Number.isFinite(payload.pct)
       ? Math.max(0, Math.min(100, Math.round(payload.pct)))
       : 80;
@@ -2615,14 +2734,14 @@ app.whenReady().then(async () => {
     }
     if (!runtime) return { ok: true as const, pct };
     try {
-      return { ok: true as const, pct: runtime.setProactiveCompactThreshold(pct), info: runtime.proactiveCompactInfo() };
+      return { ok: true as const, pct: await runtime.call("setProactiveCompactThreshold",pct), info: await runtime.call("proactiveCompactInfo") };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
   });
 
   /** L2 的可观测状态：当前阈值 + 最近一次判定的完整理由。 */
-  ipcMain.handle("cerebro:context:proactive:info", () => {
+  ipcMain.handle("cerebro:context:proactive:info", async () => {
     const fallback = {
       thresholdPct: settings.proactiveCompactPct ?? 80,
       last: null,
@@ -2631,7 +2750,7 @@ app.whenReady().then(async () => {
     };
     if (!runtime) return fallback;
     try {
-      return { ...runtime.proactiveCompactInfo(), running: true };
+      return { ...(await runtime.call<Record<string, unknown>>("proactiveCompactInfo")), running: true };
     } catch (e) {
       return { ...fallback, error: (e as Error).message };
     }
@@ -2658,12 +2777,12 @@ app.whenReady().then(async () => {
   /* ─────────── 技能沉淀（对话里的做法 → 可复用的 /技能） ─────────── */
 
   /* ─────────── 技能飞轮（ADR-0013 P1）：库容治理 + 归档/复活 ─────────── */
-  ipcMain.handle("cerebro:skill:flywheel", (_e, payload: { skillsRoot?: string }) => {
+  ipcMain.handle("cerebro:skill:flywheel", async (_e, payload: { skillsRoot?: string }) => {
     try {
-      const root = payload?.skillsRoot || runtime?.skillsRootPublic() || "";
+      const root = payload?.skillsRoot || await runtime?.call("skillsRootPublic") || "";
       if (!root) return { ok: false as const, error: "运行时未启动" };
       const st = flywheelState(root);
-      const usage = (runtime?.skillUsageInfo() ?? { candidates: [], usages: [], summary: "" });
+      const usage = (await runtime?.call<{ candidates: unknown[]; usages: unknown[]; summary: string }>("skillUsageInfo") ?? { candidates: [], usages: [], summary: "" });
       return {
         ok: true as const,
         total: st.total,
@@ -2677,33 +2796,33 @@ app.whenReady().then(async () => {
       return { ok: false as const, error: (e as Error).message };
     }
   });
-  ipcMain.handle("cerebro:skill:archive", (_e, payload: { name: string }) => {
+  ipcMain.handle("cerebro:skill:archive", async (_e, payload: { name: string }) => {
     try {
-      const root = runtime?.skillsRootPublic();
+      const root = await runtime?.call<string>("skillsRootPublic");
       if (!root) return { ok: false as const, error: "运行时未启动" };
       const dest = archiveSkillDir(root, String(payload.name));
       if (!dest) return { ok: false as const, error: "技能不存在或已归档" };
-      void runtime?.reloadSkills();
+      void await runtime?.call("reloadSkills");
       return { ok: true as const, dest };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
   });
-  ipcMain.handle("cerebro:skill:revive", (_e, payload: { dirPath: string }) => {
+  ipcMain.handle("cerebro:skill:revive", async (_e, payload: { dirPath: string }) => {
     try {
-      const root = runtime?.skillsRootPublic();
+      const root = await runtime?.call<string>("skillsRootPublic");
       if (!root) return { ok: false as const, error: "运行时未启动" };
       const r = reviveSkill(root, String(payload.dirPath));
-      if (r.ok) void runtime?.reloadSkills();
+      if (r.ok) void await runtime?.call("reloadSkills");
       return r;
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
   });
 
-  ipcMain.handle("cerebro:skill:create", (_e, payload: { name: string; description: string }) => {
+  ipcMain.handle("cerebro:skill:create", async (_e, payload: { name: string; description: string }) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.createSkill(payload.name, payload.description ?? "");
+    return await runtime.call("createSkill",payload.name, payload.description ?? "");
   });
 
   /**
@@ -2711,9 +2830,9 @@ app.whenReady().then(async () => {
    *
    * 未确认只丢弃。确认后的更新仍返回待审查正文，不在这里覆盖已有技能。
    */
-  ipcMain.handle("cerebro:skill:confirm-draft", (_e, confirmed: boolean) => {
+  ipcMain.handle("cerebro:skill:confirm-draft", async (_e, confirmed: boolean) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.confirmSkillDraft(confirmed === true);
+    return await runtime.call("confirmSkillDraft",confirmed === true);
   });
 
   /**
@@ -2745,9 +2864,9 @@ app.whenReady().then(async () => {
    * 与 `cerebro:shell` 的区别只有一个：**不等待**。`!` 前缀默认仍走同步
    * （用户敲 `!ls` 期待立刻看到结果），只有明确的"后台"意图才走这里。
    */
-  ipcMain.handle("cerebro:bg-start", (_e, command: string) => {
+  ipcMain.handle("cerebro:bg-start", async (_e, command: string) => {
     try {
-      const r = runtime?.startBackgroundTask(command);
+      const r = await runtime?.call<{ ok: boolean; error?: string; task?: unknown }>("startBackgroundTask", command);
       if (!r) return { ok: false as const, error: "Pi Runtime 未启动" };
       if (!r.ok) return { ok: false as const, error: r.error };
       return { ok: true as const, task: r.task };
@@ -2757,9 +2876,9 @@ app.whenReady().then(async () => {
   });
 
   /** 任务列表（`running` 只返回运行中，胶囊用）。 */
-  ipcMain.handle("cerebro:bg-list", (_e, onlyRunning?: boolean) => {
-    const all = runtime?.backgroundTasks() ?? [];
-    return onlyRunning ? all.filter((t) => t.status === "running") : all;
+  ipcMain.handle("cerebro:bg-list", async (_e, onlyRunning?: boolean) => {
+    const all = (await runtime?.call("backgroundTasks") as Array<{ status: string }>) ?? [];
+    return onlyRunning ? all.filter((t: { status: string }) => t.status === "running") : all;
   });
 
   ipcMain.handle("cerebro:bg-cancel", (_e, id: string) => ({
@@ -2891,22 +3010,22 @@ app.whenReady().then(async () => {
    * 返回 false 表示该 id 已失效（超时、或用户重复点击）——
    * 让 UI 能区分"决定了"和"点晚了"，而不是静默吞掉。
    */
-  ipcMain.handle("cerebro:approve", (_e, id: string, decision: "allow" | "always" | "deny") => {
-    const applied = runtime?.resolveApproval(id, decision) ?? false;
+  ipcMain.handle("cerebro:approve", async (_e, id: string, decision: "allow" | "always" | "deny") => {
+    const applied = await runtime?.call("resolveApproval",id, decision) ?? false;
     return { ok: applied };
   });
 
   /** 当前待审批列表（重开窗口后能恢复审批卡，避免模型永远挂着）。 */
-  ipcMain.handle("cerebro:pending-approvals", () => runtime?.pendingApprovalList() ?? []);
+  ipcMain.handle("cerebro:pending-approvals", async () => await runtime?.call("pendingApprovalList") ?? []);
 
   /**
    * 多会话状态点的测试出口：只弹审批卡，不执行命令。
    * 非测试环境直接拒绝，避免外部随意把会话停在待确认。
    */
-  ipcMain.handle("cerebro:e2e-hold-approval", (_e, command: string) => {
+  ipcMain.handle("cerebro:e2e-hold-approval", async (_e, command: string) => {
     if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return { ok: true as const, ...runtime.holdApproval(String(command ?? "")) };
+    return { ok: true as const, ...(await runtime.call<Record<string, unknown>>("holdApproval", String(command ?? ""))) };
   });
 
   /**
@@ -2931,10 +3050,10 @@ app.whenReady().then(async () => {
    * 门禁专用：把当前 runtime 标成「真在跑」，用来验证放宽审批判定之后
    * 42e5d91 的 Script aborted 保护仍在（真跑时新建会话只能只读）。
    */
-  ipcMain.handle("cerebro:e2e-hold-execution", (_e, on: boolean) => {
+  ipcMain.handle("cerebro:e2e-hold-execution", async (_e, on: boolean) => {
     if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    runtime.__debugHoldExecution(Boolean(on));
+    await runtime.call("__debugHoldExecution",Boolean(on));
     return { ok: true as const };
   });
 
@@ -2946,13 +3065,13 @@ app.whenReady().then(async () => {
    * 专家成长的测试出口：写一份技能，再走和线上相同的挂载。
    * 非测试环境直接拒绝，避免外部随意改专家名单。
    */
-  ipcMain.handle("cerebro:e2e-bind-skill", (_e, name: string) => {
+  ipcMain.handle("cerebro:e2e-bind-skill", async (_e, name: string) => {
     if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.debugBindSkill(String(name ?? ""));
+    return await runtime.call("debugBindSkill",String(name ?? ""));
   });
 
-  ipcMain.handle("cerebro:e2e-seed-skill-draft", (_e, input: {
+  ipcMain.handle("cerebro:e2e-seed-skill-draft", async (_e, input: {
     task?: string;
     steps?: string[];
     priorSuccesses?: number;
@@ -2960,7 +3079,7 @@ app.whenReady().then(async () => {
   }) => {
     if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.__debugSeedSkillDraft({
+    return await runtime.call("__debugSeedSkillDraft",{
       task: String(input?.task ?? ""),
       steps: Array.isArray(input?.steps) ? input.steps.map(String) : [],
       priorSuccesses: Number(input?.priorSuccesses ?? 0),
@@ -2969,19 +3088,19 @@ app.whenReady().then(async () => {
   });
 
   /** MCP 服务器清单（读真实 mcp.json，逐项校验）。 */
-  ipcMain.handle("cerebro:mcp", () => runtime?.listMcpServers() ?? []);
+  ipcMain.handle("cerebro:mcp", async () => await runtime?.call("listMcpServers") ?? []);
 
   /** 增/删 MCP 服务器（只改 mcpServers 键，其余字段保留）。 */
-  ipcMain.handle("cerebro:mcp:save", (_e, name: string, cfg: unknown | null) => {
+  ipcMain.handle("cerebro:mcp:save", async (_e, name: string, cfg: unknown | null) => {
     try {
-      return runtime?.upsertMcpServer(name, cfg) ?? { ok: false as const, error: "运行时未启动" };
+      return await runtime?.call("upsertMcpServer",name, cfg) ?? { ok: false as const, error: "运行时未启动" };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
   });
 
   /** mcp.json 的绝对路径（UI 上给"在 Finder 中显示"用）。 */
-  ipcMain.handle("cerebro:mcp:path", () => runtime?.mcpConfigPath() ?? "");
+  ipcMain.handle("cerebro:mcp:path", async () => await runtime?.call("mcpConfigPath") ?? "");
 
   /* ───────── 安装：审查 → 探活 → 写配置（真实执行，不是占位） ───────── */
 
@@ -3007,9 +3126,9 @@ app.whenReady().then(async () => {
   });
 
   /** 卸载 MCP 服务器（配置 + 凭据一起清）。 */
-  ipcMain.handle("cerebro:mcp:uninstall", (_e, name: string) => {
+  ipcMain.handle("cerebro:mcp:uninstall", async (_e, name: string) => {
     try {
-      return runtime?.uninstallMcpServer(name) ?? { ok: false, removedConfig: false, removedSecrets: 0 };
+      return await runtime?.call("uninstallMcpServer",name) ?? { ok: false, removedConfig: false, removedSecrets: 0 };
     } catch (e) {
       return { ok: false, removedConfig: false, removedSecrets: 0, error: (e as Error).message };
     }
@@ -3040,19 +3159,19 @@ app.whenReady().then(async () => {
   });
 
   /** 凭据摘要（不含明文）。 */
-  ipcMain.handle("cerebro:secrets", (_e, owner?: string) => runtime?.listToolSecrets(owner) ?? []);
+  ipcMain.handle("cerebro:secrets", async (_e, owner?: string) => await runtime?.call("listToolSecrets",owner) ?? []);
 
   /** 写/删一个工具凭据。 */
-  ipcMain.handle("cerebro:secrets:set", (_e, p: { owner: string; key: string; value: string }) => {
+  ipcMain.handle("cerebro:secrets:set", async (_e, p: { owner: string; key: string; value: string }) => {
     try {
-      return runtime?.setToolSecret(p) ?? { ok: false, error: "运行时未启动" };
+      return await runtime?.call("setToolSecret",p) ?? { ok: false, error: "运行时未启动" };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
   });
 
   /** 凭据库是否接了系统钥匙串（false 时 UI 要提示降级）。 */
-  ipcMain.handle("cerebro:secrets:secure", () => runtime?.credentialStoreSecure() ?? false);
+  ipcMain.handle("cerebro:secrets:secure", async () => await runtime?.call("credentialStoreSecure") ?? false);
 
   /** 安装技能（三种来源同一套审查）。 */
   ipcMain.handle("cerebro:skill:install", async (_e, req: {
@@ -3115,10 +3234,15 @@ app.whenReady().then(async () => {
   });
 
   /** 可用模型 + 凭据状态。 */
-  ipcMain.handle("pi:models", (): ModelSnapshot[] => runtime?.listModels() ?? []);
+  ipcMain.handle("pi:models", async (): Promise<ModelSnapshot[]> => (await runtime?.call<ModelSnapshot[]>("listModels")) ?? []);
 
   /** 磁盘上真实存在的会话目录。 */
-  ipcMain.handle("cerebro:conversations", (): ConversationSnapshot[] => anyLiveRuntime()?.listConversations() ?? []);
+  ipcMain.handle("cerebro:conversations", async (): Promise<ConversationSnapshot[]> => {
+    const rt = anyLiveRuntime();
+    if (!rt) return [];
+    /* ADR-0017：listConversations 走宿主 RPC；peers 在宿主内有自己的视野 */
+    return (await rt.call<ConversationSnapshot[]>("listConversations")) ?? [];
+  });
 
   /* ─────────── 项目（Project） ─────────── */
 
@@ -3128,7 +3252,7 @@ app.whenReady().then(async () => {
    * 会话计数由主进程算：渲染层拿到的 conversations 已被截断/过滤过，
    * 用它数会得到"项目显示 3 个、展开只有 1 个"。
    */
-  ipcMain.handle("cerebro:projects", () => runtime?.listProjects() ?? []);
+  ipcMain.handle("cerebro:projects", async () => await runtime?.call("listProjects") ?? []);
 
   /**
    * 建项目 —— 真的建目录（`_projects/{id}/_conversations`），
@@ -3136,17 +3260,17 @@ app.whenReady().then(async () => {
    */
   ipcMain.handle(
     "cerebro:projects:create",
-    (_e, input: { name?: string; id?: string; linkedDirs?: string[] }) => {
+    async (_e, input: { name?: string; id?: string; linkedDirs?: string[] }) => {
       if (!runtime) return { ok: false as const, error: "运行时未启动" };
-      return runtime.createProject(input ?? {});
+      return await runtime.call("createProject",input ?? {});
     },
   );
 
   ipcMain.handle(
     "cerebro:projects:update",
-    (_e, id: string, patch: { name?: string; linkedDirs?: string[] }) => {
+    async (_e, id: string, patch: { name?: string; linkedDirs?: string[] }) => {
       if (!runtime) return { ok: false as const, error: "运行时未启动" };
-      return runtime.updateProject(id, patch ?? {});
+      return await runtime.call("updateProject",id, patch ?? {});
     },
   );
 
@@ -3154,35 +3278,35 @@ app.whenReady().then(async () => {
    * 删项目：**只删记录不删目录**。目录里是用户真实产物，
    * 删记录可逆，删目录不可逆 —— 清磁盘走工作区页的清理入口。
    */
-  ipcMain.handle("cerebro:projects:delete", (_e, id: string) => {
+  ipcMain.handle("cerebro:projects:delete", async (_e, id: string) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.deleteProject(id);
+    return await runtime.call("deleteProject",id);
   });
 
   /** 在项目下新建会话（只建目录，切换走 pi:start）。 */
-  ipcMain.handle("cerebro:projects:new-conversation", (_e, projectId: string) => {
+  ipcMain.handle("cerebro:projects:new-conversation", async (_e, projectId: string) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.createConversationInProject(projectId);
+    return await runtime.call("createConversationInProject",projectId);
   });
 
-  ipcMain.handle("cerebro:projects:memory", (_e, projectId: string) => {
+  ipcMain.handle("cerebro:projects:memory", async (_e, projectId: string) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动", text: "", path: "" };
     return {
       ok: true as const,
-      text: runtime.readProjectMemory(projectId),
-      path: runtime.projectMemoryPath(projectId),
+      text: await runtime.call("readProjectMemory",projectId),
+      path: await runtime.call("projectMemoryPath",projectId),
     };
   });
 
-  ipcMain.handle("cerebro:projects:memory:save", (_e, projectId: string, text: string) => {
+  ipcMain.handle("cerebro:projects:memory:save", async (_e, projectId: string, text: string) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.writeProjectMemory(projectId, text);
+    return await runtime.call("writeProjectMemory",projectId, text);
   });
 
   /** 切换/启用工具，返回 SDK 的真实 active 名单。 */
-  ipcMain.handle("pi:tools:set", (_e, names: string[]) => {
+  ipcMain.handle("pi:tools:set", async (_e, names: string[]) => {
     try {
-      return { ok: true as const, active: runtime?.setActiveTools(names) ?? [] };
+      return { ok: true as const, active: await runtime?.call("setActiveTools",names) ?? [] };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
@@ -3231,7 +3355,7 @@ app.whenReady().then(async () => {
           activeAgentId: settings.activeAgentId,
         });
       }
-      const applied = applyPreset(preset);
+      const applied = await applyPreset(preset);
       /**
        * 等技能重扫完成再返回。
        *
@@ -3253,9 +3377,9 @@ app.whenReady().then(async () => {
    * 页面上不能只显示"你有 N 个技能"，那和系统提示里实际下发的是两回事。
    * 这里给的是过滤后的真实名单 + 被隐去的条目，让"技能不见了"可追溯。
    */
-  ipcMain.handle("cerebro:skills:filter-info", () => {
+  ipcMain.handle("cerebro:skills:filter-info", async () => {
     try {
-      return { ok: true as const, ...(runtime?.skillFilterInfo() ?? {
+      return { ok: true as const, ...(await runtime?.call("skillFilterInfo") ?? {
         total: 0, kept: 0, dropped: [], failOpen: false, domains: [], available: [],
       }) };
     } catch (e) {
@@ -3280,9 +3404,9 @@ app.whenReady().then(async () => {
    * 设置页用它回答"我这一堆技能里哪些其实从没用过"。聚合跨会话是必需的：
    * 技能库是全局资产，只看当前会话会让"30 天未使用"必然成立。
    */
-  ipcMain.handle("cerebro:history:search", (_e, query: string) => {
+  ipcMain.handle("cerebro:history:search", async (_e, query: string) => {
     try {
-      return { ok: true as const, hits: runtime?.searchPastSessions(String(query ?? "")) ?? [] };
+      return { ok: true as const, hits: await runtime?.call("searchPastSessions",String(query ?? "")) ?? [] };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message, hits: [] };
     }
@@ -3345,8 +3469,8 @@ app.whenReady().then(async () => {
   });
 
   /** Renderer 回传 secret 输入（专用卡，值不落日志不进 trace）。 */
-  ipcMain.handle("cerebro:browser:secret-input", (_e, payload: { id: string; value: string | null }) => {
-    runtime?.resolveSecretInput(String(payload.id ?? ""), payload.value ?? null);
+  ipcMain.handle("cerebro:browser:secret-input", async (_e, payload: { id: string; value: string | null }) => {
+    await runtime?.call("resolveSecretInput",String(payload.id ?? ""), payload.value ?? null);
     return { ok: true as const };
   });
 
@@ -3358,9 +3482,9 @@ app.whenReady().then(async () => {
     return { ok: true as const };
   });
 
-  ipcMain.handle("cerebro:skills:usage", () => {
+  ipcMain.handle("cerebro:skills:usage", async () => {
     try {
-      return { ok: true as const, ...(runtime?.skillUsageInfo() ?? {
+      return { ok: true as const, ...(await runtime?.call("skillUsageInfo") ?? {
         file: "", globalFile: "", summary: "运行时未启动", usages: [], candidates: [],
         visible: 0, sessionsScanned: 0, truncated: false,
       }) };
@@ -3369,32 +3493,32 @@ app.whenReady().then(async () => {
     }
   });
 
-  ipcMain.handle("pi:persona", (_e, persona: string) => {
-    runtime?.setPersona(persona);
+  ipcMain.handle("pi:persona", async (_e, persona: string) => {
+    await runtime?.call("setPersona",persona);
     return { ok: true as const };
   });
 
-  ipcMain.handle("pi:session-name", (_e, name: string) => {
-    runtime?.setSessionName(name);
+  ipcMain.handle("pi:session-name", async (_e, name: string) => {
+    await runtime?.call("setSessionName",name);
     return { ok: true as const };
   });
 
   /** 读会话内文件（走真实路径守卫）。 */
-  ipcMain.handle("cerebro:read-file", (_e, relPath: string) => {
+  ipcMain.handle("cerebro:read-file", async (_e, relPath: string) => {
     if (!runtime) return { ok: false as const, error: "Pi Runtime 未启动" };
-    return runtime.readFile(relPath);
+    return runtime.call("readFile",relPath);
   });
 
   /** 路径守卫自检：真的跑一遍 decidePath。 */
-  ipcMain.handle("cerebro:guard-probe", (): GuardProbeResult[] => runtime?.guardProbe() ?? []);
+  ipcMain.handle("cerebro:guard-probe", async (): Promise<GuardProbeResult[]> => (await runtime?.call<GuardProbeResult[]>("guardProbe")) ?? []);
 
   /** 证据链（本地 JSONL）。 */
-  ipcMain.handle("cerebro:trace", (_e, limit?: number): TraceRecord[] => runtime?.traceTail(limit ?? 80) ?? []);
+  ipcMain.handle("cerebro:trace", async (_e, limit?: number): Promise<TraceRecord[]> => (await runtime?.call<TraceRecord[]>("traceTail", limit ?? 80)) ?? []);
 
   /** 导出 Pi 会话（SDK 原生）。 */
-  ipcMain.handle("cerebro:export-session", () => {
+  ipcMain.handle("cerebro:export-session", async () => {
     try {
-      return { ok: true as const, path: runtime?.exportSession() ?? "" };
+      return { ok: true as const, path: await runtime?.call("exportSession") ?? "" };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
@@ -3420,9 +3544,10 @@ app.whenReady().then(async () => {
 
 app.on("window-all-closed", () => {
   shutdownExternalBrowser();
-  runtime?.dispose();
-  for (const rt of parked.values()) rt.dispose();
+  runtime?.kill();
+  for (const rt of parked.values()) rt.kill();
   parked.clear();
+  sessionHosts.clear();
   if (process.platform !== "darwin") app.quit();
 });
 

@@ -30,8 +30,8 @@ const runtime = read("src/usePiRuntime.ts");
 const appSrc = read("src/App.tsx");
 const experts = read("src/pages/ExpertsPage.tsx");
 
-check("pi:start 接回当前实例时回传权威忙态", /executing:\s*current\.sessionBusy\(\)/.test(main));
-check("pi:start 接回停放实例时回传权威忙态", /executing:\s*parkedHit\.sessionBusy\(\)/.test(main));
+check("pi:start 接回当前实例时回传权威忙态", /executing:\s*await current\.call<boolean>\("sessionBusy"\)/.test(main));
+check("pi:start 接回停放实例时回传权威忙态", /executing:\s*await parkedHit\.call<boolean>\("sessionBusy"\)/.test(main));
 check("pi:start 新建实例显式回传空闲", /executing:\s*false as const/.test(main));
 check("桥接 start 类型声明了 executing", /executing\?:\s*boolean/.test(bridge));
 check("start() 用主进程忙态恢复 streaming", /setStreaming\(Boolean\(r\.executing\)\)/.test(runtime));
