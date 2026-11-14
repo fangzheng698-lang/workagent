@@ -69,24 +69,28 @@ test("切会话不拆正在跑的运行时", () => {
   const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
   const start = main.indexOf("const handlePiStart");
   assert.notEqual(start, -1);
-  const body = main.slice(start, start + 4500);
+  /*
+   * 窗口 4500 → 12000：注释把函数撑长后 4500 截断了 viewedOnly 门禁段
+   * （2026-11-14 假红根因）。ADR-0017 后 viewedOnly 段已移除，断言改为
+   * 守「进程隔离 + 事件按来源转发」的新形态。
+   */
+  const body = main.slice(start, start + 12000);
   const code = body
     .split("\n")
     .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//") && !line.trim().startsWith("/*"))
     .join("\n");
   assert.match(code, /parkRuntime\(current\)/);
-  /* 网关配置变更会 dispose 全部 parked，那里必须继续用含审批的完整忙态 */
+  /* 网关配置变更会拆全部宿主进程，那里必须继续用含审批的完整忙态 */
   assert.match(code, /anyRuntimeBusy\(\)/);
-  /* 新建 runtime 的门禁只认「真在跑」，等确认的会话不拦 */
-  assert.match(code, /if \(anyRuntimeExecuting\(\)\)/);
-  assert.match(code, /viewedOnly/);
+  /* ADR-0017：新建走 createRuntime（独立宿主进程），不再有 viewedOnly 门禁 */
+  assert.match(code, /await createRuntime\(/);
+  assert.doesNotMatch(code, /viewedOnly: true as const/, "进程隔离后只读门禁必须移除");
   assert.doesNotMatch(code, /current\.dispose\(\)/);
   assert.doesNotMatch(code, /adoptConversation\(/);
-  const busyAt = code.indexOf("if (anyRuntimeExecuting())");
-  const createAt = code.indexOf("new PiRuntime");
-  assert.ok(busyAt !== -1 && createAt !== -1 && busyAt < createAt, "执行态检查必须在新建 runtime 之前");
-  const viewAt = code.indexOf("viewedOnly: true as const");
-  assert.ok(viewAt > busyAt, "只读视图必须由执行态检查返回，不能提前绕过");
+  const createAt = code.indexOf("await createRuntime(");
+  /* 停放先于创建：切走时当前实例必须先 parkRuntime，不能拆 */
+  const parkAt = code.indexOf("parkRuntime(current)");
+  assert.ok(parkAt !== -1 && createAt !== -1 && parkAt < createAt, "停放必须发生在新建宿主进程之前");
   const adoptAt = runtime.indexOf("async adoptConversation");
   assert.notEqual(adoptAt, -1);
   const adoptCode = runtime.slice(adoptAt, adoptAt + 1800)
@@ -108,15 +112,21 @@ test("新建 runtime 只被真执行态拦住，等审批不算执行", () => {
     .replace(/\/\*[\s\S]*?\*\//g, " ")
     .replace(/\/\/.*$/gm, " ");
   const main = strip(fs.readFileSync(path.join(root, "electron/main.ts"), "utf8"));
-  const execFn = main.slice(main.indexOf("function anyRuntimeExecuting()"));
-  const execBody = execFn.slice(0, execFn.indexOf("\n}") + 2);
-  assert.match(execBody, /sessionExecuting\(\)/);
-  assert.doesNotMatch(execBody, /sessionBusy\(\)/, "新建门禁不能退回含审批的完整忙态");
-  const busyFn = main.slice(main.indexOf("function anyRuntimeBusy()"));
-  assert.match(busyFn.slice(0, busyFn.indexOf("\n}") + 2), /sessionBusy\(\)/);
-  /* 只读视图下发送要按「真在跑」给提示，等确认时给另一条提示 */
+  /*
+   * ADR-0017：worker 池按进程隔离后，「新建 runtime abort 别人脚本」
+   * 的物理前提消失，viewedOnly 门禁移除。这里守两件不变的事：
+   *   · pi:prompt 的拦截提示仍按真执行态 / 完整忙态区分文案
+   *   · 审批卡（等确认）永远不算「真在跑」—— sessionExecuting 判定不回退
+   */
   const prompt = main.slice(main.indexOf('ipcMain.handle("pi:prompt"'));
   assert.match(prompt.slice(0, 700), /anyRuntimeExecuting\(\)/);
+  assert.match(prompt.slice(0, 700), /anyRuntimeBusy\(\)/);
+  /* sessionExecuting 判定不含审批字段（pi-runtime 侧） */
+  const execSrc = strip(fs.readFileSync(path.join(root, "electron/pi-runtime.ts"), "utf8"));
+  const execFn = execSrc.slice(execSrc.indexOf("sessionExecuting(): boolean"));
+  const execBody = execFn.slice(0, execFn.indexOf("\n  }") + 4);
+  assert.match(execBody, /isStreaming/);
+  assert.doesNotMatch(execBody, /pendingApprovals|pendingSkillDraft/, "真执行态不能混入等审批");
   /* 门禁专用钩子：必须只在 E2E 环境下透出 */
   assert.match(main, /"cerebro:e2e-hold-execution"/);
   assert.match(main, /process\.env\.CEREBRO_E2E !== "1"/);
@@ -128,7 +138,11 @@ test("中止只打当前正在看的会话，历史可按会话只读", () => {
   assert.notEqual(abortAt, -1);
   const abortBody = main.slice(abortAt, abortAt + 500);
   assert.match(abortBody, /if \(!runtime\) return/);
-  assert.match(abortBody, /runtime\.abort\(\)/);
+  /*
+   * ADR-0017：abort 经 callRuntime 转发（宿主 RPC 或原生直调二选一），
+   * 断言守「中止确实路由到 runtime.abort」，不再绑字面 `runtime.abort()`。
+   */
+  assert.match(abortBody, /callRuntime<string\[\]>\(runtime, "abort"\)|runtime\.abort\(\)/);
   assert.match(main, /readConversationHistory\(/);
   assert.match(runtime, /export function readConversationHistory/);
   assert.doesNotMatch(sliceFn(runtime, "export function readConversationHistory"), /SessionManager/);
@@ -163,14 +177,14 @@ test("僵死执行有事件心跳判定，网关重建前先自救", () => {
   const sinkBody = runtime.slice(sinkAt, sinkAt + 500);
   assert.match(sinkBody, /lastEventAt = Date\.now\(\)/, "setEventSink 换出口也必须保住 lastEventAt 心跳");
 
-  /* ③ 网关重建门禁：先僵死自救，再判忙 */
+  /* ③ 网关重建门禁：先僵死自救，再判忙（ADR-0017 后判定是 async） */
   const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
   const start = main.indexOf("const handlePiStart");
   const body = main.slice(start, start + 6000);
-  const staleAt = body.indexOf("abortIfStale()");
-  const busyAt = body.indexOf("if (anyRuntimeBusy())");
+  const staleAt = body.indexOf("abortIfStale");
+  const busyAt = body.indexOf("await anyRuntimeBusy()");
   assert.ok(staleAt !== -1, "网关重建门禁必须先跑僵死自救");
-  assert.ok(busyAt !== -1, "网关重建门禁仍要保留忙态拦截");
+  assert.ok(busyAt !== -1, "网关重建门禁仍要保留忙态拦截（await 形态）");
   assert.ok(staleAt < busyAt, "自救必须发生在忙态拦截之前");
 });
 
@@ -181,13 +195,13 @@ test("侧栏状态是文字，不是只有色点", () => {
     .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//"))
     .join("\n");
   /*
-   * 05c21f4 把项目/最近/置顶/运行中四处的行渲染收敛进 renderSidebarConv，
-   * 这两个 title 现在各只出现一次，但四种入口都走同一段代码。
-   * 断言的语义是「状态点必须带文字」，不是「必须复制三份」——
-   * 跟着收敛改成 1，否则门禁会在无关的侧栏重构之后一直假红。
+   * f2d73db 把 title 字面量收敛进 rowWaitTitle(id, fallback)：
+   * 非活跃会话直接返回「需要确认」/「运行中」，活跃会话走 waitStageLabel。
+   * 断言守语义「状态点必须带文字」：函数存在、且四种入口都挂了 title。
    */
-  assert.equal(code.split("title=\"运行中\"").length - 1, 1);
-  assert.equal(code.split("title=\"需要确认\"").length - 1, 1);
+  assert.match(code, /rowWaitTitle = \(id: string, fallback: WaitStage\): string =>/);
+  assert.match(code, /"需要确认" : "运行中"/);
+  assert.equal(code.split("title={rowWaitTitle(").length - 1, 2);
   assert.match(code, /<RunMark \/>/);
 });
 
