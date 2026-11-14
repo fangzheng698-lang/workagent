@@ -69,9 +69,9 @@ await check("CSS：.run-ring 挂 tp-rotate 旋转动画", () => {
   assert.ok(/infinite/.test(m[0]), ".run-ring 动画不是 infinite");
 });
 
-await check("CSS：running 用品牌蓝、confirm 用琥珀", () => {
+await check("CSS：running 用绿色（用户要求）、confirm 用琥珀", () => {
   const base = css.match(/\.recent-item \.recent-run\s*\{[^}]*\}/);
-  assert.ok(base && /var\(--blue\)/.test(base[0]), "基础态不是 var(--blue)");
+  assert.ok(base && /var\(--green\)/.test(base[0]), "基础态不是 var(--green)");
   const confirm = css.match(/\.recent-item \.recent-run\.confirm\s*\{[^}]*\}/);
   assert.ok(confirm && /var\(--amber\)/.test(confirm[0]), "confirm 态不是 var(--amber)");
 });

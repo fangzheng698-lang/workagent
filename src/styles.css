@@ -3719,13 +3719,14 @@ body.col-resizing { cursor: col-resize; user-select: none; }
  * 运行中是一枚**旋转环**，和日期占同一个槽。
  * 悬停只让出三点，环留在三点左边，不能藏起来。
  *
- * 颜色分两档（用户要求"任务执行中转圈"）：running 用品牌蓝，与对话内
- * 折叠体的 running 图标同色；confirm（等审批）用琥珀。结束后回到日期。
+ * 颜色分两档（用户明确要求"执行中环变成绿色"）：running 用绿色，
+ * 与已完成的对勾同色系——「在正常推进」的语义；confirm（等审批）
+ * 用琥珀提醒"卡在等人"。结束后回到日期。
  */
 .recent-item .recent-run {
   flex: 0 0 auto; margin-left: auto; margin-right: 22px;
   width: 18px; height: 18px; display: grid; place-items: center;
-  color: var(--blue); background: transparent;
+  color: var(--green); background: transparent;
 }
 .recent-item .recent-run svg { width: 15px; height: 15px; overflow: visible; }
 .recent-item .recent-run .run-ring {
