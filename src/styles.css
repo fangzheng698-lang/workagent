@@ -3716,22 +3716,21 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .recent-item.selected .recent-more { background: #d6e4ff; }
 /*
- * 运行中是一枚**花瓣风车**（LoaderPinwheel，对齐 WorkBuddy 的执行 spinner），
- * 和日期占同一个槽。悬停只让出三点，风车留在三点左边，不能藏起来。
+ * 运行中是**轨道星芒**（中心四角星 + 外圈拖尾弧旋转）—— Cortex 自己的
+ * 执行 spinner，语义借鉴 WorkBuddy（执行中转圈 + 绿色）但形态不同
+ * （人家是 6 花瓣风车）。和日期占同一个槽，悬停让出三点但不藏起来。
  *
- * 颜色两档（用户明确要求"执行中变绿色"）：running 用绿色；confirm（等审批）
- * 用琥珀提醒"卡在等人"。结束后回到日期。风车自带 6 瓣造型，视觉重量比
- * 裸圆环高，尺寸收到 13px 防止在 36px 行高里显得笨重。
+ * running 绿色；confirm（等审批）琥珀提醒"卡在等人"。结束后回到日期。
  */
 .recent-item .recent-run {
   flex: 0 0 auto; margin-left: auto; margin-right: 22px;
   width: 18px; height: 18px; display: grid; place-items: center;
   color: var(--green); background: transparent;
 }
-.recent-item .recent-run svg { width: 13px; height: 13px; overflow: visible; }
+.recent-item .recent-run svg { width: 14px; height: 14px; overflow: visible; }
 .recent-item .recent-run .run-ring {
   transform-origin: center;
-  animation: tp-rotate 1.1s linear infinite;
+  animation: tp-rotate 1.2s linear infinite;
 }
 .recent-item .recent-run.confirm { color: var(--amber); }
 .recent-item .recent-run.confirm .run-ring { animation-duration: 2s; }

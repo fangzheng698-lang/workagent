@@ -50,16 +50,21 @@ const runtime = stripComments(read("src/usePiRuntime.ts"));
 
 console.log("── 侧栏运行状态环 ──");
 
-await check("RunMark 渲染 LoaderPinwheel（花瓣风车，对齐 WorkBuddy）", () => {
+await check("RunMark 是自绘 SVG 星芒（中心星 + 拖尾弧），不是 lucide 图标", () => {
   const m = app.match(/function RunMark\(\)\s*\{[\s\S]*?\n\}/);
   assert.ok(m, "找不到 RunMark 组件");
-  assert.ok(/LoaderPinwheel/.test(m[0]), "RunMark 没有用 LoaderPinwheel");
+  assert.ok(/<svg className="run-ring"/.test(m[0]), "RunMark 不是自绘 svg");
+  /* 形态三要素：中心四角星 + 外圈弧 + stroke 而非 fill */
+  assert.ok(/fill="currentColor"/.test(m[0]) && /stroke="currentColor"/.test(m[0]),
+    "缺少 中心星(fill) + 轨道弧(stroke) 的组合");
+  assert.ok(!/LoaderPinwheel|LoaderCircle/.test(m[0]),
+    "不应直接用 lucide 的 Loader 图标（对齐 WorkBuddy 但形态要区分开）");
   assert.ok(!/run-spark/.test(m[0]), "RunMark 仍在用旧星标 svg");
 });
 
-await check("App.tsx 从 lucide-react 导入 LoaderPinwheel", () => {
+await check("App.tsx 不再从 lucide-react 导入 Loader 系图标", () => {
   const m = app.match(/import\s*\{[^}]*\}\s*from\s*"lucide-react"/);
-  assert.ok(m && /LoaderPinwheel/.test(m[0]), "import 里没有 LoaderPinwheel");
+  assert.ok(m && !/Loader(Pinwheel|Circle)?\b/.test(m[0]), "import 里还残留 Loader 系图标");
 });
 
 await check("CSS：.run-ring 挂 tp-rotate 旋转动画", () => {
