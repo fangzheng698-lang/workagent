@@ -101,6 +101,13 @@ export interface ChatBlock {
    */
   quiet?: boolean;
   /**
+   * 仅 user 块：这条是执行中的插话，且已经由 SDK 队列事件确认送达。
+   * 不是发送时的乐观块 —— 只有真正注入当前轮才画，避免"看着发了、其实没生效"。
+   */
+  steerNote?: string;
+  /** 仅 error 块：可一键重发的原文（插话被撤回 / 未送达时）。 */
+  retryText?: string;
+  /**
    * 仅审批拒绝的旁注：被拒的工具/目标 + 本轮连续拒绝的累计次数。
    *
    * 拒绝必须留痕（模型少做了一件事，答非所问时要能回溯），但不该刷屏：
@@ -322,6 +329,19 @@ export function usePiRuntime(opts: {
   const [taskList, setTaskList] = useState<Array<{
     id: string; text: string; status: "pending" | "doing" | "done" | "paused";
   }>>([]);
+  /**
+   * 主进程推来的 steering 队列快照。ChatPage 据此把「待送达」项收口。
+   *
+   * seq 必须每次递增：连续两次内容相同的快照也要触发 effect，否则
+   * React 看到同一个对象引用/值会跳过，队列项就一直挂在"待送达"。
+   */
+  const [queueEvent, setQueueEvent] = useState<{
+    seq: number;
+    steering: string[];
+    followUp: string[];
+    resolved: Array<{ text: string; outcome: "delivered" | "handled" }>;
+  } | null>(null);
+  const queueSeq = useRef(0);
   const [trust, setTrustState] = useState<TrustLevel>("partial");
   /**
    * 自治度策略的镜像（**权威值在主进程**）。
@@ -990,6 +1010,36 @@ export function usePiRuntime(opts: {
          *
          * 待决审批不是假活：卡还在等人点，工具块必须保持 running。
          */
+        /**
+         * 插话队列快照：唯一能给「待送达」一个确定终态的信号。
+         *
+         * resolved 里的句子是刚从 SDK 队列消失（= 已注入当前轮）的插话，
+         * 这时才在消息流里画用户气泡。发送当下不乐观画块，避免用户看到
+         * 一条其实还在队列里、甚至随后被中止撤回的消息。
+         */
+        case "queue-update": {
+          queueSeq.current += 1;
+          setQueueEvent({
+            seq: queueSeq.current,
+            steering: e.steering,
+            followUp: e.followUp,
+            resolved: e.resolved,
+          });
+          if (e.resolved.length > 0) {
+            setBlocks((prev) => [
+              ...closeOpenThinking(prev),
+              ...e.resolved.map((r) => ({
+                id: nextId(),
+                kind: "user" as const,
+                text: r.text,
+                at: Date.now(),
+                steerNote: r.outcome === "handled" ? "插话已由扩展处理" : "插话已在当前轮送达",
+              })),
+            ]);
+          }
+          return;
+        }
+
         case "settled": {
           if (approvalMeta.current.size > 0) return;
           setStreaming(false);
@@ -1202,10 +1252,13 @@ export function usePiRuntime(opts: {
   }, []);
 
   /**
-   * 执行中插话。不新开一轮，也不在界面上再画一条用户消息。
+   * 执行中插话。不新开一轮，也不在界面上乐观画一条用户消息。
    *
-   * 主进程空闲时会拒绝。这里同样不乐观画块：插话要等模型在当前轮里
-   * 真正用到，才由事件流出现。失败只返回原因，由调用方提示。
+   * 主进程空闲时会拒绝。真正送达由 `queue-update` 事件确认后再画气泡；
+   * ChatPage 会先把这条消息放进可见的「待送达」队列，用户始终看得到内容。
+   *
+   * ⚠️ `disposition` 不能像以前那样在这里吞掉：`queued`（进了 steering
+   * 队列）与 `handled`（被 input handler 消费）是两种不同终态，UI 要区分。
    */
   const steer = useCallback(async (text: string) => {
     const b = bridge();
@@ -1223,7 +1276,25 @@ export function usePiRuntime(opts: {
     }
     const r = await b.steer(clean);
     if (!r.ok) return { ok: false as const, error: r.error };
-    return { ok: true as const };
+    return { ok: true as const, queued: r.queued, disposition: r.disposition };
+  }, []);
+
+  /** 撤回全部未送达插话（不停当前轮），返回原文供回填输入框。 */
+  const clearSteer = useCallback(async (): Promise<string[]> => {
+    const texts = (await bridge()?.steerClear?.()) ?? [];
+    if (texts.length > 0) {
+      setBlocks((prev) => [
+        ...prev,
+        ...texts.map((text) => ({
+          id: nextId(),
+          kind: "error" as const,
+          at: Date.now(),
+          text: `插话已撤回（未送达）：${text}`,
+          retryText: text,
+        })),
+      ]);
+    }
+    return texts;
   }, []);
 
   /** 本会话思考档位。不落盘，下次启动回到运行时默认。 */
@@ -1365,13 +1436,15 @@ export function usePiRuntime(opts: {
     return { ok: true, message: "已从该轮分叉，后续内容折叠为摘要（可在会话树里回溯）" };
   }, [refresh]);
 
-  const abort = useCallback(async () => {
+  /** 返回被清掉的未送达插话原文：ChatPage 必须回填，否则用户内容凭空消失。 */
+  const abort = useCallback(async (): Promise<string[]> => {
     /*
      * 只读查看时主区是历史，不是正在执行的轮次。
      * 中止按钮点下去必须打当前挂着的 runtime，而不是什么都没有。
      */
-    if (viewingOnlyRef.current) return;
-    await bridge()?.abort();
+    if (viewingOnlyRef.current) return [];
+    const r = await bridge()?.abort();
+    const restored = r?.restored ?? [];
     setStreaming(false);
     setAborted(true);
     /**
@@ -1384,8 +1457,21 @@ export function usePiRuntime(opts: {
     setBlocks((prev) => [
       ...prev,
       { id: nextId(), kind: "notice", text: "已中止本轮执行。输入内容可继续 —— 会在中断处往下接。", at: Date.now() },
+      /**
+       * 被一起清掉的插话要留痕 + 可一键重发。只弹 toast 的话，用户按完
+       * 停止就再也找不到自己刚才补的那句话了（这条也是"幽灵消息"的
+       * 反面：既不能静默生效，也不能静默消失）。
+       */
+      ...restored.map((text) => ({
+        id: nextId(),
+        kind: "error" as const,
+        at: Date.now(),
+        text: `插话未送达（已随本轮中止撤回）：${text}`,
+        retryText: text,
+      })),
     ]);
     void refresh();
+    return restored;
   }, [refresh]);
 
   /**
@@ -2441,7 +2527,7 @@ export function usePiRuntime(opts: {
   return {
     conn, error, workspace, blocks, ctx, stats, streaming, trust, viewingOnly,
     snapshot, models, conversations, trace, trajectory, guard, settings, env, activePresetId, tasks,
-    start, send, steer, setThinkingLevel, abort, aborted, selfReview, gate, bypass, taskList, compact, undo, setTrust, setTools, applyPreset, saveSettings, testGateway,
+    start, send, steer, clearSteer, queueEvent, setThinkingLevel, abort, aborted, selfReview, gate, bypass, taskList, compact, undo, setTrust, setTools, applyPreset, saveSettings, testGateway,
     listCheckpoints, rewind,
     policy, setPolicy, setWorkGraphMode, syncPolicy,
     showThinking, setShowThinking,

@@ -418,6 +418,7 @@ export function TurnView({
   onDisclosureChange,
   actions,
   density,
+  onRetry,
 }: {
   turn: TurnGroup;
   live: boolean;
@@ -435,6 +436,11 @@ export function TurnView({
   actions?: TurnActions;
   /** 展示密度，默认全折叠。见 `density.ts`。 */
   density?: TranscriptDensity;
+  /**
+   * 未送达插话的「重新发送」由挂载页提供。可选：只读 / 挂载页不传时
+   * 干脆不显示按钮，避免出现点了没反应的假入口。
+   */
+  onRetry?: (text: string) => void;
 }) {
   const phase = turnPhase(turn, live, aborted);
   /**
@@ -493,7 +499,11 @@ export function TurnView({
             onClick={() => actions.onEditResend(turn, actions.entryIdOf(turn)!)}
           >编辑</button>
         ) : null}
-        <div className="message-content">{turn.user.text}</div>
+        <div className="message-content">
+          {turn.user.text}
+          {/* 插话送达标记：主消息流走 TurnView，不是 BlockView，别只改那边 */}
+          {turn.user.steerNote ? <span className="steer-note">{turn.user.steerNote}</span> : null}
+        </div>
       </div>
 
       {/*
@@ -545,6 +555,7 @@ export function TurnView({
               showThinking={showThinking}
               disclosure={disclosure}
               onDisclosureChange={onDisclosureChange}
+              onRetry={onRetry}
             />
           </div>
         </section>
@@ -612,6 +623,7 @@ export function TurnView({
               showThinking={showThinking}
               disclosure={disclosure}
               onDisclosureChange={onDisclosureChange}
+              onRetry={onRetry}
             />
           </div>
         </section>
@@ -624,6 +636,7 @@ export function TurnView({
           key={b.id}
           disclosure={disclosure}
           onDisclosureChange={onDisclosureChange}
+          onRetry={onRetry}
         />
       ))}
     </div>
@@ -755,11 +768,14 @@ function ProcessRows({
   showThinking,
   disclosure,
   onDisclosureChange,
+  onRetry,
 }: {
   items: DensityItem[];
   showThinking: boolean;
   disclosure: DisclosureState;
   onDisclosureChange: (updater: (prev: DisclosureState) => DisclosureState) => void;
+  /** 过程区里也可能挂着未送达插话的 error 块，重发入口要一路透传。 */
+  onRetry?: (text: string) => void;
 }) {
   return (
     <>
@@ -772,6 +788,7 @@ function ProcessRows({
               showThinking={showThinking}
               disclosure={disclosure}
               onDisclosureChange={onDisclosureChange}
+              onRetry={onRetry}
             />
           </div>
         ) : item.kind === "edit-group" ? (
@@ -789,6 +806,7 @@ function ProcessRows({
               showThinking={showThinking}
               disclosure={disclosure}
               onDisclosureChange={onDisclosureChange}
+              onRetry={onRetry}
             />
           </div>
         ),

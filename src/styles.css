@@ -780,6 +780,30 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   color: var(--text-soft); cursor: pointer;
 }
 .qp-del:hover { background: var(--surface-subtle); color: var(--text-body); }
+/* 插话项：与「排队」区分，状态必须由 SDK 队列快照驱动 */
+.qp-state {
+  flex-shrink: 0; font-size: 9.5px; color: var(--text-soft);
+  padding: 1px 5px; border-radius: 4px; background: var(--surface-subtle);
+}
+.qp-state-bad { color: var(--red); background: var(--red-soft); }
+.qp-cancelled .qp-text { color: var(--red); }
+.qp-clear, .qp-retry, .error-retry {
+  flex-shrink: 0; border: 1px solid var(--border-soft, #e6ecf6);
+  background: transparent; color: var(--text-muted);
+  border-radius: 5px; font-size: 10px; cursor: pointer; padding: 2px 7px;
+}
+.qp-clear { margin-left: auto; }
+.qp-clear:hover, .qp-retry:hover, .error-retry:hover { color: var(--text-body); background: var(--surface-subtle); }
+.qp-retry, .error-retry { color: var(--red-deep); }
+/* 已送达插话的小标记：跟着用户气泡，不另起一张卡 */
+.steer-note {
+  display: inline-block; margin-left: 8px; padding: 1px 6px;
+  font-size: 9.5px; color: var(--text-soft);
+  border: 1px solid var(--border-soft, #e6ecf6); border-radius: 4px;
+  vertical-align: middle;
+}
+.error-note { align-items: center; }
+.error-retry { margin-left: auto; }
 
 /* 信任级别弹层 */
 .trust-pop {

@@ -34,7 +34,20 @@ export type QueuedMessage = {
   text: string;
   /** 排队时刻，用于展示"排队 32s"。 */
   queuedAt: number;
+  /**
+   * 交付方式。缺省 = `later`（本轮结束后由前端自动发出）；
+   * `steer` = 已交给 Pi 的 steering 队列，等当前轮的工具跑完后注入，
+   * **不能再由本队列自动发出**，否则同一句话会被发两遍。
+   *
+   * 缺省而不是必填：老草稿/旧调用点仍是三字段结构，纯逻辑门禁不用改。
+   */
+  delivery?: "later" | "steer";
+  /** 仅 steer 项：送达状态由主进程的 `queue_update` 快照驱动。 */
+  status?: "pending" | "cancelled";
 };
+
+/** 插话的最终结局（由 SDK 队列变化 / 用户撤回判定，渲染层不猜）。 */
+export type SteerOutcome = "delivered" | "handled" | "cancelled";
 
 /** 入队结果。 */
 export type EnqueueResult =
@@ -67,6 +80,36 @@ export function enqueue(
   return { ok: true, queue: [...queue, { id, text: clean, queuedAt: now }] };
 }
 
+/**
+ * 插话入队。
+ *
+ * 与 `enqueue` 的区别只在交付方式：这条消息已经（或马上要）交给主进程的
+ * `session.steer()`，本地队列项只是**给用户看的载体**，不是待发送工作。
+ * 所以 `takeNext` 必须跳过它，撤回也要走主进程的 `clearQueue()`。
+ *
+ * 上限共用 MAX_QUEUE：两类消息一起算，避免"排队 5 条 + 插话 5 条"
+ * 变成十条看不到底的条目。
+ */
+export function enqueueSteer(
+  queue: QueuedMessage[],
+  text: string,
+  id: string,
+  now: number,
+): EnqueueResult {
+  const clean = text.trim();
+  if (!clean) return { ok: false, reason: "" };
+  if (queue.length >= MAX_QUEUE) {
+    return {
+      ok: false,
+      reason: `最多排队 ${MAX_QUEUE} 条，先等本轮结束或撤销一条`,
+    };
+  }
+  return {
+    ok: true,
+    queue: [...queue, { id, text: clean, queuedAt: now, delivery: "steer", status: "pending" }],
+  };
+}
+
 /** 撤销一条（按 id）。返回新队列，原地不改。 */
 export function dequeue(queue: QueuedMessage[], id: string): QueuedMessage[] {
   return queue.filter((m) => m.id !== id);
@@ -85,8 +128,52 @@ export function dequeue(queue: QueuedMessage[], id: string): QueuedMessage[] {
 export function takeNext(
   queue: QueuedMessage[],
 ): { next: QueuedMessage | null; rest: QueuedMessage[] } {
-  if (queue.length === 0) return { next: null, rest: queue };
-  return { next: queue[0], rest: queue.slice(1) };
+  const i = queue.findIndex((m) => m.delivery !== "steer");
+  if (i < 0) return { next: null, rest: queue };
+  return { next: queue[i], rest: queue.filter((_, idx) => idx !== i) };
+}
+
+/** 有多少条真的需要"本轮结束后自动发出"。插话项不算。 */
+export function sendableCount(queue: QueuedMessage[]): number {
+  return queue.filter((m) => m.delivery !== "steer").length;
+}
+
+/**
+ * 用主进程的权威结局刷新本地插话项。
+ *
+ * · `delivered` / `handled`：SDK 已把这句注入当前轮 → 队列项移除，
+ *   改由事件流在消息流里画一条用户气泡（不能两个地方同时显示）。
+ * · `cancelled`：用户停止/撤回，队列没被消费 → **保留并标红**，
+ *   附一键重发；否则这条消息会凭空消失。
+ *
+ * 只匹配 `status === "pending"` 的 steer 项：已被撤回的项不会被稍后到达的
+ * `queue_update` 误判成"已送达"（这是 abort 与事件并发时的真实竞态）。
+ */
+export function reconcileSteerQueue(
+  queue: QueuedMessage[],
+  resolved: Array<{ text: string; outcome: SteerOutcome }>,
+): QueuedMessage[] {
+  let next = queue;
+  for (const r of resolved) {
+    const idx = next.findIndex(
+      (m) => m.delivery === "steer" && m.status === "pending" && m.text === r.text,
+    );
+    if (idx < 0) continue;
+    if (r.outcome === "cancelled") {
+      next = next.map((m, i) => (i === idx ? { ...m, status: "cancelled" as const } : m));
+    } else {
+      next = next.filter((_, i) => i !== idx);
+    }
+  }
+  return next;
+}
+
+/** 插话等待时长的展示（与"排队"区分，避免用户以为没发出去）。 */
+export function steerAgeLabel(queuedAt: number, now: number): string {
+  const sec = Math.max(0, Math.floor((now - queuedAt) / 1000));
+  if (sec < 5) return "待送达";
+  if (sec < 60) return `待送达 ${sec}s`;
+  return `待送达 ${Math.floor(sec / 60)} 分钟`;
 }
 
 /**
