@@ -165,6 +165,8 @@
     "verify:skill-probation": "node scripts/verify-skill-probation.mjs",
     "verify:session-recall": "node scripts/verify-session-recall.mjs",
     "verify:session-isolation": "node scripts/verify-session-isolation.mjs",
+    "sync:desktop-app": "node scripts/sync-desktop-app.mjs",
+    "sync:desktop-app:check": "node scripts/sync-desktop-app.mjs --check",
     "verify:install-outcome": "node scripts/verify-install-outcome.mjs",
     "verify:block-trace": "node scripts/verify-block-trace.mjs",
     "verify:tool-settle": "node scripts/verify-tool-settle.mjs",
