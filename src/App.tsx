@@ -1271,7 +1271,12 @@ export default function App() {
           rt={rt}
           onOpenSettings={(tab) => { setSettingsTab(tab); setPage("设置"); }}
         />
-        {confirmTarget && (page !== "新建任务" || confirmTarget.id !== activeConvId) && (
+        {/*
+          整张审批卡只属于正在看的那条对话。
+          首页、轨迹、设置等页面只留这条顶部提示，点「查看会话」再回去处理。
+          以前首页也被当成「新建任务页 = 当前会话」，横幅被藏掉，卡却整张跟过来。
+        */}
+        {confirmTarget && !(page === "新建任务" && !isHome && !traceViewConvId && confirmTarget.id === activeConvId) && (
           <button
             type="button"
             className="confirm-banner"
@@ -1279,15 +1284,16 @@ export default function App() {
               setPage("新建任务");
               setIsHome(false);
               setHomeByUser(false);
-              if (confirmTarget.id !== activeConvId) {
-                const projectId = projects.find((p) => confirmTarget.path.includes(`/${p.id}/`))?.id;
-                /*
-                 * 横幅只负责把人带回那条会话。审批卡由切回后的运行时恢复，
-                 * 不能在这里另建一条，否则原来那张卡会留在被拆掉的运行时里。
-                 */
-                if (projectId) void openProjectConversation(confirmTarget.id, projectId);
-                else void switchConversation(confirmTarget.id);
-              }
+              setTraceViewConvId(null);
+              const projectId = projects.find((p) => confirmTarget.path.includes(`/${p.id}/`))?.id;
+              /*
+               * 横幅只负责把人带回那条会话。审批卡由切回后的运行时恢复，
+               * 不能在这里另建一条，否则原来那张卡会留在被拆掉的运行时里。
+               * 同一条也要再切一次：点「新建任务」没换 runtime，但画面上的卡
+               * 已经卸掉，不重放就回不来。
+               */
+              if (projectId) void openProjectConversation(confirmTarget.id, projectId);
+              else void switchConversation(confirmTarget.id);
             }}
           >
             <span className="recent-run confirm"><RunMark /></span>

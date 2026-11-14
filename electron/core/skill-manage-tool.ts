@@ -68,6 +68,7 @@ export function buildSkillManageTool(hooks: SkillManageHooks): ToolDefinition {
       "create 之后必须立刻 write 完整 SKILL.md，不要留下占位符。",
       "已有同类技能用 modify，不要新建一份近重复技能。",
       "事实写记忆。一次性交付、探针回复、打开某个文件夹，不调用本工具。",
+      "写成功的技能会自动挂到当前专家。不要为了挂技能再去新建专家。",
     ],
     parameters: {
       type: "object",

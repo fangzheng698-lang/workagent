@@ -4781,7 +4781,8 @@ body { min-width: 0; min-height: 560px; }
    聊天流在轨迹页始终隐藏（返回对话走页头"‹ 对话"按钮）。 */
 .chat-page.conversation-page.trace-mode .conversation,
 .chat-page.conversation-page.trace-mode .composer,
-.chat-page.conversation-page.trace-mode .attach-bar { display: none; }
+.chat-page.conversation-page.trace-mode .attach-bar,
+.chat-page.conversation-page.trace-mode .approval-dock { display: none; }
 .chat-page.conversation-page.trace-mode .trace-fullscreen {
   flex: 1;
   min-height: 0;

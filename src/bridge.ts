@@ -30,6 +30,11 @@ export type RuntimeEvent =
   | { type: "memory-updated"; applied: number; skipped: number }
   /** 技能草案。只通知，不表示已安装。 */
   | { type: "skill-draft"; action: "update" | "create"; name: string; reason: "repeat-success" | "user-correction"; preview: string }
+  /**
+   * 技能已挂到当前专家。与主进程 RuntimeEvent 的 expert-grew 一一对应。
+   * 漏这一支，渲染层收不到热加载，类型检查也会拦住提交。
+   */
+  | { type: "expert-grew"; expertId: string; expertName: string; skillName: string; file: string; ownedSkills: string[] }
   /** 会话内任务清单（模型通过 task_list 工具维护，UI 只渲染）。 */
   | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" | "paused" }>; revision: number }
   /** 绕过审计（仅在有需要提醒的项时发出）。 */
@@ -290,6 +295,8 @@ export interface AgentPreset {
   tone: "blue" | "violet" | "green" | "amber";
   /** 技能域（专家卡片分类标签 + 技能过滤），与主进程 settings-store 同名同义。 */
   domains?: string[];
+  /** 这个专家自己沉淀的技能目录名。空 = 还没长出自己的技能。 */
+  ownedSkills?: string[];
 }
 
 export interface WorkspaceStats {
@@ -1314,6 +1321,8 @@ export interface CerebroBridge {
   }>;
   /** 门禁专用：把当前 runtime 标成真在跑，验证新建 runtime 的忙态保护。 */
   e2eHoldExecution?(on: boolean): Promise<{ ok: boolean; error?: string }>;
+  /** 测试环境才可用：把技能挂到当前专家。 */
+  e2eBindSkill?(name: string): Promise<{ ok: boolean; file?: string; expertId?: string; error?: string }>;
   e2eSeedSkillDraft?(input: {
     task: string;
     steps: string[];

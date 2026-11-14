@@ -126,6 +126,7 @@ import {
 import { initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
 import { ScheduleStore, type ScheduleEntry } from "./core/schedule-store.js";
 import { scanLocalExperts, expertPersonaMaterial } from "./plugins/enterprise/expert-scanner.js";
+import { attachSkillToExpert } from "./core/expert-growth.js";
 import { compileProofReport } from "./plugins/enterprise/proof-export.js";
 import { flywheelState, listArchived, archiveSkillDir, reviveSkill } from "./core/skill-flywheel.js";
 import { redactText } from "./plugins/enterprise/redact-proxy.js";
@@ -1506,6 +1507,34 @@ app.whenReady().then(async () => {
          */
         const current = runtime;
         /**
+         * 已经在看这条会话，不要先把自己停放再判「还在跑所以只读」。
+         *
+         * 点「新建任务」不切 runtime。再点回同一条、或点顶部「查看会话」时，
+         * 下面的 parkRuntime 会把事件槽清空，接着 anyRuntimeExecuting 返回
+         * viewedOnly。界面收不到后续事件，审批卡也回不来，这一轮就被画成失败。
+         * 原实例还在，直接接上事件槽。
+         */
+        if (
+          current
+          && !gatewayChanged
+          && parkKey(current) === conversationId
+          && (!opts.projectId || current.conversationKey().startsWith(`${opts.projectId}::`))
+          && (opts.projectId || !current.conversationKey().includes("::"))
+        ) {
+          current.setEventSink((e) => pushFrom(current, e));
+          linkPeers();
+          current.replayPendingApprovals();
+          current.replayTaskList();
+          return {
+            ok: true as const,
+            workspace: current.workspace,
+            tenantId,
+            conversationId,
+            model: current.modelName,
+            reused: true as const,
+          };
+        }
+        /**
          * 这条会话如果还停在审批或执行里，直接把它接回来。
          * 不能新建一份：两份运行时写同一个会话目录会抢文件。
          */
@@ -1597,6 +1626,17 @@ app.whenReady().then(async () => {
             skillFlywheel: {
               enabled: settings.skillFlywheel?.enabled === true,
               budget: settings.skillFlywheel?.budget ?? 40,
+            },
+            activeAgentId: settings.activeAgentId,
+            conversationAgents: settings.conversationAgents ?? {},
+            onExpertGrew: (expertId, skillName) => {
+              const grown = attachSkillToExpert(settings.agents, expertId, skillName);
+              if (!grown) return null;
+              if (grown.attached) {
+                settings = writeSettings({ ...settings, agents: grown.agents });
+              }
+              const owned = grown.agents.find((a) => a.id === expertId)?.ownedSkills ?? [];
+              return { expertName: grown.expertName, ownedSkills: owned };
             },
             /**
              * L1 轻量清理开关。从 settings 读回，**不接收渲染层在
@@ -2857,6 +2897,16 @@ app.whenReady().then(async () => {
    * 只给可见演示用：发出一张真实技能确认卡。
    * 不绕过确认，也不绕过写入前的结构/质量/安全三关。
    */
+  /**
+   * 专家成长的测试出口：写一份技能，再走和线上相同的挂载。
+   * 非测试环境直接拒绝，避免外部随意改专家名单。
+   */
+  ipcMain.handle("cerebro:e2e-bind-skill", (_e, name: string) => {
+    if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return runtime.debugBindSkill(String(name ?? ""));
+  });
+
   ipcMain.handle("cerebro:e2e-seed-skill-draft", (_e, input: {
     task?: string;
     steps?: string[];
@@ -3097,6 +3147,10 @@ app.whenReady().then(async () => {
   ipcMain.handle("pi:preset:apply", async (_e, preset: AgentPreset) => {
     try {
       settings = writeSettings({ ...settings, activeAgentId: preset.id });
+      runtime?.setExpertGrowthContext({
+        activeAgentId: preset.id,
+        conversationAgents: settings.conversationAgents,
+      });
       /**
        * ★ 会话绑定专家（权威记录点）：把本次切换绑定到**当前会话**名下。
        *
@@ -3121,6 +3175,10 @@ app.whenReady().then(async () => {
          * IPC 触发（不经 React 的 rt.applyPreset），渲染层 settings 镜像
          * 不重拉就慢一拍——真实 UI 走查抓到的"绑定了但徽标不出"。
          */
+        runtime?.setExpertGrowthContext({
+          activeAgentId: settings.activeAgentId,
+          conversationAgents: settings.conversationAgents,
+        });
         win?.webContents.send("pi:event", {
           type: "settings-changed",
           conversationId: boundConv,

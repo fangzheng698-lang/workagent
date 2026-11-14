@@ -360,7 +360,7 @@ export async function launchApp(opts = {}) {
     }
   };
 
-  return { app, page, ws, runId, close, ready };
+  return { app, page, ws, userData: udDir, runId, close, ready };
 }
 
 /* ═══════════════════════════════════════════════════════════

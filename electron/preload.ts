@@ -305,6 +305,8 @@ contextBridge.exposeInMainWorld("cerebro", {
   e2eGateAwait: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate-await", req),
   /** 测试环境才可用：把当前 runtime 标成真在跑（验证 Script aborted 保护）。 */
   e2eHoldExecution: (on: boolean) => ipcRenderer.invoke("cerebro:e2e-hold-execution", on),
+  /** 测试环境才可用：把技能挂到当前专家，并通知专家页。 */
+  e2eBindSkill: (name: string) => ipcRenderer.invoke("cerebro:e2e-bind-skill", name),
   e2eSeedSkillDraft: (input: {
     task: string;
     steps: string[];
