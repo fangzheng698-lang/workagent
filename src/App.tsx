@@ -4,7 +4,7 @@ import {
   Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
   PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
-  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput,   ListChecks, Globe, LoaderCircle,
+  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput,   ListChecks, Globe, LoaderPinwheel,
   LogOut, AlertCircle,
 } from "lucide-react";
 import type { Page } from "./data";
@@ -42,17 +42,15 @@ import { isUnconfigured, useCredentialState } from "./credential-state";
  * 中文 label 是给人看的，会随文案调整 —— 两者不能混用同一个字段。
  */
 /**
- * 侧栏运行状态标。**旋转环**（对齐 WorkBuddy / 主折叠体的 tp-spin）。
+ * 侧栏运行状态标。**花瓣风车**（对齐 WorkBuddy 的会话执行 spinner）。
  *
- * 曾经是一枚四角星靠光晕呼吸（recent-run-glow）—— 用户反馈读成"闪烁"，
- * 分不清是状态还是故障。旋转是所有产品里"执行中"的通用语汇，
- * 与对话内折叠体的转圈保持同一套视觉语言。
- *
- * confirm（等审批）用琥珀色环 + 慢速；running 用品牌色环 + 常速。
+ * 曾经是四角星靠光晕呼吸（读成"闪烁"），中途改过开口圆环——用户拿
+ * WorkBuddy 对照后仍然嫌"low"：人家是 6 花瓣风车（LoaderPinwheel），
+ * 视觉密度和动感都比裸圆环好。形状对齐 + 绿色，confirm 保持琥珀。
  * 结束后整颗状态点让位给日期（见 rowTone），不留痕迹。
  */
 function RunMark() {
-  return <LoaderCircle size={14} className="run-ring" aria-hidden />;
+  return <LoaderPinwheel size={14} className="run-ring" aria-hidden />;
 }
 
 const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [

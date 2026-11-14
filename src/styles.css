@@ -384,7 +384,7 @@ code { font-family: var(--mono); }
 }
 .recent-item {
   border: 0; background: transparent; color: var(--text-body); display: flex; align-items: center;
-  gap: 8px; text-align: left; padding: 0 8px; height: 36px; border-radius: 8px;
+  gap: 8px; text-align: left; padding: 0 10px; height: 34px; border-radius: 10px;
   white-space: nowrap; overflow: visible;
 }
 /*
@@ -408,26 +408,26 @@ code { font-family: var(--mono); }
 .recent-item:hover > small:not(.recent-tag) { visibility: hidden; }
 .recent-item .recent-tag { margin-left: 0; }
 /*
- * 当前会话必须和白底侧栏拉开。surface-subtle 几乎贴白，扫一眼分不出是哪条。
- * 浅色 #d6e4ff + 左侧色条；暗色在主题块里覆盖。悬停不把选中底洗掉。
+ * 当前会话必须和白底侧栏拉开。WorkBuddy 的选中态是**整行浅色胶囊**
+ * （无左侧硬色条，圆角与行高一致），比"浅蓝底 + inset 色条"更干净；
+ * 文字加深代替加粗——加粗会让标题宽度一跳。悬停不把选中底洗掉。
  */
 .recent-item.selected,
 .recent-item.selected:hover {
-  background: #d6e4ff;
+  background: #e3edff;
   color: var(--brand-deep);
-  font-weight: 600;
-  box-shadow: inset 3px 0 0 #4779f5;
+  box-shadow: none;
 }
 .recent-item.selected .recent-title { color: var(--brand-deep); font-weight: 600; }
 .recent-item.selected .recent-when { color: var(--brand-deep); }
 .recent-item.selected .recent-more,
-.recent-item.selected:hover .recent-more { background: #d6e4ff; }
+.recent-item.selected:hover .recent-more { background: #e3edff; }
 html[data-theme="dark"] .recent-item.selected,
 html[data-theme="dark"] .recent-item.selected:hover,
 html[data-theme="dark"] .recent-item.selected .recent-more,
 html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   background: #2a3d66;
-  box-shadow: inset 3px 0 0 #8fb4ff;
+  box-shadow: none;
 }
 @media (prefers-color-scheme: dark) {
   html:not([data-theme="light"]) .recent-item.selected,
@@ -435,7 +435,7 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   html:not([data-theme="light"]) .recent-item.selected .recent-more,
   html:not([data-theme="light"]) .recent-item.selected:hover .recent-more {
     background: #2a3d66;
-    box-shadow: inset 3px 0 0 #8fb4ff;
+    box-shadow: none;
   }
 }
 .recent-item.empty-group { width: 100%; color: var(--text-soft); }
@@ -3716,25 +3716,25 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .recent-item.selected .recent-more { background: #d6e4ff; }
 /*
- * 运行中是一枚**旋转环**，和日期占同一个槽。
- * 悬停只让出三点，环留在三点左边，不能藏起来。
+ * 运行中是一枚**花瓣风车**（LoaderPinwheel，对齐 WorkBuddy 的执行 spinner），
+ * 和日期占同一个槽。悬停只让出三点，风车留在三点左边，不能藏起来。
  *
- * 颜色分两档（用户明确要求"执行中环变成绿色"）：running 用绿色，
- * 与已完成的对勾同色系——「在正常推进」的语义；confirm（等审批）
- * 用琥珀提醒"卡在等人"。结束后回到日期。
+ * 颜色两档（用户明确要求"执行中变绿色"）：running 用绿色；confirm（等审批）
+ * 用琥珀提醒"卡在等人"。结束后回到日期。风车自带 6 瓣造型，视觉重量比
+ * 裸圆环高，尺寸收到 13px 防止在 36px 行高里显得笨重。
  */
 .recent-item .recent-run {
   flex: 0 0 auto; margin-left: auto; margin-right: 22px;
   width: 18px; height: 18px; display: grid; place-items: center;
   color: var(--green); background: transparent;
 }
-.recent-item .recent-run svg { width: 15px; height: 15px; overflow: visible; }
+.recent-item .recent-run svg { width: 13px; height: 13px; overflow: visible; }
 .recent-item .recent-run .run-ring {
   transform-origin: center;
-  animation: tp-rotate 1.4s linear infinite;
+  animation: tp-rotate 1.1s linear infinite;
 }
 .recent-item .recent-run.confirm { color: var(--amber); }
-.recent-item .recent-run.confirm .run-ring { animation-duration: 2.2s; }
+.recent-item .recent-run.confirm .run-ring { animation-duration: 2s; }
 
 /**
  * 遗留 keyframes：run-spark 星标时代的呼吸动画。组件已改用旋转环

@@ -3860,9 +3860,21 @@ export class PiRuntime {
        * `reason` 区分 startup / reload / new / resume / fork，这解释了
        * 很多"状态不对"的现场：从 fork 恢复的会话与全新会话，其陈旧
        * 断言的处理方式不该一样。
+       *
+       * ## startup/resume 必须清掉磁盘上的陈旧活动标记（2026-11-14 实测）
+       *
+       * prompt() 把 activity.json 写成 running，若进程在轮次中途被
+       * 重启/强杀，agent_end / agent_settled 永远不来，标记就停在
+       * running —— 重启后侧栏对着一条早已完成的对话无限转圈
+       * （用户截图反馈：会话没在跑，环还在动）。runtime 刚初始化
+       * 必然空闲，旧标记是上个进程的遗物，删掉让侧栏回到日期。
+       * live 会话的实时状态由 liveActivity 覆盖，不受这里影响。
        */
       pi.on("session_start", (event) => {
         this.sessionStartReason = event.reason;
+        if (event.reason === "startup" || event.reason === "resume" || event.reason === "new") {
+          writeActivity(this.workspace, "idle");
+        }
         this.appendTrace({
           type: "tool",
           tool: "session",
@@ -14070,7 +14082,14 @@ function conversationTexts(convDir: string): { title: string; preview: string; t
   return { title: custom, preview: scanned.preview, titleCustom: true };
 }
 
-const ACTIVITY_STALE_MS = 15 * 60 * 1000;
+/**
+ * 磁盘标记的过期窗口。
+ *
+ * 5 分钟 = 略长于僵死 watchdog（STALE_EXECUTING_MS 3 分钟）：进程崩溃/
+ * 强杀后标记最多存活到它该被 watchdog 掐掉的时间，不会挂着转圈半天。
+ * 曾经 15 分钟，用户在重启后盯着一条已完成的对话转了十几分钟圈。
+ */
+const ACTIVITY_STALE_MS = 5 * 60 * 1000;
 
 /**
  * 侧栏三色点的磁盘标记。

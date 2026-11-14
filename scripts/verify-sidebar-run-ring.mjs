@@ -50,16 +50,16 @@ const runtime = stripComments(read("src/usePiRuntime.ts"));
 
 console.log("── 侧栏运行状态环 ──");
 
-await check("RunMark 渲染 LoaderCircle（旋转环，不是星标）", () => {
+await check("RunMark 渲染 LoaderPinwheel（花瓣风车，对齐 WorkBuddy）", () => {
   const m = app.match(/function RunMark\(\)\s*\{[\s\S]*?\n\}/);
   assert.ok(m, "找不到 RunMark 组件");
-  assert.ok(/LoaderCircle/.test(m[0]), "RunMark 没有用 LoaderCircle");
+  assert.ok(/LoaderPinwheel/.test(m[0]), "RunMark 没有用 LoaderPinwheel");
   assert.ok(!/run-spark/.test(m[0]), "RunMark 仍在用旧星标 svg");
 });
 
-await check("App.tsx 从 lucide-react 导入 LoaderCircle", () => {
+await check("App.tsx 从 lucide-react 导入 LoaderPinwheel", () => {
   const m = app.match(/import\s*\{[^}]*\}\s*from\s*"lucide-react"/);
-  assert.ok(m && /LoaderCircle/.test(m[0]), "import 里没有 LoaderCircle");
+  assert.ok(m && /LoaderPinwheel/.test(m[0]), "import 里没有 LoaderPinwheel");
 });
 
 await check("CSS：.run-ring 挂 tp-rotate 旋转动画", () => {
