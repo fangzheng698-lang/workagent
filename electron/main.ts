@@ -200,6 +200,38 @@ function conversationFromArgv(argv: string[]): string {
  */
 let runtime: PiRuntime | null = null;
 const parked = new Map<string, PiRuntime>();
+
+/**
+ * 统一调用入口 —— 兼容「直连实例」与「进程代理」两种 runtime。
+ *
+ * ## 为什么需要这一层
+ *
+ * 会话可以活在两种形态里：
+ *   · 直连：主进程里就是 PiRuntime 实例，`rt.prompt(x)` 直接调；
+ *   · 代理（ADR-0017）：主进程只拿到 utilityProcess 的代理对象，它只暴露
+ *     `call(method, ...args)`，没有 prompt/steer/abort 这些同名方法。
+ *
+ * 调用点写死任一种都会在另一种形态下运行时报错：写直调，代理上 TypeError
+ * 且常被 handler 的 try/catch 吞成静默失败；写 call()，直连实例上同样
+ * TypeError。这层转发让同一份代码在两种形态下都能工作。
+ *
+ * 代理收尾后可以把这里收窄成纯 call()，调用点不用再改。
+ */
+async function callRuntime<T = unknown>(
+  rt: PiRuntime,
+  method: string,
+  ...args: unknown[]
+): Promise<T> {
+  const viaCall = (rt as unknown as { call?: (m: string, ...a: unknown[]) => Promise<T> }).call;
+  if (typeof viaCall === "function") {
+    return await viaCall.call(rt, method, ...args);
+  }
+  const fn = (rt as unknown as Record<string, (...a: unknown[]) => T>)[method];
+  if (typeof fn !== "function") {
+    throw new Error(`运行时没有方法 ${method}`);
+  }
+  return await fn.apply(rt, args);
+}
 /**
  * 当前所有活着的 runtime 是按哪一份网关配置建的。
  *
@@ -1793,7 +1825,7 @@ app.whenReady().then(async () => {
         console.warn(`[cerebro] @ 引用解析失败（fail-open，原文直通）：${(e as Error).message}`);
       }
 
-      await runtime.prompt(outgoing);
+      await callRuntime(runtime, "prompt", outgoing);
       return { ok: true as const, redacted: redactCount };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
@@ -1808,7 +1840,7 @@ app.whenReady().then(async () => {
   ipcMain.handle("pi:steer", async (_e, text: string) => {
     if (!runtime) return { ok: false as const, error: "Pi Runtime 未启动" };
     try {
-      return await runtime.steer(String(text ?? ""));
+      return await callRuntime(runtime, "steer", String(text ?? ""));
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
@@ -1825,10 +1857,13 @@ app.whenReady().then(async () => {
     /*
      * 只中止当前正在看的这一条。
      * 没有 runtime 说明正在看的是只读历史，停靠中的任务不能被顺手 abort。
+     *
+     * restored：abort 会把未送达的插话从队列里取回来，原文回给界面填回
+     * 输入框。不给的话这些消息既没送达也不会再发，用户完全看不到它们去哪了。
      */
-    if (!runtime) return { ok: true as const, skipped: true as const };
-    await runtime.abort();
-    return { ok: true as const };
+    if (!runtime) return { ok: true as const, skipped: true as const, restored: [] as string[] };
+    const restored = await callRuntime<string[]>(runtime, "abort");
+    return { ok: true as const, restored: restored ?? [] };
   });
 
   ipcMain.handle("pi:undo", () => {

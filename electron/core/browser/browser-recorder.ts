@@ -19,7 +19,34 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, open, rm } from "node:fs/promises";
 import * as path from "node:path";
-import { BrowserWindow, session as electronSession, type WebContents } from "electron";
+/**
+ * electron 必须**延迟**取，不能静态命名导入。
+ *
+ * 本文件被 browser-host → pi-runtime 静态引入，而 pi-runtime 在 ADR-0017
+ * 之后跑在 utilityProcess（会话宿主，不是完整 Electron）。electron 对 ESM
+ * 只暴露 default，命名导入会在链接期抛
+ *   The requested module 'electron' does not provide an export named 'BrowserWindow'
+ * 导致会话宿主 init 失败、runtime 恒为 null（界面上全部 IPC「Pi Runtime 未启动」）。
+ * 录制窗口只在主进程里真正开始录屏时才需要，延迟 require 语义不变。
+ */
+type ElectronRecorderApi = {
+  BrowserWindow: typeof import("electron").BrowserWindow;
+  session: typeof import("electron").session;
+};
+let electronRecorderApi: ElectronRecorderApi | null = null;
+function electronRecorder(): ElectronRecorderApi {
+  if (!electronRecorderApi) {
+    const req = (0, eval)("typeof require === 'function' ? require : null") as
+      | ((id: string) => unknown)
+      | null;
+    const m = req?.("electron") as ElectronRecorderApi | undefined;
+    if (!m?.BrowserWindow || !m?.session) {
+      throw new Error("浏览器录制只能在 Electron 主进程中使用");
+    }
+    electronRecorderApi = m;
+  }
+  return electronRecorderApi;
+}
 
 export const RECORDING_LIMITS = {
   maxRecordingMs: 5 * 60 * 1_000,
@@ -39,7 +66,7 @@ export interface RecordingArtifact {
 
 interface RecorderSession {
   tabId: string;
-  window: BrowserWindow;
+  window: import("electron").BrowserWindow;
   startedAt: number;
   filePath: string;
   fileHandle: import("node:fs/promises").FileHandle;
@@ -132,7 +159,7 @@ export class BrowserRecorder {
     return a;
   }
 
-  async start(tabId: string, contents: WebContents): Promise<void> {
+  async start(tabId: string, contents: import("electron").WebContents): Promise<void> {
     if (this.sessions.has(tabId)) throw new Error("This browser tab already has a recording.");
     if (this.artifacts.has(tabId)) {
       throw new Error("Retrieve the completed recording with recording_stop before starting another.");
@@ -151,11 +178,11 @@ export class BrowserRecorder {
       `cortex-browser-${new Date(startedAt).toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}.webm`,
     );
     const fileHandle = await open(filePath, "wx", 0o600);
-    let recorderWindow: BrowserWindow | null = null;
+    let recorderWindow: import("electron").BrowserWindow | null = null;
     let session: RecorderSession | null = null;
     try {
       const recorderPartition = `cortex-recorder-${randomUUID()}`;
-      recorderWindow = new BrowserWindow({
+      recorderWindow = new (electronRecorder().BrowserWindow)({
         show: false,
         width: 1,
         height: 1,
@@ -168,7 +195,7 @@ export class BrowserRecorder {
           partition: recorderPartition,
         },
       });
-      const rsession = electronSession.fromPartition(recorderPartition);
+      const rsession = electronRecorder().session.fromPartition(recorderPartition);
       rsession.setPermissionCheckHandler((_wc, permission) => permission === "media");
       rsession.setPermissionRequestHandler((_wc, permission, callback) =>
         callback(permission === "media" || permission === "display-capture"),

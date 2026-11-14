@@ -100,24 +100,27 @@ check("宿主 → renderer 事件通道无白名单（queue-update 不会被过�
   assert(!/switch\s*\(|allowedEvents|whitelist/i.test(m), "pushFrom 存在事件过滤");
 });
 
+/**
+ * 调用点允许三种等价写法（前两种都真正走代理，第三种是兼容层）：
+ *   runtime.call("steer", x)              纯代理
+ *   runtime.call<string[]>("abort")       带类型参数的纯代理
+ *   callRuntime(runtime, "steer", x)      兼容层（直连/代理双形态都能跑）
+ * 只要**不再是直调**、且方法名以字符串形式出现在调用里就算接线正确。
+ */
 const callForms = [
-  ["插话撤回 pi:steer:clear", 'call("clearSteerQueue")', /runtime\.clearSteerQueue\(/],
-  ["插话发送 pi:steer", 'call("steer"', /runtime\.steer\(/],
-  /* 允许写 call<string[]>("abort") 这类带类型参数的调用形式 */
-  ["停止 pi:abort", 'call("abort")', /runtime\.abort\(/],
-  ["主消息 prompt", 'call("prompt"', /runtime\.prompt\(/],
+  ["插话撤回 pi:steer:clear", "clearSteerQueue", /runtime\.clearSteerQueue\(/],
+  ["插话发送 pi:steer", "steer", /runtime\.steer\(/],
+  ["停止 pi:abort", "abort", /runtime\.abort\(/],
+  ["主消息 prompt", "prompt", /runtime\.prompt\(/],
 ];
-for (const [label, callForm, direct] of callForms) {
+for (const [label, method, direct] of callForms) {
   check(`${label} 走代理 call 形式`, () => {
     if (dynamicProxy) return "（Proxy 动态转发，直调合法）";
     assert(!direct.test(mainSrc), `仍存在直调 ${direct}；代理对象上没有该方法`);
-    /**
-     * 兼容 `call("abort")` 与 `call<string[]>("abort")`：类型参数只是 TS
-     * 收窄，运行时同样的消息。用转义后的正则匹配，别把合法写法判成没接线。
-     */
-    const esc = callForm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const callRe = new RegExp(esc.replace(/^call\\\(/, "call\\s*(?:<[^>]*>)?\\s*\\("));
-    assert(callRe.test(mainSrc), `未找到 ${callForm}`);
+    const pure = new RegExp(`runtime\\.call\\s*(?:<[^>]*>)?\\s*\\(\\s*"${method}"`);
+    const compat = new RegExp(`callRuntime\\s*(?:<[^>]*>)?\\s*\\(\\s*[^,]+,\\s*"${method}"`);
+    assert(pure.test(mainSrc) || compat.test(mainSrc),
+      `未找到 call("${method}") 或 callRuntime(rt, "${method}")`);
   });
 }
 
@@ -125,9 +128,13 @@ check("steer 回执 disposition 原样返回（不被代理吞字段）", () => 
   const i = mainSrc.indexOf('ipcMain.handle("pi:steer"');
   assert(i >= 0, "未找到 pi:steer handler");
   const block = mainSrc.slice(i, i + 420);
-  const viaCall = /return\s+(?:await\s+)?runtime\.call\("steer"/.test(block);
+  /* 同样允许纯 call() 与 callRuntime() 两种写法；关键是「原样 return」。 */
+  const viaCall = /return\s+(?:await\s+)?runtime\.call\s*(?:<[^>]*>)?\s*\(\s*"steer"/
+    .test(block);
+  const viaCompat = /return\s+(?:await\s+)?callRuntime\s*(?:<[^>]*>)?\s*\([^,]+,\s*"steer"/
+    .test(block);
   const viaProxy = dynamicProxy && /return\s+await\s+runtime\.steer\(/.test(block);
-  assert(viaCall || viaProxy,
+  assert(viaCall || viaCompat || viaProxy,
     "steer handler 未原样返回调用结果，disposition 会丢");
 });
 
