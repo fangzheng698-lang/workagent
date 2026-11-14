@@ -1532,6 +1532,12 @@ app.whenReady().then(async () => {
             conversationId,
             model: current.modelName,
             reused: true as const,
+            /**
+             * 接回的这份实例可能还在跑。渲染层要据此把最后一轮画成
+             * 「正在处理」而不是「已完成」—— 历史回填不带执行态，
+             * 先画已完成、等下一个事件再翻回执行中，人会以为任务做完了。
+             */
+            executing: current.sessionBusy(),
           };
         }
         /**
@@ -1562,6 +1568,8 @@ app.whenReady().then(async () => {
             conversationId,
             model: parkedHit.modelName,
             reused: true as const,
+            /** 同 current 分支：接回停放中的实例时，它的真实忙态要一起回界面。 */
+            executing: parkedHit.sessionBusy(),
           };
         }
         /**
@@ -1723,6 +1731,8 @@ app.whenReady().then(async () => {
           tenantId,
           conversationId,
           model: runtime.modelName,
+          /** 刚建的实例一定空闲；显式回传，别让调用方猜字段缺省的含义。 */
+          executing: false as const,
         };
       } catch (e) {
         runtime = null;

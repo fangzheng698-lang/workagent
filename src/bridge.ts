@@ -1011,7 +1011,19 @@ export interface CerebroBridge {
   expertsImport(dir: string): Promise<{ ok: boolean; preset?: unknown; error?: string }>;
 
   start(opts: { tenantId?: string; conversationId?: string; trust?: TrustLevel; cwd?: string; projectId?: string }): Promise<
-    | { ok: true; workspace: string; tenantId: string; conversationId: string; model?: string; viewedOnly?: boolean }
+    | {
+      ok: true;
+      workspace: string;
+      tenantId: string;
+      conversationId: string;
+      model?: string;
+      viewedOnly?: boolean;
+      /**
+       * 目标会话接回的运行时是否还有没做完的事（真在跑 / 等确认）。
+       * 切会话时用它恢复界面的执行态，避免历史回填把最后一轮画成「已完成」。
+       */
+      executing?: boolean;
+    }
     | { ok: false; error: string }
   >;
   prompt(text: string): Promise<{ ok: true } | { ok: false; error: string }>;
