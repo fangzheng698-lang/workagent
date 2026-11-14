@@ -24,7 +24,12 @@ import type { Runtime } from "../usePiRuntime";
 
 type Tab = "专家" | "工具" | "技能";
 
-export default function ExpertsPage({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
+export default function ExpertsPage({ rt, notify, onOpenExpertChat }: {
+  rt: Runtime;
+  notify: (m: string) => void;
+  /** 召唤专家：开一条干净的新会话（可选带第一句示例问题）。由 App 负责切回对话页。 */
+  onOpenExpertChat: (preset: AgentPreset, firstMessage?: string) => void;
+}) {
   const [tab, setTab] = useState<Tab>("专家");
 
   return (
@@ -45,7 +50,7 @@ export default function ExpertsPage({ rt, notify }: { rt: Runtime; notify: (m: s
         ))}
       </div>
 
-      {tab === "专家" && <ExpertsTab rt={rt} notify={notify} />}
+      {tab === "专家" && <ExpertsTab rt={rt} notify={notify} onOpenExpertChat={onOpenExpertChat} />}
       {tab === "工具" && <ToolsTab rt={rt} notify={notify} />}
       {tab === "技能" && <SkillsTab rt={rt} notify={notify} />}
     </section>
@@ -81,7 +86,11 @@ const CATEGORY_ORDER = ["coding", "bid", "office", "content", "data", "pentest",
 
 type View = "experts" | "team";
 
-function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
+function ExpertsTab({ rt, notify, onOpenExpertChat }: {
+  rt: Runtime;
+  notify: (m: string) => void;
+  onOpenExpertChat: (preset: AgentPreset, firstMessage?: string) => void;
+}) {
   const presets = rt.settings?.agents ?? [];
   const [view, setView] = useState<View>("experts");
   const [category, setCategory] = useState<string>("all");
@@ -231,14 +240,17 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
     notify(`已删除：${p.name}`);
   };
 
-  const apply = async (p: AgentPreset) => {
-    const r = await rt.applyPreset(p);
-    if (r.ok) {
-      notify(`已召唤「${p.name}」：工具 ${r.activeTools.length} 个 · ${r.trust === "full" ? "完全信任" : "部分信任"}`);
-      setDetail(null);
-    } else {
-      notify(`应用失败：${r.error}`);
-    }
+  /**
+   * 召唤 = 用这位专家开一条**全新的干净会话**。
+   *
+   * 以前这里走 applyPreset，只把专家挂到当前会话上，历史消息原封不动
+   * 留在画面里 —— 人以为进了新会话，其实是旧会话换了个身份，于是
+   * 「召唤了专家会话，却把历史会话带了进来」。
+   * 示例问题作为新会话的第一句一起发，不再追加到旧会话末尾。
+   */
+  const startExpertChat = (p: AgentPreset, firstMessage?: string) => {
+    void onOpenExpertChat(p, firstMessage);
+    setDetail(null);
   };
 
   /* 示例问题：从 persona 提炼「做什么」。没有就给通用引导。 */
@@ -255,12 +267,6 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
     ];
   };
 
-  const sendExample = async (p: AgentPreset, text: string) => {
-    /* 召唤 + 直接发这句：详情弹层里的对话图标走真实链路 */
-    await apply(p);
-    await rt.send(text);
-    notify(`已把示例问题发给「${p.name}」`);
-  };
 
   return (
     <>
@@ -437,8 +443,9 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
               <div className={`agent-icon big ${detail.tone}`}><Bot size={26} /></div>
               <div>
                 <h3>{detail.name}<span className="mkt-detail-sub">{detail.builtIn ? "内置" : "自定义"}</span></h3>
-                <button className="mkt-summon" onClick={() => void apply(detail)}>
-                  <Zap size={13} /> {rt.activePresetId === detail.id ? "已在对话中" : "召唤"}
+                <button className="mkt-summon" title="用这位专家开一条全新的会话，不带任何历史"
+                  onClick={() => startExpertChat(detail)}>
+                  <Zap size={13} /> 召唤到新会话
                 </button>
               </div>
             </div>
@@ -466,7 +473,7 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
             <div className="mkt-detail-section">
               <b><Sparkles size={13} /> 专家帮你做</b>
               {examplesOf(detail).map((ex) => (
-                <button key={ex} className="mkt-example" onClick={() => void sendExample(detail, ex)}>
+                <button key={ex} className="mkt-example" onClick={() => startExpertChat(detail, ex)}>
                   <span>“{ex}”</span>
                   <MessageSquarePlus size={14} />
                 </button>
@@ -542,7 +549,7 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
           </div>
           <div className="editor-actions">
             <button className="primary-button" onClick={() => void saveDraft()}><Save size={15} /> 保存</button>
-            <button className="secondary-button" onClick={async () => { await saveDraft(); if (draft) void apply(draft); }}>
+            <button className="secondary-button" onClick={async () => { await saveDraft(); if (draft) startExpertChat(draft); }}>
               保存并召唤
             </button>
           </div>

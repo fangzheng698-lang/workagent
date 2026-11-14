@@ -993,6 +993,8 @@ export function usePiRuntime(opts: {
       setConn("ready");
       viewingOnlyRef.current = true;
       setViewingOnly(true);
+      /* 只读视图是别人的历史，不能沿用上一条会话的「正在处理」。 */
+      setStreaming(false);
       return "view";
     }
     if (r.ok) {
@@ -1000,6 +1002,16 @@ export function usePiRuntime(opts: {
       setViewingOnly(false);
       setWorkspace(r.workspace);
       setConn("ready");
+      /**
+       * ★ 恢复执行态必须在历史回填之前，且以主进程为准。
+       *
+       * 切回一条还在跑的会话时，主进程接回的是原 runtime（reused），
+       * 但渲染层刚清过 blocks/streaming。若这里保持 idle，回填完的
+       * 最后一轮会被 turnPhase 判成「已完成」，要等下一个 text/tool
+       * 事件才翻回「正在处理」—— 那段时间用户以为任务已经做完了。
+       * 新建的实例回 executing:false，等价于原先的清 idle。
+       */
+      setStreaming(Boolean(r.executing));
       /**
        * 切回一条还在等审批的会话时，主进程会立刻重发原来的卡。
        * 这里不能先清空：事件比下面的历史回填更早到，先清会把卡清掉。
@@ -1491,18 +1503,27 @@ export function usePiRuntime(opts: {
        */
       setApprovals([]);
       approvalMeta.current.clear();
-      setStreaming(false);
+      /*
+       * 非只读时 start() 已经按主进程回传的 executing 设好 streaming。
+       * 这里再无条件清成 idle，等于把刚恢复的「正在处理」又抹掉，
+       * 最后一轮又会先显示「已完成」。
+       */
+      if (viewedOnly) setStreaming(false);
       setRetry(null);
       setCompacting(false);
       /** 列表刷新不能省：横幅的黄点数据来自 conversations[].activity。 */
       if (viewedOnly) await refreshList();
       else await refresh();
-      // 切会话必须 force：界面刚被清空，历史是唯一内容来源
-      await hydrateHistory(
-        viewedOnly
-          ? { force: true, conversationId, projectId }
-          : { force: true },
-      );
+      /*
+       * 切会话必须 force（界面刚被清空），且必须带目标会话 id。
+       *
+       * 不带 id 时主进程读的是「当前 runtime」的历史。start 若因别的
+       * 会话在跑而只换视图、或复用路径有偏差，回填进来的就是上一条
+       * 会话的内容 —— 表现为「新开的专家会话里带着历史对话」。
+       * 带 id 时主进程按 conversationKey 精确匹配，匹配不上就按 id
+       * 从磁盘读，绝不会串到别的会话。
+       */
+      await hydrateHistory({ force: true, conversationId, projectId });
       /**
        * ★ 会话绑定专家：切进会话后自动应用它名下的专家。
        *
@@ -1905,7 +1926,8 @@ export function usePiRuntime(opts: {
     const ok = await start({ conversationId: c.conversationId, projectId });
     if (ok === true) {
       await refresh();
-      await hydrateHistory({ force: true });
+      /* 同 switchConversation：按目标会话 id 回填，别把旧 runtime 的历史带进新会话。 */
+      await hydrateHistory({ force: true, conversationId: c.conversationId, projectId });
     }
     return ok ? { ok: true as const, conversationId: c.conversationId } : { ok: false as const, error: "切换会话失败" };
   }, [start, refresh, hydrateHistory]);

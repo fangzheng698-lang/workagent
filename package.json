@@ -164,6 +164,7 @@
     "verify:skill-draft-loop": "node scripts/verify-skill-draft-loop.mjs",
     "verify:skill-probation": "node scripts/verify-skill-probation.mjs",
     "verify:session-recall": "node scripts/verify-session-recall.mjs",
+    "verify:session-isolation": "node scripts/verify-session-isolation.mjs",
     "verify:install-outcome": "node scripts/verify-install-outcome.mjs",
     "verify:worktree": "node scripts/verify-worktree.mjs",
     "verify:office-skills": "node scripts/verify-office-skills.mjs",

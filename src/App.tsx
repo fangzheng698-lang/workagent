@@ -8,6 +8,7 @@ import {
   LogOut, AlertCircle,
 } from "lucide-react";
 import type { Page } from "./data";
+import type { AgentPreset } from "./bridge";
 import { usePiRuntime } from "./usePiRuntime";
 import { ConvInfoPanel, ExpertInfoPanel, SpaceSection } from "./InspectorPanels";
 import { BrowserPanel } from "./BrowserPanel";
@@ -339,6 +340,45 @@ export default function App() {
     setIsHome(true);
     setHomeByUser(true);
     setPage("新建任务");
+  };
+
+  /**
+   * 召唤专家 = **立刻**用这位专家开一条全新的干净会话。
+   *
+   * 以前「召唤」走 applyPreset，只是把专家挂到当前会话上，历史消息
+   * 原封不动留在画面里 —— 人以为进了新会话，其实是旧会话换了身份。
+   * 这里真调 switchConversation 换目录再绑定专家，侧栏会多出一条
+   * 空会话、主区是欢迎页，肉眼就能看出「新起了一条」。
+   * 没有沿用「首句才建会话」的延迟策略：召唤是明确意图，点完看不到
+   * 新会话会被当成没生效（本项目空会话本来就有折叠收纳）。
+   *
+   * 「给当前对话换专家」仍由左下角 + 菜单提供，专家团接力仍用
+   * rt.applyPreset 在**同一条**会话里依次换棒，两者语义不混。
+   */
+  const openExpertChat = async (preset: AgentPreset, firstMessage?: string) => {
+    const id = `task-${Date.now()}`;
+    const r = await rt.switchConversation(id);
+    if (r !== true) {
+      /* 另一条会话还在跑时主进程只给只读视图，不能把专家/消息发过去。 */
+      notify(r === "view"
+        ? "另一条会话还在执行，等它结束后再召唤（没有创建空会话）"
+        : `召唤失败：${rt.error || "未知错误"}`);
+      return;
+    }
+    await rt.applyPreset(preset);
+    setHomeByUser(true);
+    setIsHome(true);
+    setPage("新建任务");
+    if (firstMessage?.trim()) {
+      void rt.send(firstMessage).then(() => {
+        /* 消息已落进新会话，回到对话页看它执行；欢迎页不该再盖着。 */
+        setHomeByUser(false);
+        setIsHome(false);
+      });
+      notify(`已用「${preset.name}」开新会话，并把示例问题发出去了`);
+    } else {
+      notify(`已开新会话：${preset.name}（历史不会带过来）`);
+    }
   };
 
   /**
@@ -1359,7 +1399,7 @@ export default function App() {
             }}
           />
         )}
-        {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} />}
+        {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} onOpenExpertChat={openExpertChat} />}
         {page === "定时任务" && <SchedulesPage rt={rt} notify={notify} />}
         {page === "设置" && <SettingsPage rt={rt} notify={notify} initialTab={settingsTab} />}
 
