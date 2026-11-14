@@ -22,6 +22,13 @@ export type RuntimeEvent =
   | { type: "tool-start"; toolName: string; callId?: string }
   | { type: "tool-end"; toolName: string; isError?: boolean }
   | { type: "turn-end" }
+  /** 与 electron/pi-runtime.ts、src/bridge.ts 的 queue-update 镜像保持一致。 */
+  | {
+      type: "queue-update";
+      steering: string[];
+      followUp: string[];
+      resolved: Array<{ text: string; outcome: "delivered" | "handled" }>;
+    }
   | { type: "error"; message: string };
 
 export interface PiRuntimeAdapter {

@@ -23,29 +23,40 @@ const check = (label, ok, extra = "") => {
 const BIN = path.resolve("node_modules/electron/dist/Electron.app/Contents/MacOS/Electron");
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
+// 注入式 IDE 的 NODE_OPTIONS=--require=<shim> 会同步阻塞 Pi SDK 模块加载，
+// 导致会话宿主 init 不回包（表现为「Pi Runtime 未启动」）。门禁必须隔离它。
+delete env.NODE_OPTIONS;
 const run = `slash-${Date.now()}`;
 const userData = path.join(os.tmpdir(), `cortex-${run}-ud`);
 const workspace = path.join(os.tmpdir(), `cortex-${run}-ws`);
 
 /**
- * 第一轮先回一个 bash sleep，第二轮再收尾。
- * 这样窗口会真正停在「执行中」，插话才有东西可插。
+ * 让本轮停在「执行中」，插话才有东西可插。
+ *
+ * ⚠️ 不能按请求计数猜哪次是主消息：启动期会有 self-review / 标题等旁路
+ * 请求，实测在真正发消息前就已经有 4 条。曾经用它判定第一个请求 hold，
+ * 结果主消息直接跑完，后面整组插话断言全是假红/假绿。
+ * 改由 /__control 在按下 Enter 之前显式指定「下一次请求挂住」。
  */
 const requests = [];
-let completions = 0;
+let holdNext = false;
 const stub = http.createServer((req, res) => {
   let body = "";
   req.on("data", (c) => { body += c; });
   req.on("end", () => {
+    if (req.url === "/__control") {
+      try { holdNext = JSON.parse(body || "{}").hold !== false; } catch { holdNext = true; }
+      res.writeHead(200); res.end("ok"); return;
+    }
     requests.push(body);
-    completions += 1;
-    const hold = completions === 1;
+    const hold = holdNext;
+    holdNext = false;
     const delta = hold
       ? {
           role: "assistant",
           tool_calls: [{
             index: 0,
-            id: "call_hold",
+            id: `call_hold_${requests.length}`,
             type: "function",
             function: { name: "bash", arguments: JSON.stringify({ command: "node -e 'setTimeout(()=>{}, 5000)'" }) },
           }],
@@ -64,6 +75,9 @@ const stub = http.createServer((req, res) => {
 });
 await new Promise((resolve) => stub.listen(0, "127.0.0.1", resolve));
 const stubPort = stub.address().port;
+const setHold = () => fetch(`http://127.0.0.1:${stubPort}/__control`, {
+  method: "POST", body: JSON.stringify({ hold: true }),
+});
 
 const app = await electron.launch({
   executablePath: BIN,
@@ -81,6 +95,9 @@ const app = await electron.launch({
     CEREBRO_WORKSPACE_HOST: workspace,
     CEREBRO_LLM_BASE_URL: `http://127.0.0.1:${stubPort}/v1`,
     CEREBRO_LLM_API_KEY: "mock-key",
+    /* 登录门要求四项齐全；缺这两项会停在「连接模型」页，拿不到输入框 */
+    CEREBRO_LLM_MODEL: "stub-model",
+    CEREBRO_LLM_PROVIDER_ID: "openai",
   },
   timeout: 120000,
 });
@@ -114,7 +131,15 @@ try {
   check("补全仍含 /compact", joined.includes("compact"));
 
   const before = await page.locator(".conversation").first().innerText().catch(() => "");
-  await ta.fill("/login");
+  /**
+   * 用一个**一定不存在**的命令名。
+   *
+   * 以前写死 /login，但技能是环境相关的：本机装了 baoyu-url-to-markdown
+   * 之类的技能后，/login 可能被识别成合法技能命令，断言就变成假红。
+   * 这里带一段随机后缀，任何技能都不可能命中。
+   */
+  const unknownCmd = `/cortex-gate-unknown-${Date.now().toString(36)}`;
+  await ta.fill(unknownCmd);
   await page.locator("textarea").last().press("Enter");
   const rejectToast = page.locator(".toast").filter({ hasText: "不认识" });
   const rejectSeen = await rejectToast.waitFor({ timeout: 4000 }).then(() => true).catch(() => false);
@@ -126,7 +151,7 @@ try {
     user: document.querySelector(".conversation")?.innerText?.slice(0, 240) ?? "",
   }));
   const afterReject = await page.locator(".conversation").first().innerText().catch(() => "");
-  check("不认识的命令留在输入框", (await ta.inputValue()) === "/login", await ta.inputValue());
+  check("不认识的命令留在输入框", (await ta.inputValue()) === unknownCmd, await ta.inputValue());
   check("不认识的命令没有进对话", afterReject === before);
 
   const idleSteer = await page.evaluate(() => window.cerebro.steer("这句不该插进去"));
@@ -138,6 +163,7 @@ try {
   const trusted = await page.evaluate(() => window.cerebro.setTrust("full"));
   check("测试会话切到完全信任", trusted?.ok === true, JSON.stringify(trusted));
 
+  await setHold();
   await ta.fill("请执行一条慢命令");
   await page.locator("textarea").last().press("Enter");
   const streaming = await page.waitForFunction(
@@ -147,19 +173,48 @@ try {
   ).then(() => true).catch(() => false);
   check("桩网关让本轮停在执行中", streaming);
 
+  const reqCountBeforeSteer = requests.length;
   await ta.fill("插话标记 STEER-MARKER");
   await page.locator("textarea").last().press("Enter");
-  const steered = await page.locator(".toast").filter({ hasText: "已插入当前这一轮" })
+  const steered = await page.locator(".toast").filter({ hasText: "已插入本轮" })
     .waitFor({ timeout: 5000 }).then(() => true).catch(() => false);
   check("执行中发送走插话", steered);
   check("插话后输入框已清空", (await ta.inputValue()) === "");
 
-  const arrived = await page.waitForFunction(() => {
-    const body = document.body.innerText;
-    return body.includes("STEER-MARKER") || document.querySelector(".send-button.stop") == null;
-  }, null, { timeout: 20000 }).then(() => true).catch(() => false);
-  const sawMarker = requests.some((body) => body.includes("STEER-MARKER"));
-  check("插话在本轮结束前到达模型", arrived && sawMarker, `requests=${requests.length} stop=${await page.locator(".send-button.stop").count()}`);
+  /* P0：发出去的这句话必须一直看得见，而不是只剩一条会消失的 toast */
+  const queueVisible = await page.locator(".queue-panel").filter({ hasText: "STEER-MARKER" })
+    .waitFor({ timeout: 4000 }).then(() => true).catch(() => false);
+  check("插话内容立即可见（队列项带原文）", queueVisible);
+  check("队列注明等待送达时机",
+    (await page.locator(".queue-panel").innerText().catch(() => "")).includes("待送达"));
+
+  /**
+   * 不能用 document.body.innerText 判断「到达」：队列面板里就有这句原文，
+   * 条件瞬间为真，测出来是假绿/假红。真正的不变量是「插话文本出现在按下
+   * Enter 之后的新请求体里」。Node 侧轮询带硬超时和明确进展判定。
+   */
+  const deadline = Date.now() + 25000;
+  let sawMarker = false;
+  while (Date.now() < deadline && !sawMarker) {
+    sawMarker = requests.slice(reqCountBeforeSteer).some((body) => body.includes("STEER-MARKER"));
+    if (!sawMarker) await new Promise((r) => setTimeout(r, 250));
+  }
+  check("插话进入下一次模型请求（不是只留在界面上）", sawMarker,
+    `新增请求 ${requests.length - reqCountBeforeSteer} 条`);
+
+  /* P1：真正送达后由事件流画用户气泡，待送达项同步收口 */
+  const bubble = await page.locator(".message.user").filter({ hasText: "STEER-MARKER" })
+    .waitFor({ timeout: 10000 }).then(() => true).catch(() => false);
+  check("确认送达后消息流出现用户气泡", bubble);
+  const bubbleHtml = await page.locator(".message.user").filter({ hasText: "STEER-MARKER" })
+    .first().evaluate((el) => el.outerHTML.slice(0, 360)).catch(() => "");
+  check("用户气泡带插话送达标记", (await page.locator(".steer-note").count()) > 0,
+    bubbleHtml);
+  const queueGone = await page.waitForFunction(
+    () => !(document.querySelector(".queue-panel")?.innerText ?? "").includes("STEER-MARKER"),
+    null, { timeout: 10000 },
+  ).then(() => true).catch(() => false);
+  check("送达后待送达项被收口", queueGone);
 
   await ta.fill("/thinking minimal");
   await ta.press("Enter");
@@ -170,8 +225,18 @@ try {
   ).catch(() => null);
   const levelToast = await page.locator(".toast").textContent().catch(() => "");
   const level = await page.evaluate(() => window.cerebro?.thinkingLevel?.() ?? null);
-  check("/thinking 有成功提示", (levelToast ?? "").includes("minimal"), levelToast ?? "");
-  check("当前会话档位已是 minimal", level === "minimal", String(level));
+  check("/thinking 有成功提示", (levelToast ?? "").includes("本会话思考档位"), levelToast ?? "");
+  /**
+   * SDK 会按当前模型的可用档位 clamp：桩模型请求 minimal 实际落到 low。
+   * 回执若回显请求值，用户以为切了档、读回来却是另一个值 —— 典型的
+   * 「界面说了不算」。`setThinkingLevel` 改为读回 session 生效值后，
+   * 这里守「toast 与读回值一致」，比原来断言「一定是 minimal」更实。
+   */
+  const allowedLevels = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+  check("思考档位读回是 SDK 合法档位", allowedLevels.includes(level), String(level));
+  check("回执显示实际生效档位（不是请求值）",
+    level !== null && (levelToast ?? "").includes(String(level)),
+    `toast=${levelToast} level=${level}`);
   check("/thinking 清空了输入框", (await ta.inputValue()) === "");
 
   const settingsPath = path.join(userData, "cerebro-settings.json");

@@ -31,7 +31,8 @@ import {
 import { HISTORY_NAV_LIMIT } from "../history-nav";
 import { applyDynamicChatColumn } from "../chat-column";
 import {
-  enqueue, dequeue, MAX_QUEUE, queueAgeLabel, shouldAutoSend, takeNext,
+  enqueue, enqueueSteer, dequeue, MAX_QUEUE, queueAgeLabel, steerAgeLabel,
+  shouldAutoSend, sendableCount, takeNext, reconcileSteerQueue,
   type QueuedMessage,
 } from "../queue";
 import {
@@ -581,6 +582,17 @@ export default function ChatPage({
   const [queue, setQueue] = useState<QueuedMessage[]>([]);
   /** 上一轮真正结束后才允许自动出队，避免排队消息撞进还没收尾的请求。 */
   const sawStreamingRef = useRef(false);
+  /**
+   * 执行中追加消息的方式（设置页可切，缺省保持原来的立即插话）。
+   * `queue` 模式下不改 `classifyOutgoing` 的纯函数语义，只在这里分流，
+   * 以免把斜杠命令门禁一并改坏。
+   */
+  const steerMode = rt.settings?.ui.steerMode ?? "steer";
+  /** 队列面板的两类计数：已撤回的插话不算"待送达"。 */
+  const pendingSteerCount = queue.filter(
+    (m) => m.delivery === "steer" && m.status === "pending",
+  ).length;
+  const laterQueueCount = sendableCount(queue);
 
   /**
    * 输入历史（↑/↓ 调出）。
@@ -1241,21 +1253,31 @@ export default function ChatPage({
     /**
      * 流式中：普通文字插进当前轮，不排队、也不新开一轮。
      *
-     * 带附件或非对话模式仍排队。插话接口只收一段文字，结构化标准、
-     * 计划约束和文件列表塞进去会丢语义。
+     * 带附件、非对话模式、或设置里选了「排队」时仍排队。插话接口只收一段
+     * 文字，结构化标准、计划约束和文件列表塞进去会丢语义。
+     *
+     * ⚠️ P0：插话不再是"一句 toast 打发"。先放一条可见的「待送达」队列项，
+     * 再交给 SDK；真正送达由主进程的 queue-update 事件收口并画气泡。
+     * 顺序不能反 —— steer 失败时输入和队列都保持原样，用户可直接重发。
      */
-    const canSteer = mode === "chat" && attachments.length === 0 && Boolean(clean);
+    const canSteer = mode === "chat" && attachments.length === 0 && Boolean(clean) && steerMode === "steer";
     if (rt.streaming && canSteer) {
+      const staged = enqueueSteer(queue, clean, `s-${Date.now()}`, Date.now());
+      if (!staged.ok) {
+        notify(staged.reason);
+        return;
+      }
       const r = await rt.steer(clean);
       if (!r.ok) {
         notify(r.error);
         return;
       }
+      setQueue(staged.queue);
       setPrompt("");
       saveDraft(activeConvId, "");
       rememberInput(clean);
       setHistoryCursor(resetCursor());
-      notify("已插入当前这一轮");
+      notify(r.disposition === "handled" ? "插话已由扩展处理" : "已插入本轮 · 当前工具结束后送达");
       return;
     }
     if (rt.streaming) {
@@ -1521,7 +1543,8 @@ export default function ChatPage({
     if (!sawStreamingRef.current) return;
     if (!shouldAutoSend({
       streaming: false,
-      queueLength: queue.length,
+      /** 插话项已交给 SDK，绝不能再由本队列发一遍。 */
+      queueLength: sendableCount(queue),
       aborted: rt.aborted,
     })) return;
 
@@ -1533,6 +1556,59 @@ export default function ChatPage({
     }, 0);
     return () => window.clearTimeout(t);
   }, [rt.streaming, rt.aborted, queue, mode, agentsBusy]);
+
+  /**
+   * SDK 队列快照 → 本地「待送达」项的终态。
+   *
+   * 只认主进程发来的 resolved，不用计时器猜"过了几秒应该到了"。
+   * 已送达项从队列移除（消息流里会出现用户气泡），被撤回的项保留标红。
+   */
+  useEffect(() => {
+    const ev = rt.queueEvent;
+    if (!ev || ev.resolved.length === 0) return;
+    setQueue((q) => reconcileSteerQueue(q, ev.resolved));
+  }, [rt.queueEvent]);
+
+  /** 撤回的插话原文填回输入框，且不能覆盖用户正在写的东西。 */
+  const restoreToPrompt = (texts: string[]) => {
+    if (texts.length === 0) return;
+    const joined = texts.join("\n");
+    const next = prompt.trim() ? `${prompt.trim()}\n${joined}` : joined;
+    setPrompt(next);
+    saveDraft(activeConvId, next);
+  };
+
+  const markSteerCancelled = (texts: string[]) => {
+    if (texts.length === 0) return;
+    setQueue((q) => reconcileSteerQueue(
+      q,
+      texts.map((text) => ({ text, outcome: "cancelled" as const })),
+    ));
+  };
+
+  /** 停止本轮：同时把 SDK 里残留的插话取回来，杜绝下一轮的幽灵消息。 */
+  const stop = async () => {
+    const restored = await rt.abort();
+    markSteerCancelled(restored);
+    restoreToPrompt(restored);
+    if (restored.length > 0) notify(`已撤回 ${restored.length} 条未送达插话，内容已填回输入框`);
+  };
+
+  /** 只撤回插话、不停当前轮（对齐 WorkBuddy 队列项可撤销）。 */
+  const clearSteers = async () => {
+    const restored = await rt.clearSteer();
+    markSteerCancelled(restored);
+    restoreToPrompt(restored);
+    notify(restored.length > 0
+      ? `已撤回 ${restored.length} 条未送达插话，内容已填回输入框`
+      : "当前没有待送达的插话");
+  };
+
+  /** 一键重发：清掉那条标红项，走与正常发送完全相同的路径。 */
+  const resend = (text: string) => {
+    setQueue((q) => q.filter((m) => !(m.delivery === "steer" && m.status === "cancelled" && m.text === text)));
+    void send(text);
+  };
 
   /** 选文件：走主进程对话框（拿绝对路径），比 <input type=file> 更可靠。 */
   const pickAttachment = async () => {
@@ -1847,22 +1923,45 @@ export default function ChatPage({
         <div className="queue-panel" aria-label="待发送队列">
           <div className="qp-head">
             <Clock3 size={12} />
-            <b>{queue.length}</b> 条排队中 · 本轮结束后自动发出
+            {pendingSteerCount > 0 ? (
+              <><b>{pendingSteerCount}</b> 条插话待送达 · 当前工具结束后注入</>
+            ) : null}
+            {pendingSteerCount > 0 && laterQueueCount > 0 ? <span> · </span> : null}
+            {laterQueueCount > 0 ? (
+              <><b>{laterQueueCount}</b> 条排队中 · 本轮结束后自动发出</>
+            ) : null}
             <span className="qp-max">（上限 {MAX_QUEUE}）</span>
+            {pendingSteerCount > 0 ? (
+              <button className="qp-clear" title="撤回全部未送达插话，内容填回输入框"
+                onClick={() => void clearSteers()}>撤回插话</button>
+            ) : null}
           </div>
           <ul className="qp-list">
             {queue.map((m) => (
-              <li key={m.id}>
-                <span className="qp-age">{queueAgeLabel(m.queuedAt, Date.now())}</span>
+              <li key={m.id} className={m.status === "cancelled" ? "qp-cancelled" : ""}>
+                <span className="qp-age">
+                  {m.delivery === "steer"
+                    ? steerAgeLabel(m.queuedAt, Date.now())
+                    : queueAgeLabel(m.queuedAt, Date.now())}
+                </span>
+                <span className={`qp-state${m.status === "cancelled" ? " qp-state-bad" : ""}`}>
+                  {m.status === "cancelled" ? "已撤回" : m.delivery === "steer" ? "插话" : "排队"}
+                </span>
                 <span className="qp-text">{m.text}</span>
-                <button
-                  className="qp-del"
-                  title="撤销这一条"
-                  aria-label={`撤销：${m.text.slice(0, 20)}`}
-                  onClick={() => setQueue((q) => dequeue(q, m.id))}
-                >
-                  <X size={11} />
-                </button>
+                {m.status === "cancelled" ? (
+                  <button className="qp-retry" title="重新发送这一条"
+                    onClick={() => resend(m.text)}>重发</button>
+                ) : null}
+                {m.delivery !== "steer" ? (
+                  <button
+                    className="qp-del"
+                    title="撤销这一条"
+                    aria-label={`撤销：${m.text.slice(0, 20)}`}
+                    onClick={() => setQueue((q) => dequeue(q, m.id))}
+                  >
+                    <X size={11} />
+                  </button>
+                ) : null}
               </li>
             ))}
           </ul>
@@ -1906,7 +2005,7 @@ export default function ChatPage({
             // Esc：执行中则中止本轮（弹层已在上面的 onKeyDown 里优先消费）
             if (e.key === "Escape" && rt.streaming) {
               e.preventDefault();
-              void rt.abort();
+              void stop();
               return;
             }
 
@@ -2106,14 +2205,14 @@ export default function ChatPage({
                   <button
                     className="queue-button"
                     title={
-                      mode === "chat" && attachments.length === 0
-                        ? "插入当前这一轮，不等本轮结束"
-                        : `排队（第 ${queue.length + 1} 条），本轮结束后自动发出`
+                      mode === "chat" && attachments.length === 0 && steerMode === "steer"
+                        ? "插入当前这一轮，本轮工具结束后送达"
+                        : `排队（第 ${laterQueueCount + 1} 条），本轮结束后自动发出`
                     }
-                    aria-label={mode === "chat" && attachments.length === 0 ? "插入当前轮" : "排队发送"}
+                    aria-label={mode === "chat" && attachments.length === 0 && steerMode === "steer" ? "插入当前轮" : "排队发送"}
                     onClick={() => void send()}
                   >
-                    {mode === "chat" && attachments.length === 0 ? <Send size={15} /> : <Clock3 size={15} />}
+                    {mode === "chat" && attachments.length === 0 && steerMode === "steer" ? <Send size={15} /> : <Clock3 size={15} />}
                   </button>
                 ) : null}
                 {mode === "agents" && agentsBusy && !rt.streaming ? (
@@ -2122,7 +2221,7 @@ export default function ChatPage({
                   </span>
                 ) : (
                   <button className="send-button stop" title="中止本轮执行（Esc）"
-                    onClick={() => void rt.abort()} aria-label="中止">
+                    onClick={() => void stop()} aria-label="中止">
                     <Square size={16} fill="currentColor" />
                   </button>
                 )}
@@ -2505,6 +2604,7 @@ export default function ChatPage({
                         disclosure={disclosure}
                         onDisclosureChange={setDisclosure}
                         onOpenFile={onOpenFile}
+                        onRetry={resend}
                       />
                     </div>
                   );
@@ -2529,6 +2629,7 @@ export default function ChatPage({
                     onDisclosureChange={setDisclosure}
                     actions={turnActions(turnSeen, turnTotal)}
                     density={rt.density}
+                    onRetry={resend}
                   />
                 );
               })}

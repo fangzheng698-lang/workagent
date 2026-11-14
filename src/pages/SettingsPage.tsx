@@ -896,6 +896,23 @@ export default function SettingsPage({
                       {rt.settings.ui.compact ? <><Check size={12} /> 开</> : "关"}
                     </button>
                   </div>
+                  <div className="setting-row">
+                    <div>
+                      <b>执行中追加消息</b>
+                      <small>插话：本轮工具结束后送达；排队：本轮结束后自动发出，可逐条撤销</small>
+                    </div>
+                    <button
+                      className={`switch ${(rt.settings.ui.steerMode ?? "steer") === "queue" ? "on" : ""}`}
+                      onClick={() => void rt.saveSettings({
+                        ui: {
+                          ...rt.settings!.ui,
+                          steerMode: (rt.settings!.ui.steerMode ?? "steer") === "steer" ? "queue" : "steer",
+                        },
+                      })}
+                    >
+                      {(rt.settings.ui.steerMode ?? "steer") === "queue" ? <><Check size={12} /> 排队</> : "插话"}
+                    </button>
+                  </div>
 
                   {/*
                     对话展示密度。

@@ -521,6 +521,7 @@ export function BlockView({
   disclosure,
   onDisclosureChange,
   onOpenFile,
+  onRetry,
 }: {
   b: ChatBlock;
   showThinking?: boolean;
@@ -528,11 +529,20 @@ export function BlockView({
   onDisclosureChange?: (updater: (prev: DisclosureState) => DisclosureState) => void;
   /** 点工具行 +N −M 在右侧打开文件查看器。 */
   onOpenFile?: (path: string, changedLines?: Set<number>) => void;
+  /** 撤回/未送达的插话：一键把原文重新发出去。 */
+  onRetry?: (text: string) => void;
 }) {
   switch (b.kind) {
     case "user":
       // 用户消息保持纯文本：他敲什么就该看到什么，不做格式解释
-      return <div className="message user"><div className="message-content">{b.text}</div></div>;
+      return (
+        <div className="message user">
+          <div className="message-content">
+            {b.text}
+            {b.steerNote ? <span className="steer-note">{b.steerNote}</span> : null}
+          </div>
+        </div>
+      );
     case "assistant":
       /**
        * 助手消息走 markdown 渲染。
@@ -565,7 +575,13 @@ export function BlockView({
       return (
         <div className="error-note">
           <ShieldAlert size={14} />
-          <div><b>运行时错误</b><span>{b.text}</span></div>
+          <div>
+            <b>{b.retryText ? "插话未送达" : "运行时错误"}</b>
+            <span>{b.text}</span>
+          </div>
+          {b.retryText && onRetry ? (
+            <button className="error-retry" onClick={() => onRetry(b.retryText!)}>重新发送</button>
+          ) : null}
         </div>
       );
     case "thinking":

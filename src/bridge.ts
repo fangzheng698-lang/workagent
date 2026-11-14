@@ -72,6 +72,19 @@ export type RuntimeEvent =
    * 但模型早就停了」的假活。
    */
   | { type: "settled"; aborted: boolean }
+  /**
+   * Pi SDK 的 steering / followUp 队列快照。
+   *
+   * `resolved` 是"上一次快照里还在、这次没了"的文本 —— 即刚被注入当前轮
+   * 的消息。UI 靠它把「待送达」项换成消息流里的用户气泡，并给出真正生效
+   * 的回执；不再用一次性 toast 假装"已插入"。
+   */
+  | {
+      type: "queue-update";
+      steering: string[];
+      followUp: string[];
+      resolved: Array<{ text: string; outcome: "delivered" | "handled" }>;
+    }
   | { type: "snapshot"; snapshot: RuntimeSnapshot }
   /**
    * 旁注块：多 Agent 结果这类不属于某条 assistant 消息的产出。
@@ -427,6 +440,12 @@ export interface Settings {
      * （见 `density.ts` 的 `normalizeDensity`，它负责把脏值也归一）。
      */
     density?: "flat" | "command-first" | "fully-folded";
+    /**
+     * 执行中追加消息的方式：
+     * · `steer`（缺省）= 立即交给当前轮的 steering 队列，本轮工具结束后送达；
+     * · `queue` = 排队等本轮结束再自动发出，可逐条撤销。
+     */
+    steerMode?: "steer" | "queue";
   };
 }
 
@@ -1027,10 +1046,16 @@ export interface CerebroBridge {
     | { ok: false; error: string }
   >;
   prompt(text: string): Promise<{ ok: true } | { ok: false; error: string }>;
-  /** 执行中插话。空闲时返回 ok:false，不会静默排队。 */
-  steer(text: string): Promise<{ ok: true; queued: boolean } | { ok: false; error: string }>;
+  /** 执行中插话。空闲时返回 ok:false，不会静默排队。disposition 透传 SDK 原值。 */
+  steer(text: string): Promise<
+    | { ok: true; queued: boolean; disposition: "queued" | "handled" }
+    | { ok: false; error: string }
+  >;
+  /** 撤回全部未送达插话，返回取回的原文供回填输入框。 */
+  steerClear(): Promise<string[]>;
   taskHold(id: string, action: "pause" | "resume"): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
-  abort(): Promise<{ ok: true }>;
+  /** 停止本轮；restored 是被一起清掉的未送达插话（不回填就会凭空消失）。 */
+  abort(): Promise<{ ok: true; skipped?: boolean; restored: string[] }>;
   setThinkingLevel(level: string): Promise<{ ok: true; level: string } | { ok: false; error: string }>;
   thinkingLevel(): Promise<string | null>;
   compact(instructions?: string): Promise<{ ok: true } | { ok: false; error: string }>;

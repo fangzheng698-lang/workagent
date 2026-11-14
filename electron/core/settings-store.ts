@@ -257,6 +257,8 @@ export interface Settings {
     inspectorOpen: boolean;
     /** 紧凑模式：工具块默认折叠，聊天区更窄。 */
     compact: boolean;
+    /** 执行中追加消息的方式：插话（缺省）/ 排队。 */
+    steerMode?: "steer" | "queue";
   };
 }
 
@@ -565,6 +567,9 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
     if (typeof raw.ui.navOpen === "boolean") base.ui.navOpen = raw.ui.navOpen;
     if (typeof raw.ui.inspectorOpen === "boolean") base.ui.inspectorOpen = raw.ui.inspectorOpen;
     if (typeof raw.ui.compact === "boolean") base.ui.compact = raw.ui.compact;
+    if (raw.ui.steerMode === "steer" || raw.ui.steerMode === "queue") {
+      base.ui.steerMode = raw.ui.steerMode;
+    }
   }
 
   // 网关覆盖：四项全非空才算有效配置，缺一项宁可不要（半截配置比没有更难排查）
