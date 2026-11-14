@@ -4,7 +4,7 @@ import {
   Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
   PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
-  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput,   ListChecks, Globe, LoaderPinwheel,
+  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput,   ListChecks, Globe,
   LogOut, AlertCircle,
 } from "lucide-react";
 import type { Page } from "./data";
@@ -42,15 +42,35 @@ import { isUnconfigured, useCredentialState } from "./credential-state";
  * 中文 label 是给人看的，会随文案调整 —— 两者不能混用同一个字段。
  */
 /**
- * 侧栏运行状态标。**花瓣风车**（对齐 WorkBuddy 的会话执行 spinner）。
+ * 侧栏运行状态标：**轨道星芒** —— Cortex 自己的执行 spinner。
  *
- * 曾经是四角星靠光晕呼吸（读成"闪烁"），中途改过开口圆环——用户拿
- * WorkBuddy 对照后仍然嫌"low"：人家是 6 花瓣风车（LoaderPinwheel），
- * 视觉密度和动感都比裸圆环好。形状对齐 + 绿色，confirm 保持琥珀。
+ * 形态语义借鉴 WorkBuddy（执行中转圈 + 绿色），形状刻意**不同**：
+ * 中心一颗小四角星（星芒是 Cortex 的品牌母题，原 RunMark 就是它），
+ * 外圈一段拖尾圆弧环绕旋转 —— 读作"星在轨道上运行"。WorkBuddy 是
+ * 6 花瓣风车，这个是"星 + 弧"，放在一起不会认混。
+ *
+ * running 绿色（--green，"在正常推进"）；confirm（等审批）琥珀 + 慢速。
  * 结束后整颗状态点让位给日期（见 rowTone），不留痕迹。
  */
 function RunMark() {
-  return <LoaderPinwheel size={14} className="run-ring" aria-hidden />;
+  return (
+    <svg className="run-ring" viewBox="0 0 16 16" width={14} height={14} aria-hidden>
+      {/* 中心四角星：星芒母题 */}
+      <path
+        fill="currentColor"
+        d="M8 4.6c.22 1.7.85 2.7 2 3.3-1.15.6-1.78 1.6-2 3.3-.22-1.7-.85-2.7-2-3.3 1.15-.6 1.78-1.6 2-3.3Z"
+      />
+      {/* 外圈拖尾弧：210° 圆弧，rotate 动画转起来即成轨道 */}
+      <path
+        d="M13.54 4.8A6.4 6.4 0 1 1 1.6 8"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        opacity=".9"
+      />
+    </svg>
+  );
 }
 
 const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [
