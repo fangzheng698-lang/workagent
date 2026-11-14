@@ -4,7 +4,7 @@ import {
   Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
   MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
   PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
-  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput, ListChecks, Globe,
+  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput,   ListChecks, Globe, LoaderCircle,
   LogOut, AlertCircle,
 } from "lucide-react";
 import type { Page } from "./data";
@@ -41,21 +41,18 @@ import { isUnconfigured, useCredentialState } from "./credential-state";
  * id 是给自动化用的稳定锚点（e2e 靠 [data-nav] 驱动导航）。
  * 中文 label 是给人看的，会随文案调整 —— 两者不能混用同一个字段。
  */
-/** 四角星。执行中靠光晕呼吸，不整圈转。 */
+/**
+ * 侧栏运行状态标。**旋转环**（对齐 WorkBuddy / 主折叠体的 tp-spin）。
+ *
+ * 曾经是一枚四角星靠光晕呼吸（recent-run-glow）—— 用户反馈读成"闪烁"，
+ * 分不清是状态还是故障。旋转是所有产品里"执行中"的通用语汇，
+ * 与对话内折叠体的转圈保持同一套视觉语言。
+ *
+ * confirm（等审批）用琥珀色环 + 慢速；running 用品牌色环 + 常速。
+ * 结束后整颗状态点让位给日期（见 rowTone），不留痕迹。
+ */
 function RunMark() {
-  return (
-    <svg className="run-spark" viewBox="0 0 16 16" aria-hidden>
-      <path
-        fill="currentColor"
-        d="M8 1.1c.3 2.2 1.1 3.6 2.6 4.3C9.1 6.1 8.3 7.5 8 9.7 7.7 7.5 6.9 6.1 5.4 5.4 6.9 4.7 7.7 3.3 8 1.1Z"
-      />
-      <path
-        fill="currentColor"
-        opacity=".55"
-        d="M12.2 9.2c.15 1.05.5 1.7 1.2 2-.7.3-1.05.95-1.2 2-.15-1.05-.5-1.7-1.2-2 .7-.3 1.05-.95 1.2-2Z"
-      />
-    </svg>
-  );
+  return <LoaderCircle size={14} className="run-ring" aria-hidden />;
 }
 
 const NAV: { id: string; label: Page; icon: typeof MessageSquare }[] = [

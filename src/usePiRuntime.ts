@@ -107,6 +107,18 @@ export interface ChatBlock {
    * 相邻的拒绝由 `mergeDenyNotes` 合并成「×N」。
    */
   deny?: { tool: string; target: string; count: number };
+  /**
+   * 仅旁注：**限时展示**，超过 `EPHEMERAL_NOTICE_MS` 后从对话流移除。
+   *
+   * 会话级授权（"后续同类 bash 自动放行"）是即时反馈：点掉审批卡的一
+   * 瞬间它就传达完了，信息量为零却常驻对话（用户反馈：挤占对话空间）。
+   * 与拒绝旁注的区别：拒绝改变的是"模型没做的事"，答非所问时要回溯，
+   * 所以拒绝留痕、授权限时。
+   *
+   * 只作用于**本次会话内存**里的块；历史回填本就不带这个标记，
+   * 重启后翻旧记录仍能看到授权行（可审计性不丢）。
+   */
+  ephemeral?: boolean;
 }
 
 /** 单个 worker 的运行状态。 */
@@ -122,6 +134,15 @@ export interface WorkerState {
   startedAt: number;
   endedAt?: number;
 }
+
+/**
+ * 限时旁注的存活时长。
+ *
+ * 10 秒的依据：读完一句话 + 确认"哦，这个工具之后不问了"足够；
+ * 再长就开始被当成对话内容的一部分。纯前端计时，不落盘 ——
+ * 历史/其他窗口里的同一条授权行不受影响（那是回溯记录，不是提示）。
+ */
+export const EPHEMERAL_NOTICE_MS = 10_000;
 
 export interface AgentRunState {
   traceId: string;
@@ -757,11 +778,27 @@ export function usePiRuntime(opts: {
              * 会话级授权只留一次：同一工具重复点「总是允许」不该刷出多行。
              * 只对授权行去重 —— 拒绝行走 count 合并（见 `mergeDenyNotes`），
              * 在这里按文本去重会让累计次数永远停在 1。
+             *
+             * 授权行是**即时反馈**（点掉审批卡的瞬间就传达完了），标成
+             * ephemeral 限时展示；拒绝行改了"模型做了什么"的记录，必须留痕。
              */
             ...made.filter(
               (n) => !(n.quiet && !n.deny && prev.some((p) => p.kind === "notice" && p.text === n.text)),
-            ),
+            ).map((n) => (n.quiet && !n.deny ? { ...n, ephemeral: true } : n)),
           ]);
+          /**
+           * 到点移除限时旁注。
+           *
+           * 按 id 过滤而不是按 ephemeral 标记过滤：定时器排队期间用户可能
+           * 又授权了别的工具（产生新的 ephemeral 块），它们各有自己的定时器，
+           * 这一只只收自己发出去的那条。
+           */
+          for (const n of made) {
+            if (!(n.quiet && !n.deny)) continue;
+            window.setTimeout(() => {
+              setBlocks((prev) => prev.filter((p) => p.id !== n.id));
+            }, EPHEMERAL_NOTICE_MS);
+          }
           return;
         }
 

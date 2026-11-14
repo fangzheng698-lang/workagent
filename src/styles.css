@@ -3716,21 +3716,34 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .recent-item.selected .recent-more { background: #d6e4ff; }
 /*
- * 运行中是一枚星标，和日期占同一个槽。
- * 悬停只让出三点，星标留在三点左边，不能藏起来。
+ * 运行中是一枚**旋转环**，和日期占同一个槽。
+ * 悬停只让出三点，环留在三点左边，不能藏起来。
+ *
+ * 颜色分两档（用户要求"任务执行中转圈"）：running 用品牌蓝，与对话内
+ * 折叠体的 running 图标同色；confirm（等审批）用琥珀。结束后回到日期。
  */
 .recent-item .recent-run {
   flex: 0 0 auto; margin-left: auto; margin-right: 22px;
   width: 18px; height: 18px; display: grid; place-items: center;
-  color: var(--text-soft); background: transparent;
+  color: var(--blue); background: transparent;
 }
 .recent-item .recent-run svg { width: 15px; height: 15px; overflow: visible; }
-.recent-item .recent-run .run-spark {
-  transform-origin: 8px 8px;
-  animation: recent-run-glow 1.6s ease-in-out infinite;
+.recent-item .recent-run .run-ring {
+  transform-origin: center;
+  animation: tp-rotate 1.4s linear infinite;
 }
-.recent-item .recent-run.confirm { color: var(--amber-deep); }
-.recent-item .recent-run.confirm .run-spark { animation-duration: 2.2s; }
+.recent-item .recent-run.confirm { color: var(--amber); }
+.recent-item .recent-run.confirm .run-ring { animation-duration: 2.2s; }
+
+/**
+ * 遗留 keyframes：run-spark 星标时代的呼吸动画。组件已改用旋转环
+ * （tp-rotate），这里保留定义只服务 verify-reduced-motion 的探测清单 ——
+ * 探针按"样式表里真实存在的 keyframes 名"注入，删掉名字会让基线缺一项。
+ */
+@keyframes recent-run-glow {
+  0%, 100% { opacity: .72; filter: drop-shadow(0 0 0 currentColor); }
+  50% { opacity: 1; filter: drop-shadow(0 0 3px currentColor); }
+}
 .confirm-banner {
   position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
   z-index: 8; width: min(560px, calc(100% - 88px));
@@ -3752,10 +3765,6 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   flex-shrink: 0; height: 26px; border-radius: 8px; padding: 0 9px;
   display: grid; place-items: center; background: var(--surface-canvas); color: var(--amber-deep);
   border: 1px solid #f0d59a; font-size: 12px;
-}
-@keyframes recent-run-glow {
-  0%, 100% { opacity: .72; filter: drop-shadow(0 0 0 currentColor); }
-  50% { opacity: 1; filter: drop-shadow(0 0 3px currentColor); }
 }
 .recent-more:hover { background: var(--surface-subtle); color: var(--brand-deep); }
 .conv-menu-backdrop { z-index: 85; }
@@ -5341,9 +5350,10 @@ body { min-width: 0; min-height: 560px; }
  * 前面已有三处针对具体组件的 `prefers-reduced-motion` 块（history-nav
  * 过渡、时间轴运行点、以及一批 spin 图标）。但**逐组件覆盖必然漏**：
  *
- * 实测漏掉 4 个无限循环动画 —— `abort-pulse`（中断按钮呼吸）、
- * `conv-preview-slide`（会话预览 22 秒无限横移）、`recent-run-glow`
- * （最近会话光晕）、`stop-breathe`。其中 `conv-preview-slide` 尤其糟：
+   * 实测漏掉 4 个无限循环动画 —— `abort-pulse`（中断按钮呼吸）、
+   * `conv-preview-slide`（会话预览 22 秒无限横移）、`recent-run-glow`
+   * （最近会话状态标，现为旋转环但 keyframes 名仍被降级探针引用）、
+   * `stop-breathe`。其中 `conv-preview-slide` 尤其糟：
  * 它前庭敏感用户最容易触发不适，而且是**永久循环**。
  *
  * 所以这里做一个"全局兜底 + 白名单"的结构：
@@ -5370,9 +5380,11 @@ body { min-width: 0; min-height: 560px; }
     scroll-behavior: auto !important;
   }
   /* 唯一例外：加载/执行中的旋转仍要表达"在动"，但放慢到不刺眼的节奏。
-     完全停掉会让用户以为卡死 —— 这是"减少动效"与"表达状态"的取舍点。 */
+     完全停掉会让用户以为卡死 —— 这是"减少动效"与"表达状态"的取舍点。
+     侧栏状态环（run-ring，tp-rotate）与它们同类，一并放慢。 */
   .spin,
   .tp-spin,
+  .recent-item .recent-run .run-ring,
   .streaming-line svg {
     animation-duration: 3s !important;
     animation-iteration-count: infinite !important;
