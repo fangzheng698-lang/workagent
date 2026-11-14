@@ -903,6 +903,28 @@ export function usePiRuntime(opts: {
           });
           return;
 
+        case "expert-grew":
+          /**
+           * 技能已经挂到专家。就地合并，专家页不用再拉一次设置。
+           * 设置镜像慢一拍时，卡片上的技能标签不会出现。
+           */
+          setSettings((prev) => {
+            if (!prev) return prev;
+            return {
+              ...prev,
+              agents: prev.agents.map((a) => a.id === e.expertId
+                ? { ...a, ownedSkills: e.ownedSkills }
+                : a),
+            };
+          });
+          setBlocks((prev) => [...closeOpenThinking(prev), {
+            id: nextId(),
+            kind: "notice",
+            at: Date.now(),
+            text: `技能「${e.skillName}」已挂到专家「${e.expertName}」。打开专家页即可看到，不用重新扫描。`,
+          }]);
+          return;
+
         case "error":
           setBlocks((prev) => [...closeOpenThinking(prev), { id: nextId(), kind: "error", at: Date.now(), text: e.message }]);
           setStreaming(false);
@@ -1496,6 +1518,25 @@ export function usePiRuntime(opts: {
         ? []
         : await b?.pendingApprovals().catch(() => []) ?? [];
       if (pending.length) {
+        /*
+         * 历史回填把没写完的工具画成 error。审批还在，那一轮不是失败。
+         * 按命令把最后一条对得上的工具改回 running，turnPhase 才不会标
+         * 「这一轮有失败」。对不上就不改，避免把真失败涂成还在跑。
+         */
+        setBlocks((prev) => {
+          const next = [...prev];
+          for (const a of pending) {
+            for (let i = next.length - 1; i >= 0; i -= 1) {
+              const row = next[i];
+              if (row.kind !== "tool" || !row.call) continue;
+              if (row.call.tool !== a.tool) continue;
+              if (row.call.arg !== a.command) continue;
+              next[i] = { ...row, call: { ...row.call, phase: "running", callId: a.id } };
+              break;
+            }
+          }
+          return next;
+        });
         setApprovals(pending.map((a) => ({
           id: a.id,
           tool: a.tool,
@@ -1535,8 +1576,13 @@ export function usePiRuntime(opts: {
    */
   const newConversation = useCallback((projectId?: string, /** 子对话继承的专家 id（可选，空 = 底座）。 */ agentId?: string) => {
     pendingNew.current = { projectId: projectId || undefined, agentId: agentId || undefined };
-    setBlocks([]);
-    setTurnEndedAt(null);
+    /*
+     * 只登记「下一条消息再新建」，不碰当前 runtime，也不清画面上的块和审批。
+     *
+     * 点「新建任务」并不切走主进程。清掉 blocks / approvals 之后，
+     * 顶部横幅点回来走的是同一条会话，不会重新拉卡 —— 卡没了，
+     * 这一轮又被画成失败。欢迎页自己不渲染这些块。
+     */
     return true;
   }, []);
 

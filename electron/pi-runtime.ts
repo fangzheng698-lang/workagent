@@ -322,6 +322,7 @@ import {
   type MemorySnapshot,
 } from "./plugins/enterprise/memory/memory-snapshot.js";
 import { decideSkillDraft, skillDraftNeedsCard, skillDraftNotice, type SkillDraft } from "./core/skill-draft.js";
+import { attachSkillToExpert, expertIdForGrowth, normalizeOwnedSkillName } from "./core/expert-growth.js";
 import { admitGeneratedSkill } from "./core/skill-admission.js";
 import { applySkillCuration, planSkillCuration, searchHistory } from "./core/skill-curation.js";
 import {
@@ -530,6 +531,13 @@ export type RuntimeEvent =
   | { type: "memory-updated"; applied: number; skipped: number }
   /** 技能草案。只通知，不表示已安装。preview 是步骤摘要，不是已写入的技能。 */
   | { type: "skill-draft"; action: "update" | "create"; name: string; reason: "repeat-success" | "user-correction"; preview: string }
+  /**
+   * 技能已挂到当前专家。
+   *
+   * 专家页靠这条热加载：不用等用户点「重新扫描」。
+   * file 是刚写入的 SKILL.md，ownedSkills 是挂上之后的完整名单。
+   */
+  | { type: "expert-grew"; expertId: string; expertName: string; skillName: string; file: string; ownedSkills: string[] }
   /** 会话内任务清单（模型通过 task_list 工具维护，UI 只渲染）。 */
   | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" | "paused" }>; revision: number }
   /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
@@ -670,6 +678,17 @@ export interface RuntimeOptions {
   skillWriteApproval?: boolean;
   /** 技能飞轮（ADR-0013 P1）。默认关：库满自动归档是替用户做决定，须显式开启。 */
   skillFlywheel?: { enabled: boolean; budget?: number };
+  /**
+   * 当前选中的专家，以及「会话 → 专家」绑定。
+   *
+   * 技能沉淀要知道挂给谁。只看 activeAgentId 会挂错：
+   * 用户在 A 会话里长出技能，切到 B 再回来，选中项可能已经是另一个专家。
+   * 绑定优先。两者都空 = 不挂，技能仍进公共库（和升级前一样）。
+   */
+  activeAgentId?: string;
+  conversationAgents?: Record<string, string>;
+  /** 成长写进设置。返回写盘后的专家名单，供事件带出 ownedSkills。 */
+  onExpertGrew?: (expertId: string, skillName: string) => { expertName: string; ownedSkills: string[] } | null;
   /**
    * 压缩后自动重读关键文件（默认开）。
    *
@@ -1653,6 +1672,20 @@ export class PiRuntime {
     this.emit = (e: RuntimeEvent) => {
       this.lastEventAt = Date.now();
       emit(e);
+    };
+  }
+
+  /**
+   * 切专家 / 保存设置后刷新归属。
+   *
+   * runtime 构造时抄进来的绑定会过期：用户中途召唤另一个专家，
+   * 不刷新的话下一份技能还挂在旧专家上。
+   */
+  setExpertGrowthContext(ctx: { activeAgentId?: string; conversationAgents?: Record<string, string> }): void {
+    this.opts = {
+      ...this.opts,
+      activeAgentId: ctx.activeAgentId ?? this.opts.activeAgentId,
+      conversationAgents: ctx.conversationAgents ?? this.opts.conversationAgents,
     };
   }
 
@@ -10351,7 +10384,57 @@ export class PiRuntime {
     if (isNewborn) this.skillSedimentNewborn.delete(resolved);
     this.turnSelfSedimented = true;
     void this.resourceLoader?.reload().catch(() => undefined);
+    if (tool === "write") this.bindSedimentedSkill(resolved, finalContent);
     return { ok: true, content: finalContent === content ? undefined : finalContent };
+  }
+
+  /**
+   * 刚落盘的技能挂到当前专家，并通知专家页。
+   *
+   * 失败只记日志：技能文件已经在，挂不上不能把这一轮写成失败。
+   * 名字以文件目录名为准，不用模型 frontmatter 里的展示名——
+   * 展示名常是中文，挂上去之后专家页对不上目录。
+   */
+  private bindSedimentedSkill(filePath: string, markdown: string): void {
+    try {
+      const skillName = normalizeOwnedSkillName(path.basename(path.dirname(filePath)));
+      if (!skillName) return;
+      const expertId = expertIdForGrowth(
+        this.opts.conversationAgents,
+        this.currentConversationId(),
+        this.opts.activeAgentId ?? "",
+      );
+      if (!expertId || !this.opts.onExpertGrew) return;
+      const tagged = this.tagSkillOwner(markdown, expertId);
+      if (tagged && tagged !== markdown) {
+        fs.writeFileSync(filePath, tagged, "utf-8");
+      }
+      const grew = this.opts.onExpertGrew(expertId, skillName);
+      if (!grew) return;
+      this.emit({
+        type: "expert-grew",
+        expertId,
+        expertName: grew.expertName,
+        skillName,
+        file: filePath,
+        ownedSkills: grew.ownedSkills,
+      });
+    } catch (e) {
+      console.warn(`[cerebro] 技能已写入，但没挂到专家：${(e as Error).message}`);
+    }
+  }
+
+  /** frontmatter 里记下归属。没有 frontmatter 就不改文件，避免把正文写坏。 */
+  private tagSkillOwner(markdown: string, expertId: string): string | null {
+    const id = String(expertId ?? "").trim();
+    if (!id || !markdown.startsWith("---")) return null;
+    const end = markdown.indexOf("\n---", 3);
+    if (end < 0) return null;
+    const head = markdown.slice(0, end);
+    if (/^x-cortex-expert:\s*/m.test(head)) {
+      return markdown.replace(/^x-cortex-expert:\s*.+$/m, `x-cortex-expert: ${id}`);
+    }
+    return `${head}\nx-cortex-expert: ${id}${markdown.slice(end)}`;
   }
 
   private locateAgentSkill(name: string):
@@ -10463,6 +10546,7 @@ export class PiRuntime {
     return [
       hint,
       "skill_manage 只签发路径和许可。SKILL.md 由你用 write 写到返回的路径，不要把占位符留在文件里。",
+      "写成功后这份技能会挂到当前专家，并出现在专家页。不要另建专家。",
       "一次性交付、探针回复、打开某个文件夹，不沉淀。事实写记忆，做法写技能。",
     ].join(" ");
   }
@@ -12901,6 +12985,39 @@ export class PiRuntime {
    * 多会话门禁要同时停住两条会话。等模型自己发起 bash 不稳定，
    * 而且不能为了测黄点真的去跑命令。这里只走发卡和状态标记。
    */
+  /**
+   * 测试用：把一份技能挂到当前专家。
+   *
+   * 走和 skill_manage 写成功后相同的 bindSedimentedSkill：写 SKILL.md、
+   * 打归属、调 onExpertGrew、发 expert-grew。不另造一条只改页面的路径。
+   * 没有绑定专家时和线上一样不挂，调用方能从 ok=false 看出来。
+   */
+  debugBindSkill(name: string): { ok: true; file: string; expertId: string } | { ok: false; error: string } {
+    const skillName = normalizeOwnedSkillName(name);
+    if (!skillName) return { ok: false, error: "技能名不能当目录" };
+    const expertId = expertIdForGrowth(
+      this.opts.conversationAgents,
+      this.currentConversationId(),
+      this.opts.activeAgentId ?? "",
+    );
+    if (!expertId) return { ok: false, error: "当前会话没有绑定专家，技能不会挂" };
+    const file = path.join(this.skillsRoot(), skillName, "SKILL.md");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const markdown = [
+      "---",
+      `name: ${skillName}`,
+      "description: 验证用技能，证明写成功后会挂到当前专家。",
+      "agent_created: true",
+      "---",
+      "",
+      "验证用。不要在真实任务里调用。",
+      "",
+    ].join("\n");
+    fs.writeFileSync(file, markdown, "utf-8");
+    this.bindSedimentedSkill(file, markdown);
+    return { ok: true, file, expertId };
+  }
+
   holdApproval(command: string): { id: string } {
     const id = `hold-${Date.now()}-${++this.toolSeq}`;
     this.emit({ type: "tool-start", callId: id, tool: "bash", arg: command });

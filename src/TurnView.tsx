@@ -95,6 +95,13 @@ export type TurnPhase = "failed" | "stopped" | "running" | "completed";
  */
 export function turnPhase(turn: TurnGroup, live: boolean, aborted: boolean): TurnPhase {
   if (live) return "running";
+  /*
+   * 还有工具停在 running（典型是审批还没点）就不是失败。
+   * 切走再回来时 streaming 会被清掉，中途的工具报错会把这一轮误标成
+   * 「这一轮有失败」。人还没拒绝，任务也没停。
+   */
+  const waiting = turn.body.some((b) => b.kind === "tool" && b.call?.phase === "running");
+  if (waiting) return "running";
   const hasFailure = turn.body.some(
     (b) => b.kind === "error"
       || (b.kind === "tool" && (b.call?.phase === "error" || Boolean(b.call?.blocked))),

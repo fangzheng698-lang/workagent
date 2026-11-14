@@ -54,6 +54,14 @@ export interface AgentPreset {
    * 写 `["coding"]` 实际等于 coding + general。
    */
   domains?: string[];
+  /**
+   * 这个专家自己长出来的技能（目录名）。
+   *
+   * 和 domains 不是一回事：domains 是「能看见哪一类公共技能」；
+   * ownedSkills 是「这次任务沉淀、只跟着这个专家走」的技能。
+   * 空 / 缺省 = 还没长出自己的技能，行为与升级前完全一样。
+   */
+  ownedSkills?: string[];
   /** 内置预设不可删除（可以改名/改工具集）。 */
   builtIn: boolean;
   tone: "blue" | "violet" | "green" | "amber";
@@ -482,6 +490,16 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
          */
         ...(Array.isArray(p.domains)
           ? { domains: p.domains.filter((d): d is string => typeof d === "string") }
+          : {}),
+        ...(Array.isArray(p.ownedSkills)
+          ? {
+              ownedSkills: [...new Set(
+                p.ownedSkills
+                  .filter((s): s is string => typeof s === "string")
+                  .map((s) => s.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, ""))
+                  .filter((s) => s.length >= 2),
+              )].slice(0, 80),
+            }
           : {}),
         builtIn: Boolean(p.builtIn),
         tone: ["blue", "violet", "green", "amber"].includes(p.tone) ? p.tone : "blue",

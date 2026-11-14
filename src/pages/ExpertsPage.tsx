@@ -359,6 +359,8 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
                     </div>
                     <div className="mkt-card-tags">
                       {tags.length ? tags.map((t) => <span key={t}>{t}</span>) : <span className="muted">未标技能域</span>}
+                      {(p.ownedSkills ?? []).slice(0, 3).map((name) => <span key={name}>{name}</span>)}
+                      {(p.ownedSkills ?? []).length > 3 && <span className="muted">+{p.ownedSkills!.length - 3}</span>}
                     </div>
                     <div className="mkt-card-foot">
                       <span title="本机绑定过该专家的会话数">
@@ -445,12 +447,22 @@ function ExpertsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void }
               {(detail.domains ?? []).map((d) => <span key={d}>{DOMAIN_LABEL[d] ?? d}</span>)}
               <span>{detail.trust === "full" ? "完全信任" : "部分信任"}</span>
               <span>{detail.tools.length} 个工具</span>
+              {(detail.ownedSkills ?? []).length > 0 && <span>{detail.ownedSkills!.length} 个自有技能</span>}
             </div>
             <div className="mkt-detail-stats">
               <div><b>{usage[detail.id] ?? 0}</b><small>本机使用</small></div>
               <div><b>{detail.tools.length}</b><small>工具</small></div>
-              <div><b>{(detail.domains ?? []).length}</b><small>技能域</small></div>
+              <div><b>{(detail.ownedSkills ?? []).length}</b><small>自有技能</small></div>
             </div>
+            {(detail.ownedSkills ?? []).length > 0 && (
+              <div className="mkt-detail-section">
+                <b><Sparkles size={13} /> 跟着这个专家的技能</b>
+                <div className="mkt-card-tags">
+                  {(detail.ownedSkills ?? []).map((name) => <span key={name}>{name}</span>)}
+                </div>
+                <small className="muted-text">任务里新沉淀的技能会挂在这里，并立刻出现，不用重新扫描。</small>
+              </div>
+            )}
             <div className="mkt-detail-section">
               <b><Sparkles size={13} /> 专家帮你做</b>
               {examplesOf(detail).map((ex) => (
@@ -1105,8 +1117,9 @@ function SkillsTab({ rt, notify }: { rt: Runtime; notify: (m: string) => void })
     setMoving(null);
   };
 
-  // 初次加载；技能/连接器都是低频配置，不需要轮询
-  useEffect(() => { void reload(); /* eslint-disable-line react-hooks/exhaustive-deps */ }, []);
+  // 初次加载。之后专家成长事件会改 settings，这里跟着刷新，不用等用户点重新扫描。
+  const ownedKey = (rt.settings?.agents ?? []).map((a) => (a.ownedSkills ?? []).join(",")).join("|");
+  useEffect(() => { void reload(); /* eslint-disable-line react-hooks/exhaustive-deps */ }, [ownedKey]);
 
   const removeSkill = async (skill: SkillInfo) => {
     if (!skill.removable) return;

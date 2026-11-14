@@ -2262,51 +2262,12 @@ export default function ChatPage({
         )}
 
         {/*
-          首页（空会话）也可能有审批卡：模型在上一轮发起的会话外路径
-          请求、或规则命中的确认，会话结束后卡仍挂着。isHome 提前
-          return 的分支此前漏挂 approval-dock —— 用户在首页根本看不到
-          还有一张卡在等（实测 2026-11-02：切页回来卡消失）。
+          首页不挂审批卡。
+          点「新建任务」只是离开正在等确认的那条会话，卡必须留在那条会话里。
+          归属提示由主区顶部的 confirm-banner 负责（App.tsx），
+          这里再画整张卡会盖住欢迎页（2026-11-13）。
+          任务圆同理：那是上一条会话的清单，不能跟到空白首页。
         */}
-        {/*
-          首页也要能看到任务圆。空会话时模型若已写下清单（或预览注入），
-          只挂在会话页会让圆凭空消失。审批在场时仍让位。
-        */}
-        {taskFloatVisible(rt.taskList) && !taskFloatYieldsToApproval(askedApprovals.length > 0 || !!rt.skillDraft) ? (
-          <div className="dock-anchor home-task-anchor">
-            <TaskFloat items={rt.taskList} onHold={(id, action) => void holdTask(id, action)} />
-          </div>
-        ) : null}
-
-        {askedApprovals.length > 0 || rt.skillDraft ? (
-          <div className="approval-dock" aria-label="待确认的操作">
-            {/*
-              首页（isHome）出现审批卡时必须有会话归属提示（2026-11-09
-              用户反馈："没看到会话，审批卡就出现了"）。卡是当前 runtime
-              的，首页时用户没有"我在哪条会话里"的视觉锚点 —— 侧栏此时
-              还没显示这条新会话，卡就像凭空冒出来的。
-            */}
-            {isHome && rt.settings?.conversationId ? (
-              <div className="approval-conv-hint">
-                会话 <code>{rt.settings.conversationId}</code> 正在执行中并等待你的确认
-              </div>
-            ) : null}
-            {rt.skillDraft ? (
-              <SkillDraftCard
-                draft={rt.skillDraft}
-                busy={rt.skillDraftBusy}
-                onConfirm={(confirmed) => void rt.confirmSkillDraft(confirmed)}
-              />
-            ) : null}
-            {askedApprovals.map((a) => (
-              <ApprovalCard
-                key={a.id}
-                req={a}
-                busy={rt.approvalBusy === a.id}
-                onDecide={(d) => void rt.decideApproval(a.id, d)}
-              />
-            ))}
-          </div>
-        ) : null}
 
         {composer}
 
@@ -2633,7 +2594,11 @@ export default function ChatPage({
         钉在输入框上方、滚动容器之外：往上翻不会把卡带走。
         多张卡各自倒计时，点了一张不等于另外几张也放行。
       */}
-      {askedApprovals.length > 0 || rt.skillDraft ? (
+      {/*
+        轨迹页不挂审批卡。trace-mode 藏了对话流，但 dock 还在文档流里，
+        卡会嵌进轨迹时间线（2026-11-13）。点「查看会话」回到对话再处理。
+      */}
+      {!traceViewConvId && (askedApprovals.length > 0 || rt.skillDraft) ? (
         <div className="approval-dock" aria-label="待确认的操作">
           {rt.skillDraft ? (
             <SkillDraftCard
