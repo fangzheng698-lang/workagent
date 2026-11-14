@@ -128,7 +128,15 @@ function collect(turns: TurnOrBlock[], opts: Required<Omit<SearchOptions, "limit
         text: t.answer.text ?? "",
       });
     }
-    for (const b of [...t.body, ...t.attached]) {
+    /**
+     * `trailing` 必须一起搜：答案之后才执行的命令，其报错同样属于这一轮。
+     * 漏掉它会让"搜得到命令、搜不到结果"变成静默的数据缺口。
+     *
+     * `?? []` 不是冗余：外部构造的 turn 对象（历史缓存、测试夹具）可能
+     * 早于 trailing 字段存在，展开 undefined 会让**整次搜索**抛错，
+     * 连提问和答案都搜不到 —— 代价远大于兼容一个可选字段。
+     */
+    for (const b of [...t.body, ...(t.trailing ?? []), ...t.attached]) {
       const entry = entryOf(b, opts);
       if (entry) out.push({ ...entry, turnId: t.turnId });
     }

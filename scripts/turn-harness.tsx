@@ -180,6 +180,33 @@ const CASES: Record<string, () => {
     ],
   }),
 
+  /**
+   * ★ 答案之后又发命令（截图里那个真实形态）。
+   *
+   * 旧分组把这条 python 命令塞进 `body`，于是它渲染在答案**上方** ——
+   * 用户看到"正在执行"压在"我先把第 2 步做完"上面，像因果倒置。
+   * 修好后它属于 `trailing`，必须出现在答案下方，且仍然显示"正在执行"。
+   */
+  "answer-then-tool": () => ({
+    blocks: [
+      user("u1", "把这份 PDF 转成文本", at(0)),
+      asst("a1", "我先把不需要审批的第 2 步做完，再检查 venv 里有没有 PDF 库。", at(1)),
+      tool("t1", "bash", "python - <<'EOF'", at(2), { phase: "running" }),
+    ],
+    live: true,
+  }),
+
+  /** 答案前后都有过程：两个折叠体并存，各自的工具不能串位。 */
+  "answer-between-tools": () => ({
+    blocks: [
+      user("u1", "查构建", at(0)),
+      think("k1", "先读配置", at(1)),
+      tool("t1", "read", "package.json", at(2), { result: "{}" }),
+      asst("a1", "配置没问题，我再跑一次构建确认。", at(3)),
+      tool("t2", "bash", "npm run build", at(4), { phase: "error", error: "EPIPE" }),
+    ],
+  }),
+
   /** showThinking=false：已完成的推理不渲染行，但仍算"有过程"。 */
   "thinking-off": () => ({
     blocks: [

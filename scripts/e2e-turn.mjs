@@ -12,7 +12,8 @@
  *
  * ## 验什么
  *
- *   · 一轮恰好一个折叠体，答案是**在折叠体外面**
+ *   · 常规轮次恰好一个折叠体，答案是**在折叠体外面**
+ *   · 答案之后又产生过程时，多出的折叠体必须画在答案**下方**（时序不倒置）
  *   · 折叠默认值（长轮次收起 / 短轮次展开 / 活跃轮次必展开）
  *   · 点击展开、收起，且状态稳定不自己弹回
  *   · 连续 edit 聚合成一组
@@ -57,6 +58,13 @@ execFileSync(
     "--format=esm",
     "--jsx=automatic",
     "--loader:.css=css",
+    /**
+     * `TurnView` 的身份行引入了熊图（src/assets/cortex-bear.png）。
+     * 门禁打包的是挂载页而不是 vite，esbuild 默认不认 .png —— 不加这条
+     * 会在打包阶段直接报 "No loader is configured for .png"，整个门禁
+     * 连页面都渲染不出来。用 dataurl 内联，不产生额外文件。
+     */
+    "--loader:.png=dataurl",
     "--define:process.env.NODE_ENV=\"production\"",
     `--outfile=${bundle}`,
   ],
@@ -449,6 +457,70 @@ const a11y = await page.evaluate(() => {
 check("折叠头是 button 且有 aria-expanded", a11y.isButton === true && a11y.hasAriaExpanded === true);
 check("折叠头用 aria-controls 指向内容区", a11y.hasAriaControls === true);
 check("会话容器 role=log", a11y.logRole === "log");
+
+/* ══════════ ⑫ 答案之后的过程：位置与状态（时间倒置回归） ══════════ */
+/**
+ * 这是「结论在下、正在执行在上」那张截图的真实形态：模型先说计划，
+ * 再发起命令。旧分组把命令塞进答案上方的 `body`，看起来像结果先于原因。
+ * 这里验的是 DOM 里的**真实先后顺序**，不是纯函数的中间态。
+ */
+await open("answer-then-tool");
+const later = await page.evaluate(() => {
+  const t = document.querySelector(".turn");
+  const answer = t?.querySelector(".message.assistant");
+  const late = t?.querySelector('[data-trailing="1"]');
+  const F = Node.DOCUMENT_POSITION_FOLLOWING;
+  return {
+    processCount: t?.querySelectorAll(".turn-process").length ?? 0,
+    hasAnswer: Boolean(answer),
+    hasTrailing: Boolean(late),
+    answerBeforeTrailing: Boolean(answer && late && (answer.compareDocumentPosition(late) & F)),
+    trailingText: late?.textContent?.replace(/\s+/g, " ").trim() ?? "",
+    trailingBodyText: late?.querySelector(".turn-process-body")?.textContent ?? "",
+    open: late?.classList.contains("open") ?? null,
+    phase: late
+      ? [...late.classList].filter((c) => ["running", "completed", "failed", "stopped"].includes(c))
+      : [],
+  };
+});
+check("★ 答案之后的工具独占一个过程段（不塞回答案上方）",
+  later.hasTrailing && later.processCount === 1, `count=${later.processCount}`);
+check("★ 后续段画在答案下方（真实时序，不再倒置）",
+  later.hasAnswer && later.answerBeforeTrailing, `answerBeforeTrailing=${later.answerBeforeTrailing}`);
+check("★ 后续段默认展开，且工具仍显示「正在执行」",
+  later.open === true && /正在执行/.test(later.trailingBodyText),
+  `open=${later.open} body=${later.trailingBodyText.slice(0, 80)}`);
+check("后续段状态是 running，不是已完成", later.phase.includes("running"), later.phase.join(","));
+check("后续段 header 说清这是后续动作", /后续正在执行/.test(later.trailingText), later.trailingText);
+
+await open("answer-between-tools");
+const both = await page.evaluate(() => {
+  const t = document.querySelector(".turn");
+  const procs = [...(t?.querySelectorAll(".turn-process") ?? [])];
+  const answer = t?.querySelector(".message.assistant");
+  const F = Node.DOCUMENT_POSITION_FOLLOWING;
+  return {
+    count: procs.length,
+    before: Boolean(procs[0] && answer && (procs[0].compareDocumentPosition(answer) & F)),
+    after: Boolean(procs[1] && answer && (answer.compareDocumentPosition(procs[1]) & F)),
+    firstText: procs[0]?.textContent ?? "",
+    secondText: procs[1]?.textContent ?? "",
+    open: procs.map((p) => p.classList.contains("open")),
+  };
+});
+check("★ 答案前后各一个折叠体，答案夹在中间",
+  both.count === 2 && both.before && both.after,
+  `count=${both.count} before=${both.before} after=${both.after}`);
+check("★ 两段的工具没串位（前段读配置、后段跑构建）",
+  /package.json/.test(both.firstText) && /npm run build/.test(both.secondText));
+
+/** 两段必须各有各的折叠状态：共用一个 disclosure key 会互相掰开/关掉。 */
+await page.locator('[data-trailing="1"] .turn-process-head').click();
+const afterToggle = await page.evaluate(() =>
+  [...document.querySelectorAll(".turn-process")].map((p) => p.classList.contains("open")));
+check("★ 折叠后续段不影响主过程段（独立折叠状态）",
+  afterToggle[0] === both.open[0] && afterToggle[1] !== both.open[1],
+  `before=${both.open.join(",")} after=${afterToggle.join(",")}`);
 
 await browser.close();
 

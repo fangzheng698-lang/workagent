@@ -1010,6 +1010,11 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
 }
 .turn-process.failed { border-left: 2px solid #f0c2c2; margin-left: 2px; }
 .turn-process.stopped { border-left: 2px solid #e8d3a8; margin-left: 2px; }
+/*
+ * 答案**之后**的过程段（见 turn-group.ts 的 trailing）。它紧跟在答案
+ * 的操作栏下面，留一点呼吸，别和「复制 / 重新生成 / 分支」挤成一团。
+ */
+.turn-process-later { margin-top: 4px; }
 
 .turn-process-head {
   display: flex; align-items: center; gap: 6px; width: 100%;
