@@ -1,19 +1,25 @@
 /**
- * 一轮对话的渲染：用户消息 + 过程折叠体 + 答案 + 附注。
+ * 一轮对话的渲染：用户消息 + 过程折叠体 + 答案 + 后续过程 + 附注。
  *
  * ## 形态
  *
  * ```
  * ┌ 你：帮我看看这个仓库的构建为什么失败
  * │
- * ├ ▸ 已完成 · 23s · 12 个工具          ← 折叠体 header（一轮一个）
+ * ├ ▸ 已完成 · 23s · 12 个工具          ← 折叠体 header（答案之前的过程）
  * │   ├ 思考过程 · 18 行
  * │   ├ 已读取 package.json
  * │   ├ 已执行 npm run build            ← 失败时这行带红点
  * │   └ …
  * │
- * └ 找到原因了：vite 的 safe-delete shim 拦了清 dist…
+ * ├ 找到原因了：vite 的 safe-delete shim 拦了清 dist…
+ * │
+ * └ ▸ 后续正在执行 · 1 个工具           ← 答案之后才发生的动作，画在下面
+ *     └ 正在执行 python - <<'EOF'
  * ```
+ *
+ * 后续段不是"第二轮"：它没有新的用户提问，仍属于同一轮，只是产生得
+ * 比答案晚。放在答案下方才不改变因果顺序。
  *
  * 折叠一次，就只剩问题 + 答案。想看过程再展开一次。这是本文件存在的全部理由。
  *
@@ -47,6 +53,7 @@ import {
   DEFAULT_DENSITY,
   normalizeDensity,
   planDensityGroups,
+  type DensityItem,
   type TranscriptDensity,
 } from "./density";
 import {
@@ -64,6 +71,7 @@ import {
 } from "./disclosure-choice";
 import {
   isLiveThinking,
+  turnProcessBlocks,
   turnStartsOpen,
   visibleStepCount,
   type TurnGroup,
@@ -100,9 +108,14 @@ export function turnPhase(turn: TurnGroup, live: boolean, aborted: boolean): Tur
    * 切走再回来时 streaming 会被清掉，中途的工具报错会把这一轮误标成
    * 「这一轮有失败」。人还没拒绝，任务也没停。
    */
-  const waiting = turn.body.some((b) => b.kind === "tool" && b.call?.phase === "running");
+  /**
+   * 必须连 `trailing` 一起判：答案之后又发起的工具还在跑时，整轮明明
+   * 没结束，只看 `body` 会得出「已完成」，与下方还在转的折叠体自相矛盾。
+   */
+  const process = turnProcessBlocks(turn);
+  const waiting = process.some((b) => b.kind === "tool" && b.call?.phase === "running");
   if (waiting) return "running";
-  const hasFailure = turn.body.some(
+  const hasFailure = process.some(
     (b) => b.kind === "error"
       || (b.kind === "tool" && (b.call?.phase === "error" || Boolean(b.call?.blocked))),
   );
@@ -119,6 +132,30 @@ function phaseLabel(phase: TurnPhase, thinking: boolean): string {
     case "stopped": return "已中止";
     case "running": return thinking ? "正在思考" : "正在处理";
     default: return "已完成";
+  }
+}
+
+/**
+ * 答案之后那段过程**自己**的状态。
+ *
+ * 整轮状态由 `turnPhase` 负责（它看 body + trailing 两段）。这里把
+ * trailing 单独当一轮来判，是为了让下方折叠体说出"后续正在执行"，
+ * 而不是和上方 header 重复报一遍整轮状态 —— 两处各说一套最容易
+ * 让用户读不出到底哪块还在动。
+ *
+ * `answer: null` 是刻意的：这批动作失败就该说失败，不该因为整轮
+ * 已经有答案就被 `turnPhase` 的「有答案 + 有工具失败 → completed」洗掉。
+ */
+function trailingPhase(turn: TurnGroup): TurnPhase {
+  return turnPhase({ ...turn, body: turn.trailing, answer: null }, false, false);
+}
+
+function trailingLabel(phase: TurnPhase): string {
+  switch (phase) {
+    case "failed": return "后续执行有问题";
+    case "stopped": return "后续已中止";
+    case "running": return "后续正在执行";
+    default: return "后续执行完成";
   }
 }
 
@@ -408,15 +445,41 @@ export function TurnView({
    * 且脏值不会让整个对话崩掉。
    */
   const mode = normalizeDensity(density ?? DEFAULT_DENSITY);
-  /** 本轮仍在思考（最后一段推理还在流）。 */
-  const thinkingNow = live && isLiveThinking(turn.body[turn.body.length - 1] ?? ({} as ChatBlock));
+  /**
+   * 两段的铺法都在这一层算好：`ProcessRows` 只负责把计划画出来。
+   * 这样密度计划只有一个来源，前后两段不会出现"一边聚合一边平铺"。
+   */
+  const bodyPlan = planDensityGroups(turn.body, mode);
+  const trailingPlan = planDensityGroups(turn.trailing, mode);
+  const process = turnProcessBlocks(turn);
+  /** 最后一段过程块可能是 trailing 里的 —— 别只盯着 body 的尾巴。 */
+  const thinkingNow = live && isLiveThinking(process[process.length - 1] ?? ({} as ChatBlock));
 
   const steps = visibleStepCount(turn.body, { showThinking, live });
   const automaticOpen = turnStartsOpen(steps, { live });
   const id = disclosureKey("turn", turn.turnId);
   const d = useDisclosure(id, automaticOpen, disclosure, onDisclosureChange);
 
-  const tools = turn.body.filter((b) => b.kind === "tool").length;
+  /**
+   * 后续段用**独立**的折叠 identity：和主体共用一个 key 会让「展开过程」
+   * 顺带把答案下面那段也打开（或反过来），而它们是两次不同的阅读意图。
+   * 默认展开条件带上「后续里还有工具在跑」—— 正在执行的动作不能因为
+   * 步数阈值被收起来，那正是用户最需要看见的一行。
+   */
+  const trailingSteps = visibleStepCount(turn.trailing, { showThinking, live });
+  const trailingRun = turn.trailing.some((b) => b.kind === "tool" && b.call?.phase === "running");
+  const trailingAutoOpen = turnStartsOpen(trailingSteps, { live: live || trailingRun });
+  const td = useDisclosure(
+    disclosureKey("turn-trailing", turn.turnId),
+    trailingAutoOpen,
+    disclosure,
+    onDisclosureChange,
+  );
+  const laterPhase = trailingPhase(turn);
+  const trailingTools = turn.trailing.filter((b) => b.kind === "tool").length;
+
+  /** 主 header 报整轮工具总数（含后续段），不能只报答案前那批。 */
+  const tools = process.filter((b) => b.kind === "tool").length;
   const elapsed = turnElapsed(turn, live);
 
   return (
@@ -477,36 +540,12 @@ export function TurnView({
               `useDensityGroups` 把这件事算成一个有序的渲染计划，
               避免在 JSX 里写三层嵌套条件。
             */}
-            {planDensityGroups(turn.body, mode).map((item) =>
-              item.kind === "detached-run" ? (
-                /* 命令优先模式：命令单独成行，视觉上比组内更醒目一点 */
-                <div className="tp-row tp-row-run" key={item.key} data-block-id={item.block.id}>
-                  <BlockView
-                    b={item.block}
-                    showThinking={showThinking}
-                    disclosure={disclosure}
-                    onDisclosureChange={onDisclosureChange}
-                  />
-                </div>
-              ) : item.kind === "edit-group" ? (
-                <div className="tp-row" key={item.key}>
-                  <EditGroupCard group={item.group} />
-                </div>
-              ) : (
-                <div
-                  className={`tp-row${item.block.kind === "thinking" && isLiveThinking(item.block) ? " tp-row-live" : ""}`}
-                  key={item.key}
-                  data-block-id={item.block.id}
-                >
-                  <BlockView
-                    b={item.block}
-                    showThinking={showThinking}
-                    disclosure={disclosure}
-                    onDisclosureChange={onDisclosureChange}
-                  />
-                </div>
-              ),
-            )}
+            <ProcessRows
+              items={bodyPlan}
+              showThinking={showThinking}
+              disclosure={disclosure}
+              onDisclosureChange={onDisclosureChange}
+            />
           </div>
         </section>
       ) : null}
@@ -533,6 +572,49 @@ export function TurnView({
           actions={actions}
           active={live}
         />
+      ) : null}
+
+      {/*
+        答案**之后**才发生的动作，必须画在答案下面。
+
+        这是修掉时间倒置的关键：旧逻辑把 turn 内所有过程块塞进同一个
+        `body`，而 `body` 固定渲染在答案上方 —— 于是「先说计划 → 再发命令」
+        会显示成命令在计划上面，用户读起来像是结果先于原因。现在这批块
+        走独立折叠体，位置与真实时序一致，且不与主折叠体共享展开状态。
+      */}
+      {trailingSteps > 0 ? (
+        <section
+          className={`turn-process turn-process-later ${laterPhase}${td.open ? " open" : ""}`}
+          data-trailing="1"
+        >
+          <button
+            className="turn-process-head"
+            aria-expanded={td.open}
+            aria-controls={`tp-later-${turn.turnId}`}
+            onClick={td.toggle}
+          >
+            <span className="tp-icon" aria-hidden>
+              {laterPhase === "failed" ? <AlertTriangle size={13} />
+                : laterPhase === "stopped" ? <Square size={11} />
+                  : laterPhase === "running" ? <RefreshCw size={12} className="tp-spin" />
+                    : <Check size={13} />}
+            </span>
+            <span className="tp-label">{trailingLabel(laterPhase)}</span>
+            {trailingTools > 0 ? <><span className="tp-sep">·</span><span className="tp-meta">{trailingTools} 个工具</span></> : null}
+            <span className="tp-caret" aria-hidden>
+              {td.open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            </span>
+          </button>
+
+          <div ref={td.bodyRef} className="turn-process-body" hidden={!td.open}>
+            <ProcessRows
+              items={trailingPlan}
+              showThinking={showThinking}
+              disclosure={disclosure}
+              onDisclosureChange={onDisclosureChange}
+            />
+          </div>
+        </section>
       ) : null}
 
       {/* 告警/旁注永不被折叠：藏起来等于让问题静默 */}
@@ -637,7 +719,8 @@ function MessageActionBar({
  * 到今天"比不显示更糟。
  */
 function turnElapsed(turn: TurnGroup, live: boolean): string {
-  const ats = [turn.user.at, ...turn.body.map((b) => b.at), turn.answer?.at ?? 0]
+  /** 后续段的时间戳也要算进去，否则"答完又跑了 30s"会被报成答完即止。 */
+  const ats = [turn.user.at, ...turnProcessBlocks(turn).map((b) => b.at), turn.answer?.at ?? 0]
     .filter((n) => typeof n === "number" && n > 0);
   if (ats.length < 2) return "";
   const start = Math.min(...ats);
@@ -653,6 +736,66 @@ export const TURN_HEADER_CONTRACT = {
   /** 明确禁止：回显当前命令（会把元数据挤出可视区）。 */
   forbidden: ["command", "arg"],
 } as const;
+
+/**
+ * 折叠体内部的铺法，主过程段（`body`）与后续过程段（`trailing`）共用。
+ *
+ * 过程内的铺法由展示密度决定（见 `density.ts`）：
+ *
+ *   · flat          → 完全按原序平铺，不做 edit 聚合
+ *   · command-first → 命令（bash/powershell）提到外层单独成行，其余仍按 edit 聚合
+ *   · fully-folded  → 全部按 edit 聚合（默认）
+ *
+ * `useDensityGroups` 把这件事算成一个有序的渲染计划，避免在 JSX 里写
+ * 三层嵌套条件。两段必须走同一套铺法，否则同一轮里答案前后的工具会
+ * 长得不一样，看起来像两种东西。
+ */
+function ProcessRows({
+  items,
+  showThinking,
+  disclosure,
+  onDisclosureChange,
+}: {
+  items: DensityItem[];
+  showThinking: boolean;
+  disclosure: DisclosureState;
+  onDisclosureChange: (updater: (prev: DisclosureState) => DisclosureState) => void;
+}) {
+  return (
+    <>
+      {items.map((item) =>
+        item.kind === "detached-run" ? (
+          /* 命令优先模式：命令单独成行，视觉上比组内更醒目一点 */
+          <div className="tp-row tp-row-run" key={item.key} data-block-id={item.block.id}>
+            <BlockView
+              b={item.block}
+              showThinking={showThinking}
+              disclosure={disclosure}
+              onDisclosureChange={onDisclosureChange}
+            />
+          </div>
+        ) : item.kind === "edit-group" ? (
+          <div className="tp-row" key={item.key}>
+            <EditGroupCard group={item.group} />
+          </div>
+        ) : (
+          <div
+            className={`tp-row${item.block.kind === "thinking" && isLiveThinking(item.block) ? " tp-row-live" : ""}`}
+            key={item.key}
+            data-block-id={item.block.id}
+          >
+            <BlockView
+              b={item.block}
+              showThinking={showThinking}
+              disclosure={disclosure}
+              onDisclosureChange={onDisclosureChange}
+            />
+          </div>
+        ),
+      )}
+    </>
+  );
+}
 
 /**
  * 编辑组卡片：标题 + 组内单行 + 实时状态。

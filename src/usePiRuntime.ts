@@ -18,6 +18,7 @@ import { DEFAULT_DENSITY, normalizeDensity, type TranscriptDensity } from "./den
 import { DEFAULT_POLICY, type SessionPolicy } from "./permission";
 import { approvalOutcomeBlocks } from "./approval-note";
 import { applyCompactionEvent } from "./compaction";
+import { settleRunningTools } from "./tool-settle";
 import { interpretSkillDraftConfirm } from "../electron/core/skill-draft.ts";
 import type { SkillDraftConfirmResult } from "../electron/core/skill-draft.ts";
 
@@ -784,25 +785,43 @@ export function usePiRuntime(opts: {
           }
           return;
 
-        /** bash 被真阻断 —— 必须看得见，否则用户以为命令跑了。 */
-        case "shell-blocked":
-          setBlocks((prev) => [
-            ...closeOpenThinking(prev),
-            {
-              id: nextId(),
-              kind: "tool",
-              at: Date.now(),
-              call: {
-                callId: `shell-${Date.now()}`,
-                tool: e.tool,
-                arg: e.command,
-                phase: "error",
-                blocked: { requested: e.command, reason: e.reason },
+        /**
+         * bash 被真阻断 —— 必须看得见，否则用户以为命令跑了。
+         *
+         * ★ 优先就地收敛 `tool-start` 建立的那条 running 块：一次调用
+         * 只该有一张卡片。原来无条件新建 error 块，旧块永远停在
+         * 「正在执行」；拒绝已落地、答案已生成，上面却还转着圈。
+         * 收敛规则与边界见 tool-settle.ts。
+         */
+        case "shell-blocked": {
+          setBlocks((prev) => {
+            const closed = closeOpenThinking(prev);
+            const settled = settleRunningTools(closed, {
+              tool: e.tool,
+              lastOnly: true,
+              reason: e.reason,
+            });
+            if (settled !== closed) return settled;
+            // 没有对应的 tool-start（工具被拦在启动前）也要显示出来
+            return [
+              ...closed,
+              {
+                id: nextId(),
+                kind: "tool",
+                at: Date.now(),
+                call: {
+                  callId: `shell-${Date.now()}`,
+                  tool: e.tool,
+                  arg: e.command,
+                  phase: "error",
+                  blocked: { requested: e.command, reason: e.reason },
+                },
               },
-            },
-          ]);
+            ];
+          });
           void refresh();
           return;
+        }
 
         case "path-rewritten":
           // 挂到最近一次同工具的调用上，让"改写"可见
@@ -924,6 +943,31 @@ export function usePiRuntime(opts: {
             text: `技能「${e.skillName}」已挂到专家「${e.expertName}」。打开专家页即可看到，不用重新扫描。`,
           }]);
           return;
+
+        /**
+         * agent 彻底停下（无自动重试 / 压缩 / 排队续跑）—— 收敛「假活」
+         * 的权威信号。主进程早已发出这条事件（pi-runtime.ts 的
+         * agent_settled），渲染层却一直没有 case，被 default 静默吞掉：
+         * 只要本轮因审批拒绝或断流漏了一条 tool-end，残留的 running
+         * 工具块就永远转圈，哪怕答案正文已经写完。
+         *
+         * 待决审批不是假活：卡还在等人点，工具块必须保持 running。
+         */
+        case "settled": {
+          if (approvalMeta.current.size > 0) return;
+          setStreaming(false);
+          setBlocks((prev) =>
+            closeOpenThinking(
+              settleRunningTools(prev, {
+                reason: e.aborted
+                  ? "本轮已中止，未收到工具执行结果。"
+                  : "本轮已结束，但未收到工具执行结果（审批被拒绝或事件中断），命令未执行。",
+              }),
+            ),
+          );
+          void refresh();
+          return;
+        }
 
         case "error":
           setBlocks((prev) => [...closeOpenThinking(prev), { id: nextId(), kind: "error", at: Date.now(), text: e.message }]);

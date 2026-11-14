@@ -63,6 +63,7 @@ import { appendInjectionEntry, JOURNAL_BLOCK_NAMES } from "./core/context-journa
 import { extractDiffStat } from "./core/diff-stat.js";
 import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./core/edit-feedback.js";
 import { repeatFailure, type RepeatCall } from "./core/repeat-guard.js";
+import { slowToolSample, toolEndTrace } from "./core/tool-end-trace.js";
 import { contextWindowForModel, customProviderFile, fallbackCatalog, fetchModelWindow, supportsReasoning, type ContextWindowSpec, type FallbackCatalog } from "./core/custom-provider.js";
 import {
   VIRTUAL_ROUTE_ID,
@@ -1111,8 +1112,6 @@ export class PiRuntime {
    * Pi 不把虚拟模型的失败消息交给 route()，不记这里，备用链永远看不到 503。
    */
   private noteRouteError: ((errorMessage: string) => void) | null = null;
-  /** 工具调用起始时间戳（callId → ms），用于算真实耗时。 */
-  private callStartedAt = new Map<string, number>();
   /** 智能体画像：真实注入系统提示，空串表示不注入。 */
   private persona = "";
   /**
@@ -2946,7 +2945,6 @@ export class PiRuntime {
         const tool = (e as { toolName?: string }).toolName ?? "unknown";
         const arg = summarizeArgs((e as { args?: unknown }).args);
         this.lastCallByTool.set(tool, callId);
-        this.callStartedAt.set(callId, Date.now());
         this.callArgs.set(callId, arg);
         const rawArgs = (e as { args?: unknown }).args;
         this.rawCallArgs.set(callId, rawArgs);
@@ -3060,16 +3058,30 @@ export class PiRuntime {
               : {};
           })(),
         });
-        // 证据链：真的落一行，含真实耗时
-        const started = callId ? this.callStartedAt.get(callId) : undefined;
-        this.appendTrace({
-          type: "tool",
-          tool,
+        /**
+         * 证据链：一次 `tool_execution_end` 最多落一行，且只在工具**真的
+         * 执行过**时落。判据是 SDK 的 `durationMs` —— 详见
+         * `core/tool-end-trace.ts` 的说明：审批拒绝 / 超时 / 守卫 / 截断
+         * 这些未执行路径 SDK 仍会补发 end 事件（UI 靠它收敛状态），但
+         * 不会带 durationMs。
+         *
+         * 以前这里用 `Date.now() - callStartedAt` 自算耗时，把 180s 的
+         * 审批等待记成"工具跑了 180 秒"，还让没执行的调用在
+         * `traceCountsByTool` 里算成一次；再叠加下面那个诊断监听，
+         * 一次被拦会写出 3 行 trace。现在未执行时只剩各阻断分支自己的
+         * `type: "blocked"` 一行。
+         *
+         * 注意：`this.emit({ type: "tool-end", ... })` 在上面照发，
+         * 渲染层收敛不依赖 trace。
+         */
+        const trace = toolEndTrace({
+          durationMs: (e as { durationMs?: unknown }).durationMs,
+          isError,
+          toolName: tool,
           // end 事件不带 args，取 start 时记下的摘要
           requested: (callId ? this.callArgs.get(callId) : "") ?? "",
-          ok: !isError,
-          durationMs: started ? Date.now() - started : undefined,
         });
+        if (trace) this.appendTrace(trace);
         const args = callId ? this.callArgs.get(callId) ?? "" : "";
         this.repeatCalls.push({ tool, args, failed: isError });
         this.repeatCalls = this.repeatCalls.slice(-12);
@@ -3816,45 +3828,30 @@ export class PiRuntime {
        * fail-open：压缩失败就把原始输入照常转发。
        */
       /**
-       * ★ 工具执行耗时 —— 之前完全不可观测。
+       * ★ 慢工具聚合统计（按工具名累计，回答"哪个工具一直很慢"）。
        *
-       * ## 为什么这条值得单独接
+       * ## 这里只做统计，不再写 trace
        *
-       * `tool_call` 只能看到"开始执行"，看不到"执行了多久"。于是
-       * "浏览器工具固定 30 秒开销"这类问题只能靠外部计时猜，而用户
-       * 反馈的"为什么这么慢"永远无法定位到具体工具。
+       * 证据链那一行由 `onEvent` 的 `case "tool_execution_end"` 统一落
+       * （含 requested 与 SDK 的 durationMs，慢/失败原因也合并进去了）。
+       * 以前这里另写一条 `type: "tool"`，同一个事件就变成两行；工具失败
+       * 或被拦时再叠上 `type: "blocked"`，一次调用最多三行，按工具聚合的
+       * 调用次数也跟着翻倍。现在一个事件一条记录，慢/失败的诊断信息不丢。
        *
-       * `tool_execution_end` 带 `durationMs`（monotonic clock 测的），
-       * 是这个盲区唯一的真实数据源。
-       *
-       * ## 只记慢的和失败的
-       *
-       * 每次都记会让 trace 变成噪音（一次任务几十次工具调用）。慢的
-       * （>5s）和失败的两类才有诊断价值。阈值取得偏高，因为 5 秒以内
-       * 的正常工具执行不值得占一条记录。
+       * `durationMs` 是 SDK 用 monotonic clock 测的真实执行耗时，**只有
+       * 真的跑过工具才有**。审批等待 / 阻断路径不带这个字段，自然不会
+       * 混进慢工具统计 —— 这正是 3823 那条旧注释声称"SDK durationMs 是
+       * 唯一真实数据源"应该兑现的样子。
        */
       pi.on("tool_execution_end", (event) => {
-        const ms = typeof event.durationMs === "number" ? event.durationMs : null;
-        const slow = ms !== null && ms > 5000;
-        if (!slow && !event.isError) return;
-        this.appendTrace({
-          type: "tool",
-          tool: event.toolName,
-          requested: "",
-          ok: !event.isError,
-          reason:
-            `${event.isError ? "失败" : "完成"}` +
-            (ms !== null ? `，耗时 ${(ms / 1000).toFixed(1)}s` : "（无耗时数据）"),
+        const ms = slowToolSample(event.durationMs);
+        if (ms === null) return;
+        const prev = this.slowToolStats.get(event.toolName) ?? { count: 0, totalMs: 0, maxMs: 0 };
+        this.slowToolStats.set(event.toolName, {
+          count: prev.count + 1,
+          totalMs: prev.totalMs + ms,
+          maxMs: Math.max(prev.maxMs, ms),
         });
-        /* 慢工具记进按工具聚合，供"哪个工具一直很慢"的统计 */
-        if (slow) {
-          const prev = this.slowToolStats.get(event.toolName) ?? { count: 0, totalMs: 0, maxMs: 0 };
-          this.slowToolStats.set(event.toolName, {
-            count: prev.count + 1,
-            totalMs: prev.totalMs + (ms as number),
-            maxMs: Math.max(prev.maxMs, ms as number),
-          });
-        }
       });
 
       /**
@@ -4655,7 +4652,6 @@ export class PiRuntime {
 
     // action === "approve"
     const cmd = summarizeArgs(input) || "(无参数)";
-    this.callStartedAt.set(`shell:${tool}`, Date.now());
     const id = callId || `gate-${Date.now()}-${++this.toolSeq}`;
 
     /**

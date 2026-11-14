@@ -57,6 +57,7 @@ const turn = (id, q, a) => ({
   user: { id: `u-${id}`, text: q },
   answer: { id: `a-${id}`, kind: "assistant", text: a },
   body: [],
+  trailing: [],
   attached: [],
 });
 const toolBlock = (id, arg, result, error) => ({
@@ -92,6 +93,21 @@ check("★ 工具结果里的报错也能搜到（build failed）", () => {
 check("★ 提问文本可搜", () => {
   const hits = searchConversation(data, "代理");
   assert.ok(hits.some((h) => h.where === "question"), "应命中提问");
+});
+
+/**
+ * 答案之后产生的工具（turn-group 的 `trailing`）同样要能被搜到。
+ * 只遍历 body 会让"答完又跑的那条命令"在会话搜索里凭空消失。
+ */
+const trailingTurn = turn("t9", "查 PDF 库", "我再确认一下");
+trailingTurn.trailing = [{
+  id: "tr1", kind: "tool",
+  call: { tool: "bash", arg: "python check.py", result: "ModuleNotFoundError: fitz", error: "" },
+}];
+check("★ trailing 里的工具结果也能搜到（不只是 body）", () => {
+  const hits = searchConversation([trailingTurn], "ModuleNotFoundError");
+  assert.ok(hits.some((h) => h.where === "tool" && h.blockId === "tr1"),
+    `应命中后续过程里的工具，实际 ${JSON.stringify(hits.map((h) => h.where))}`);
 });
 
 /* ════════ ③ 思考默认不搜，开关打开才搜 ════════ */

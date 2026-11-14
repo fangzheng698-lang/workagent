@@ -7,9 +7,19 @@
  * 全部平铺，答案被顶到十几屏之后。用户读到的不是"它做了什么、答了什么"，
  * 而是一份没有边界的流水账。
  *
- * 这里把"一次用户提问"建模成 turn：**一个过程折叠体 + 一个答案**。
+ * 这里把"一次用户提问"建模成 turn：**过程（答案前）+ 答案 + 过程（答案后）**。
  * 过程（思考/工具/压缩/多 Agent 进度）收进折叠体，答案留在外面 ——
  * 折叠一次就只剩想看的结论。
+ *
+ * ## 答案之后还会产生过程块（这里修掉过一个真缺陷）
+ *
+ * 模型完全可能「先说一段计划 → 再发命令」，甚至答完了又补一次工具调用。
+ * 旧实现把 turn 内**除答案外的所有过程块**塞进同一个 `body`，而 `body`
+ * 固定渲染在答案上方，于是后发生的命令被画到了先说的那段话**上面**——
+ * 时间倒置，用户读起来像"先干了活才说要干什么"。
+ *
+ * 所以 `body` 现在只装答案**之前**的过程，答案之后的进 `trailing`，由
+ * `TurnView` 渲染在答案下方。分段而不是重排：两段内部都保持原始顺序。
  *
  * ## 为什么在渲染层分组，而不是让主进程发 turn-start
  *
@@ -57,19 +67,38 @@ export type TurnGroup = {
   /** 答案：turn 内最后一个有正文的 assistant 块。它永远在折叠体外面。 */
   answer: ChatBlock | null;
   /**
-   * 折叠体的内容，**保持原始顺序**：思考、工具、过程性正文、压缩、多 Agent。
+   * **答案之前**的过程块，**保持原始顺序**：思考、工具、过程性正文、多 Agent。
    *
    * 顺序是叙事的一部分。把它们按类型分成几个数组会让"先想了什么、
    * 再查了什么、然后说了什么"这个因果链断掉。
    */
   body: ChatBlock[];
-  /** 永远可见的告警/旁注，按序，排在折叠体之后。 */
+  /**
+   * **答案之后**才产生的过程块，保持原始顺序，渲染在答案**下方**。
+   *
+   * 空数组是绝大多数轮次的常态：模型通常答完就结束。只有"先说计划再发
+   * 命令""答完又补一次工具"这两种真实形态才非空。没有答案时恒为空 ——
+   * 纯工具轮次的所有过程仍归 `body`，保持"失败不能被藏"的既有形态。
+   */
+  trailing: ChatBlock[];
+  /** 永远可见的告警/旁注，按序，排在折叠体与答案之后。 */
   attached: ChatBlock[];
 };
 
 export type TurnOrBlock =
   | TurnGroup
   | { kind: "block"; key: string; block: ChatBlock };
+
+/**
+ * 一轮里**所有**过程块，按真实时间顺序（答案前 + 答案后）。
+ *
+ * 状态判定、工具计数、耗时、搜索都必须走这里，不能只读 `body` ——
+ * 否则答案之后还在跑的工具会被漏掉，界面又变回「上面显示已完成、
+ * 下面还在转」，或者搜不到答案之后那条命令的报错。
+ */
+export function turnProcessBlocks(turn: TurnGroup): ChatBlock[] {
+  return [...turn.body, ...turn.trailing];
+}
 
 /** 一条 assistant 块是否算"有正文"。空文本块不参与答案竞争。 */
 function hasText(b: ChatBlock): boolean {
@@ -146,30 +175,43 @@ function buildTurn(user: ChatBlock, rest: ChatBlock[]): TurnGroup {
    * 这一条也保证了"纯工具轮次"不会凭空造出答案 —— 没有正文就没有 answer，
    * 折叠体的 header 会带着状态继续可见（失败/待办不能被藏）。
    */
-  let answer: ChatBlock | null = null;
+  let answerIndex = -1;
   for (let i = rest.length - 1; i >= 0; i -= 1) {
     const b = rest[i];
     if (b.kind === "assistant" && hasText(b)) {
-      answer = b;
+      answerIndex = i;
       break;
     }
   }
+  /**
+   * 记**下标**而不是块引用：答案之后的过程块要靠"位置在答案之后"来判定。
+   * 只记引用的话，遍历时无法区分前后，时间倒置就修不掉。
+   */
+  const answer = answerIndex >= 0 ? rest[answerIndex] : null;
 
   const body: ChatBlock[] = [];
+  const trailing: ChatBlock[] = [];
   const attached: ChatBlock[] = [];
-  for (const b of rest) {
-    if (b === answer) continue;
+  for (let i = 0; i < rest.length; i += 1) {
+    const b = rest[i];
+    if (i === answerIndex) continue;
     if (ALWAYS_VISIBLE_KINDS.has(b.kind)) {
+      /**
+       * 告警/旁注仍统一走 attached（渲染在答案之后），既不折叠，也不会
+       * 被挪回答案上方。代价是同一段里 notice 与 tool 的相对位置会被
+       * 汇总重排 —— 拒绝旁注本来就该按轮汇总，见下面的 mergeDenyNotes。
+       */
       attached.push(b);
       continue;
     }
     /**
-     * 空文本 assistant 块（历史里纯 toolCall 轮次的产物）不进 body：
+     * 空文本 assistant 块（历史里纯 toolCall 轮次的产物）不进任何过程段：
      * 它渲染出来是一个只有边框的空壳，既不算过程也不算答案。
      */
     if (b.kind === "assistant" && !hasText(b)) continue;
     if (PROCESS_KINDS.has(b.kind) || b.kind === "assistant") {
-      body.push(b);
+      const afterAnswer = answerIndex >= 0 && i > answerIndex;
+      (afterAnswer ? trailing : body).push(b);
       continue;
     }
     // 兜底：意料之外的块类型不丢，归为附注
@@ -183,6 +225,7 @@ function buildTurn(user: ChatBlock, rest: ChatBlock[]): TurnGroup {
     user,
     answer,
     body,
+    trailing,
     /**
      * 附注在这里合并连续拒绝。
      *
