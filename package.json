@@ -68,6 +68,7 @@
     "verify:continuity": "node scripts/verify-continuity.mjs",
     "verify:editgroup": "node scripts/verify-edit-group.mjs",
     "verify:approval": "node scripts/verify-approval.mjs",
+    "verify:runring": "node scripts/verify-sidebar-run-ring.mjs",
     "verify:agents": "node scripts/verify-agent-core.mjs",
     "verify:agentrun": "node scripts/verify-agent-runner.mjs",
     "verify:agentboundary": "node scripts/verify-agent-boundary.mjs",
