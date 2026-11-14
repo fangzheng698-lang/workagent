@@ -3783,7 +3783,8 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   height: 26px; border: 0; border-radius: 7px; padding: 0 8px;
   background: var(--surface-subtle); color: var(--brand-deep); font-size: 12px;
 }
-.batch-bar button.danger { background: var(--surface-subtle); color: var(--text-muted); }
+.batch-bar button.danger { background: var(--surface-subtle); color: var(--red-deep); }
+.batch-bar button.danger:hover:not(:disabled) { background: var(--red-soft); }
 .batch-bar button:disabled { color: var(--text-soft); background: var(--surface-canvas); }
 .recent-item.batched { background: var(--surface-canvas); }
 .recent-item input[type="checkbox"] { margin: 0 2px 0 0; }
@@ -3792,11 +3793,22 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   display: flex; align-items: center; gap: 8px; padding: 0 8px;
   border-radius: 8px; color: var(--text-strong); font-size: 13px; text-align: left;
 }
-.conv-more-menu button:hover:not(:disabled) { background: var(--surface-canvas); }
+/* hover 必须比菜单底色深一档：两者都用 surface-canvas 时悬停完全看不出反馈。 */
+.conv-more-menu button:hover:not(:disabled) { background: var(--surface-subtle); }
 .conv-more-menu button:disabled,
 .conv-more-menu button.disabled { color: var(--text-soft); cursor: not-allowed; }
-.conv-more-menu button.danger { color: var(--text-muted); }
-.conv-more-menu button.danger.armed { background: var(--surface-subtle); }
+/*
+ * 删除项对齐 WorkBuddy「删除任务」：红字 + 红图标 + 浅红悬停底。
+ * 图标是 lucide 的 currentColor，改按钮 color 就会一起变红。
+ * 这里必须写语义变量而非 #d15f66 字面值：主题令牌化脚本只替换字面色值，
+ * 硬编码红会因彩度 0.545 未过 0.55 门槛被误归到 text-muted（11-12 的回归）。
+ */
+.conv-more-menu button.danger { color: var(--red-deep); }
+.conv-more-menu button.danger:hover:not(:disabled) { background: var(--red-soft); }
+.conv-more-menu button.danger.armed {
+  background: var(--red-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 40%, transparent);
+}
 .conv-more-sep { height: 1px; margin: 4px 6px; background: var(--surface-subtle); }
 
 /* 固定标记：常驻小图标（不只是悬停才看见）——钉住的状态要一眼可辨 */
