@@ -614,6 +614,19 @@ export type RuntimeEvent =
    * 模型早就停了的假活（用户等了半分钟，其实结果早就到了）。
    */
   | { type: "settled"; aborted: boolean }
+  /**
+   * Pi SDK steering / followUp 队列快照（与 src/bridge.ts 一一对应）。
+   *
+   * SDK 的 `queue_update` 带的是完整队列文本数组；这里额外算出 `resolved`
+   * —— 从上次快照中消失的那些句子，即刚被注入当前轮、真正生效的插话。
+   * 渲染层据此给「待送达」项一个确定的终态，而不是靠计时器猜。
+   */
+  | {
+      type: "queue-update";
+      steering: string[];
+      followUp: string[];
+      resolved: Array<{ text: string; outcome: "delivered" | "handled" }>;
+    }
   | { type: "tool-start"; callId: string; tool: string; arg: string }
   | {
       type: "tool-end";
@@ -1149,6 +1162,16 @@ export class PiRuntime {
   private securityCfg: SecurityConfig;
   private toolSeq = 0;
   private lastCallByTool = new Map<string, string>();
+  /**
+   * 上一次 `queue_update` 里的 steering 文本快照。
+   *
+   * SDK 只给"当前完整队列"，不给"谁被消费了"。要判断某条插话是否真的
+   * 送达，只能比较前后两份快照的差集。用多重集而不是 `includes`：用户
+   * 连发两句一模一样的话时，计数差才不会把它们误判成同一条。
+   */
+  private lastSteering: string[] = [];
+  /** 同上，followUp 队列快照（Cortex 目前不主动用，但回推给 UI 不能丢）。 */
+  private lastFollowUp: string[] = [];
   /**
    * callId → 该次调用的参数摘要。
    *
@@ -2958,6 +2981,46 @@ export class PiRuntime {
     return { ok: true, workspace: ws };
   }
 
+  /* ─────────────────── 队列快照 ─────────────────── */
+
+  /**
+   * 前后两份队列快照的差集（多重集）。
+   *
+   * 用户连发两句完全相同的话时，朴素 `includes` 会把两句当成一句，
+   * 于是第二句明明送达了却被永远留在"待送达"。按计数配对才正确。
+   */
+  private diffSteering(next: string[]): string[] {
+    const counts = new Map<string, number>();
+    for (const t of next) counts.set(t, (counts.get(t) ?? 0) + 1);
+    const removed: string[] = [];
+    for (const t of this.lastSteering) {
+      const n = counts.get(t) ?? 0;
+      if (n > 0) counts.set(t, n - 1);
+      else removed.push(t);
+    }
+    return removed;
+  }
+
+  /**
+   * 清空 SDK 里的未送达插话，返回取回的原文。
+   *
+   * ⚠️ 必须**先**把本地快照置空再调 clearQueue：SDK 会在 clearQueue 内
+   * 同步发 `queue_update`，若那时 lastSteering 还有值，diff 会把这些
+   * 被撤回的句子误判成"已送达"，界面上就出现一条根本没进过模型的
+   * 用户气泡。渲染层改用返回的原文把它们标成 cancelled。
+   */
+  private drainSteerQueue(): string[] {
+    this.lastSteering = [];
+    this.lastFollowUp = [];
+    const cleared = this.session?.clearQueue?.() ?? { steering: [], followUp: [] };
+    return [...(cleared.steering ?? []), ...(cleared.followUp ?? [])];
+  }
+
+  /** 撤回全部未送达插话（不停止当前轮），原文交给调用方回填输入框。 */
+  clearSteerQueue(): string[] {
+    return this.drainSteerQueue();
+  }
+
   /* ─────────────────── 事件归一 ─────────────────── */
 
   private onEvent(e: AgentSessionEvent) {
@@ -3173,6 +3236,28 @@ export class PiRuntime {
         }
         this.pushContext();
         this.pushSnapshot();
+        return;
+      }
+
+      /**
+       * 队列变化 —— 唯一能证明「插话真的送达」的信号。
+       *
+       * Pi SDK 在入队 / 注入 / clearQueue 时都发这条，字段是**完整队列**
+       * （string[]）而不是增量。这里降维成 UI 需要的三样：当前仍待送达、
+       * 当前 followUp、以及这一拍从队列里消失（= 刚被注入当前轮）的句子。
+       *
+       * 之前这里被当成"没有信息量的噪声"直接丢掉，结果界面只剩一句
+       * 「已插入当前这一轮」的 toast，用户看不到内容、时刻和生效结果。
+       */
+      case "queue_update": {
+        const q = e as unknown as { steering?: readonly string[]; followUp?: readonly string[] };
+        const steering = [...(q.steering ?? [])];
+        const followUp = [...(q.followUp ?? [])];
+        const resolved = this.diffSteering(steering)
+          .map((text) => ({ text, outcome: "delivered" as const }));
+        this.lastSteering = steering;
+        this.lastFollowUp = followUp;
+        this.emit({ type: "queue-update", steering, followUp, resolved });
         return;
       }
 
@@ -13003,7 +13088,13 @@ export class PiRuntime {
     if (!this.session) return { ok: false, error: "Pi Runtime 未启动" };
     try {
       this.session.setThinkingLevel(level as ThinkingLevel);
-      return { ok: true, level };
+      /**
+       * 回执必须报**真正生效**的档位，不能回显请求值。
+       * SDK 会按当前模型的可用档位 clamp：桩模型/不支持细档的模型请求
+       * minimal 时实际落到 low，旧实现却让界面提示「本会话思考档位：minimal」，
+       * 用户以为切了档，读回来还是 low。这里直接读 session 的生效值。
+       */
+      return { ok: true, level: this.session.thinkingLevel ?? level };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
@@ -13017,7 +13108,10 @@ export class PiRuntime {
    * 执行中插话。空闲时不要走这里 —— steer 是「当前这轮工具跑完后插入」，
    * 空闲时调用会排队但不会自己开一轮。空闲请继续用 prompt()。
    */
-  async steer(text: string): Promise<{ ok: true; queued: boolean } | { ok: false; error: string }> {
+  async steer(text: string): Promise<
+    | { ok: true; queued: boolean; disposition: "queued" | "handled" }
+    | { ok: false; error: string }
+  > {
     const body = text.trim();
     if (!body) return { ok: false, error: "插话不能为空" };
     if (!this.session) return { ok: false, error: "Pi Runtime 未启动" };
@@ -13025,16 +13119,37 @@ export class PiRuntime {
       return { ok: false, error: "当前没有正在执行的轮次，请直接发送" };
     }
     const disposition = await this.session.steer(body);
-    return { ok: true, queued: disposition === "queued" };
+    if (disposition === "handled") {
+      /**
+       * 被 input handler 消费的消息不会进 steering 队列，也就不会有后续的
+       * "从队列消失"事件。这里必须主动给一个终态，否则界面上的待送达项
+       * 会永远挂着（WorkBuddy 的 sendNow 同样对 handled/steered 分别收口）。
+       */
+      this.emit({
+        type: "queue-update",
+        steering: [...this.lastSteering],
+        followUp: [...this.lastFollowUp],
+        resolved: [{ text: body, outcome: "handled" }],
+      });
+    }
+    return { ok: true, queued: disposition === "queued", disposition };
   }
 
-  async abort(): Promise<void> {
+  /** 返回被清掉的未送达插话原文：调用方必须回填，否则用户内容凭空消失。 */
+  async abort(): Promise<string[]> {
     this.turnAborted = true;
     this.stepHold = null;
     this.stepHoldTaskId = "";
     this.taskLive = false;
     writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "done");
+    /**
+     * SDK 文档原文：「abort continues queued messages when they remain in
+     * the session」。不清队列就中止，插话会留到下一轮突然生效，界面上
+     * 却什么都没有 —— 这就是"幽灵消息"。停止必须把它们取回来。
+     */
+    const restored = this.drainSteerQueue();
     await this.session?.abort();
+    return restored;
   }
 
   /** 黄点只表示此刻真有弹窗在等。没有待确认就不是黄。 */

@@ -159,8 +159,17 @@ try {
 
   const reqCountAtStop = requests.length;
   await page.locator(".send-button.stop").click();
+  /**
+   * 按「可点的中止按钮消失」判定，而不是「类名消失」。
+   *
+   * ChatPage 在 `mode === "agents" && agentsBusy && !streaming` 时渲染的是
+   * `<span class="send-button stop" title="多 Agent 执行中，当前不能中途停止">`
+   * ——类名与中止按钮完全一样，但它是 span、点不动。ADR-0017 后每会话独立
+   * 宿主，"多 Agent 执行中"指示更常驻，只用 querySelector 判 null 会永远等不到。
+   */
   const stopped = await page.waitForFunction(
-    () => document.querySelector(".send-button.stop") == null,
+    () => [...document.querySelectorAll(".send-button.stop")]
+      .every((el) => el.tagName !== "BUTTON"),
     null, { timeout: 15000 },
   ).then(() => true).catch(() => false);
   check("停止按钮真的停下了本轮", stopped);
