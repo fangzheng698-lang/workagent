@@ -63,6 +63,9 @@ const check = (label, ok, extra = "") => {
   check("视频标注为「抽帧」", mod.attachmentNote("/x/a.mp4").includes("抽帧"));
   check("普通文本不额外标注", mod.attachmentNote("/x/a.txt") === "");
   check("隐藏文件不误判扩展名", mod.extOf("/x/.env") === "");
+  check("pdf 角标是 PDF", mod.attachmentKind("/x/a.pdf") === "PDF");
+  check("目录角标优先于扩展名", mod.attachmentKind("/x/notes.md", true) === "DIR");
+  check("未知扩展名取前四位大写", mod.attachmentKind("/x/a.sketch") === "SKET");
   check("未知类型 isDir 缺省时不猜目录", mod.attachmentNote("/x/noext") === "");
 
   const list = mod.formatAttachmentList([{ path: "/x/a.txt" }, { path: "/x/d", isDir: true }]);

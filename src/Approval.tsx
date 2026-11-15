@@ -98,29 +98,29 @@ export function ApprovalCard({
   const isFileTool = req.external || /^(read|write|edit|ls|find|grep)$/i.test(req.tool);
   const filePath = isFileTool && !req.target.includes(" ") ? req.target : null;
 
+  /*
+   * 第二行只留一句，把「为什么要你点」说完。风险细节（会话外、内层调用、
+   * 命中哪条规则）挪到命令框的脚注，不跟标题抢同一行——标题行要能在
+   * 不读完说明的情况下做决定。
+   */
+  const subtitle = req.external
+    ? "这条会直接作用在会话目录之外的真实文件上"
+    : req.parentToolCallId
+      ? "这是脚本里的内层调用，不是模型直接调的"
+      : "这条不受会话目录约束，可触达本机任意路径";
+
   return (
     <div className={`approval-card${urgent ? " urgent" : ""}${expired ? " expired" : ""}`} role="alertdialog" aria-label="命令执行审批">
       <div className="approval-head">
-        <span className="approval-ic"><AlertTriangle size={16} /></span>
+        <span className="approval-ic"><AlertTriangle size={15} /></span>
         <div className="approval-head-main">
           <b className="approval-title">{title}</b>
-          {req.parentToolCallId ? (
-            <span>
-              这是脚本里的内层调用，不是模型直接调的 <b>{req.tool}</b>。
-              父调用 <b>{req.parentToolCallId}</b>。脚本可以一次发出多次写操作。
-            </span>
-          ) : req.external ? (
-            <span>
-              模型想用 <b>{req.tool}</b> 访问<b>会话目录之外</b>的路径。
-              它会直接作用在你本机的真实文件上（可能是读、写或删除）。
-            </span>
-          ) : req.matchedRule ? (
-            <span>命中规则 <code className="approval-rule">{req.matchedRule}</code></span>
-          ) : (
-            <span>模型想执行一条 {req.tool} 命令。它不受会话目录约束，可触达本机任意路径。</span>
-          )}
+          <span>{subtitle}</span>
         </div>
-        {/* 右上角「查看拦截规则」：跳到设置→安全中心的规则编辑区（WorkBuddy 同位） */}
+        {remain != null && !expired ? (
+          <b className={`approval-clock${urgent ? " urgent" : ""}`} title="超时将自动拒绝">{formatRemain(remain)}</b>
+        ) : null}
+        {/* 右上角「查看拦截规则」：跳到设置→安全中心的规则编辑区 */}
         <button
           className="approval-rules-link"
           title="查看与编辑拦截/询问规则"
@@ -132,40 +132,41 @@ export function ApprovalCard({
         </button>
       </div>
 
-      {filePath ? (
-        <>
-          <div className="approval-kv"><span>文件：</span><code>{filePath}</code></div>
-          <div className="approval-kv"><span>当前命令：</span><code>{req.target}</code></div>
-        </>
-      ) : (
-        <div className="approval-cmd">
-          {req.external ? <FolderOpen size={13} /> : <Terminal size={13} />}
+      <div className="approval-cmd">
+        <div className="approval-cmd-row">
+          {req.external || filePath ? <FolderOpen size={13} /> : <Terminal size={13} />}
           <code>{req.target}</code>
         </div>
-      )}
+        {req.matchedRule || req.parentToolCallId ? (
+          <div className="approval-cmd-meta">
+            {req.matchedRule ? <><span>命中规则</span><code className="approval-rule">{req.matchedRule}</code></> : null}
+            {req.parentToolCallId ? <span>父调用 {req.parentToolCallId}</span> : null}
+          </div>
+        ) : null}
+      </div>
 
       <div className="approval-actions">
-        <button className="approve-btn primary" disabled={busy || expired} onClick={() => onDecide("allow")}>
-          <Check size={14} /> {req.matchedRule ? "允许执行" : "允许本次"}
+        <button className="approve-btn danger" disabled={busy || expired} onClick={() => onDecide("deny")}>
+          <ShieldX size={13} /> 拒绝
         </button>
-        <button className="approve-btn" disabled={busy || expired} onClick={() => onDecide("always")}>
-          <ShieldCheck size={14} />
+        <span className="approval-actions-gap" />
+        <button
+          className="approve-btn"
+          disabled={busy || expired}
+          title={req.external ? "只对本会话、该目录生效，切会话后失效" : `只对本会话的 ${req.tool} 生效，切会话后失效`}
+          onClick={() => onDecide("always")}
+        >
+          <ShieldCheck size={13} />
           {req.external ? "本会话总是允许该目录" : `本会话总是允许 ${req.tool}`}
         </button>
-        <button className="approve-btn danger" disabled={busy || expired} onClick={() => onDecide("deny")}>
-          <ShieldX size={14} /> 拒绝
+        <button className="approve-btn primary" disabled={busy || expired} onClick={() => onDecide("allow")}>
+          <Check size={13} /> {req.matchedRule ? "允许执行" : "允许本次"}
         </button>
       </div>
 
-      <p className={`approval-note${urgent ? " urgent" : ""}`}>
-        {expired ? (
-          "这一张已经超时，正在按拒绝收尾。请等模型重新发起后再点「允许本次」。"
-        ) : remain != null ? (
-          <>还剩 <b>{formatRemain(remain)}</b> 未确认将自动拒绝。点「总是允许」只对 <b>{req.tool}</b> 生效，切会话后失效。</>
-        ) : (
-          <>未确认将自动拒绝。选择「总是允许」只对 <b>{req.tool}</b> 生效，切会话后失效。</>
-        )}
-      </p>
+      {expired ? (
+        <p className="approval-note urgent">这一张已经超时，正在按拒绝收尾。请等模型重新发起后再点「允许本次」。</p>
+      ) : null}
     </div>
   );
 }

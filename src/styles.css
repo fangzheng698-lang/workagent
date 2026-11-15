@@ -1454,11 +1454,11 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
  * 只对图片路径显示。尺寸固定（40px）避免不同图片把附件条撑成不同高度
  * —— 高度跳变会让输入框上下抖。
  */
-.attach-chip.is-img { padding-left: 3px; }
+.attach-chip.is-img { padding-left: 6px; }
 .attach-thumb {
-  width: 40px; height: 30px; flex-shrink: 0;
-  object-fit: cover; border-radius: 4px;
-  border: 1px solid #e2e9f4; background: var(--surface-canvas);
+  width: 32px; height: 32px; flex-shrink: 0;
+  object-fit: cover; border-radius: 7px;
+  border: 1px solid var(--line); background: var(--surface-canvas);
 }
 
 .conversation {
@@ -3170,45 +3170,65 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .suggest-group + .suggest-row { padding-top: 4px; }
 
-.attach-bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 2px 6px; }
+.attach-bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 2px 8px; }
+/*
+ * 附件卡：固定宽的小卡，不是一条细芯片。
+ *
+ * 宽度钉死是为了悬停滑动：名字在卡里平移时，旁边的卡不能被挤走。
+ * 类型角标在左、文件名在右、删除按钮贴在右上角——三块信息各占一处，
+ * 不挤在同一行里抢宽度。
+ */
 .attach-chip {
-  display: inline-flex; align-items: center; gap: 5px; max-width: 220px;
-  background: var(--surface-subtle); color: var(--brand-deep); border-radius: 6px; padding: 3px 6px; font-size: 10.5px;
-  /*
-   * 只裁**文字**，不裁按钮。
-   *
-   * overflow:hidden 原本是为了让长文件名不撑破 chip，但它是按整个盒子裁的，
-   * 文件名一长就把右侧删除按钮一起裁掉（实测按钮被推到容器外 111px）。
-   * 现在把裁剪责任交给 `.attach-name` 自己，chip 只管布局。
-   */
+  position: relative;
+  display: inline-flex; align-items: center; gap: 8px;
+  width: 196px; height: 46px; box-sizing: border-box;
+  background: var(--surface-subtle); color: var(--text-strong);
+  border: 1px solid var(--line); border-radius: 10px; padding: 6px 22px 6px 6px;
+  font-size: 11.5px;
   overflow: hidden;
 }
-.attach-chip span, .attach-chip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-chip:hover { border-color: var(--border-strong); background: var(--surface-canvas); }
+/* 类型角标：浅底 + 短词，颜色跟文件类型走，不另造一套品牌色 */
+.attach-kind {
+  flex: 0 0 auto; display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
+  width: 32px; height: 32px; border-radius: 7px; gap: 1px;
+  background: var(--brand-soft); color: var(--brand-deep);
+}
+.attach-kind em { font-style: normal; font-size: 8px; font-weight: 700; letter-spacing: .02em; line-height: 1; }
+.attach-kind.k-pdf { background: var(--red-soft); color: var(--red); }
+.attach-kind.k-doc { background: var(--brand-soft); color: var(--brand-deep); }
+.attach-kind.k-xls, .attach-kind.k-csv, .attach-kind.k-tsv { background: var(--green-soft); color: var(--green-deep); }
+.attach-kind.k-ppt { background: var(--amber-soft); color: var(--amber-deep); }
+.attach-kind.k-zip, .attach-kind.k-tar, .attach-kind.k-gz, .attach-kind.k-rar, .attach-kind.k-7z {
+  background: var(--surface-panel); color: var(--text-body);
+}
+.attach-kind.k-dir { background: var(--amber-soft); color: var(--amber-deep); }
+.attach-kind.k-md, .attach-kind.k-txt, .attach-kind.k-json, .attach-kind.k-yml {
+  background: var(--surface-panel); color: var(--text-body);
+}
 /*
- * 文件名容器：允许收缩 + 省略号。
+ * 文件名容器：默认省略，悬停时整段平移露出结尾。
  *
- * min-width: 0 是关键 —— flex 子项的默认 min-width 是 auto（=内容宽度），
- * 长文件名会拒绝收缩，把兄弟元素挤出去。这正是删除按钮消失的直接原因。
+ * 平移写在 inline style 里（slideName 按实际溢出量算），这里只负责
+ * 过渡和「平时是省略号」。不能用 text-overflow 在悬停时关掉——
+ * 省略号是 paint 阶段的事，关掉它名字会瞬间撑出容器再被裁，看起来是跳。
+ * 平移则外框不动，旁边的卡片也不会被挤。
  */
 .attach-chip .attach-name {
   min-width: 0; flex: 1 1 auto;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.attach-chip button {
-  border: none; background: transparent; cursor: pointer; color: inherit;
-  display: inline-flex; padding: 0; opacity: .65;
-  /* 按钮永不收缩：宁可文件名省略，也要保住删除入口 */
-  flex: 0 0 auto;
-  /*
-   * 放大点击热区。
-   *
-   * 图标只有 11px，视觉上够小但命中区太小，鼠标稍偏就点不中（用户反馈
-   * "没法取消/删除"有一部分是这个原因）。用负 margin 抵消 padding，
-   * 视觉尺寸不变、热区扩到 ~22px。
-   */
-  padding: 4px; margin: -4px;
-  border-radius: 4px;
+.attach-chip .attach-name > span {
+  display: inline-block; white-space: nowrap;
+  transition: transform .45s ease;
 }
+.attach-chip button {
+  position: absolute; top: 3px; right: 3px;
+  border: none; background: transparent; cursor: pointer; color: var(--text-soft);
+  display: inline-flex; opacity: 0;
+  padding: 3px; border-radius: 5px;
+}
+.attach-chip:hover button, .attach-chip:focus-within button { opacity: 1; }
 .attach-chip button:hover { opacity: 1; background: rgba(47, 95, 208, .12); }
 .attach-chip button:focus-visible { opacity: 1; outline: 2px solid #4779f5; outline-offset: 1px; }
 .attach-btn { position: relative; display: inline-flex; align-items: center; }
@@ -3220,35 +3240,38 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .shell-running { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; color: var(--amber-deep); }
 
 /* ══════════════ 审批卡 ══════════════
- * 设计语言：白卡 + 左侧琥珀条。整卡黄底在纯白对话区里像一块补丁；
- * 左条把"这里是审批"的信号收进一条 3px 的竖线，卡片本体回归页面的
- * 白与灰，只有命令区和主按钮保留琥珀/蓝两个焦点。
+ * 一张卡只做一件事：让人看见要放行什么，然后做决定。
+ * 标题一行、命令一块、按钮一排。倒计时收进右上角的数字，
+ * 不再用一整段说明占掉命令和按钮之间的位置。
+ * 警告色只留在图标上——整卡染黄在白对话区里像一块补丁。
  */
 .approval-card {
-  position: relative; overflow: hidden;
+  position: relative;
   border: 1px solid var(--line); background: var(--surface-canvas); border-radius: 12px;
-  padding: 13px 15px 12px 17px; margin: 8px 0; max-width: 100%;
-  box-shadow: 0 6px 22px #315a9a10;
+  padding: 12px 14px 11px; margin: 8px 0; max-width: 100%;
+  box-shadow: 0 4px 16px #315a9a0d;
 }
-.approval-card::before {
-  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
-  background: linear-gradient(180deg, var(--amber), #f0c27a);
-}
-.approval-head { display: flex; gap: 10px; align-items: flex-start; }
+.approval-head { display: flex; gap: 8px; align-items: center; }
 .approval-ic {
   flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center;
-  width: 30px; height: 30px; border-radius: 9px;
+  width: 22px; height: 22px; border-radius: 6px;
   background: var(--amber-soft); color: var(--amber-deep);
 }
 .approval-head-main { flex: 1; min-width: 0; }
+.approval-clock {
+  flex-shrink: 0; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
+  color: var(--text-muted); background: var(--surface-subtle);
+  border-radius: 6px; padding: 2px 7px;
+}
+.approval-clock.urgent { color: var(--red); background: var(--red-soft); }
 /*
  * 块级只留给标题。说明里的 <b>（工具名、"会话目录之外"）必须保持行内，
  * 否则一句话会被切成 "read / 访问 / 会话目录之外 / 的路径" 四段，
  * 看起来像文案里写了回车。
  */
-.approval-head .approval-title { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-strong); }
-.approval-head span b { font-weight: 600; color: var(--text-strong); }
-.approval-head span { display: block; font-size: 11px; color: var(--ink-4); margin-top: 3px; line-height: 1.6; }
+.approval-head .approval-title { display: block; font-size: 13px; font-weight: 600; color: var(--text-strong); line-height: 1.3; }
+.approval-head-main > span { display: block; font-size: 11px; color: var(--text-muted); margin-top: 1px; line-height: 1.4;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .approval-rule {
   font-family: var(--mono); font-size: 10.5px; background: var(--amber-soft);
   padding: 1.5px 6px; border-radius: 5px; color: var(--amber-deep);
@@ -3260,10 +3283,16 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .approval-rules-link:hover { color: var(--blue); background: var(--blue-soft); text-decoration: none; }
 .approval-cmd {
-  display: flex; align-items: flex-start; gap: 8px; margin: 11px 0;
-  background: var(--surface-canvas); border: 1px solid #f3e6c8; border-radius: 8px; padding: 8px 10px;
+  margin: 9px 0 10px;
+  background: var(--surface-subtle); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px;
 }
-.approval-cmd svg { flex-shrink: 0; color: var(--amber-deep); margin-top: 1px; }
+.approval-cmd-row { display: flex; align-items: flex-start; gap: 8px; }
+.approval-cmd svg { flex-shrink: 0; color: var(--text-muted); margin-top: 2px; }
+.approval-cmd-meta {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line);
+  font-size: 10.5px; color: var(--text-muted);
+}
 .approval-cmd code {
   display: block;
   font-family: var(--mono); font-size: 11.5px; line-height: 1.6;
@@ -3286,13 +3315,24 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   font-family: var(--mono); font-size: 11.5px; color: var(--text-strong);
   word-break: break-all; white-space: pre-wrap;
 }
-.approval-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
+.approval-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 2px; }
+.approval-actions-gap { flex: 1 1 auto; }
 .approve-btn {
-  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
-  border: 1px solid var(--line); background: var(--surface-canvas); color: var(--ink-2);
-  font-size: 11.5px; padding: 6px 12px; border-radius: 8px;
+  display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--surface-canvas); color: var(--text-body);
+  font-size: 12px; padding: 6px 12px; border-radius: 8px;
   transition: background .12s, border-color .12s;
+  max-width: 100%;
 }
+/*
+ * 拒绝要醒目，但不能跟「允许本次」一样重。
+ * 实心红 + 白字保证远看也能认出来；不给阴影、字号保持同一档，
+ * 主按钮仍是右侧那颗蓝的。左右各一颗实心，中间的「总是允许」用线框隔开。
+ */
+.approve-btn.danger {
+  background: var(--red); border-color: var(--red); color: var(--text-on-dark);
+}
+.approve-btn.danger:hover:not(:disabled) { background: #c44848; border-color: #c44848; }
 .approve-btn:hover:not(:disabled) { background: var(--surface-canvas); border-color: var(--border-strong); }
 .approve-btn:disabled { opacity: .45; cursor: default; }
 .approve-btn.primary {
@@ -3300,14 +3340,11 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   box-shadow: 0 2px 8px #4779f533;
 }
 .approve-btn.primary:hover:not(:disabled) { background: var(--brand-deep); border-color: var(--brand-deep); }
-.approve-btn.danger { color: var(--red); border-color: var(--border-strong); }
-.approve-btn.danger:hover:not(:disabled) { background: var(--red-soft); border-color: var(--border-line); }
 .approval-note { font-size: 10.5px; color: var(--ink-4); margin: 9px 0 0; line-height: 1.55; }
 .approval-note b { color: var(--ink-2); }
 .approval-note.urgent { color: var(--red); font-weight: 500; }
 /* 紧急态：只剩左条与倒计时变色，卡本体保持安静 */
 .approval-card.urgent { border-color: var(--border-strong); }
-.approval-card.urgent::before { background: linear-gradient(180deg, var(--red), #e89a9a); }
 .approval-card.urgent .approval-ic { background: var(--red-soft); color: var(--red); }
 .approval-card.expired { opacity: .68; }
 /* 钉在输入框上方：对话怎么滚，这张卡都还在视野里。
@@ -3327,7 +3364,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   margin-left: auto; margin-right: auto;
   width: 100%;
   /*
-   * 技能草案的步骤预览和命令审批共用这张黄卡。
+   * 技能草案的步骤预览和命令审批共用这张卡。
    * 外层不能裁：裁了会把步骤压成一条黄边，看起来像盖在输入框上。
    * 长内容只在卡片自己的步骤区里滚，按钮始终留在卡片底部。
    */
