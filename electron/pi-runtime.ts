@@ -3025,7 +3025,7 @@ export class PiRuntime {
    * ⚠️ 必须**先**把本地快照置空再调 clearQueue：SDK 会在 clearQueue 内
    * 同步发 `queue_update`，若那时 lastSteering 还有值，diff 会把这些
    * 被撤回的句子误判成"已送达"，界面上就出现一条根本没进过模型的
-   * 用户气泡。渲染层改用返回的原文把它们标成 cancelled。
+   * 用户气泡。渲染层只把返回的原文填回输入框，队列项直接消失。
    */
   private drainSteerQueue(): string[] {
     this.lastSteering = [];

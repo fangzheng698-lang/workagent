@@ -106,8 +106,6 @@ export interface ChatBlock {
    * 不是发送时的乐观块 —— 只有真正注入当前轮才画，避免"看着发了、其实没生效"。
    */
   steerNote?: string;
-  /** 仅 error 块：可一键重发的原文（插话被撤回 / 未送达时）。 */
-  retryText?: string;
   /**
    * 仅审批拒绝的旁注：被拒的工具/目标 + 本轮连续拒绝的累计次数。
    *
@@ -1325,22 +1323,14 @@ export function usePiRuntime(opts: {
     return { ok: true as const, queued: r.queued, disposition: r.disposition };
   }, []);
 
-  /** 撤回全部未送达插话（不停当前轮），返回原文供回填输入框。 */
+  /**
+   * 撤回全部未送达插话（不停当前轮），返回原文供回填输入框。
+   *
+   * 不在消息流里留「插话未送达」红条：原文已经回到输入框，
+   * 再挂一条错误块只会一直占着对话框。
+   */
   const clearSteer = useCallback(async (): Promise<string[]> => {
-    const texts = (await bridge()?.steerClear?.()) ?? [];
-    if (texts.length > 0) {
-      setBlocks((prev) => [
-        ...prev,
-        ...texts.map((text) => ({
-          id: nextId(),
-          kind: "error" as const,
-          at: Date.now(),
-          text: `插话已撤回（未送达）：${text}`,
-          retryText: text,
-        })),
-      ]);
-    }
-    return texts;
+    return (await bridge()?.steerClear?.()) ?? [];
   }, []);
 
   /** 本会话思考档位。不落盘，下次启动回到运行时默认。 */
@@ -1503,18 +1493,6 @@ export function usePiRuntime(opts: {
     setBlocks((prev) => [
       ...prev,
       { id: nextId(), kind: "notice", text: "已中止本轮执行。输入内容可继续 —— 会在中断处往下接。", at: Date.now() },
-      /**
-       * 被一起清掉的插话要留痕 + 可一键重发。只弹 toast 的话，用户按完
-       * 停止就再也找不到自己刚才补的那句话了（这条也是"幽灵消息"的
-       * 反面：既不能静默生效，也不能静默消失）。
-       */
-      ...restored.map((text) => ({
-        id: nextId(),
-        kind: "error" as const,
-        at: Date.now(),
-        text: `插话未送达（已随本轮中止撤回）：${text}`,
-        retryText: text,
-      })),
     ]);
     void refresh();
     return restored;

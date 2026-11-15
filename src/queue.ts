@@ -116,6 +116,34 @@ export function dequeue(queue: QueuedMessage[], id: string): QueuedMessage[] {
 }
 
 /**
+ * 编辑一条待送达插话时，SDK 队列要怎么拆。
+ *
+ * Pi 只有「清空整队」，没有按 id 改一条。所以只能先全部取出，
+ * 再把**没被编辑的**按原顺序送回去，被编辑的那条留给输入框。
+ *
+ * 只按文本多重集扣一次：连发两句相同的话时，只拆用户点的那一条。
+ * 返回的 `rest` 不含被编辑项，调用方必须用它重建本地队列，
+ * 不能假设「除了这一条，其他都还在」。
+ */
+export function planSteerEdit(
+  queue: QueuedMessage[],
+  id: string,
+  drained: string[],
+): { target: QueuedMessage; rest: string[] } | null {
+  const target = queue.find((m) => m.id === id && m.delivery === "steer");
+  if (!target) return null;
+  const rest = [...drained];
+  const at = rest.indexOf(target.text);
+  /**
+   * 点编辑的瞬间这条可能刚被注入当前轮。这时 drained 里没有它，
+   * 绝不能把其余句子当成「要送回的剩余」——调用方会把它们标成已撤回。
+   */
+  if (at < 0) return null;
+  rest.splice(at, 1);
+  return { target, rest };
+}
+
+/**
  * 取出下一条要发送的消息。
  *
  * 返回 `{ next, rest }`：`next` 为 null 表示队列空。
@@ -143,8 +171,8 @@ export function sendableCount(queue: QueuedMessage[]): number {
  *
  * · `delivered` / `handled`：SDK 已把这句注入当前轮 → 队列项移除，
  *   改由事件流在消息流里画一条用户气泡（不能两个地方同时显示）。
- * · `cancelled`：用户停止/撤回，队列没被消费 → **保留并标红**，
- *   附一键重发；否则这条消息会凭空消失。
+ * · `cancelled`：用户停止/撤回，原文已填回输入框 → **直接移除**。
+ *   再留「已撤回 / 待送达」红条只会占对话框，用户已经能在输入框里重发。
  *
  * 只匹配 `status === "pending"` 的 steer 项：已被撤回的项不会被稍后到达的
  * `queue_update` 误判成"已送达"（这是 abort 与事件并发时的真实竞态）。
@@ -159,11 +187,8 @@ export function reconcileSteerQueue(
       (m) => m.delivery === "steer" && m.status === "pending" && m.text === r.text,
     );
     if (idx < 0) continue;
-    if (r.outcome === "cancelled") {
-      next = next.map((m, i) => (i === idx ? { ...m, status: "cancelled" as const } : m));
-    } else {
-      next = next.filter((_, i) => i !== idx);
-    }
+    /* 送达与撤回都不再占队列：撤回的原文由调用方填回输入框。 */
+    next = next.filter((_, i) => i !== idx);
   }
   return next;
 }

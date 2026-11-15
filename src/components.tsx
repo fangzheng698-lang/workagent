@@ -521,7 +521,6 @@ export function BlockView({
   disclosure,
   onDisclosureChange,
   onOpenFile,
-  onRetry,
 }: {
   b: ChatBlock;
   showThinking?: boolean;
@@ -529,8 +528,6 @@ export function BlockView({
   onDisclosureChange?: (updater: (prev: DisclosureState) => DisclosureState) => void;
   /** 点工具行 +N −M 在右侧打开文件查看器。 */
   onOpenFile?: (path: string, changedLines?: Set<number>) => void;
-  /** 撤回/未送达的插话：一键把原文重新发出去。 */
-  onRetry?: (text: string) => void;
 }) {
   switch (b.kind) {
     case "user":
@@ -576,12 +573,9 @@ export function BlockView({
         <div className="error-note">
           <ShieldAlert size={14} />
           <div>
-            <b>{b.retryText ? "插话未送达" : "运行时错误"}</b>
+            <b>运行时错误</b>
             <span>{b.text}</span>
           </div>
-          {b.retryText && onRetry ? (
-            <button className="error-retry" onClick={() => onRetry(b.retryText!)}>重新发送</button>
-          ) : null}
         </div>
       );
     case "thinking":
