@@ -3,10 +3,10 @@
  *
  * ## 角色（ADR-0017）
  *
- * main.ts 原来直接持有 PiRuntime 实例。会话隔离后每个活跃会话活在
- * 自己的 utilityProcess 里，主进程拿到的这份代理对外**长得很像
- * PiRuntime**（同名方法、同名 getter），内部把调用转成 JSON 过
- * MessagePort 发给宿主进程，Promise 等回包。
+ * main.ts 原来直接持有 PiRuntime 实例。ADR-0018 后多条会话共享
+ * 一个 utilityProcess，主进程仍按会话各拿一份代理。代理对外
+ * **长得很像 PiRuntime**（同名方法、同名 getter），内部把调用转成
+ * JSON 过 MessagePort 发给宿主，并带上本条会话的 id。
  *
  * 事件方向相反：宿主 emit → MessagePort → 这里的 eventSink（由
  * main.ts 的 pushFrom 注入）→ renderer。对 main.ts 是透明的。
@@ -34,7 +34,8 @@ type HostOutMessage =
   | { t: "ready"; id: string; info: RuntimeHostInfo }
   | { t: "result"; id: string; seq: number; ok: boolean; value?: unknown }
   | { t: "event"; id: string; event: RuntimeEvent }
-  | { t: "fatal"; id?: string; message: string };
+  | { t: "fatal"; id?: string; message: string }
+  | { t: "seatbelt"; id?: string; seq: number; command: string; cwd: string; cfg: unknown };
 
 /** main.ts 需要同步读的属性（原 PiRuntime getter）。 */
 export interface RuntimeLike {
@@ -48,6 +49,8 @@ export interface RuntimeLike {
   call<T = unknown>(method: string, ...args: unknown[]): Promise<T>;
   /** 宿主进程退出（崩溃或被杀）时回调。 */
   onExit(handler: (code: number) => void): void;
+  /** 测试口：让整份宿主进程退出，用来验证崩溃恢复。 */
+  crashHost(): void;
   /** 关闭宿主进程（不等待 dispose 回包）。 */
   kill(): void;
   /** 宿主是否还活着。 */
@@ -81,21 +84,68 @@ interface PendingCall {
 const LONG_METHODS = new Set(["prompt", "runMultiAgentTask", "runMemoryExtract"]);
 const CALL_TIMEOUT_MS = 12 * 60 * 60 * 1000; // 长任务上限，即一天内有效
 
-export function spawnRuntimeProxy(proc: UtilityProcess, id: string, onClose: (code: number) => void): RuntimeLike {
+const seatbeltClaimed = new Set<string>();
+/** 每条代理的回包序号从不同区间起，避免共享端口上 seq 撞车。 */
+let proxySeqBase = 1;
+function nextProxySeqBase(): number {
+  const base = proxySeqBase;
+  proxySeqBase += 1_000_000;
+  return base;
+}
+
+async function runSeatbeltOnMain(command: string, cwd: string, cfg: unknown): Promise<unknown> {
+  const { runInSandbox } = await import("./core/sandbox-exec.js");
+  return runInSandbox(command, cwd, cfg as never);
+}
+
+export function spawnRuntimeProxy(
+  proc: UtilityProcess,
+  id: string,
+  onClose: (code: number) => void,
+  opts?: { sharedExit?: boolean },
+): RuntimeLike {
   const pending = new Map<number, PendingCall>();
-  let seq = 0;
+  let seq = nextProxySeqBase();
   let exited = false;
-  let info: RuntimeHostInfo | null = null;
+  /*
+   * 共享宿主的 ready 只发给正在看的那条代理。
+   * 切走的代理收不到它，conversationKey 会一直是空，
+   * 按会话 id 找回来就失败。spawn 时的 id 就是这条的键，先记上。
+   */
+  let info: RuntimeHostInfo | null = opts?.sharedExit
+    ? { workspace: "", conversationKey: id, conversationId: id.split("::").pop() || id }
+    : null;
   const exitHandlers: Array<(code: number) => void> = [onClose];
 
   proc.on("message", (raw: unknown) => {
     const msg = raw as HostOutMessage;
+    /**
+     * 共享宿主时，一条 MessagePort 上会混着别的会话的回包。
+     * 没有 id 的 fatal 是进程级的，仍要让每条代理看见。
+     */
+    /*
+     * 共享宿主只有一条端口，后建的会话回包也会送到先建的代理。
+     * 不能只在 sharedExit 时过滤：先建的那条没有这个标记，
+     * 别人的 ready 会把它的 conversationKey 盖掉，按 id 就找不到它。
+     */
+    if (msg.id != null && msg.id !== "" && msg.id !== id && msg.t !== "fatal") return;
     switch (msg.t) {
       case "ready": {
-        info = msg.info;
+        /*
+         * ready 只用来填 workspace / model。会话键以 spawn 时的 id 为准。
+         * 共享端口上若这条过滤被绕过，照单全收会把别的会话键盖到当前代理上。
+         */
+        const pinned = info?.conversationKey || id;
+        info = { ...msg.info, conversationKey: pinned, conversationId: pinned.split("::").pop() || pinned };
         return;
       }
       case "result": {
+        /*
+         * 共享宿主的 seq 是每条代理各自从 1 数的。
+         * 两条会话同时在等回包时，seq 会撞上，先到的 result 会被另一条代理吃掉。
+         * 回包已经按会话 id 滤过，这里再只收自己发出去的序号。
+         */
+        if (!pending.has(msg.seq)) return;
         const p = pending.get(msg.seq);
         if (!p) return;
         pending.delete(msg.seq);
@@ -105,7 +155,29 @@ export function spawnRuntimeProxy(proc: UtilityProcess, id: string, onClose: (co
         return;
       }
       case "event": {
-        eventSink?.(msg.event);
+        if (eventsMuted || !eventSink) {
+          mutedBuffer.push(msg.event);
+          return;
+        }
+        eventSink(msg.event);
+        return;
+      }
+      case "seatbelt": {
+        const claim = `${msg.id ?? ""}:${msg.seq}`;
+        if (seatbeltClaimed.has(claim)) return;
+        seatbeltClaimed.add(claim);
+        void runSeatbeltOnMain(msg.command, msg.cwd, msg.cfg).then(
+          (value) => {
+            try {
+              proc.postMessage({ t: "seatbelt-result", id: msg.id, seq: msg.seq, ok: true, value });
+            } catch { /* 端口已关 */ }
+          },
+          (err: Error) => {
+            try {
+              proc.postMessage({ t: "seatbelt-result", id: msg.id, seq: msg.seq, ok: false, value: err.message });
+            } catch { /* 端口已关 */ }
+          },
+        );
         return;
       }
       case "fatal": {
@@ -126,6 +198,13 @@ export function spawnRuntimeProxy(proc: UtilityProcess, id: string, onClose: (co
    */
 
   let eventSink: ((e: RuntimeEvent) => void) | null = null;
+  /**
+   * 停放后宿主仍会按 id 推事件，直到 eventSinkOff 抵达。
+   * 这段窗口里的事件不能打进当前画面，也不能丢掉：
+   * 宿主已经发出去了，不会再放进自己的缓冲。
+   */
+  let eventsMuted = false;
+  const mutedBuffer: RuntimeEvent[] = [];
 
   const proxy: RuntimeLike = {
     get workspace() {
@@ -173,6 +252,14 @@ export function spawnRuntimeProxy(proc: UtilityProcess, id: string, onClose: (co
     onExit(handler) {
       exitHandlers.push(handler);
     },
+    crashHost() {
+      if (exited) return;
+      try {
+        proc.postMessage({ t: "crash", id });
+      } catch {
+        /* 端口已关 */
+      }
+    },
     kill() {
       if (exited) return;
       exited = true;
@@ -181,6 +268,19 @@ export function spawnRuntimeProxy(proc: UtilityProcess, id: string, onClose: (co
         p.reject(new Error("宿主进程被终止"));
       }
       pending.clear();
+      if (opts?.sharedExit) {
+        /**
+         * 共享宿主：杀掉这一条不等于杀掉进程。
+         * 只通知宿主 drop 这个 id；进程退出由关应用的 dispose 负责。
+         */
+        try {
+          proc.postMessage({ t: "drop", id });
+        } catch {
+          /* 端口已关 */
+        }
+        for (const h of exitHandlers) h(0);
+        return;
+      }
       try {
         proc.kill();
       } catch {
@@ -201,6 +301,7 @@ export function spawnRuntimeProxy(proc: UtilityProcess, id: string, onClose: (co
    * flush 掉所有未回包请求，触发 main.ts 的 onClose 清理 parked。
    */
   proc.on("exit", (code: number) => {
+    if (exited && opts?.sharedExit) return;
     exited = true;
     for (const [, p] of pending) {
       clearTimeout(p.timer);
@@ -213,6 +314,24 @@ export function spawnRuntimeProxy(proc: UtilityProcess, id: string, onClose: (co
   /** main.ts 通过 setEventSink 注入渲染层转发函数。 */
   (proxy as unknown as { setEventSink(fn: (e: RuntimeEvent) => void): void }).setEventSink = (fn) => {
     eventSink = fn;
+    /**
+     * 共享宿主的 MessagePort 是进程级的。停放如果只清本地 sink，
+     * 宿主仍会把后台会话的事件 post 过来，别的代理会按 id 丢掉，
+     * 但这条代理自己的 sink 一旦被重新接上就会把积压打进当前画面。
+     * 空 sink = 停发；非空 = 接回并让宿主把缓冲补上。
+     */
+    const turningOn = fn != null;
+    eventsMuted = !turningOn;
+    if (turningOn) {
+      const raced = mutedBuffer.splice(0);
+      for (const ev of raced) fn(ev);
+    }
+    if (exited) return;
+    try {
+      proc.postMessage({ t: turningOn ? "eventSinkOn" : "eventSinkOff", id });
+    } catch {
+      /* 端口已关：事件本来也到不了 */
+    }
   };
 
   void LONG_METHODS; // 长任务也走 call()：宿主侧 await 完成才回包，语义一致

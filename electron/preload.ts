@@ -58,7 +58,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   start: (opts: { tenantId?: string; conversationId?: string; trust?: "partial" | "full"; cwd?: string }) =>
     ipcRenderer.invoke("pi:start", opts),
 
-  prompt: (text: string) => ipcRenderer.invoke("pi:prompt", text),
+  prompt: (text: string, conversationId?: string) => ipcRenderer.invoke("pi:prompt", text, conversationId),
   /** 执行中插话。空闲时主进程会拒绝，避免消息只排队不发送。 */
   steer: (text: string) => ipcRenderer.invoke("pi:steer", text),
   /** 撤回全部未送达插话，返回原文供回填输入框。 */
@@ -296,17 +296,21 @@ contextBridge.exposeInMainWorld("cerebro", {
     ipcRenderer.invoke("cerebro:save-pasted-image", name, bytes),
 
   /** 回传审批决定（allow / always / deny）。 */
-  approve: (id: string, decision: "allow" | "always" | "deny") =>
-    ipcRenderer.invoke("cerebro:approve", id, decision),
+  approve: (id: string, decision: "allow" | "always" | "deny", conversationId?: string) =>
+    ipcRenderer.invoke("cerebro:approve", id, decision, conversationId),
 
   /** 当前待审批列表。 */
-  pendingApprovals: () => ipcRenderer.invoke("cerebro:pending-approvals"),
-  /** 测试环境才可用：弹出审批卡但不执行。 */
-  e2eHoldApproval: (command: string) => ipcRenderer.invoke("cerebro:e2e-hold-approval", command),
+  pendingApprovals: (conversationId?: string) => ipcRenderer.invoke("cerebro:pending-approvals", conversationId),
+  /** 测试环境才可用：弹出审批卡但不执行。带会话 id 时打到那条，不要求正在看。 */
+  e2eHoldApproval: (command: string, conversationId?: string) => ipcRenderer.invoke("cerebro:e2e-hold-approval", command, conversationId),
+  /** 测试环境才可用：先审批，允许后才写标记文件。带会话 id 时打到那条。 */
+  e2eHoldExec: (command: string, conversationId?: string) => ipcRenderer.invoke("cerebro:e2e-hold-exec", command, conversationId),
   /** 测试环境才可用：走真实审批卡，等点击后再回判定与授权计数。 */
   e2eGateAwait: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate-await", req),
   /** 测试环境才可用：把当前 runtime 标成真在跑（验证 Script aborted 保护）。 */
   e2eHoldExecution: (on: boolean) => ipcRenderer.invoke("cerebro:e2e-hold-execution", on),
+  e2eHostCount: () => ipcRenderer.invoke("cerebro:e2e-host-count"),
+  e2eCrashHost: () => ipcRenderer.invoke("cerebro:e2e-crash-host"),
   /** 测试环境才可用：把技能挂到当前专家，并通知专家页。 */
   e2eBindSkill: (name: string) => ipcRenderer.invoke("cerebro:e2e-bind-skill", name),
   e2eSeedSkillDraft: (input: {

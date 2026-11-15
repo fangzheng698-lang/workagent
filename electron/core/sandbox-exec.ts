@@ -796,6 +796,22 @@ export async function runInSandbox(
    * 动态 import：seatbelt 只在 macOS + 该模式启用时才需要，
    * 静态 import 会让 Linux/Windows 的打包也带上这份代码。
    */
+  if (cfg.mode === "seatbelt" && process.env.CEREBRO_SESSION_HOST === "1") {
+    const { hostSeatbeltAvailable, requestHostSeatbelt } = await import("../host-seatbelt.js");
+    if (!hostSeatbeltAvailable()) {
+      return {
+        ok: false,
+        output: "seatbelt 回程未接通，命令未执行。宿主进程不能自己套沙箱。",
+        exitCode: null,
+        sandboxed: false,
+        reason: "seatbelt-bridge-missing",
+        durationMs: Date.now() - started,
+        truncated: false,
+      };
+    }
+    return await requestHostSeatbelt(command, hostWorkspace, cfg) as SandboxRunResult;
+  }
+
   if (cfg.mode === "seatbelt") {
     const { runInSeatbelt } = await import("./seatbelt-exec.js");
     /** 与宿主共享网络栈 → 代理地址就是 127.0.0.1。 */

@@ -12,7 +12,7 @@ Cortex = **Pi agent 做底座 + Cerebro 治理层叠加**的桌面客户端（El
 |---|---|---|
 | 渲染层 | `src/` | React，发自然语言 prompt，收已归一化事件。看不到 SDK/fs。 |
 | 主进程 | `electron/` | Node，持审批 + 路径守卫 + 浏览器单例；经 `runtime-proxy.ts` 代理会话。 |
-| 会话宿主 | `electron/session-host.ts` | 每个活跃会话一个 utilityProcess，PiRuntime 在这里跑（ADR-0017）。改 SDK/工具/worker 相关代码都在这层生效。 |
+| 会话宿主 | `electron/session-host.ts` | 整份应用一个 utilityProcess，里面按会话挂多条 PiRuntime（ADR-0018，修订 0017）。改 SDK/工具/worker 相关代码都在这层生效。 |
 | 验证脚本 | `scripts/*.mjs` | Node，零测试框架，自己 `assert`。 |
 | 文档 | `docs/` | 架构、差距分析、ADR、看板。 |
 

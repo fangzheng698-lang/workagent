@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, screen } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, shell, screen, utilityProcess, type UtilityProcess } from "electron";
 import { spawn } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
@@ -248,8 +248,21 @@ const parked = new Map<string, RuntimeHost>();
  * 时就登记）。宿主崩溃时在这里收到通知并做清场。
  */
 const sessionHosts = new Map<string, RuntimeLike>();
-/** 宿主进程上限（LRU 淘汰空闲宿主，防 100 条会话把内存吃穿）。 */
-const MAX_SESSION_HOSTS = 12;
+/**
+ * 整份应用一个会话宿主（ADR-0018）。
+ *
+ * 侧栏几十上百条是磁盘记录。正在看、正在跑、等审批的会话是这个进程里的
+ * AgentSession，不是各占一个 Node。切走不新建进程。
+ */
+let sharedSessionProc: UtilityProcess | null = null;
+/**
+ * 同时留在宿主里的会话上限。
+ *
+ * 超过才拆最久没碰、且不忙的那几条对象。拆的是会话，不是进程。
+ * 正在看 / 正在跑 / 等审批的不拆。历史在磁盘，下次打开再 init。
+ * 12 会把「切走但仍在跑」的并行会话拆掉；对齐到侧栏能同时挂的量级。
+ */
+const MAX_SESSION_HOSTS = 64;
 /**
  * 当前所有活着的 runtime 是按哪一份网关配置建的。
  *
@@ -295,6 +308,21 @@ function linkPeers(): void {
  * opts 与原构造完全同源；onExpertGrew 这种函数回调不能过 postMessage，
  * 转成宿主内的 `call("persistExpertGrew")` 回传主进程落盘。
  */
+function forgetSharedHost(): void {
+  sharedSessionProc = null;
+}
+
+/** 换网关 / 换账户：会话对象和宿主进程一起拆，避免下一条 init 复用旧配置的 Node。 */
+function killSharedHost(): void {
+  const proc = sharedSessionProc;
+  forgetSharedHost();
+  try {
+    proc?.kill();
+  } catch {
+    /* 已退出 */
+  }
+}
+
 async function createRuntime(hostOpts: {
   tenantId: string;
   conversationId: string;
@@ -305,31 +333,43 @@ async function createRuntime(hostOpts: {
   const key = hostOpts.projectId
     ? `${hostOpts.projectId}::${hostOpts.conversationId}`
     : hostOpts.conversationId;
+  const reuse = sharedSessionProc;
   const proxy = spawnSessionHost({
-    conversationId: hostOpts.conversationId,
+    conversationId: key,
+    shared: reuse ? { proc: reuse } : undefined,
     onClose: (code) => {
       /**
-       * 宿主退出（崩溃 / 被杀）。正在看这条会话的话给界面一条错误；
-       * 停放中则只清登记。原审批卡随进程消失——崩溃即丢，与旧单进程
-       * 行为（dispose 丢卡）一致。
+       * 共享宿主退出 = 里面每条会话一起断。每条代理都会走到这里。
+       * 正在看的那条立刻按磁盘历史重开；切走的那几条也排进同一条恢复链。
+       * 不在这里只报一句「已终止」就停下。
        */
       sessionHosts.delete(key);
-      if (runtime && (runtime as unknown as RuntimeLike).conversationKey?.() === key) {
+      const wasViewing = runtime != null && (runtime as unknown as RuntimeLike).conversationKey?.() === key;
+      if (wasViewing) runtime = null;
+      else parked.delete(key);
+      /*
+       * 每条代理都会收到同一次进程退出。只有还握着宿主句柄的那条负责恢复，
+       * 其余只清自己的登记，避免同一场崩溃排进好几条恢复链。
+       */
+      if (sharedSessionProc != null && sharedSessionProc === (proxy as unknown as { __proc?: UtilityProcess }).__proc) {
+        forgetSharedHost();
+        const lost = [...sessionHosts.keys()].filter((id) => id !== key);
+        sessionHosts.clear();
+        parked.clear();
         runtime = null;
-        win?.webContents.send("pi:event", {
-          type: "error",
-          message: `会话宿主进程异常退出（code ${code}），该会话已终止。可从侧栏重新打开（历史仍在磁盘）。`,
-        });
-      } else {
-        parked.delete(key);
+        scheduleHostRecovery(key, lost, code);
       }
       linkPeers();
     },
   });
+  if (!reuse) {
+    sharedSessionProc = (proxy as unknown as { __proc?: UtilityProcess }).__proc ?? null;
+  }
 
   const rt = proxy as unknown as RuntimeHost;
   sessionHosts.set(key, proxy);
-  attachProxyEventSinkTo(proxy, (e) => pushFrom(rt, e));
+  touchHost(rt);
+  attachProxyEventSinkTo(proxy, (e) => pushFrom(rt, e, key));
 
   /**
    * init 是一次性握手，不能用长任务上限（12h）等它：宿主侧任何早期失败
@@ -379,6 +419,57 @@ async function createRuntime(hostOpts: {
   return rt;
 }
 
+/**
+ * 宿主崩溃后的恢复链。
+ *
+ * 正在看的那条先 init，再按原顺序恢复切走的。恢复失败的留在磁盘，
+ * 不把整份列表标成终止。同一时刻只跑一条链，避免崩溃风暴里叠几次 fork。
+ */
+let recoveringHost = false;
+const recoveryQueue: Array<{ viewing: string; parked: string[]; code: number }> = [];
+
+function scheduleHostRecovery(viewing: string, parkedKeys: string[], code: number): void {
+  recoveryQueue.push({ viewing, parked: parkedKeys, code });
+  void drainHostRecovery();
+}
+
+async function drainHostRecovery(): Promise<void> {
+  if (recoveringHost) return;
+  recoveringHost = true;
+  try {
+    while (recoveryQueue.length > 0) {
+      const job = recoveryQueue.shift();
+      if (!job) break;
+      win?.webContents.send("pi:event", {
+        type: "error",
+        message: `会话宿主异常退出（code ${job.code}）。正在按磁盘历史恢复 ${1 + job.parked.length} 条会话，不会整份丢弃。`,
+      });
+      const reopen = async (key: string, watch: boolean) => {
+        const parts = key.split("::");
+        const conversationId = parts.pop() || key;
+        const projectId = parts.length > 0 ? parts.join("::") : undefined;
+        try {
+          const rt = await createRuntime({
+            tenantId: identity.tenantId,
+            conversationId,
+            trust: settings.trust,
+            ...(projectId ? { projectId } : {}),
+          });
+          if (watch) runtime = rt;
+          else parkRuntime(rt);
+        } catch (e) {
+          console.error(`[cerebro] 恢复会话 ${key} 失败：${(e as Error).message}`);
+        }
+      };
+      await reopen(job.viewing, true);
+      for (const key of job.parked) await reopen(key, false);
+      linkPeers();
+    }
+  } finally {
+    recoveringHost = false;
+  }
+}
+
 /** proxy 的事件出口 → pushFrom。供 createRuntime / 事件转发层使用。 */
 function attachProxyEventSinkTo(proxy: RuntimeLike, fn: (e: RuntimeEvent) => void): void {
   (proxy as unknown as { setEventSink(fn: (e: RuntimeEvent) => void): void }).setEventSink(fn);
@@ -394,9 +485,132 @@ function parkKey(rt: RuntimeHost): string {
   return rt.conversationKey().split("::").pop() || rt.conversationKey();
 }
 
+/** 登记键和侧栏 id 是同一条会话。登记键在 spawn 时写死，不跟 ready 回包走。 */
+function registeredKeyMatches(key: string, id: string): boolean {
+  return key === id || key.endsWith(`::${id}`);
+}
+
+function registeredKeyFor(rt: RuntimeHost | null | undefined): string | null {
+  if (!rt) return null;
+  for (const [key, host] of sessionHosts.entries()) {
+    if (host === (rt as unknown as RuntimeLike)) return key;
+  }
+  return null;
+}
+
+/**
+ * 按侧栏 id 找这条会话自己的 runtime。正在看的和停放中的都算，不要求切过去。
+ *
+ * 必须先信 sessionHosts 的登记键。共享宿主只有一条端口，正在看的代理
+ * 若收下了别人的 ready，conversationKey() 会被盖成目标 id。
+ * 先 matches(runtime) 就会把后台会话的审批打到当前画面上。
+ */
+function runtimeForConversation(conversationId: string): RuntimeHost | null {
+  const id = conversationId.trim();
+  if (!id) return null;
+  for (const [key, rt] of sessionHosts.entries()) {
+    if (registeredKeyMatches(key, id)) return rt as unknown as RuntimeHost;
+  }
+  const matches = (rt: RuntimeHost | null | undefined) => {
+    if (!rt) return false;
+    const key = rt.conversationKey();
+    return registeredKeyMatches(key, id) || parkKey(rt) === id;
+  };
+  if (matches(runtime)) return runtime;
+  for (const rt of parked.values()) {
+    if (matches(rt)) return rt;
+  }
+  return null;
+}
+
 function parkRuntime(rt: RuntimeHost): void {
   parked.set(parkKey(rt), rt);
-  rt.setEventSink(() => {});
+  /*
+   * 必须传 null，不能传空函数。
+   * 代理把「有没有 sink」翻译成宿主的 eventSinkOff / eventSinkOn。
+   * 空函数仍是有 sink：后台会话的事件会继续灌进这条代理，
+   * 切回来时再打进当前画面。
+   */
+  rt.setEventSink(null);
+  touchHost(rt);
+  /* 切走后再收，不在停放的同步路径上 await：判定要问宿主忙不忙。 */
+  void reapIdleHosts();
+}
+
+/**
+ * 宿主最近一次被打开 / 停放的时间。按进程对象记，不按键：
+ * sessionHosts 用 conversationKey，parked 用侧栏短 id，两套键对不上。
+ */
+const hostTouchedAt = new WeakMap<RuntimeHost, number>();
+
+function touchHost(rt: RuntimeHost): void {
+  hostTouchedAt.set(rt, Date.now());
+}
+
+/**
+ * 回收空闲停放宿主，把活进程数压回上限。
+ *
+ * 对齐 WorkBuddy：列表里的会话是磁盘记录，不是进程。这里只杀
+ * 「已经切走、也不在跑、也不在等确认」的宿主。正在看的留下——
+ * 用户还在这条上，杀了下一拍发送就没有 runtime。
+ * 忙态问不到（宿主刚起、RPC 失败）就当忙，宁可多留一个进程。
+ * 历史在磁盘上，下次打开走 createRuntime，不靠这份进程接回。
+ */
+let reapingHosts = false;
+let reapQueued = false;
+
+async function reapIdleHosts(): Promise<void> {
+  if (reapingHosts) {
+    reapQueued = true;
+    return;
+  }
+  reapingHosts = true;
+  try {
+    do {
+      reapQueued = false;
+      await reapIdleHostsOnce();
+    } while (reapQueued && sessionHosts.size > MAX_SESSION_HOSTS);
+  } finally {
+    reapingHosts = false;
+  }
+}
+
+async function reapIdleHostsOnce(): Promise<void> {
+  if (sessionHosts.size <= MAX_SESSION_HOSTS) return;
+  const idle: RuntimeHost[] = [];
+  for (const rt of new Set(parked.values())) {
+    if (rt === runtime) continue;
+    let busy = true;
+    try {
+      busy = await rt.call<boolean>("sessionBusy");
+    } catch {
+      busy = true;
+    }
+    /*
+     * await 期间用户可能已经切回这条。问完再看一眼：
+     * 不在 parked 里、或已经是当前视图，就不能杀。
+     */
+    if (busy || rt === runtime || ![...parked.values()].includes(rt)) continue;
+    idle.push(rt);
+  }
+  idle.sort((a, b) => (hostTouchedAt.get(a) ?? 0) - (hostTouchedAt.get(b) ?? 0));
+  let over = sessionHosts.size - MAX_SESSION_HOSTS;
+  const killed = new Set<RuntimeHost>();
+  for (const rt of idle) {
+    if (over <= 0) break;
+    if (rt === runtime || killed.has(rt) || ![...parked.values()].includes(rt)) continue;
+    killed.add(rt);
+    for (const [stored, item] of [...parked.entries()]) {
+      if (item === rt) parked.delete(stored);
+    }
+    for (const [key, host] of [...sessionHosts.entries()]) {
+      if (host === (rt as unknown as RuntimeLike)) sessionHosts.delete(key);
+    }
+    /* 共享宿主：这里拆的是这条会话，不是整个 Node。 */
+    rt.kill();
+    over--;
+  }
+  if (killed.size > 0) linkPeers();
 }
 
 /**
@@ -590,8 +804,24 @@ async function waitForRuntime(timeoutMs: number): Promise<boolean> {
 }
 
 /** 只有当前正在看的运行时才能往界面推事件。停在一边的会话继续跑，但不改当前画面。 */
-function pushFrom(source: RuntimeHost, e: RuntimeEvent) {
+function pushFrom(source: RuntimeHost, e: RuntimeEvent, registeredKey?: string) {
+  /*
+   * 共享宿主的事件必须再对一次登记键。
+   * 只比代理对象不够：切走的回包如果被正在看的代理收下，
+   * source 就是当前 runtime，后台审批卡会画进当前画面。
+   * 登记键在 spawn 时写死，不跟 ready 回包走。
+   */
   if (source !== runtime) return;
+  /*
+   * 切回来接事件槽时，登记键必须和当前画面是同一条。
+   * 只比代理对象不够：共享端口上别人的回包若被这条代理收下，
+   * source 就是当前 runtime，后台审批卡会画进当前画面。
+   */
+  if (registeredKey) {
+    const currentId = runtime ? parkKey(runtime) : "";
+    const sourceId = registeredKey.split("::").pop() || registeredKey;
+    if (currentId && sourceId !== currentId) return;
+  }
   win?.webContents.send("pi:event", e);
   /**
    * 审批卡发出时把窗口拽回前台。
@@ -1148,7 +1378,7 @@ app.whenReady().then(async () => {
           throw new Error("另一条会话还在执行，定时任务已跳过本轮（未发送）");
         }
       }
-      await runtime!.prompt(entry.prompt);
+      await callRuntime(runtime!, "prompt", entry.prompt);
       return "已发送";
     },
   );
@@ -1384,18 +1614,11 @@ app.whenReady().then(async () => {
     applyAccountToIdentity(account);
     settings = readSettings();
     if (opts?.resetRuntime !== false) {
-      /* ADR-0017：实例在宿主进程里，dispose 改 kill 整个宿主 */
-      for (const [key, rt] of [...parked.entries()]) {
-        rt.kill();
-        parked.delete(key);
-        sessionHosts.delete(key);
-      }
-      if (runtime) {
-        const rk = runtime.conversationKey();
-        runtime.kill();
-        sessionHosts.delete(rk);
-      }
+      /* ADR-0018：换账户要换工作区，旧宿主里的会话不能留。 */
+      parked.clear();
+      sessionHosts.clear();
       runtime = null;
+      killSharedHost();
       linkPeers();
       /* 会话 id 也重置：否则 B 会拿着 A 的会话 id 去 start，落到 B 的目录里 */
       identity.conversationId = `task-${Date.now()}`;
@@ -1719,17 +1942,10 @@ app.whenReady().then(async () => {
               error: "新配置已保存，新 Key 已即时生效；但还有会话正在执行。回到那条会话点停止按钮，或等它结束后再点一次「保存并重启」",
             };
           }
-          for (const [key, rt] of [...parked.entries()]) {
-            rt.kill();
-            parked.delete(key);
-            sessionHosts.delete(key);
-          }
-          if (runtime) {
-            const rk = runtime.conversationKey();
-            runtime.kill();
-            sessionHosts.delete(rk);
-          }
+          parked.clear();
+          sessionHosts.clear();
           runtime = null;
+          killSharedHost();
           linkPeers();
         }
 
@@ -1749,14 +1965,16 @@ app.whenReady().then(async () => {
          * viewedOnly。界面收不到后续事件，审批卡也回不来，这一轮就被画成失败。
          * 原实例还在，直接接上事件槽。
          */
+        const viewingKey = registeredKeyFor(current);
         if (
           current
           && !gatewayChanged
-          && parkKey(current) === conversationId
-          && (!opts.projectId || current.conversationKey().startsWith(`${opts.projectId}::`))
-          && (opts.projectId || !current.conversationKey().includes("::"))
+          && viewingKey != null
+          && registeredKeyMatches(viewingKey, conversationId)
+          && (!opts.projectId || viewingKey.startsWith(`${opts.projectId}::`))
+          && (opts.projectId || !viewingKey.includes("::"))
         ) {
-          current.setEventSink((e: RuntimeEvent) => pushFrom(current, e));
+          current.setEventSink((e: RuntimeEvent) => pushFrom(current, e, viewingKey));
           linkPeers();
           void current.call("replayPendingApprovals");
           void current.call("replayTaskList");
@@ -1790,7 +2008,8 @@ app.whenReady().then(async () => {
              */
             parkRuntime(current);
           }
-          parkedHit.setEventSink((e: RuntimeEvent) => pushFrom(parkedHit, e));
+          const parkedKey = registeredKeyFor(parkedHit) ?? parkedHit.conversationKey();
+          parkedHit.setEventSink((e: RuntimeEvent) => pushFrom(parkedHit, e, parkedKey));
           runtime = parkedHit;
           linkPeers();
           void parkedHit.call("replayPendingApprovals");
@@ -1925,16 +2144,25 @@ app.whenReady().then(async () => {
   };
   ipcMain.handle("pi:start", handlePiStart);
 
-  ipcMain.handle("pi:prompt", async (_e, text: string) => {
-    if (!runtime) {
-      return {
-        ok: false,
-        error: (await anyRuntimeExecuting())
-          ? "另一条会话还在执行，等它结束后再发送"
-          : (await anyRuntimeBusy())
-            ? "另一条会话还在等你确认，切回它处理完再发送"
-            : "Pi Runtime 未启动",
-      };
+  ipcMain.handle("pi:prompt", async (_e, text: string, conversationId?: string) => {
+    /*
+     * 别的会话在跑，不能拦住这一条。
+     *
+     * runtime 为空只发生在「还没 start / 正在 start / 启动失败」。
+     * 正在 start 就等到这条自己的 runtime 出来再发；
+     * 没在 start 就是真的没起来，报未启动。
+     * 用 anyRuntimeExecuting 当理由，会把「A 在跑」写成「B 不能发」。
+     *
+     * 带 conversationId 时打到那条会话自己的 runtime，不要求它正在被看。
+     * 切回一条还在跑的会话再发，由那条自己排队，不抛 already processing。
+     */
+    const targetId = String(conversationId ?? "").trim();
+    if (!runtime && !targetId) {
+      if (pendingStartKey) await waitForRuntime(8_000);
+    }
+    const target = targetId ? runtimeForConversation(targetId) : runtime;
+    if (!target) {
+      return { ok: false, error: targetId ? "这条会话还没启动" : "Pi Runtime 未启动" };
     }
     try {
       /**
@@ -1946,7 +2174,7 @@ app.whenReady().then(async () => {
       let outgoing = text;
       let redactCount = 0;
       if (settings.redactProxy?.enabled) {
-        const convId = runtime.currentConversationId();
+        const convId = target.currentConversationId();
         const exempt = settings.redactProxy.exemptPatterns ?? [];
         const patterns = exempt.some((p) => p && convId.includes(p)) ? [convId] : [];
         const r = redactText(text, patterns);
@@ -1968,7 +2196,7 @@ app.whenReady().then(async () => {
        * 解析失败/无 mention 时原文直通，零开销早退。
        */
       try {
-        const ws = runtime.workspace;
+        const ws = target.workspace;
         if (ws) {
           const refs = applyContextReferences(outgoing, ws, CEREBRO_WORKSPACE);
           if (refs.resolved.length > 0) outgoing = refs.prompt;
@@ -1977,7 +2205,7 @@ app.whenReady().then(async () => {
         console.warn(`[cerebro] @ 引用解析失败（fail-open，原文直通）：${(e as Error).message}`);
       }
 
-      await callRuntime(runtime, "prompt", outgoing);
+      await callRuntime(target, "prompt", outgoing);
       return { ok: true as const, redacted: redactCount };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
@@ -2021,8 +2249,24 @@ app.whenReady().then(async () => {
      * 没有 runtime 说明正在看的是只读历史，停靠中的任务不能被顺手 abort。
      */
     if (!runtime) return { ok: true as const, skipped: true as const, restored: [] as string[] };
-    const restored = await callRuntime<string[]>(runtime, "abort");
-    return { ok: true as const, restored: restored ?? [] };
+    /**
+     * 宿主可能在 yield 期间退出（重建 / dispose / 崩溃）。对着死代理发 RPC
+     * 会抛「宿主进程已退出」，界面表现为「点停止没反应」——
+     * 而此刻目标进程已经没了，等价于「已停止」，不该报错。
+     */
+    if (!runtime.alive()) {
+      return { ok: true as const, skipped: true as const, restored: [] as string[] };
+    }
+    try {
+      const restored = await callRuntime<string[]>(runtime, "abort");
+      return { ok: true as const, restored: restored ?? [] };
+    } catch (e) {
+      const msg = (e as Error)?.message ?? String(e);
+      if (/宿主进程已退出|宿主进程被终止/.test(msg)) {
+        return { ok: true as const, skipped: true as const, restored: [] as string[] };
+      }
+      throw e;
+    }
   });
 
   ipcMain.handle("pi:undo", async () => {
@@ -2356,7 +2600,7 @@ app.whenReady().then(async () => {
     const ck = (await runtime?.call<string>("conversationKey")) ?? "";
     const viewing = ck === id || ck.endsWith(`::${id}`);
     if (viewing) return await runtime?.call("history") ?? [];
-    const parkedHit = [...parked.values()].find((rt) => rt.conversationKey() === id || rt.conversationKey().endsWith(`::${id}`));
+    const parkedHit = runtimeForConversation(id);
     if (parkedHit) return await parkedHit.call("history");
     const root = projectRootFor(String(req?.projectId ?? ""), identity.tenantId);
     return readConversationHistory({
@@ -3056,29 +3300,50 @@ app.whenReady().then(async () => {
    * 返回 false 表示该 id 已失效（超时、或用户重复点击）——
    * 让 UI 能区分"决定了"和"点晚了"，而不是静默吞掉。
    */
-  ipcMain.handle("cerebro:approve", async (_e, id: string, decision: "allow" | "always" | "deny") => {
+  ipcMain.handle("cerebro:approve", async (_e, id: string, decision: "allow" | "always" | "deny", conversationId?: string) => {
     /*
      * 点审批卡的瞬间可能正处在新建会话的 init 窗口期（runtime 为 null）。
      * 不等就直接回 false，界面表现为「点了允许没反应」，卡还挂着。
+     *
+     * 带 conversationId 时必须打到那条会话，不能打当前正在看的。
+     * 共享宿主里切走不一定进 parked，只打 runtime 会把允许点到别的会话上。
      */
-    await waitForRuntime(30_000);
-    if (!runtime) return { ok: false };
-    const applied = (await runtime.call("resolveApproval", id, decision)) ?? false;
+    const targetId = String(conversationId ?? "").trim();
+    const target = targetId ? runtimeForConversation(targetId) : null;
+    /*
+     * 带了会话 id 却找不到，不能落到当前画面。
+     * 落过去会把后台那张卡点在正在看的会话上，文件在没批准的那边落地。
+     */
+    if (targetId && !target) return { ok: false, error: "这条会话还没启动" };
+    if (!target) await waitForRuntime(30_000);
+    const rt = target ?? runtime;
+    if (!rt) return { ok: false };
+    const applied = (await rt.call("resolveApproval", id, decision)) ?? false;
     return { ok: applied };
   });
 
   /** 当前待审批列表（重开窗口后能恢复审批卡，避免模型永远挂着）。 */
-  ipcMain.handle("cerebro:pending-approvals", async () => {
-    await waitForRuntime(30_000);
-    return (await runtime?.call("pendingApprovalList")) ?? [];
+  ipcMain.handle("cerebro:pending-approvals", async (_e, conversationId?: string) => {
+    const targetId = String(conversationId ?? "").trim();
+    const target = targetId ? runtimeForConversation(targetId) : null;
+    if (targetId && !target) return [];
+    if (!target) await waitForRuntime(30_000);
+    const rt = target ?? runtime;
+    return (await rt?.call("pendingApprovalList")) ?? [];
   });
 
   /**
    * 多会话状态点的测试出口：只弹审批卡，不执行命令。
    * 非测试环境直接拒绝，避免外部随意把会话停在待确认。
    */
-  ipcMain.handle("cerebro:e2e-hold-approval", async (_e, command: string) => {
+  ipcMain.handle("cerebro:e2e-hold-approval", async (_e, command: string, conversationId?: string) => {
     if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
+    const targetId = String(conversationId ?? "").trim();
+    const target = targetId ? runtimeForConversation(targetId) : null;
+    if (targetId && !target) return { ok: false as const, error: "这条会话还没启动" };
+    if (target) {
+      return { ok: true as const, ...(await target.call<Record<string, unknown>>("holdApproval", String(command ?? ""))) };
+    }
     /**
      * 新建会话的窗口期：createRuntime 还在 await，runtime 仍是 null。
      * 等它落地（最多 30s）再弹卡，否则门禁与真实调用都会在这个几百 ms
@@ -3093,6 +3358,15 @@ app.whenReady().then(async () => {
    * 门禁专用：走真实审批卡，等用户点完再回判定。
    * 与 e2e-gate 不同：那个在弹卡前就返回 pending，证明不了签发。
    */
+  ipcMain.handle("cerebro:e2e-hold-exec", async (_e, command: string, conversationId?: string) => {
+    if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
+    const targetId = String(conversationId ?? "").trim();
+    const target = targetId ? runtimeForConversation(targetId) : runtime;
+    if (!target) return { ok: false as const, error: "这条会话还没启动" };
+    const out = await target.call<Record<string, unknown>>("holdApprovalExec", String(command ?? ""));
+    return { ok: true as const, ...out };
+  });
+
   ipcMain.handle(
     "cerebro:e2e-gate-await",
     async (_e, req: { tool: string; args: unknown }) => {
@@ -3111,6 +3385,23 @@ app.whenReady().then(async () => {
    * 门禁专用：把当前 runtime 标成「真在跑」，用来验证放宽审批判定之后
    * 42e5d91 的 Script aborted 保护仍在（真跑时新建会话只能只读）。
    */
+  ipcMain.handle("cerebro:e2e-crash-host", () => {
+    if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
+    const host = runtime ?? [...parked.values()][0] ?? null;
+    if (!host) return { ok: false as const, error: "没有活会话" };
+    host.crashHost();
+    return { ok: true as const };
+  });
+
+  ipcMain.handle("cerebro:e2e-host-count", () => {
+    if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
+    return {
+      ok: true as const,
+      sessions: sessionHosts.size,
+      shared: sharedSessionProc != null,
+    };
+  });
+
   ipcMain.handle("cerebro:e2e-hold-execution", async (_e, on: boolean) => {
     if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
@@ -3560,7 +3851,8 @@ app.whenReady().then(async () => {
     const host = sharedBrowser();
     if (!host) return { enabled: false as const, tabs: [], active: null };
     const ctx = { threadId: String(threadId ?? ""), agentId: null };
-    return { enabled: true as const, tabs: host.listTabs(ctx), active: host.activeTab() };
+    host.focusThread(ctx.threadId);
+    return { enabled: true as const, tabs: host.listTabs(ctx), active: host.activeTab(ctx.threadId) };
   });
 
   /** 用户在面板里打开/关闭 tab（与 agent 工具同一条路径，策略一致）。 */
@@ -3685,10 +3977,14 @@ app.whenReady().then(async () => {
 
 app.on("window-all-closed", () => {
   shutdownExternalBrowser();
-  runtime?.kill();
-  for (const rt of parked.values()) rt.kill();
+  /**
+   * 共享宿主只杀一次。逐条 kill 在共享模式下只是 drop 会话，
+   * 进程要在登记清完后单独结束，否则 Node 会留在活动监视器里。
+   */
+  runtime = null;
   parked.clear();
   sessionHosts.clear();
+  killSharedHost();
   if (process.platform !== "darwin") app.quit();
 });
 

@@ -1,27 +1,31 @@
 /**
  * session-host.ts —— 会话宿主进程（utilityProcess）入口。
  *
- * ## 为什么存在（ADR-0017）
+ * ## 为什么存在（ADR-0017，ADR-0018 修订）
  *
- * Pi SDK 的 codemode worker 池按**进程**共享（DEFAULT_MAX_CODEMODE_WORKERS=2，
- * "Shared across calls and sessions"），且 createAgentSession 会 abort 掉
- * 进程里正在跑的脚本。单进程里跑多个 PiRuntime 时，新建会话 = 杀别人
- * 正在跑的任务 —— 这就是 viewedOnly 门禁（42e5d91）的由来。
+ * 早期以为 Pi 的 createAgentSession 会 abort 进程里别的脚本，于是
+ * 一条会话一个 Node。对照 SDK 1.4.0 后这个前提不成立：同进程可以挂
+ * 多条 AgentSession。共享的只是 codemode worker 池容量（默认 2，满了排队）。
  *
- * 治本方案：每个（活跃）会话一个独立宿主进程。worker 池随进程天然隔离，
- * createAgentSession 只影响自己进程里的东西，门禁不再需要。
+ * ADR-0018：一个宿主进程挂多条 PiRuntime。会话是 Map 里的对象，不是进程。
+ * 切走只停这条的事件转发，不杀进程，也不 dispose 别人。
+ * 崩溃域因此是整份宿主：进程挂了，里面的活跃会话一起断，主进程按 id 各自重开。
  *
  * ## 协议
  *
- * 纯 JSON 消息（MessagePort postMessage），三类：
- *   main → host  { t: "init",   id, opts }               建 PiRuntime（opts 含回调替身）
- *                { t: "call",   id, seq, method, args }  调任意公共方法（含 async）
- *                { t: "eventSinkOff" }                   停放：事件不再转发
- *                { t: "dispose" }                        拆实例
- *   host → main  { t: "ready", id, info }                init 完成（含 workspace/model 等）
- *                { t: "result", id, seq, ok, value }     call 的返回（ok=false 时 value=错误消息）
- *                { t: "event", id, event }               RuntimeEvent 转发
- *                { t: "fatal", id, message }             宿主内不可恢复错误
+ * 纯 JSON 消息（MessagePort postMessage）。id 是会话键，不是进程键：
+ *   main → host  { t: "init",   id, opts }               在本进程新建一条 PiRuntime
+ *                { t: "call",   id, seq, method, args }  调该条的公共方法（含 async）
+ *                { t: "eventSinkOff", id }               停放这一条：事件不再转发
+ *                { t: "eventSinkOn", id }                接回这一条
+ *                { t: "drop", id, seq }                  拆掉这一条，进程留下
+ *                { t: "dispose" }                        拆光并退出进程（关应用）
+ *   host → main  { t: "ready", id, info }                该条 init 完成
+ *                { t: "result", id, seq, ok, value }     call / drop 的返回
+ *                { t: "event", id, event }               该条的 RuntimeEvent
+ *                { t: "fatal", id?, message }            不可恢复错误
+ *                { t: "seatbelt", id, seq, command, cwd, cfg }
+ *   main → host  { t: "seatbelt-result", id, seq, ok, value }
  *
  * ## 回调类 opts 的处理
  *
@@ -31,6 +35,7 @@
  */
 
 import { pathToFileURL } from "node:url";
+import { bindHostSeatbelt } from "./host-seatbelt.js";
 import * as path from "node:path";
 import * as fs from "node:fs";
 
@@ -60,14 +65,21 @@ interface HostMessage {
   ok?: boolean;
   value?: unknown;
   message?: string;
+  command?: string;
+  cwd?: string;
+  cfg?: unknown;
 }
 
-let runtime: import("./pi-runtime.js").PiRuntime | null = null;
-let runtimeId: string | null = null;
-/** init 期间产生的事件先攒着，主进程 attach eventSink 前不丢。 */
-let pendingEvents: unknown[] = [];
-/** eventSinkOff（停放）之后事件只进本地缓冲，不 postMessage。 */
-let sinkAttached = false;
+interface LiveSession {
+  runtime: import("./pi-runtime.js").PiRuntime;
+  /** init 完成前、或停放期间，事件先攒在这条自己的缓冲里。 */
+  pendingEvents: unknown[];
+  /** 主进程正在看这条时才转发。停放后只缓冲，不 postMessage。 */
+  sinkAttached: boolean;
+}
+
+/** 一个进程里的全部会话。键是主进程传来的 conversationKey。 */
+const sessions = new Map<string, LiveSession>();
 
 function post(msg: HostMessage): void {
   try {
@@ -77,12 +89,22 @@ function post(msg: HostMessage): void {
   }
 }
 
-function emit(e: unknown): void {
-  if (sinkAttached && runtimeId) {
-    post({ t: "event", id: runtimeId, event: e });
+function emitFor(id: string, e: unknown): void {
+  const live = sessions.get(id);
+  if (!live) return;
+  if (live.sinkAttached) {
+    post({ t: "event", id, event: e });
   } else {
-    pendingEvents.push(e);
+    live.pendingEvents.push(e);
   }
+}
+
+function flushPending(id: string): void {
+  const live = sessions.get(id);
+  if (!live) return;
+  const buffered = live.pendingEvents;
+  live.pendingEvents = [];
+  for (const ev of buffered) post({ t: "event", id, event: ev });
 }
 
 /** 判断一个 opts 字段是不是函数（函数过不了 postMessage）。 */
@@ -121,63 +143,118 @@ async function initRuntime(
   conversationId: string;
 }> {
   /**
-   * runtimeId 是 handleCall 的「已初始化」判据（`if (!runtime || !runtimeId)`）。
-   * 抽函数时漏掉这行会造成 init 明明成功、后续调用却全被回「宿主未初始化」——
-   * 排查起来极像握手丢了，实际只是这一句没赋。
+   * id 是这条会话的键，也是后续 call 的路由键。漏掉赋值会让 init
+   * 成功、后续调用全部「宿主未初始化」——排查起来极像握手丢了。
    */
-  if (id != null && id !== "") runtimeId = String(id);
+  const sessionId = id != null && id !== "" ? String(id) : "";
+  if (!sessionId) throw new Error("init 缺少会话 id");
+  const previous = sessions.get(sessionId);
+  if (previous) {
+    try {
+      await previous.runtime.dispose();
+    } catch {
+      /* 同键重建：旧的拆不掉也不能挡住新的 */
+    }
+    sessions.delete(sessionId);
+  }
   const { PiRuntime } = await import("./pi-runtime.js");
   const cleanOpts = optsWithCallbacks(rawOpts ?? {});
-  runtime = new PiRuntime(cleanOpts as never, (ev) => emit(ev));
-  await runtime.start();
+  const live: LiveSession = {
+    runtime: undefined as unknown as import("./pi-runtime.js").PiRuntime,
+    pendingEvents: [],
+    sinkAttached: false,
+  };
+  live.runtime = new PiRuntime(cleanOpts as never, (ev) => emitFor(sessionId, ev));
+  sessions.set(sessionId, live);
+  try {
+    await live.runtime.start();
+  } catch (err) {
+    sessions.delete(sessionId);
+    throw err;
+  }
   const info = {
-    workspace: runtime.workspace,
-    modelName: runtime.modelName,
-    conversationKey: runtime.conversationKey(),
-    conversationId: runtime.currentConversationId(),
+    workspace: live.runtime.workspace,
+    modelName: live.runtime.modelName,
+    conversationKey: live.runtime.conversationKey(),
+    conversationId: live.runtime.currentConversationId(),
   };
   /* start() 期间的 ready 等事件此刻才允许流出 */
-  sinkAttached = true;
-  const buffered = pendingEvents;
-  pendingEvents = [];
-  for (const ev of buffered) post({ t: "event", id: runtimeId, event: ev });
+  live.sinkAttached = true;
+  flushPending(sessionId);
   return info;
 }
 
+/** 正在执行 call 的会话。异常从这条调用里抛出时，只拆它。 */
+let activeCallSessionId = "";
+let seatbeltSeq = 0;
+const seatbeltPending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+/** 宿主进程在 Chromium 沙箱里，seatbelt 只能回主进程套。 */
+async function requestSeatbelt(
+  command: string,
+  cwd: string,
+  cfg: unknown,
+): Promise<unknown> {
+  const seq = ++seatbeltSeq;
+  return new Promise((resolve, reject) => {
+    seatbeltPending.set(seq, { resolve, reject });
+    const timer = setTimeout(() => {
+      seatbeltPending.delete(seq);
+      reject(new Error("主进程 seatbelt 回包超时"));
+    }, 12 * 60 * 60 * 1000);
+    const pending = seatbeltPending.get(seq);
+    if (pending) {
+      const orig = pending.resolve;
+      pending.resolve = (v) => {
+        clearTimeout(timer);
+        orig(v);
+      };
+      const origReject = pending.reject;
+      pending.reject = (e) => {
+        clearTimeout(timer);
+        origReject(e);
+      };
+    }
+    post({ t: "seatbelt", id: activeCallSessionId, seq, command, cwd, cfg });
+  });
+}
+
 async function handleCall(seq: number, method: string, args: unknown[], msgId?: string | null): Promise<void> {
+  const sessionId = msgId != null && msgId !== "" ? String(msgId) : "";
   /**
    * init 必须在这里接住。
    *
    * 主进程用 `await proxy.call("init", opts)` 建会话 —— 代理发的是
    * { t: "call", method: "init" }，而 switch 里的 `case "init"` 只认
-   * { t: "init" }，从主进程这条路径根本走不到。落到这里时 runtime 还是
-   * null，旧的 `if (!runtime)` 会直接回「宿主未初始化」，createRuntime
-   * 于是拿不到 runtime，界面上全部 IPC 都变成「Pi Runtime 未启动」。
+   * { t: "init" }，从主进程这条路径根本走不到。落到这里时这条会话
+   * 还不在 Map 里，旧的 `if (!runtime)` 会直接回「宿主未初始化」。
    *
    * 这里把 init 当成一次普通调用执行，并用 result 回包（ready 仍照发，
    * 代理靠它填 workspace / conversationKey 等同步读属性）。
+   * 同进程已有别的会话时，这条 init 不得 dispose 它们。
    */
   if (method === "init") {
     try {
-      const info = await initRuntime(args[0] as Record<string, unknown> | undefined, msgId ?? runtimeId);
+      const info = await initRuntime(args[0] as Record<string, unknown> | undefined, sessionId);
       /**
        * ready 必须照发：代理的 workspace/hasSession/conversationKey 等
        * 同步读属性全靠 ready 消息填 info。call-init 只回 result 不发
        * ready 的话，init 明明成功、代理仍当宿主未就绪（hasSession=false），
        * 界面上就是「应用预设失败：会话尚未就绪」。
        */
-      post({ t: "ready", id: runtimeId, info });
-      post({ t: "result", id: runtimeId, seq, ok: true, value: info });
+      post({ t: "ready", id: sessionId, info });
+      post({ t: "result", id: sessionId, seq, ok: true, value: info });
     } catch (e) {
-      runtime = null;
-      post({ t: "result", id: runtimeId, seq, ok: false, value: (e as Error)?.message ?? String(e) });
+      post({ t: "result", id: sessionId, seq, ok: false, value: (e as Error)?.message ?? String(e) });
     }
     return;
   }
-  if (!runtime || !runtimeId) {
-    post({ t: "result", id: runtimeId, seq, ok: false, value: "宿主未初始化" });
+  const live = sessions.get(sessionId);
+  if (!live) {
+    post({ t: "result", id: sessionId, seq, ok: false, value: "宿主未初始化" });
     return;
   }
+  const runtime = live.runtime;
   const rt = runtime as unknown as Record<string, unknown>;
   const fn = rt[method];
   if (typeof fn !== "function") {
@@ -188,17 +265,21 @@ async function handleCall(seq: number, method: string, args: unknown[], msgId?: 
      */
     const getterValue = (rt as unknown as { [k: string]: unknown })[method];
     if (getterValue !== undefined && typeof getterValue !== "function") {
-      post({ t: "result", id: runtimeId, seq, ok: true, value: getterValue });
+      post({ t: "result", id: sessionId, seq, ok: true, value: getterValue });
       return;
     }
-    post({ t: "result", id: runtimeId, seq, ok: false, value: `宿主没有方法 ${method}` });
+    post({ t: "result", id: sessionId, seq, ok: false, value: `宿主没有方法 ${method}` });
     return;
   }
+  const previousCall = activeCallSessionId;
+  activeCallSessionId = sessionId;
   try {
     const value = await (fn as (...a: unknown[]) => unknown).apply(runtime, args);
-    post({ t: "result", id: runtimeId, seq, ok: true, value: value === undefined ? null : value });
+    post({ t: "result", id: sessionId, seq, ok: true, value: value === undefined ? null : value });
   } catch (e) {
-    post({ t: "result", id: runtimeId, seq, ok: false, value: (e as Error)?.message ?? String(e) });
+    post({ t: "result", id: sessionId, seq, ok: false, value: (e as Error)?.message ?? String(e) });
+  } finally {
+    activeCallSessionId = previousCall;
   }
 }
 
@@ -214,13 +295,21 @@ async function main(): Promise<void> {
     const msg = e.data as HostMessage;
     switch (msg.t) {
       case "init": {
+        const sessionId = String(msg.id ?? "");
         try {
-          runtimeId = String(msg.id);
-          const info = await initRuntime(msg.opts, runtimeId);
-          post({ t: "ready", id: runtimeId, info });
+          const info = await initRuntime(msg.opts, sessionId);
+          post({ t: "ready", id: sessionId, info });
         } catch (err) {
-          post({ t: "fatal", id: runtimeId, message: (err as Error)?.message ?? String(err) });
+          post({ t: "fatal", id: sessionId, message: (err as Error)?.message ?? String(err) });
         }
+        return;
+      }
+      case "seatbelt-result": {
+        const pending = seatbeltPending.get(Number(msg.seq));
+        if (!pending) return;
+        seatbeltPending.delete(Number(msg.seq));
+        if (msg.ok) pending.resolve(msg.value);
+        else pending.reject(new Error(String(msg.value ?? "seatbelt 失败")));
         return;
       }
       case "call": {
@@ -228,24 +317,53 @@ async function main(): Promise<void> {
         return;
       }
       case "eventSinkOff": {
-        sinkAttached = false;
+        const live = msg.id ? sessions.get(String(msg.id)) : undefined;
+        if (live) live.sinkAttached = false;
         return;
       }
       case "eventSinkOn": {
-        sinkAttached = true;
-        const buffered = pendingEvents;
-        pendingEvents = [];
-        for (const ev of buffered) post({ t: "event", id: runtimeId, event: ev });
+        const sessionId = String(msg.id ?? "");
+        const live = sessions.get(sessionId);
+        if (!live) return;
+        live.sinkAttached = true;
+        flushPending(sessionId);
+        return;
+      }
+      case "drop": {
+        /**
+         * 只拆这一条。进程留下：别的会话还在这个宿主里跑。
+         * 没有 id 时绝不遍历拆光——那会把同进程的其它任务掐掉。
+         */
+        const sessionId = String(msg.id ?? "");
+        const live = sessions.get(sessionId);
+        if (live) {
+          sessions.delete(sessionId);
+          try {
+            await live.runtime.dispose();
+          } catch {
+            /* 拆失败也要从 Map 里消失，避免僵尸会话继续吃调用 */
+          }
+        }
+        if (msg.seq != null) {
+          post({ t: "result", id: sessionId, seq: Number(msg.seq), ok: true, value: null });
+        }
+        return;
+      }
+      case "crash": {
+        /* 测试口：模拟整份宿主崩溃。恢复链必须按崩溃前的清单重开。 */
+        process.exit(86);
         return;
       }
       case "dispose": {
-        try {
-          await runtime?.dispose();
-        } catch {
-          /* 拆失败也照样退出进程 */
+        for (const live of sessions.values()) {
+          try {
+            await live.runtime.dispose();
+          } catch {
+            /* 关应用：拆失败也照样退出进程 */
+          }
         }
-        runtime = null;
-        post({ t: "result", id: runtimeId, seq: Number(msg.seq), ok: true, value: null });
+        sessions.clear();
+        post({ t: "result", id: msg.id, seq: Number(msg.seq), ok: true, value: null });
         process.exit(0);
         return;
       }
@@ -254,16 +372,45 @@ async function main(): Promise<void> {
     }
   });
 
+  bindHostSeatbelt(requestSeatbelt);
   post({ t: "host-up" });
 }
 
-/** 异常兜底：宿主崩了要让主进程知道，而不是静默消失。 */
+/**
+ * 一条会话自己抛出的异常只拆这一条。
+ * 以前这里直接 process.exit，别的会话会跟着整个宿主一起断。
+ * 分不出归属时才退出：那是进程级故障，不是某一条的错。
+ */
+async function isolateSessionFault(err: unknown): Promise<boolean> {
+  const id = activeCallSessionId;
+  const live = id ? sessions.get(id) : undefined;
+  if (!live) return false;
+  sessions.delete(id);
+  post({
+    t: "fatal",
+    id,
+    message: `这条会话异常，已从宿主拆出，其它会话继续：${err instanceof Error ? err.message : String(err)}`,
+  });
+  try {
+    await live.runtime.dispose();
+  } catch {
+    /* 拆失败也已经从 Map 消失 */
+  }
+  return true;
+}
+
 process.on("uncaughtException", (err) => {
-  post({ t: "fatal", id: runtimeId, message: err?.message ?? String(err) });
-  process.exit(1);
+  void isolateSessionFault(err).then((isolated) => {
+    if (isolated) return;
+    post({ t: "fatal", message: err?.message ?? String(err) });
+    process.exit(1);
+  });
 });
 process.on("unhandledRejection", (reason) => {
-  post({ t: "fatal", id: runtimeId, message: reason instanceof Error ? reason.message : String(reason) });
+  void isolateSessionFault(reason).then((isolated) => {
+    if (isolated) return;
+    post({ t: "fatal", message: reason instanceof Error ? reason.message : String(reason) });
+  });
 });
 
 main().catch((err) => {

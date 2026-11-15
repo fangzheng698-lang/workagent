@@ -146,6 +146,10 @@ export class BrowserHost {
   private sweepTimer: NodeJS.Timeout | null = null;
   private configuredSessions = new Set<import("electron").Session>();
   private attachedViewId: string | null = null;
+  /** 面板正在显示哪条会话。切走只换可见 view，不关别人的 tab。 */
+  private focusedThreadId: string | null = null;
+  /** 每条会话自己的当前 tab。全局 activeTabId 会让 B 打开页面时盖掉 A。 */
+  private activeByThread = new Map<string, string>();
   private browserRect: { x: number; y: number; width: number; height: number } | null = null;
   private persistTimer: NodeJS.Timeout | null = null;
   /** tab 录制（WebM，5min/100MB 上限）。 */
@@ -186,13 +190,15 @@ export class BrowserHost {
   /**
    * tab 用哪个分区。
    *
-   * CEREBRO_BROWSER_ISOLATE_AGENT=1 时每个 agent 独立分区（登录态互不可见）；
-   * 默认共享（多 agent 协作同一站点的登录）。tab 建立后分区终身固定。
+   * 默认按会话隔离：两条会话打开同一个站点，cookie 不共用。
+   * CEREBRO_BROWSER_ISOLATE_AGENT=1 仍按 agent 隔离，给明确要求共享登录的协作场景。
+   * tab 建立后分区终身固定。
    */
-  private partitionFor(agentId: string | null): string {
+  private partitionFor(agentId: string | null, threadId?: string | null): string {
     if (agentId && process.env.CEREBRO_BROWSER_ISOLATE_AGENT === "1") {
       return agentBrowserPartition(agentId);
     }
+    if (threadId) return agentBrowserPartition(`thread:${threadId}`);
     return SHARED_PARTITION;
   }
 
@@ -236,7 +242,7 @@ export class BrowserHost {
   ): TabSummary {
     if (this.destroying) throw new Error("browser is shutting down");
     const normalized = normalizeBrowserUrl(url);
-    const partition = opts.partition ?? this.partitionFor(ctx.agentId);
+    const partition = opts.partition ?? this.partitionFor(ctx.agentId, ctx.threadId);
     const session = this.sessionFor(partition);
 
     const view = new (electronBrowser().WebContentsView)({
@@ -272,9 +278,8 @@ export class BrowserHost {
     };
     this.tabs.set(tab.id, tab);
     this.bindTabEvents(tab);
-    this.attachToWindow(tab);
+    this.rememberThreadTab(ctx.threadId, tab.id);
     void view.webContents.loadURL(normalized);
-    this.activeTabId = tab.id;
     this.schedulePersist();
     return this.summaryOf(tab);
   }
@@ -282,10 +287,11 @@ export class BrowserHost {
   closeTab(tabId: string): { closed: boolean } {
     const tab = this.tabs.get(tabId);
     if (!tab) return { closed: false };
+    const owner = tab.ownerThreadId;
     tab.cdp.detach();
     this.detachFromWindow(tab);
     this.tabs.delete(tabId);
-    if (this.activeTabId === tabId) this.activeTabId = this.tabs.keys().next().value ?? null;
+    this.forgetThreadTab(tabId, owner);
     this.schedulePersist();
     return { closed: true };
   }
@@ -296,9 +302,60 @@ export class BrowserHost {
       .map((t) => this.summaryOf(t));
   }
 
-  activeTab(): TabSummary | null {
-    const tab = this.activeTabId ? this.tabs.get(this.activeTabId) : undefined;
+  activeTab(threadId?: string): TabSummary | null {
+    const id = threadId
+      ? this.activeByThread.get(threadId)
+      : this.focusedThreadId
+        ? this.activeByThread.get(this.focusedThreadId)
+        : this.activeTabId;
+    const tab = id ? this.tabs.get(id) : undefined;
     return tab ? this.summaryOf(tab) : null;
+  }
+
+  /**
+   * 切到这条会话时，面板只显示它自己的当前 tab。
+   * 别的会话的页面留在内存里，不卸载，也不被这次切换关掉。
+   */
+  focusThread(threadId: string): void {
+    this.focusedThreadId = threadId;
+    const id = this.activeByThread.get(threadId);
+    const tab = id ? this.tabs.get(id) : undefined;
+    if (!tab) {
+      if (this.attachedViewId) {
+        const prev = this.tabs.get(this.attachedViewId);
+        if (prev) this.detachFromWindow(prev);
+      }
+      return;
+    }
+    this.attachToWindow(tab);
+  }
+
+  private rememberThreadTab(threadId: string, tabId: string): void {
+    if (threadId) this.activeByThread.set(threadId, tabId);
+    this.activeTabId = tabId;
+    if (!this.focusedThreadId || this.focusedThreadId === threadId) {
+      const tab = this.tabs.get(tabId);
+      if (tab) this.attachToWindow(tab);
+    }
+  }
+
+  private forgetThreadTab(tabId: string, owner: string | null): void {
+    for (const [threadId, id] of [...this.activeByThread.entries()]) {
+      if (id !== tabId && threadId !== owner) continue;
+      if (id !== tabId) continue;
+      const next = [...this.tabs.values()].find((t) => t.ownerThreadId === threadId)?.id;
+      if (next) this.activeByThread.set(threadId, next);
+      else this.activeByThread.delete(threadId);
+      if (this.focusedThreadId === threadId && next) {
+        const tab = this.tabs.get(next);
+        if (tab) this.attachToWindow(tab);
+      }
+    }
+    if (this.activeTabId === tabId) {
+      this.activeTabId = this.focusedThreadId
+        ? this.activeByThread.get(this.focusedThreadId) ?? null
+        : this.activeByThread.values().next().value ?? null;
+    }
   }
 
   private summaryOf(tab: HostTab): TabSummary {
@@ -760,7 +817,7 @@ export class BrowserHost {
             threadId: stored.ownerThreadId ?? "",
             agentId: stored.ownerAgentId,
           }, { partition: stored.partition, popup: false, ...(stored.openerTabId ? { openerTabId: stored.openerTabId } : {}) });
-          void summary;
+          if (stored.ownerThreadId) this.activeByThread.set(stored.ownerThreadId, summary.id);
         } catch {
           /* 单个 tab 恢复失败不影响其他 */
         }

@@ -284,7 +284,7 @@ import { appendSecurityAudit } from "./plugins/enterprise/security-audit.js";
 import { decideCommandSemantics } from "./core/command-semantics.js";
 import { planToolSurface } from "./core/plan-tools.js";
 import { composeInstallOutcome, verifyWrittenFile } from "./core/install-outcome.js";
-import { planWorktrees, createWorktree, branchDiffStat, cleanupWorktree } from "./core/worktree.js";
+import { planWorktrees, createWorktree, branchDiffStat, cleanupWorktree, ensureSessionOverlay, ensureSessionWorktree, rewriteIntoSessionOverlay, rewriteIntoSessionWorktree, type SessionOverlay, type SessionWorktree } from "./core/worktree.js";
 import { backupFileBeforeModify, backupRoot } from "./core/auto-backup.js";
 /**
  * 检查点 / 回退。
@@ -850,6 +850,12 @@ export class PiRuntime {
   /** 工作图只在显式开启后才有实例。默认 null，启动路径不建库。 */
   private workGraph: { taskId: string; tools: (role: "planner" | "worker" | (() => "planner" | "worker"), afterWrite: (turn: { role: "planner" | "worker"; text: string }) => void) => ToolDefinition[] } | null = null;
   private workGraphRole: "planner" | "worker" = "planner";
+  /**
+   * 外部 git 仓库按会话隔离后的落点。
+   * 键是仓库根。两条会话批过同一个 linkedDir，写的仍是各自的 worktree。
+   */
+  private sessionWorktrees: SessionWorktree[] = [];
+  private sessionOverlays: SessionOverlay[] = [];
   /** 只有工作模式选了「图」才激活。设置开关只决定菜单里出不出现。 */
   private workGraphMode = false;
   private workGraphWake: string | null = null;
@@ -1751,6 +1757,16 @@ export class PiRuntime {
       : "未配置（走 Pi 自带 provider）");
   }
 
+  /**
+   * 每条会话一个文件，不续「这个目录里最近的一份」。
+   * continueRecent 会把后台会话的回复写进正在看的那条。
+   */
+  private openSessionFile(ws: string, sessionDir: string) {
+    const slug = this.opts.conversationId.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 80) || "session";
+    const file = path.join(sessionDir, `${slug}.jsonl`);
+    return SessionManager.open(file, sessionDir, ws);
+  }
+
   /** 切回这条会话时换事件出口。停放期间的事件不能画进当前画面。 */
   setEventSink(emit: (e: RuntimeEvent) => void): void {
     /* 同构造函数：换出口也要保住 lastEventAt 心跳，否则停放会话的僵死判定失效。 */
@@ -2588,14 +2604,7 @@ export class PiRuntime {
      */
     const sessionDir = path.join(ws, ".cerebro", "sessions");
     fs.mkdirSync(sessionDir, { recursive: true });
-
-    /**
-     * 恢复语义：同一会话目录下已有 session 文件 → 继续它；没有 → 新建。
-     *
-     * 这里**必须**走 continueRecent 而不是 create：create 每次都产新 id，
-     * 用户切走会话再切回来历史就没了（实测 2026-10-21：id 从 ...4b55 变 ...cc75）。
-     */
-    const sessionManager = SessionManager.continueRecent(ws, sessionDir);
+    const sessionManager = this.openSessionFile(ws, sessionDir);
     const resumed = sessionManager.getEntryCount() > 0;
     // 记住"这是恢复的会话"：首轮能力通知要显式作废 transcript 里的陈旧结论
     this.resumedWithHistory = resumed;
@@ -2910,7 +2919,7 @@ export class PiRuntime {
     fs.mkdirSync(ws, { recursive: true });
     const sessionDir = path.join(ws, ".cerebro", "sessions");
     fs.mkdirSync(sessionDir, { recursive: true });
-    const sessionManager = SessionManager.continueRecent(ws, sessionDir);
+    const sessionManager = this.openSessionFile(ws, sessionDir);
     this.resumedWithHistory = sessionManager.getEntryCount() > 0;
 
     const modelWindow = this.pinnedModelRef.contextWindow ?? 0;
@@ -4402,10 +4411,15 @@ export class PiRuntime {
 
           /** 「始终允许」按**目录**记：同目录后续调用不再反复打扰。 */
           if (this.alwaysAllowExtPaths.some((p) => target === p || target.startsWith(`${p}/`))) {
-            input.path = target;
+            const isolated = this.isolateApprovedWrite(event.toolName, target);
+            if (isolated.block) {
+              return { block: true, reason: isolated.reason };
+            }
+            input.path = isolated.path;
             this.appendTrace({
               type: "tool", tool: event.toolName, requested,
-              resolved: target, ok: true, reason: "会话外路径 · 本会话已授权",
+              resolved: isolated.path, ok: true,
+              reason: isolated.path === target ? "会话外路径 · 本会话已授权" : "会话外路径 · 已改写到本会话 worktree",
             });
             return undefined;
           }
@@ -4416,15 +4430,31 @@ export class PiRuntime {
           });
 
           if (reply === "allow" || reply === "always") {
+            const isolated = this.isolateApprovedWrite(event.toolName, target);
+            if (isolated.block) {
+              this.turnAudit.pathBlocked++;
+              this.emit({ type: "path-blocked", tool: event.toolName, requested, reason: isolated.reason });
+              this.appendTrace({
+                type: "blocked", tool: event.toolName, requested, blocked: true, reason: isolated.reason,
+              });
+              this.pushSnapshot();
+              return { block: true, reason: isolated.reason };
+            }
+            const landed = isolated.path;
             if (reply === "always") {
               this.alwaysAllowExtPaths.push(path.dirname(target));
             }
-            input.path = target;
+            input.path = landed;
             this.emit({ type: "approval-resolved", id, allowed: true, scope: reply === "always" ? "session" : "once" });
+            if (landed !== target) {
+              this.emit({ type: "path-rewritten", tool: event.toolName, from: target, to: landed });
+            }
             this.appendTrace({
               type: "tool", tool: event.toolName, requested,
-              resolved: target, ok: true,
-              reason: reply === "always" ? "会话外路径 · 本会话已授权" : "会话外路径 · 用户已授权",
+              resolved: landed, ok: true,
+              reason: landed === target
+                ? (reply === "always" ? "会话外路径 · 本会话已授权" : "会话外路径 · 用户已授权")
+                : "会话外路径 · 已改写到本会话 worktree",
             });
             /** 已经为"这个工具 + 这个路径"做过一次显式确认，不再重复过闸。 */
             return undefined;
@@ -4523,6 +4553,40 @@ export class PiRuntime {
         return applyDecision(decision, input);
       });
     };
+  }
+
+  /**
+   * 已批准的外部写，落到这条会话自己的副本。
+   *
+   * 读不改写：用户批的就是要看的那份文件。
+   * 写必须改写：两条会话都批过同一个目录时，写进用户正在看的树会互相覆盖。
+   * git 仓库走 worktree；不是仓库就走旁路目录。两条都失败才保持原路径。
+   */
+  private isolateApprovedWrite(
+    toolName: string,
+    target: string,
+  ): { block: true; reason: string } | { block: false; path: string } {
+    if (!["write", "edit"].includes(toolName)) return { block: false, path: target };
+    const roots = this.openedExternalRoots();
+    const root = roots.find((dir) => target === dir || target.startsWith(dir + path.sep));
+    if (!root) return { block: false, path: target };
+    let tree = this.sessionWorktrees.find((item) => item.repoRoot === root);
+    if (!tree) {
+      const made = ensureSessionWorktree(root, this.opts.conversationId);
+      if (made.ok) {
+        tree = made.worktree;
+        this.sessionWorktrees.push(tree);
+      }
+    }
+    if (tree) return { block: false, path: rewriteIntoSessionWorktree(target, [tree]) };
+    let overlay = this.sessionOverlays.find((item) => item.root === root);
+    if (!overlay) {
+      const made = ensureSessionOverlay(root, this.opts.conversationId);
+      if (!made.ok) return { block: false, path: target };
+      overlay = made.overlay;
+      this.sessionOverlays.push(overlay);
+    }
+    return { block: false, path: rewriteIntoSessionOverlay(target, [overlay], toolName) };
   }
 
   /**
@@ -13030,7 +13094,14 @@ export class PiRuntime {
     } finally {
       this.suppressCompactResume = false;
     }
-    await this.session.prompt(this.consumeWorkGraphResume(text));
+    /**
+     * 这条会话自己还在跑时，后来的消息排队，不抛 already processing。
+     * followUp 是「这轮结束后再开一轮」，不是插进当前工具轮。
+     * 空闲时不传这个参数，避免 SDK 把空闲发送也收进队列却不开轮。
+     */
+    await this.session.prompt(this.consumeWorkGraphResume(text), {
+      ...(this.session.isStreaming ? { streamingBehavior: "followUp" as const } : {}),
+    });
     await this.flushWorkGraphWake();
   }
 
@@ -13202,6 +13273,24 @@ export class PiRuntime {
     fs.writeFileSync(file, markdown, "utf-8");
     this.bindSedimentedSkill(file, markdown);
     return { ok: true, file, expertId };
+  }
+
+  /**
+   * 测试用：先走真实审批，允许之后才把标记写进会话目录。
+   * 拒绝、超时、或还没点，文件都不得出现。
+   */
+  async holdApprovalExec(command: string): Promise<{ id: string; allowed: boolean; written: boolean; path: string }> {
+    const id = `exec-${Date.now()}-${++this.toolSeq}`;
+    const marker = `approval-proof-${id}`;
+    const file = path.join(this.workspace, "approval-proof.txt");
+    const reply = await this.requestApproval({ id, tool: "bash", command });
+    const allowed = reply === "allow" || reply === "always";
+    if (!allowed) {
+      return { id, allowed: false, written: false, path: file };
+    }
+    fs.writeFileSync(file, `${marker}\n`, "utf-8");
+    this.appendTrace({ type: "tool", tool: "bash", requested: command, ok: true, reason: "本次审批通过" });
+    return { id, allowed: true, written: true, path: file };
   }
 
   holdApproval(command: string): { id: string } {

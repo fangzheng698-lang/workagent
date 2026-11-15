@@ -5,10 +5,12 @@
  * 造 RuntimeLike 代理。fork 的是编译产物 dist-electron/session-host.js
  * （与 main.js 同目录，bootstrap.cjs 已验证该产线）。
  *
- * serviceName 让活动监视器/ps 里能认出这是哪条会话，排查时不用猜 pid。
+ * ADR-0018：默认整份应用一个宿主。serviceName 固定，活动监视器里
+ * 能认出这是会话宿主，而不是按侧栏条目去数 Node。
  */
 
 import { app, utilityProcess, type UtilityProcess, type MessagePortMain } from "electron";
+import * as os from "node:os";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -31,24 +33,45 @@ function hostEntryPath(): string {
 }
 
 export interface SpawnOptions {
-  /** 会话 id（parkKey 同源），仅用于命名进程与日志。 */
+  /** 会话 id。共享宿主时只用于给这条代理贴标签，不决定进程名。 */
   conversationId: string;
   /** 宿主退出回调（崩溃 / kill 都会触发一次）。 */
   onClose: (code: number) => void;
+  /**
+   * 这条代理挂在已有宿主上。进程退出时每条代理都会收到回调；
+   * kill() 只 drop 这一条，不杀整个进程。
+   */
+  shared?: { proc: UtilityProcess };
 }
 
 export function spawnSessionHost(opts: SpawnOptions): RuntimeLike {
+  const shared = opts.shared;
+  if (shared) {
+    const proxy = spawnRuntimeProxy(shared.proc, opts.conversationId, opts.onClose, { sharedExit: true });
+    (proxy as unknown as { __proc?: UtilityProcess }).__proc = shared.proc;
+    return proxy;
+  }
   const entry = hostEntryPath();
   const proc: UtilityProcess = utilityProcess.fork(
     entry,
     [`--entry-dir=${app.getAppPath()}`],
     {
-      serviceName: `cortex-session-${opts.conversationId}`.slice(0, 60),
+      serviceName: "cortex-session-host",
       /**
        * stdio：宿主的 console 输出继承主进程日志通道，排查不丢线索。
        * ignored = 不额外接管 fd。
        */
       stdio: "inherit",
+      /**
+       * codemode 槽位是进程级的。SDK 默认 2，满了等 60 秒再失败。
+       * 并行会话不该被这个默认值卡住；宿主按机器核数放开，至少 8。
+       */
+      env: {
+        ...process.env,
+        PI_CODEMODE_MAX_WORKERS: process.env.PI_CODEMODE_MAX_WORKERS
+          || String(Math.max(8, Math.min(32, (os.cpus()?.length ?? 8)))),
+        CEREBRO_SESSION_HOST: "1",
+      },
       /**
        * 宿主要跑 Pi SDK（quickjs wasm、子进程 bash），不能进 Chromium
        * 沙箱。utilityProcess 默认就比 renderer 宽松，这里显式声明意图。
@@ -57,7 +80,7 @@ export function spawnSessionHost(opts: SpawnOptions): RuntimeLike {
     },
   );
 
-  return spawnRuntimeProxy(proc, opts.conversationId, (code) => {
+  const proxy = spawnRuntimeProxy(proc, opts.conversationId, (code) => {
     try {
       proc.kill();
     } catch {
@@ -65,6 +88,8 @@ export function spawnSessionHost(opts: SpawnOptions): RuntimeLike {
     }
     opts.onClose(code);
   });
+  (proxy as unknown as { __proc?: UtilityProcess }).__proc = proc;
+  return proxy;
 }
 
 /** 让 proxy.kill() → proc.kill() 真正生效：把 UtilityProcess 接进代理。 */

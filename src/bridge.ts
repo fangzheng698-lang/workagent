@@ -1045,7 +1045,7 @@ export interface CerebroBridge {
     }
     | { ok: false; error: string }
   >;
-  prompt(text: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  prompt(text: string, conversationId?: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** 执行中插话。空闲时返回 ok:false，不会静默排队。disposition 透传 SDK 原值。 */
   steer(text: string): Promise<
     | { ok: true; queued: boolean; disposition: "queued" | "handled" }
@@ -1346,7 +1346,7 @@ export interface CerebroBridge {
    * 这张图对模型等于不存在。
    */
   savePastedImage(name: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; error?: string }>;
-  approve(id: string, decision: "allow" | "always" | "deny"): Promise<{ ok: boolean }>;
+  approve(id: string, decision: "allow" | "always" | "deny", conversationId?: string): Promise<{ ok: boolean }>;
   pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string }>>;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
   /** 测试环境才可用：走真实审批卡，等点击后再回判定。 */
