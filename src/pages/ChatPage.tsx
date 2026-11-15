@@ -997,7 +997,7 @@ export default function ChatPage({
   const turnActions = (index: number, total: number): TurnActions => ({
     onCopy: (text) => {
       void rt.copyText(text).then((ok) =>
-        notify(ok ? "已复制答复" : "复制失败：剪贴板不可用"),
+        notify(ok ? "已复制" : "复制失败：剪贴板不可用"),
       );
     },
     onRegenerate: (turn) => {
@@ -1016,19 +1016,22 @@ export default function ChatPage({
       void rt.branchFromTurn(entryId).then((r) => notify(r.message));
     },
     /**
-     * 编辑并重发：从该轮 user 块分叉，把原始提问预填进输入框，
-     * 用户在跳转后的分叉点改写并发送。复用 branchFromTurn（已处理
-     * "丢弃后续轮次→折叠成摘要"），不另写一套导航。
+     * 编辑：只把原文填回输入框。
+     *
+     * 不调用 branchFromTurn。那条路会 navigateTree，entryId 对不上就抛
+     * `Entry not found` —— 用户点「编辑」不该先被会话树报错挡住。
+     * 改完再发是一条新消息，原来那轮留在对话里。
      */
-    onEditResend: (turn, entryId) => {
-      const text = (turn.user.text ?? "").trim();
-      void rt.branchFromTurn(entryId).then((r) => {
-        if (r.ok) {
-          setPrompt(text);
-          taRef.current?.focus();
-        }
-        notify(r.message);
-      });
+    onEditUser: (text) => {
+      const next = text.trim();
+      if (!next) {
+        notify("这条消息没有可编辑的文本");
+        return;
+      }
+      setPrompt(next);
+      saveDraft(activeConvId, next);
+      taRef.current?.focus();
+      notify("已填回输入框，改完再发送");
     },
     /**
      * 只读缓存 —— **绝不在这里触发 setState**。

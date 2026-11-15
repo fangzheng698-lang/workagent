@@ -1,11 +1,13 @@
 /**
- * 编辑重发门禁（差距分析 2.1.2 消息级操作的最后一个缺口）。
+ * 用户消息操作条门禁。
  *
- * ② 消息级操作原先只有 复制/重新生成/分支，缺「编辑重发」。本脚本锁死
- * 新增的「编辑并重发」接线：类型有 onEditResend、ChatPage 用 branchFromTurn
- * 分叉后预填 composer、TurnView 在用户消息上挂按钮（且仅在有真实 entryId 时）。
+ * 旧实现把「编辑」接成会话树分叉：entryId 对不上时 navigateTree 抛
+ * `Entry not found`，点一下就报错。复制也只挂在助手答复上，用户气泡没有。
  *
- * 以源级断言为主（纯逻辑只是复用既有 branchFromTurn，无新增纯函数可单测）。
+ * 现在锁死豆包式行为：
+ *   · 编辑只把原文填回输入框，不调用 branchFromTurn
+ *   · 复制走已有的 copyText，不依赖 entryId
+ *   · 操作条默认隐藏，只有停在这条用户消息上才出现
  */
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -30,44 +32,35 @@ const strip = (p) => {
 };
 const turnView = strip("src/TurnView.tsx");
 const chatPage = strip("src/pages/ChatPage.tsx");
+const css = fs.readFileSync("src/styles.css", "utf8");
 
-/* ══════════════ ① 类型层 ══════════════ */
-
-check("TurnActions 类型新增 onEditResend（(turn, entryId) => void）", () => {
-  assert.ok(/onEditResend\s*:\s*\(turn:\s*TurnGroup, entryId:\s*string\)\s*=>\s*void/.test(turnView),
-    "TurnView.tsx 的 TurnActions 应声明 onEditResend: (turn, entryId) => void");
+check("TurnActions 用 onEditUser(text)，不再要求 entryId 才能编辑", () => {
+  assert.ok(/onEditUser\s*:\s*\(text:\s*string\)\s*=>\s*void/.test(turnView),
+    "TurnActions 应声明 onEditUser: (text) => void");
+  assert.equal(/onEditResend/.test(turnView), false, "不应再声明 onEditResend");
 });
 
-/* ══════════════ ② ChatPage 接线：分叉 + 预填 ══════════════ */
-
-check("ChatPage 实现 onEditResend 且调用 branchFromTurn 分叉", () => {
-  assert.ok(/onEditResend\s*:/.test(chatPage), "ChatPage 应定义 onEditResend");
-  assert.ok(/rt\.branchFromTurn\(entryId\)/.test(chatPage), "应通过 rt.branchFromTurn(entryId) 分叉");
+check("用户气泡操作条不依赖 entryId，复制和编辑都直接用气泡文本", () => {
+  assert.ok(/className="user-msg-bar"/.test(turnView), "应渲染 user-msg-bar");
+  assert.ok(/actions\.onCopy\(turn\.user\.text/.test(turnView), "复制应传用户文本");
+  assert.ok(/actions\.onEditUser\(turn\.user\.text/.test(turnView), "编辑应传用户文本");
+  assert.equal(/className="msg-edit"/.test(turnView), false, "不应再渲染会走分叉的 msg-edit");
 });
 
-check("onEditResend 分叉成功后把原始提问预填进输入框并聚焦", () => {
-  /** 必须落在 `if (r.ok)` 分支里：分叉成功才改输入，失败只 notify。 */
-  const i = chatPage.indexOf("onEditResend:");
-  const block = chatPage.slice(i, i + 400);
-  assert.ok(/r\.ok/.test(block), "应判 r.ok 才预填");
-  assert.ok(/setPrompt\(text\)/.test(block), "应 setPrompt(text) 预填原始提问");
+check("ChatPage 的编辑只填回输入框，不调用 branchFromTurn", () => {
+  const i = chatPage.indexOf("onEditUser:");
+  assert.ok(i >= 0, "ChatPage 应定义 onEditUser");
+  const block = chatPage.slice(i, i + 500);
+  assert.ok(/setPrompt\(next\)/.test(block), "应 setPrompt 预填原文");
   assert.ok(/taRef\.current\?\.focus\(\)/.test(block), "应聚焦输入框");
+  assert.equal(/branchFromTurn/.test(block), false, "编辑路径不得分叉");
 });
 
-/* ══════════════ ③ TurnView 渲染：按钮且有护栏 ══════════════ */
-
-check("TurnView 在用户消息上渲染 msg-edit 按钮", () => {
-  assert.ok(/className="msg-edit"/.test(turnView), "应渲染 className=msg-edit 的按钮");
-  assert.ok(/actions\.onEditResend\(turn, actions\.entryIdOf\(turn\)!\)/.test(turnView),
-    "按钮应调用 actions.onEditResend(turn, entryId)");
+check("操作条默认隐藏，只有停在用户消息上才出现", () => {
+  assert.ok(/\.user-msg-bar\s*\{[^}]*opacity:\s*0/.test(css), "默认 opacity 0");
+  assert.ok(/\.message\.user:hover \.user-msg-bar/.test(css), "hover 用户消息才显形");
+  assert.ok(/pointer-events:\s*none/.test(css.slice(css.indexOf(".user-msg-bar"))), "隐藏时不挡点击");
 });
 
-check("msg-edit 仅在存在真实 entryId 时渲染（history 回填块无分叉点则隐藏）", () => {
-  const i = turnView.indexOf("msg-edit");
-  const block = turnView.slice(Math.max(0, i - 220), i + 60);
-  assert.ok(/actions\s*&&\s*actions\.entryIdOf\(turn\)/.test(block),
-    "按钮外层应判 actions 且 entryIdOf(turn) 真值才渲染");
-});
-
-console.log(`\n编辑重发门禁：${fails === 0 ? "全部通过" : `${fails} 项失败`}`);
+console.log(`\n用户消息操作条门禁：${fails === 0 ? "全部通过" : `${fails} 项失败`}`);
 process.exit(fails === 0 ? 0 : 1);
