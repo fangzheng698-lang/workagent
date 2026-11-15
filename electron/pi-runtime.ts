@@ -1568,6 +1568,15 @@ export class PiRuntime {
   private preEditContent = new Map<string, { file: string; before: string }>();
   private turnAssistantText = "";
   /**
+   * 本轮被判定为「模型没有回复」的原因。
+   *
+   * agent_end 在 SDK 的事件回调里，跟 prompt() 不是同一个调用栈：光在那边
+   * emit 错误，事件一旦被登记键闸门掐断就又变成静默。这里记一份，等
+   * session.prompt() 返回后由 prompt() 抛出，让 pi:prompt 走 {ok:false}
+   * 这条不经过事件闸门的回程。
+   */
+  private lastTurnError: string | null = null;
+  /**
    * 本轮真实加载过的技能名（`read` 命中 SKILL.md）。
    *
    * 用途：门禁跑完后把这轮的结果打给它们（有效性 / 证伪信号）。
@@ -3275,14 +3284,26 @@ export class PiRuntime {
         /**
          * 模型失败时正文是空的。不把 errorMessage 送出去，
          * 界面上就只剩用户那一句，看起来像没反应。
+         *
+         * 2026-11-15 补：网关 402「成员余额不足」时 SDK 既不带 errorMessage
+         * 也不抛异常，stopReason 还不是 error —— 一轮空回复正常结束。
+         * 所以除了看 SDK 给的理由，还要看这一轮到底有没有产物：没有正文、
+         * 没有工具调用、也不是用户主动中止，就当成失败报出去。
          */
         {
           const failed = (e as { message?: { stopReason?: string; errorMessage?: string } }).message;
-          if (failed?.stopReason === "error" || failed?.errorMessage) {
-            const why = failed.errorMessage || "模型没有返回内容";
-            this.noteRouteError?.(why);
-            this.emit({ type: "error", message: `模型没有回复：${why}` });
-            this.appendTrace({ type: "error", message: why });
+          const why = failed?.errorMessage
+            || (failed?.stopReason === "error" ? "模型没有返回内容" : "");
+          const emptyTurn = !this.turnAborted
+            && !this.turnAssistantText.trim()
+            && this.turnToolCalls.length === 0;
+          if (why || emptyTurn) {
+            const reason = why
+              || "本轮没有收到任何模型回复（可能是网关额度不足、Key 无效或网络异常）";
+            this.lastTurnError = reason;
+            this.noteRouteError?.(reason);
+            this.emit({ type: "error", message: `模型没有回复：${reason}` });
+            this.appendTrace({ type: "error", message: reason });
           }
         }
         /**
@@ -13067,6 +13088,7 @@ export class PiRuntime {
     this.turnSelfSedimented = false;
     this.turnAssistantText = "";
     this.turnAborted = false;
+    this.lastTurnError = null;
     this.compactResumeCount = 0;
     this.turnAudit = { pathBlocked: 0, pathRewritten: 0, shellBlocked: 0, shellApproved: 0, fetchHosts: [] };
     this.outcomes?.nextTurn();
@@ -13099,10 +13121,35 @@ export class PiRuntime {
      * followUp 是「这轮结束后再开一轮」，不是插进当前工具轮。
      * 空闲时不传这个参数，避免 SDK 把空闲发送也收进队列却不开轮。
      */
-    await this.session.prompt(this.consumeWorkGraphResume(text), {
-      ...(this.session.isStreaming ? { streamingBehavior: "followUp" as const } : {}),
-    });
+    try {
+      await this.session.prompt(this.consumeWorkGraphResume(text), {
+        ...(this.session.isStreaming ? { streamingBehavior: "followUp" as const } : {}),
+      });
+    } catch (err) {
+      /**
+       * SDK 直接抛错时不会发 agent_end，taskLive 会一直挂着 true，
+       * 下一次 start() 就误报「还在执行」。这里按 abort 同一套收尾。
+       */
+      const reason = (err as Error)?.message || String(err);
+      this.lastTurnError = null;
+      this.taskLive = false;
+      writeActivity(this.workspace, "idle");
+      this.noteRouteError?.(reason);
+      this.emit({ type: "error", message: `模型调用失败：${reason}` });
+      this.appendTrace({ type: "error", message: reason });
+      throw err;
+    }
     await this.flushWorkGraphWake();
+    /**
+     * 空回复不能算成功。事件旁路可能被登记键闸门丢掉，所以这里再抛一次，
+     * 让 pi:prompt 的 {ok:false} 把原因带回渲染层（那条路不经过 pushFrom）。
+     * 渲染层按 turnErrorReportedRef 去重，不会画两块错误。
+     */
+    if (this.lastTurnError) {
+      const reason = this.lastTurnError;
+      this.lastTurnError = null;
+      throw new Error(`模型没有回复：${reason}`);
+    }
   }
 
   /**

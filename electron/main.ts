@@ -817,7 +817,14 @@ function pushFrom(source: RuntimeHost, e: RuntimeEvent, registeredKey?: string) 
    * 只比代理对象不够：共享端口上别人的回包若被这条代理收下，
    * source 就是当前 runtime，后台审批卡会画进当前画面。
    */
-  if (registeredKey) {
+  /*
+   * 2026-11-15：错误事件不走这层登记键比对。
+   *
+   * 402 / 额度不足 / 宿主 fatal 是终态，宁可多显示一条也不能漏：
+   * 一旦被这里静默 return，用户就只看到自己刚发的那句和转圈。
+   * 后台会话的错误仍由上面的 source !== runtime 拦住，不会串进当前画面。
+   */
+  if (registeredKey && e.type !== "error") {
     const currentId = runtime ? parkKey(runtime) : "";
     const sourceId = registeredKey.split("::").pop() || registeredKey;
     if (currentId && sourceId !== currentId) return;
