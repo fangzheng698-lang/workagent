@@ -31,7 +31,7 @@ const check = (label, fn) => {
 };
 
 const { enqueue, enqueueSteer, takeNext, sendableCount, reconcileSteerQueue,
-  shouldAutoSend, MAX_QUEUE } = mod;
+  planSteerEdit, shouldAutoSend, MAX_QUEUE } = mod;
 
 check("插话项带 delivery/status，普通排队项保持三字段", () => {
   const s = enqueueSteer([], "补一句", "s1", 1000);
@@ -65,23 +65,32 @@ check("shouldAutoSend 只认真正待发送的条数", () => {
   assert.equal(shouldAutoSend({ streaming: false, queueLength: 1, aborted: true }), false);
 });
 
-check("送达回收队列项，撤回标红并保留", () => {
+check("送达与撤回都从队列移除（撤回原文由输入框承接，不再占对话框）", () => {
   let q = enqueueSteer([], "A", "s1", 0).queue;
   q = enqueueSteer(q, "B", "s2", 0).queue;
   q = reconcileSteerQueue(q, [{ text: "A", outcome: "delivered" }]);
   assert.equal(q.length, 1);
   assert.equal(q[0].text, "B");
   q = reconcileSteerQueue(q, [{ text: "B", outcome: "cancelled" }]);
-  assert.equal(q.length, 1);
-  assert.equal(q[0].status, "cancelled");
+  assert.equal(q.length, 0);
 });
 
-check("撤回项不会被随后到达的 queue_update 误判成已送达", () => {
+check("已撤回的句子不会被随后到达的 queue_update 误判成已送达", () => {
   let q = enqueueSteer([], "被中止的那句", "s1", 0).queue;
   q = reconcileSteerQueue(q, [{ text: "被中止的那句", outcome: "cancelled" }]);
   q = reconcileSteerQueue(q, [{ text: "被中止的那句", outcome: "delivered" }]);
-  assert.equal(q.length, 1, "abort 与队列快照并发时这条不能凭空消失");
-  assert.equal(q[0].status, "cancelled");
+  assert.equal(q.length, 0, "撤回后队列里不该再有这条，更不该被补画成已送达");
+});
+
+check("编辑插话只拆点中的那一条，相同文本不连坐", () => {
+  let q = enqueueSteer([], "留下", "s1", 0).queue;
+  q = enqueueSteer(q, "要改", "s2", 1).queue;
+  q = enqueueSteer(q, "要改", "s3", 2).queue;
+  const plan = planSteerEdit(q, "s2", ["留下", "要改", "要改"]);
+  assert.equal(plan.target.id, "s2");
+  assert.deepEqual(plan.rest, ["留下", "要改"]);
+  assert.equal(planSteerEdit(q, "不存在", ["留下"]), null);
+  assert.equal(planSteerEdit(q, "s2", ["留下"]), null, "刚送达的那条不能把其余句子拆走");
 });
 
 check("两句相同文本按多重集逐条收口", () => {
@@ -114,7 +123,6 @@ const wiring = [
   ["ChatPage 停止走回填路径", "src/pages/ChatPage.tsx", /const stop = async/],
   ["队列面板显示插话待送达", "src/pages/ChatPage.tsx", /条插话待送达/],
   ["设置页可切插话方式", "src/pages/SettingsPage.tsx", /steerMode:/],
-  ["撤回项可一键重发", "src/components.tsx", /onRetry\(/],
   ["BlockView 独立块路径也带送达标记", "src/components.tsx", /steerNote/],
   /**
    * 主消息流走 TurnView，不是 BlockView。曾经只改了 components.tsx，
@@ -122,8 +130,8 @@ const wiring = [
    * 这两条把「实际渲染路径」钉死，防止再次假接线。
    */
   ["TurnView 主消息流渲染插话送达标记", "src/TurnView.tsx", /turn\.user\.steerNote/],
-  ["TurnView 透传重发入口给轮内 BlockView", "src/TurnView.tsx", /onRetry=\{onRetry\}/],
-  ["ChatPage 给 TurnView 提供重发回调", "src/pages/ChatPage.tsx", /onRetry=\{resend\}/],
+  ["ChatPage 撤回后把原文填回输入框", "src/pages/ChatPage.tsx", /内容已填回输入框/],
+  ["待送达插话可编辑", "src/pages/ChatPage.tsx", /editSteer\(/],
   /**
    * 注入式 IDE 会用 NODE_OPTIONS=--require=<language-shim> 给每个 Node
    * 子进程挂同步钩子，实测会让 Pi SDK 模块求值永久阻塞主线程（脚本内
@@ -141,6 +149,15 @@ for (const [label, file, re] of wiring) {
 
 check("旧的一次性 toast 文案已下线", () => {
   assert.ok(!src("src/pages/ChatPage.tsx").includes('notify("已插入当前这一轮")'));
+});
+
+check("撤回不再往消息流塞未送达红条", () => {
+  const rt = src("src/usePiRuntime.ts");
+  assert.ok(!rt.includes("插话已撤回"), "clearSteer 不该再写错误块");
+  assert.ok(!rt.includes("插话未送达"), "abort 不该再写错误块");
+  assert.ok(!src("src/components.tsx").includes("重新发送"));
+  assert.ok(!src("src/pages/ChatPage.tsx").includes("qp-retry"));
+  assert.ok(!src("src/queue.ts").includes('status: "cancelled"'), "撤回不该再把队列项标红留下");
 });
 
 if (fails) {

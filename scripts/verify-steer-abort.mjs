@@ -2,9 +2,9 @@
  * 真实窗口端到端：插话被停止 / 撤回时不得幽灵生效。
  *
  * 断言三件只有真跑起来才看得见的事：
- *  · 停止本轮 → SDK steering 队列一起清空，原文回填输入框，队列项标「已撤回」；
+ *  · 停止本轮 → SDK steering 队列一起清空，原文回填输入框，队列项消失；
  *  · 之后下一轮的请求体里不许再出现那句插话（否则就是幽灵消息）；
- *  · 只撤回插话、不停当前轮时，同样回填 + 标红，且不画"已送达"气泡。
+ *  · 只撤回插话、不停当前轮时，同样回填并消失，且不画"已送达"气泡。
  *
  * 桩网关用 /__control 显式控制"下一次请求要不要拖住"，不按请求计数猜
  * （self-review 等旁路请求会让计数漂移）。此门禁是重型窗口门禁，须串行跑。
@@ -176,9 +176,16 @@ try {
 
   const inputAfterStop = await ta.inputValue();
   check("被撤回的插话原文回填输入框", inputAfterStop.includes("ABORT-MARKER"), inputAfterStop);
+  const queueGone1 = await page.waitForFunction(
+    () => !document.querySelector(".queue-panel")?.textContent?.includes("ABORT-MARKER"),
+    null, { timeout: 5000 },
+  ).then(() => true).catch(() => false);
   const queueText = await page.locator(".queue-panel").innerText().catch(() => "");
-  check("队列项标注为已撤回（不冒充已送达）", queueText.includes("已撤回"), queueText);
-  check("撤回项有一键重发入口", (await page.locator(".qp-retry").count()) > 0);
+  check("撤回后队列项消失（不再显示待送达/已撤回）", queueGone1 && !queueText.includes("ABORT-MARKER"), queueText);
+  const errorNotes = await page.locator(".error-note").allTextContents();
+  check("撤回后对话流不留插话未送达提示",
+    !errorNotes.some((t) => t.includes("ABORT-MARKER") || t.includes("插话未送达")),
+    JSON.stringify(errorNotes));
   const bubbleAfterStop = await page.locator(".message.user")
     .filter({ hasText: "ABORT-MARKER" }).count();
   check("未送达的插话不画用户气泡", bubbleAfterStop === 0);
@@ -221,11 +228,17 @@ try {
   ).then(() => true).catch(() => false);
   const inputAfterClear = await ta.inputValue();
   check("撤回后原文回填输入框", restoredSeen && inputAfterClear.includes("CLEAR-MARKER"), inputAfterClear);
-  /** 场景 1 留下的「已撤回」项还在面板里，整块 innerText 会假绿。 */
-  const cancelledRows = await page.locator(".qp-cancelled").allTextContents();
-  check("撤回后该项标红保留（按本场景文本精确匹配）",
-    cancelledRows.some((t) => t.includes("CLEAR-MARKER") && t.includes("已撤回")),
-    JSON.stringify(cancelledRows));
+  const queueGone2 = await page.waitForFunction(
+    () => !document.querySelector(".queue-panel")?.textContent?.includes("CLEAR-MARKER"),
+    null, { timeout: 5000 },
+  ).then(() => true).catch(() => false);
+  const panelAfterClear = await page.locator(".queue-panel").innerText().catch(() => "");
+  check("撤回后该项从队列消失（不再占对话框）",
+    queueGone2 && !panelAfterClear.includes("CLEAR-MARKER"), panelAfterClear);
+  const notesAfterClear = await page.locator(".error-note").allTextContents();
+  check("撤回后对话流不留插话未送达提示",
+    !notesAfterClear.some((t) => t.includes("CLEAR-MARKER") || t.includes("插话未送达")),
+    JSON.stringify(notesAfterClear));
   check("撤回插话没有停止当前轮", await page.locator(".send-button.stop").count() === 1);
   check("撤回的插话没有被画成已送达气泡",
     (await page.locator(".message.user").filter({ hasText: "CLEAR-MARKER" }).count()) === 0);

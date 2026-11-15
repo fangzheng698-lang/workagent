@@ -780,6 +780,13 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   color: var(--text-soft); cursor: pointer;
 }
 .qp-del:hover { background: var(--surface-subtle); color: var(--text-body); }
+.qp-edit {
+  flex-shrink: 0; height: 18px; padding: 0 5px;
+  display: inline-flex; align-items: center; gap: 3px;
+  border: 0; border-radius: 5px; background: transparent;
+  color: var(--text-soft); cursor: pointer; font-size: 10px;
+}
+.qp-edit:hover { background: var(--surface-subtle); color: var(--text-body); }
 /* 插话项：与「排队」区分，状态必须由 SDK 队列快照驱动 */
 .qp-state {
   flex-shrink: 0; font-size: 9.5px; color: var(--text-soft);

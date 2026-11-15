@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { useCredentialState } from "../credential-state";
 import {
-  Activity, AlertTriangle, ArrowDown, CheckCircle2, Circle, Clock3, FolderOpen, GitBranch, ListChecks, Loader2, Network,
+  Activity, AlertTriangle, ArrowDown, CheckCircle2, Circle, Clock3, FolderOpen, GitBranch, ListChecks, Loader2, Network, Pencil,
   RefreshCw, Send, ShieldAlert, ShieldCheck, Sparkles, SquareTerminal, Target, Wrench, ChevronDown,
   ChevronUp, Bot, Square, Search, X,
 } from "lucide-react";
@@ -31,7 +31,7 @@ import {
 import { HISTORY_NAV_LIMIT } from "../history-nav";
 import { applyDynamicChatColumn } from "../chat-column";
 import {
-  enqueue, enqueueSteer, dequeue, MAX_QUEUE, queueAgeLabel, steerAgeLabel,
+  enqueue, enqueueSteer, dequeue, MAX_QUEUE, planSteerEdit, queueAgeLabel, steerAgeLabel,
   shouldAutoSend, sendableCount, takeNext, reconcileSteerQueue,
   type QueuedMessage,
 } from "../queue";
@@ -588,10 +588,8 @@ export default function ChatPage({
    * 以免把斜杠命令门禁一并改坏。
    */
   const steerMode = rt.settings?.ui.steerMode ?? "steer";
-  /** 队列面板的两类计数：已撤回的插话不算"待送达"。 */
-  const pendingSteerCount = queue.filter(
-    (m) => m.delivery === "steer" && m.status === "pending",
-  ).length;
+  /** 还在等注入的插话。撤回后队列项直接移除，这里只数还在等的。 */
+  const pendingSteerCount = queue.filter((m) => m.delivery === "steer").length;
   const laterQueueCount = sendableCount(queue);
 
   /**
@@ -1561,7 +1559,8 @@ export default function ChatPage({
    * SDK 队列快照 → 本地「待送达」项的终态。
    *
    * 只认主进程发来的 resolved，不用计时器猜"过了几秒应该到了"。
-   * 已送达项从队列移除（消息流里会出现用户气泡），被撤回的项保留标红。
+   * 已送达项从队列移除（消息流里会出现用户气泡）；撤回项同样移除，
+   * 原文由 stop / clearSteers 填回输入框，不再占对话框。
    */
   useEffect(() => {
     const ev = rt.queueEvent;
@@ -1594,6 +1593,60 @@ export default function ChatPage({
     if (restored.length > 0) notify(`已撤回 ${restored.length} 条未送达插话，内容已填回输入框`);
   };
 
+  /**
+   * 编辑一条还没送达的插话。
+   *
+   * SDK 没有「改一条」：先整队取出，把点中的那条填回输入框，
+   * 其余按原顺序送回。不这样做，改完重发会和旧句一起进模型。
+   */
+  const editSteer = async (id: string) => {
+    const drained = await rt.clearSteer();
+    const plan = planSteerEdit(queue, id, drained);
+    if (!plan) {
+      if (drained.length > 0) {
+        markSteerCancelled(drained);
+        restoreToPrompt(drained);
+        notify("这条插话已经不在队列里，未送达内容已填回输入框");
+      }
+      return;
+    }
+    markSteerCancelled([plan.target.text]);
+    /**
+     * 闭包里的 queue 还含被编辑项。循环里必须用累加结果入队，
+     * 否则第二条送回时会拿旧数组覆盖第一条。
+     */
+    let carrying = queue.filter((m) => m.id !== id);
+    const failed: string[] = [];
+    for (const text of plan.rest) {
+      const again = await rt.steer(text);
+      if (!again.ok) {
+        failed.push(text);
+        continue;
+      }
+      const staged = enqueueSteer(carrying, text, `s-${Date.now()}-${carrying.length}`, Date.now());
+      if (staged.ok) carrying = staged.queue;
+    }
+    if (failed.length > 0) {
+      /**
+       * 其余句子送不回去时，不能只留下被编辑的那条。
+       * 把失败的原文和目标一起填回输入框，队列里不再假装它们还在。
+       */
+      setQueue(carrying);
+      const next = [plan.target.text, ...failed, prompt.trim()].filter(Boolean).join("\n");
+      setPrompt(next);
+      saveDraft(activeConvId, next);
+      taRef.current?.focus();
+      notify("部分插话未能送回队列，已一并填回输入框");
+      return;
+    }
+    setQueue(carrying);
+    const next = prompt.trim() ? `${plan.target.text}\n${prompt.trim()}` : plan.target.text;
+    setPrompt(next);
+    saveDraft(activeConvId, next);
+    taRef.current?.focus();
+    notify("已取回这条插话，改完再发送");
+  };
+
   /** 只撤回插话、不停当前轮（对齐 WorkBuddy 队列项可撤销）。 */
   const clearSteers = async () => {
     const restored = await rt.clearSteer();
@@ -1602,12 +1655,6 @@ export default function ChatPage({
     notify(restored.length > 0
       ? `已撤回 ${restored.length} 条未送达插话，内容已填回输入框`
       : "当前没有待送达的插话");
-  };
-
-  /** 一键重发：清掉那条标红项，走与正常发送完全相同的路径。 */
-  const resend = (text: string) => {
-    setQueue((q) => q.filter((m) => !(m.delivery === "steer" && m.status === "cancelled" && m.text === text)));
-    void send(text);
   };
 
   /** 选文件：走主进程对话框（拿绝对路径），比 <input type=file> 更可靠。 */
@@ -1919,7 +1966,7 @@ export default function ChatPage({
         所以要在输入区之上而不是混进输入区。每条可单独撤销 ——
         排队之后改主意很常见（"我刚才那句不必问了"）。
       */}
-      {queue.length > 0 ? (
+      {pendingSteerCount + laterQueueCount > 0 ? (
         <div className="queue-panel" aria-label="待发送队列">
           <div className="qp-head">
             <Clock3 size={12} />
@@ -1938,19 +1985,25 @@ export default function ChatPage({
           </div>
           <ul className="qp-list">
             {queue.map((m) => (
-              <li key={m.id} className={m.status === "cancelled" ? "qp-cancelled" : ""}>
+              <li key={m.id}>
                 <span className="qp-age">
                   {m.delivery === "steer"
                     ? steerAgeLabel(m.queuedAt, Date.now())
                     : queueAgeLabel(m.queuedAt, Date.now())}
                 </span>
-                <span className={`qp-state${m.status === "cancelled" ? " qp-state-bad" : ""}`}>
-                  {m.status === "cancelled" ? "已撤回" : m.delivery === "steer" ? "插话" : "排队"}
+                <span className="qp-state">
+                  {m.delivery === "steer" ? "插话" : "排队"}
                 </span>
                 <span className="qp-text">{m.text}</span>
-                {m.status === "cancelled" ? (
-                  <button className="qp-retry" title="重新发送这一条"
-                    onClick={() => resend(m.text)}>重发</button>
+                {m.delivery === "steer" ? (
+                  <button
+                    className="qp-edit"
+                    title="取回这条插话到输入框，改完再发送"
+                    aria-label={`编辑插话：${m.text.slice(0, 20)}`}
+                    onClick={() => void editSteer(m.id)}
+                  >
+                    <Pencil size={11} />
+                  </button>
                 ) : null}
                 {m.delivery !== "steer" ? (
                   <button
@@ -2604,7 +2657,6 @@ export default function ChatPage({
                         disclosure={disclosure}
                         onDisclosureChange={setDisclosure}
                         onOpenFile={onOpenFile}
-                        onRetry={resend}
                       />
                     </div>
                   );
@@ -2629,7 +2681,6 @@ export default function ChatPage({
                     onDisclosureChange={setDisclosure}
                     actions={turnActions(turnSeen, turnTotal)}
                     density={rt.density}
-                    onRetry={resend}
                   />
                 );
               })}
