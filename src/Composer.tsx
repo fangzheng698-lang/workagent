@@ -369,12 +369,14 @@ function slideName(el: HTMLElement, on: boolean) {
 }
 
 export function AttachmentBar({
-  files, dirs, onRemove,
+  files, dirs, onRemove, onOpen,
 }: {
   files: string[];
   /** 哪些路径是目录。不传就不标 DIR——宁可少标，不能把文件标成目录。 */
   dirs?: string[];
   onRemove: (f: string) => void;
+  /** 点卡片在右侧打开预览。目录没有可看的正文，不传就不响应。 */
+  onOpen?: (f: string) => void;
 }) {
   if (files.length === 0) return null;
   const dirSet = new Set(dirs ?? []);
@@ -386,11 +388,12 @@ export function AttachmentBar({
         const preview = !isDir && isPreviewableImage(f);
         return (
           <span
-            className={`attach-chip${preview ? " is-img" : ""}`}
+            className={`attach-chip${preview ? " is-img" : ""}${onOpen && !isDir ? " openable" : ""}`}
             key={f}
-            title={f}
+            title={onOpen && !isDir ? `在右侧打开 ${name}` : f}
             onMouseEnter={(e) => slideName(e.currentTarget, true)}
             onMouseLeave={(e) => slideName(e.currentTarget, false)}
+            onClick={() => { if (!isDir) onOpen?.(f); }}
           >
             {preview ? (
               <img
@@ -418,7 +421,7 @@ export function AttachmentBar({
             */}
             <span className="attach-name"><span>{name}</span></span>
             <button
-              onClick={() => onRemove(f)}
+              onClick={(e) => { e.stopPropagation(); onRemove(f); }}
               title="移除"
               aria-label={`移除附件 ${name}`}
             >
