@@ -323,7 +323,7 @@ export function usePiRuntime(opts: {
   } | null>(null);
   /** 完成门禁结论：证据是否充分（与自评是两个维度）。 */
   const [gate, setGate] = useState<{
-    decision: "pass" | "fail" | "skip"; failures: string[]; reason: string;
+    decision: "pass" | "fail" | "skip" | "unverified"; failures: string[]; reason: string;
   } | null>(null);
   /** 绕过审计发现（没有可提醒项时为空数组）。 */
   const [bypass, setBypass] = useState<Array<{

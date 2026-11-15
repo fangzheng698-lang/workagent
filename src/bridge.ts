@@ -25,7 +25,7 @@ export type RuntimeEvent =
   | { type: "settings-changed"; conversationId: string; conversationAgents: Record<string, string>; activeAgentId: string }
   | { type: "workspace-changes"; snapshot: { files: Array<{ path: string; status: string; added: number; removed: number }>; totalAdded: number; totalRemoved: number; hasUntracked: boolean } }
   /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
-  | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
+  | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip" | "unverified"; failures: string[]; reason: string } }
   /** 自动记忆萃取结论（本轮沉淀进 MEMORY.md / USER.md 多少条；仅真写入时发出）。 */
   | { type: "memory-updated"; applied: number; skipped: number }
   /** 技能草案。只通知，不表示已安装。 */

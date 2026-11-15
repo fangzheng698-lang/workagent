@@ -2710,7 +2710,7 @@ export default function ChatPage({
           缺什么证据），所以优先显示它；自评的问题列表并入同一条，
           避免出现两条"这次有问题"的提示互相打架。
         */}
-        {rt.gate?.decision === "fail" ? (
+        {rt.gate?.decision === "fail" || rt.gate?.decision === "unverified" ? (
           <GateNote gate={rt.gate} review={rt.selfReview} />
         ) : (
           rt.selfReview && rt.selfReview.verdict !== "pass" && (
@@ -3028,7 +3028,7 @@ function GateNote({ gate, review }: {
     <div className="self-review fail gate">
       <button className="sr-head" onClick={() => setOpen(!open)}>
         <AlertTriangle size={13} />
-        <span>完成度检查：{gate.failures.length} 项未达标</span>
+        <span>{gate.decision === "unverified" ? "完成度检查：改动尚未验证" : `完成度检查：${gate.failures.length} 项未达标`}</span>
         <small>{gate.reason}</small>
         {open ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
       </button>

@@ -57,13 +57,31 @@ export type WorktreePlan =
  * 任何一步不满足都**显式给出理由**，调用方决定降级（共享工作区跑）
  * 还是拒绝 —— 不静默降级到"建了个假的隔离"。
  */
+/**
+ * 给一个会改文件的子代理准备独立 worktree。
+ *
+ * 与 planWorktrees 的差别只有人数：子代理是一次委派一个写入者，
+ * 不是「少于 2 个就没有冲突」。它仍然基于已提交的 HEAD。
+ * 父目录有未提交改动时拒绝，不降级回父目录——降级就是这次要堵住的洞。
+ */
+export function planEditWorktree(
+  ws: string,
+  traceId: string,
+  runGit: GitRunner = defaultGitRunner,
+  opts?: { rootExists?: (root: string) => boolean },
+): WorktreePlan {
+  return planWorktrees(ws, traceId, 2, runGit, { minWorkers: 1, rootExists: opts?.rootExists });
+}
+
 export function planWorktrees(
   ws: string,
   traceId: string,
   workerCount: number,
   runGit: GitRunner = defaultGitRunner,
+  opts?: { minWorkers?: number; rootExists?: (root: string) => boolean },
 ): WorktreePlan {
-  if (workerCount < 2) {
+  const minWorkers = opts?.minWorkers ?? 2;
+  if (workerCount < minWorkers) {
     return { ok: false, reason: "单 worker 无并行写冲突，不需要 worktree", notApplicable: true };
   }
   const revParse = runGit(["rev-parse", "--show-toplevel"], ws);
@@ -71,7 +89,7 @@ export function planWorktrees(
     return { ok: false, reason: "会话工作区不是 git 仓库，无法建 worktree", notApplicable: true };
   }
   const repoRoot = revParse.out;
-  if (!repoRoot || !fs.existsSync(repoRoot)) {
+  if (!repoRoot || (opts?.rootExists ? !opts.rootExists(repoRoot) : !fs.existsSync(repoRoot))) {
     return { ok: false, reason: "git 仓库根不可达", notApplicable: true };
   }
 
@@ -122,7 +140,7 @@ export function createWorktree(
   repoRoot: string,
   runGit: GitRunner = defaultGitRunner,
 ): WorktreeCreateResult {
-  fs.mkdirSync(path.dirname(plan.path), { recursive: true });
+  if (!runGit || runGit === defaultGitRunner) fs.mkdirSync(path.dirname(plan.path), { recursive: true });
   const r = runGit(["worktree", "add", "-b", plan.branch, plan.path, "HEAD"], repoRoot);
   if (r.code !== 0) {
     // 分支已存在等场景：带上 git 的原始错误，人能看懂

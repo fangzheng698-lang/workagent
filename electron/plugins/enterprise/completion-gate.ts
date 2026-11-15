@@ -30,7 +30,7 @@ export type TaskClass =
   | "multi_step";
 
 /** 验证结论（与 Cerebro 的 VerificationDecision 对齐）。 */
-export type VerificationDecision = "pass" | "fail" | "skip";
+export type VerificationDecision = "pass" | "fail" | "skip" | "unverified";
 
 export interface GateInput {
   taskClass: TaskClass;
@@ -38,10 +38,26 @@ export interface GateInput {
   toolCalls: Array<{ tool: string; ok: boolean }>;
   /** 本轮最终答复。 */
   answer: string;
-  /** 自评结论（可能为 null：未评或评失败）。 */
+  /**
+   * 自评结论。只用于展示，不参与判定。
+   * 把它写进失败项会把「疑似笔误」带进下一轮提示。
+   */
   selfReview: { confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[] } | null;
   /** 是否被用户中止。 */
   aborted: boolean;
+  /**
+   * 本轮写过的路径，以及对应验证命令的真实退出码。
+   * 缺这一项时，写过文件仍按「工具成功」放行——那是旧判据，调用方必须显式传入。
+   */
+  edits?: Array<{ path: string; check: MappedCheck | null }>;
+}
+
+/** 一条路径映射到的验证命令，以及宿主已经拿到的退出码。 */
+export interface MappedCheck {
+  command: string;
+  /** null = 命令没跑起来（超时、拒绝、工作区不可用），不是未达标。 */
+  exitCode: number | null;
+  errored: boolean;
 }
 
 export interface GateResult {
@@ -123,12 +139,12 @@ export function checkCompletionGate(input: GateInput): GateResult {
     failures.push("尝试过修改文件或执行命令，但没有一次成功 —— 改动可能未落地");
   }
 
-  // 3) 自评兜底：置信度太低说明模型自己都不信
-  if (selfReview && selfReview.confidence < 0.5) {
-    failures.push(
-      `自评置信度仅 ${Math.round(selfReview.confidence * 100)}%` +
-        (selfReview.issues.length ? `：${selfReview.issues[0]}` : ""),
-    );
+  // 3) 写过文件必须有对应验证。工具成功不是证据。
+  // 自评不进这里：它会把正常表述判成疑似笔误，再被下一轮当成失败。
+  void selfReview;
+  const editVerdict = verdictForEdits(input.edits);
+  if (editVerdict.decision === "unverified" || editVerdict.decision === "fail") {
+    return editVerdict;
   }
 
   // 4) 答复空但执行了操作 → 只做事没交代
@@ -143,9 +159,110 @@ export function checkCompletionGate(input: GateInput): GateResult {
       reason: taskClass === "multi_step" ? "多步任务需全量验证" : "写操作需有执行证据",
     };
   }
+  if (editVerdict.decision === "pass" && input.edits && input.edits.length > 0) {
+    return {
+      decision: "pass",
+      failures: [],
+      reason: `${input.edits.length} 个改动文件的对应验证都已通过`,
+    };
+  }
   return {
     decision: "pass",
     failures: [],
     reason: `${toolCalls.length} 次工具调用全部成功，证据充分`,
   };
+}
+
+/**
+ * 写过文件时，完成只看对应命令的退出码。
+ *
+ * 没映射、命令没跑起来，都是 unverified，不是 fail。
+ * fail 只留给命令跑完且退出码不是 0。两者都不得变成 pass。
+ */
+export function verdictForEdits(
+  edits: Array<{ path: string; check: MappedCheck | null }> | undefined,
+): GateResult {
+  if (!edits || edits.length === 0) {
+    return { decision: "skip", failures: [], reason: "本轮没有改动文件" };
+  }
+  const failures: string[] = [];
+  let unverified = 0;
+  for (const edit of edits) {
+    if (!edit.check) {
+      unverified++;
+      failures.push(`${edit.path} 没有对应验证命令`);
+      continue;
+    }
+    if (edit.check.errored || edit.check.exitCode === null) {
+      unverified++;
+      failures.push(`${edit.path} 的验证命令没有跑起来：${edit.check.command}`);
+      continue;
+    }
+    if (edit.check.exitCode !== 0) {
+      failures.push(`${edit.path} 的验证未通过（退出码 ${edit.check.exitCode}）：${edit.check.command}`);
+    }
+  }
+  if (failures.some((f) => f.includes("验证未通过"))) {
+    return { decision: "fail", failures, reason: "对应验证命令未通过" };
+  }
+  if (unverified > 0) {
+    return { decision: "unverified", failures, reason: "改动文件缺少可执行的对应验证" };
+  }
+  return { decision: "pass", failures: [], reason: "对应验证已通过" };
+}
+
+export interface VerifyMap {
+  rules: Array<{ prefix: string; command: string }>;
+}
+
+/** 超限或不是对象时整份拒绝。半张映射比没有映射更危险。 */
+export const MAX_VERIFY_MAP_BYTES = 8 * 1024;
+
+export function parseVerifyMap(raw: string): { ok: true; map: VerifyMap } | { ok: false; reason: string } {
+  const text = String(raw ?? "").replace(/^\uFEFF/, "").trim();
+  if (!text) return { ok: false, reason: "空映射" };
+  if (Buffer.byteLength(text, "utf8") > MAX_VERIFY_MAP_BYTES) {
+    return { ok: false, reason: `超过 ${MAX_VERIFY_MAP_BYTES} 字节` };
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, reason: "不是 JSON" };
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, reason: "映射必须是对象" };
+  }
+  const rulesRaw = (parsed as { rules?: unknown }).rules;
+  if (!Array.isArray(rulesRaw)) return { ok: false, reason: "缺少 rules 数组" };
+  const rules: VerifyMap["rules"] = [];
+  for (const item of rulesRaw) {
+    if (!item || typeof item !== "object") return { ok: false, reason: "规则不是对象" };
+    const prefix = String((item as { prefix?: unknown }).prefix ?? "");
+    const command = String((item as { command?: unknown }).command ?? "").trim();
+    if (!prefix || prefix.includes("..") || pathIsAbsolute(prefix)) {
+      return { ok: false, reason: "路径前缀必须是仓内相对路径" };
+    }
+    if (!command || command.includes("\0")) return { ok: false, reason: "命令为空或含非法字符" };
+    rules.push({ prefix, command });
+  }
+  return { ok: true, map: { rules } };
+}
+
+function pathIsAbsolute(p: string): boolean {
+  return p.startsWith("/") || /^[A-Za-z]:[\\/]/.test(p);
+}
+
+/**
+ * 最长前缀命中。没有命中返回 null，调用方必须标 unverified，不能当成不用验证。
+ */
+export function matchVerifyRule(filePath: string, map: VerifyMap): { prefix: string; command: string } | null {
+  const rel = filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+  const hits = map.rules.filter((r) => {
+    const prefix = r.prefix.replace(/\\/g, "/").replace(/\/$/, "");
+    return rel === prefix || rel.startsWith(`${prefix}/`);
+  });
+  if (hits.length === 0) return null;
+  hits.sort((a, b) => b.prefix.length - a.prefix.length);
+  return hits[0];
 }
