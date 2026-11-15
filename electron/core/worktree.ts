@@ -219,3 +219,124 @@ export function cleanupWorktree(
 export function isWorktreePath(candidate: string, worktreePaths: string[]): boolean {
   return worktreePaths.some((p) => candidate === p || candidate.startsWith(p + path.sep));
 }
+
+/** 一条会话对一个外部 git 仓库的隔离落点。 */
+export interface SessionWorktree {
+  repoRoot: string;
+  branch: string;
+  path: string;
+  /** 复用了上次留下的 worktree。没有它，重启会把未合并改动留在旧目录里。 */
+  reused: boolean;
+}
+
+function sessionSlug(conversationId: string): string {
+  const slug = conversationId.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 40);
+  return slug || `s-${Date.now().toString(36)}`;
+}
+
+/**
+ * 为一条会话准备外部仓库的独立 worktree。
+ *
+ * 两条会话同时改同一个 linkedDir，审批只证明「用户允许碰这个仓库」，
+ * 不证明它们不会互相覆盖。这里按会话建独立目录和分支：
+ * 写进 worktree，不写进用户正在看的那棵树。
+ * 同键再进来复用原目录，避免重启后改动还在、会话却另开一棵空树。
+ */
+export function ensureSessionWorktree(
+  repoDir: string,
+  conversationId: string,
+  runGit: GitRunner = defaultGitRunner,
+): { ok: true; worktree: SessionWorktree } | { ok: false; reason: string } {
+  const rev = runGit(["rev-parse", "--show-toplevel"], repoDir);
+  if (rev.code !== 0 || !rev.out) {
+    return { ok: false, reason: "不是 git 仓库，无法按会话隔离" };
+  }
+  const repoRoot = fs.realpathSync(rev.out);
+  const slug = sessionSlug(conversationId);
+  const branch = `cortex/session-${slug}`;
+  const wtPath = path.join(path.dirname(repoRoot), ".cortex-worktrees", `session-${slug}`);
+  if (fs.existsSync(path.join(wtPath, ".git"))) {
+    return { ok: true, worktree: { repoRoot, branch, path: wtPath, reused: true } };
+  }
+  fs.mkdirSync(path.dirname(wtPath), { recursive: true });
+  const added = runGit(["worktree", "add", "-b", branch, wtPath, "HEAD"], repoRoot);
+  if (added.code === 0) {
+    return { ok: true, worktree: { repoRoot, branch, path: wtPath, reused: false } };
+  }
+  /* 分支已在、目录被清掉：挂回原分支，不新开一棵丢掉旧提交的树。 */
+  const reused = runGit(["worktree", "add", wtPath, branch], repoRoot);
+  if (reused.code !== 0) {
+    return { ok: false, reason: (added.err || added.out || reused.err || reused.out || "worktree add 失败").slice(0, 200) };
+  }
+  return { ok: true, worktree: { repoRoot, branch, path: wtPath, reused: true } };
+}
+
+/**
+ * 把已批准的外部仓库路径改写到这条会话自己的 worktree。
+ * 不在任何已分配根下就原样返回，不假装隔离。
+ */
+/** 一条会话对一个非 git 外部目录的隔离落点。只复制被写到的文件，不复制整棵树。 */
+export interface SessionOverlay {
+  root: string;
+  path: string;
+  reused: boolean;
+}
+
+/**
+ * 非 git 外部目录没有 worktree 可用。
+ * 按会话建一个旁路目录：写落到这里，用户正在看的树不动。
+ * 同键再进来复用原目录，避免重启后改动还在、会话却另开一份。
+ */
+export function ensureSessionOverlay(
+  rootDir: string,
+  conversationId: string,
+): { ok: true; overlay: SessionOverlay } | { ok: false; reason: string } {
+  const root = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
+  if (!root || root === path.parse(root).root) {
+    return { ok: false, reason: "不能把磁盘根目录当隔离根" };
+  }
+  const slug = sessionSlug(conversationId);
+  const overlayPath = path.join(path.dirname(root), ".cortex-overlays", `session-${slug}`, path.basename(root));
+  const reused = fs.existsSync(overlayPath);
+  fs.mkdirSync(overlayPath, { recursive: true });
+  return { ok: true, overlay: { root, path: overlayPath, reused } };
+}
+
+/**
+ * 把已批准的非 git 路径改写到这条会话自己的旁路目录。
+ * edit 先把原文件复制进去，用户原件保持不动。
+ */
+export function rewriteIntoSessionOverlay(
+  absPath: string,
+  overlays: SessionOverlay[],
+  toolName: string,
+): string {
+  const abs = fs.existsSync(absPath) ? fs.realpathSync(absPath) : path.resolve(absPath);
+  for (const overlay of overlays) {
+    const root = fs.existsSync(overlay.root) ? fs.realpathSync(overlay.root) : path.resolve(overlay.root);
+    if (abs !== root && !abs.startsWith(root + path.sep)) continue;
+    const landed = path.join(overlay.path, path.relative(root, abs));
+    if (toolName === "edit" && fs.existsSync(abs) && !fs.existsSync(landed)) {
+      fs.mkdirSync(path.dirname(landed), { recursive: true });
+      fs.copyFileSync(abs, landed);
+    } else {
+      fs.mkdirSync(path.dirname(landed), { recursive: true });
+    }
+    return landed;
+  }
+  return abs;
+}
+
+export function rewriteIntoSessionWorktree(
+  absPath: string,
+  trees: SessionWorktree[],
+): string {
+  const abs = fs.existsSync(absPath) ? fs.realpathSync(absPath) : path.resolve(absPath);
+  for (const tree of trees) {
+    const root = fs.existsSync(tree.repoRoot) ? fs.realpathSync(tree.repoRoot) : path.resolve(tree.repoRoot);
+    if (abs === root || abs.startsWith(root + path.sep)) {
+      return path.join(tree.path, path.relative(root, abs));
+    }
+  }
+  return abs;
+}

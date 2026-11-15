@@ -34,6 +34,8 @@
 | [0014](./0014-inspect-route-not-implemented.md) | 出网 `inspect` 路由：明确不实现（保留结构，拒绝执行） | Accepted |
 | [0015](./0015-plugin-api-p2.md) | 插件 API P2：进程内插件（受治理，治理链在插件之外） | Proposed |
 | [0016](./0016-user-identity.md) | 用户身份：本机账户为主、云账号可选；BYOK 不上云 | Proposed |
+| [0017](./0017-session-process-isolation.md) | 会话宿主：utilityProcess 隔离 Pi SDK（进程模型由 0018 修订） | Accepted |
+| [0018](./0018-shared-session-host.md) | 一个宿主进程挂多条会话，切走不 fork Node | Accepted |
 
 ## 新增一篇 ADR
 

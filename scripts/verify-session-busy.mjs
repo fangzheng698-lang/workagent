@@ -82,7 +82,7 @@ test("切会话不拆正在跑的运行时", () => {
   assert.match(code, /parkRuntime\(current\)/);
   /* 网关配置变更会拆全部宿主进程，那里必须继续用含审批的完整忙态 */
   assert.match(code, /anyRuntimeBusy\(\)/);
-  /* ADR-0017：新建走 createRuntime（独立宿主进程），不再有 viewedOnly 门禁 */
+  /* ADR-0018：新建走 createRuntime；不再有 viewedOnly 门禁。复用宿主在 createRuntime 里守。 */
   assert.match(code, /await createRuntime\(/);
   assert.doesNotMatch(code, /viewedOnly: true as const/, "进程隔离后只读门禁必须移除");
   assert.doesNotMatch(code, /current\.dispose\(\)/);
@@ -90,7 +90,7 @@ test("切会话不拆正在跑的运行时", () => {
   const createAt = code.indexOf("await createRuntime(");
   /* 停放先于创建：切走时当前实例必须先 parkRuntime，不能拆 */
   const parkAt = code.indexOf("parkRuntime(current)");
-  assert.ok(parkAt !== -1 && createAt !== -1 && parkAt < createAt, "停放必须发生在新建宿主进程之前");
+  assert.ok(parkAt !== -1 && createAt !== -1 && parkAt < createAt, "停放必须发生在新建会话之前");
   const adoptAt = runtime.indexOf("async adoptConversation");
   assert.notEqual(adoptAt, -1);
   const adoptCode = runtime.slice(adoptAt, adoptAt + 1800)
@@ -118,9 +118,16 @@ test("新建 runtime 只被真执行态拦住，等审批不算执行", () => {
    *   · pi:prompt 的拦截提示仍按真执行态 / 完整忙态区分文案
    *   · 审批卡（等确认）永远不算「真在跑」—— sessionExecuting 判定不回退
    */
-  const prompt = main.slice(main.indexOf('ipcMain.handle("pi:prompt"'));
-  assert.match(prompt.slice(0, 700), /anyRuntimeExecuting\(\)/);
-  assert.match(prompt.slice(0, 700), /anyRuntimeBusy\(\)/);
+  const prompt = main.slice(main.indexOf('ipcMain.handle("pi:prompt"'), main.indexOf('ipcMain.handle("pi:prompt"') + 900);
+  /*
+   * ADR-0018：A 在跑不能写成 B 不能发。
+   * prompt 只等自己这条的 start，不再扫全局执行态。
+   * 网关重建仍用 anyRuntimeBusy（拆进程前必须问），那是另一条路径。
+   */
+  assert.doesNotMatch(prompt, /anyRuntimeExecuting\(\)/, "prompt 不得扫别的会话");
+  assert.doesNotMatch(prompt, /另一条会话还在执行/);
+  assert.match(prompt, /pendingStartKey/);
+  assert.match(main, /anyRuntimeBusy\(\)/);
   /* sessionExecuting 判定不含审批字段（pi-runtime 侧） */
   const execSrc = strip(fs.readFileSync(path.join(root, "electron/pi-runtime.ts"), "utf8"));
   const execFn = execSrc.slice(execSrc.indexOf("sessionExecuting(): boolean"));
@@ -132,11 +139,60 @@ test("新建 runtime 只被真执行态拦住，等审批不算执行", () => {
   assert.match(main, /process\.env\.CEREBRO_E2E !== "1"/);
 });
 
+test("空闲停放会话超过上限才回收，正在看的和忙的不拆", () => {
+  const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
+  const reap = sliceFn(main, "async function reapIdleHostsOnce()");
+  const strip = reap
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//"))
+    .join("\n");
+  assert.match(strip, /sessionHosts\.size <= MAX_SESSION_HOSTS/, "未超上限不得回收");
+  assert.match(strip, /sessionBusy/, "回收前必须问会话忙不忙");
+  assert.match(strip, /rt === runtime/, "正在看的会话不得回收");
+  assert.match(strip, /parked\.values\(\)/, "只从停放集合里挑，不碰当前视图");
+  assert.match(strip, /\.kill\(\)/, "回收必须拆掉这条会话对象");
+  /* 忙态问失败时默认当忙：catch 后不能落到 kill。 */
+  assert.match(strip, /catch\s*\{[\s\S]*busy = true/);
+  const park = sliceFn(main, "function parkRuntime");
+  assert.match(park, /reapIdleHosts\(\)/, "切走停放后要触发回收");
+  const createStart = main.indexOf("async function createRuntime");
+  assert.notEqual(createStart, -1);
+  const create = main.slice(createStart, createStart + 2800);
+  assert.match(create, /sharedSessionProc/, "第二条会话必须能复用已有宿主");
+  assert.match(create, /shared:\s*reuse/, "复用时不得再 fork");
+});
+
+test("一个宿主挂多条会话，drop 不得拆光进程", () => {
+  const host = fs.readFileSync(path.join(root, "electron/session-host.ts"), "utf8");
+  const strip = host
+    .split("\n")
+    .filter((line) => !line.trim().startsWith("*") && !line.trim().startsWith("//"))
+    .join("\n");
+  assert.match(strip, /const sessions = new Map/);
+  assert.match(strip, /case "drop"/);
+  const dropAt = strip.indexOf('case "drop"');
+  const disposeAt = strip.indexOf('case "dispose"');
+  assert.ok(dropAt !== -1 && disposeAt !== -1 && dropAt < disposeAt);
+  const dropBody = strip.slice(dropAt, disposeAt);
+  assert.match(dropBody, /sessions\.delete\(sessionId\)/);
+  assert.doesNotMatch(dropBody, /process\.exit/, "drop 一条会话不得退出宿主");
+  assert.doesNotMatch(dropBody, /sessions\.clear\(\)/, "drop 不得拆光同进程的其它会话");
+  const spawn = fs.readFileSync(path.join(root, "electron/session-spawn.ts"), "utf8");
+  assert.match(spawn, /serviceName: "cortex-session-host"/, "进程名不得再按会话 id 变化");
+  assert.match(spawn, /sharedExit: true/);
+  const proxy = fs.readFileSync(path.join(root, "electron/runtime-proxy.ts"), "utf8");
+  const mainSrc = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
+  const park = sliceFn(mainSrc, "function parkRuntime");
+  assert.match(park, /setEventSink\(null\)/, "停放必须让代理发 eventSinkOff");
+  assert.match(proxy, /eventSinkOff/);
+  assert.match(proxy, /eventSinkOn/);
+});
+
 test("中止只打当前正在看的会话，历史可按会话只读", () => {
   const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
   const abortAt = main.indexOf('ipcMain.handle("pi:abort"');
   assert.notEqual(abortAt, -1);
-  const abortBody = main.slice(abortAt, abortAt + 500);
+  const abortBody = main.slice(abortAt, abortAt + 1200);
   assert.match(abortBody, /if \(!runtime\) return/);
   /*
    * ADR-0017：abort 经 callRuntime 转发（宿主 RPC 或原生直调二选一），

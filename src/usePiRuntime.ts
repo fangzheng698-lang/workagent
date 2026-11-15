@@ -1244,7 +1244,7 @@ export function usePiRuntime(opts: {
     setSelfReview(null);
     setGate(null);
     setBypass([]);
-    const r = await b.prompt(clean);
+    const r = await b.prompt(clean, activeConvIdRef.current || undefined);
     if (!r.ok) {
       setStreaming(false);
       setBlocks((prev) => [...prev, { id: nextId(), kind: "error", at: Date.now(), text: r.error }]);
@@ -1404,7 +1404,7 @@ export function usePiRuntime(opts: {
       ...prev,
       { id: nextId(), kind: "user", text: userText.trim(), at: Date.now() },
     ]);
-    const r = await b.prompt(userText);
+    const r = await b.prompt(userText, activeConvIdRef.current || undefined);
     if (!r.ok) {
       setStreaming(false);
       setBlocks((prev) => [...prev, { id: nextId(), kind: "error", at: Date.now(), text: r.error }]);
@@ -2401,7 +2401,7 @@ export function usePiRuntime(opts: {
     const b = bridge();
     if (!b) return;
     setApprovalBusy(id);
-    const r = await b.approve(id, decision);
+    const r = await b.approve(id, decision, activeConvIdRef.current || undefined);
     setApprovalBusy(null);
     if (!r.ok) {
       setApprovals((prev) => prev.filter((a) => a.id !== id));

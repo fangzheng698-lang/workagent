@@ -1,9 +1,11 @@
-# ADR-0017：会话级进程隔离 —— 每个活跃会话一个 utilityProcess
+# ADR-0017：会话宿主进程 —— Pi SDK 不进渲染层
 
 日期：2026-11-14
-状态：已采纳（实现落地：`electron/session-host.ts` + `electron/session-spawn.ts` + `electron/runtime-proxy.ts`）
+状态：已采纳；「每个活跃会话一个 utilityProcess」由 [ADR-0018](0018-shared-session-host.md) 修订（2026-11-15）
 
 ## 背景
+
+> 本节描述 2026-11-14 的当时判断。其中「`createAgentSession` 会 abort 进程里别的脚本」已被 SDK 1.4.0 核对否定，进程数决策已被 ADR-0018 取代。不要按本节把 Cortex 改回「每会话一个 Node」。
 
 用户目标：「100 个会话各跑各的，互不冲突」。改造前的现实是单进程多 runtime：
 
@@ -18,6 +20,8 @@
 worker 池的进程级共享是 SDK 行为，在单进程内无法绕开。
 
 ## 决策
+
+> **已被 ADR-0018 取代。** 现行决策是整份应用一个 utilityProcess，里面按会话挂多条 PiRuntime。下面保留当时写法，只作历史，不是现行契约。
 
 **每个活跃会话的 PiRuntime 活在自己的 utilityProcess（Node 子进程）里。**
 
