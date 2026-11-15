@@ -37,7 +37,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
-  AlertTriangle, Check, ChevronDown, ChevronUp, Copy, GitBranch, RefreshCw, Square,
+  AlertTriangle, Check, ChevronDown, ChevronUp, Copy, GitBranch, Pencil, RefreshCw, Share2, Square,
 } from "lucide-react";
 import type { ChatBlock } from "./usePiRuntime";
 import { BlockView, fmtDuration } from "./components";
@@ -395,16 +395,106 @@ export type TurnActions = {
   onRegenerate: (turn: TurnGroup) => void;
   onBranch: (turn: TurnGroup, entryId: string) => void;
   /**
-   * 编辑并重发：从该轮 user 块处分叉，把原始提问预填进输入框，
-   * 用户改写后发送即"从这一轮重新回答"。与分支的区别是**不丢弃后续轮次**
-   * 的可见性——分叉后后续内容折叠成摘要，用户改写的是"这一问"。
+   * 编辑：把这条用户消息的原文填回输入框，用户改完再发送。
+   *
+   * **不走会话树分叉。** 分叉依赖 Pi 的 entryId，历史回填块和文本对不上时
+   * `navigateTree` 会抛 `Entry not found`，点一下就报错。豆包式编辑是
+   * 「改完再发一条」，不是「把后面的对话折叠掉」。
    */
-  onEditResend: (turn: TurnGroup, entryId: string) => void;
+  onEditUser: (text: string) => void;
   /** 该轮 user 块在 Pi 会话树里的真实入口 id（历史回填的块没有）。 */
   entryIdOf: (turn: TurnGroup) => string | undefined;
   /** 该轮之后还有几轮 —— 决定「重新生成会不会丢东西」。 */
   laterTurnsOf: (turn: TurnGroup) => number;
 };
+
+/** 悬停时间：今天只显示钟点，更早的带月日。 */
+function userMsgTime(at: number): string {
+  if (!at) return "";
+  const d = new Date(at);
+  if (Number.isNaN(d.getTime())) return "";
+  const now = new Date();
+  const hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  if (sameDay) return `今天 ${hm}`;
+  return `${d.getMonth() + 1}/${d.getDate()} ${hm}`;
+}
+
+/**
+ * 用户气泡的悬停操作条。
+ *
+ * 默认不占位：只在鼠标停在这条用户消息上（或键盘聚焦到按钮）时出现。
+ * 复制、编辑都不依赖会话树 —— 文本就在气泡里，不需要 entryId。
+ */
+function UserMsgBar({
+  text,
+  at,
+  onCopy,
+  onEdit,
+  onHide,
+}: {
+  text: string;
+  at: number;
+  onCopy: () => void;
+  onEdit: () => void;
+  onHide: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const closeTimer = useRef<number | null>(null);
+  const openMenu = () => {
+    if (closeTimer.current != null) window.clearTimeout(closeTimer.current);
+    setMenu(true);
+  };
+  const closeMenu = () => {
+    if (closeTimer.current != null) window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => setMenu(false), 160);
+  };
+  const time = userMsgTime(at);
+  const copy = () => {
+    onCopy();
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1200);
+  };
+  return (
+    <div className="user-msg-bar" role="toolbar" aria-label="用户消息操作">
+      {time ? <span className="user-msg-time">{time}</span> : null}
+      <button type="button" className="user-msg-act" title="复制这条消息" aria-label="复制" onClick={copy}>
+        {copied ? <Check size={13} /> : <Copy size={13} />}
+      </button>
+      <button type="button" className="user-msg-act" title="复制这条消息，便于转发" aria-label="分享" onClick={copy}>
+        <Share2 size={13} />
+      </button>
+      <button
+        type="button"
+        className="user-msg-act"
+        title="填回输入框，改完再发送"
+        aria-label="编辑"
+        disabled={!text.trim()}
+        onClick={onEdit}
+      >
+        <Pencil size={13} />
+      </button>
+      <span className="user-msg-more" onMouseEnter={openMenu} onMouseLeave={closeMenu}>
+        <button
+          type="button"
+          className="user-msg-act"
+          title="更多"
+          aria-label="更多"
+          aria-expanded={menu}
+          onClick={() => setMenu((v) => !v)}
+        >···</button>
+        {menu ? (
+          <span className="user-msg-menu" role="menu">
+            <button type="button" role="menuitem" onClick={onHide}>仅从本页隐藏</button>
+          </span>
+        ) : null}
+      </span>
+    </div>
+  );
+}
 
 /**
  * 一轮的完整渲染。
@@ -436,6 +526,7 @@ export function TurnView({
   /** 展示密度，默认全折叠。见 `density.ts`。 */
   density?: TranscriptDensity;
 }) {
+  const [userHidden, setUserHidden] = useState(false);
   const phase = turnPhase(turn, live, aborted);
   /**
    * 归一化在渲染期做，不在存储期做。
@@ -485,19 +576,27 @@ export function TurnView({
   return (
     <div className="turn" data-turn-id={turn.turnId}>
       {/* 用户消息：右对齐带底色，不做 markdown 解释 —— 他敲什么就该看到什么 */}
-      <div className="message user" data-block-id={turn.user.id}>
-        {actions && actions.entryIdOf(turn) ? (
-          <button
-            className="msg-edit"
-            title="编辑并重发：从该轮分叉后改写这条消息"
-            onClick={() => actions.onEditResend(turn, actions.entryIdOf(turn)!)}
-          >编辑</button>
+      <div className={`message user${userHidden ? " hidden-user" : ""}`} data-block-id={turn.user.id}>
+        {actions && !userHidden ? (
+          <UserMsgBar
+            text={turn.user.text ?? ""}
+            at={turn.user.at}
+            onCopy={() => actions.onCopy(turn.user.text ?? "")}
+            onEdit={() => actions.onEditUser(turn.user.text ?? "")}
+            onHide={() => setUserHidden(true)}
+          />
         ) : null}
+        {userHidden ? (
+          <button type="button" className="user-msg-restore" onClick={() => setUserHidden(false)}>
+            这条消息已从本页隐藏 · 恢复
+          </button>
+        ) : (
         <div className="message-content">
           {turn.user.text}
           {/* 插话送达标记：主消息流走 TurnView，不是 BlockView，别只改那边 */}
           {turn.user.steerNote ? <span className="steer-note">{turn.user.steerNote}</span> : null}
         </div>
+        )}
       </div>
 
       {/*

@@ -1480,19 +1480,48 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   border-radius: 6px; object-fit: cover;
 }
 /**
- * 用户消息上的「编辑」入口：hover 气泡才显形（默认隐藏，避免每轮都挂一行按钮）。
- * 样式复用答案操作栏的低对比常驻观感，但只在 hover/focus 时出现。
+ * 用户消息悬停操作条：默认不占位，鼠标停在这条消息上（或键盘聚焦）才出现。
+ * 挂在气泡下方、右对齐，时间 + 复制 / 分享 / 编辑 / 更多。
  */
-.msg-edit {
-  align-self: flex-end; margin-bottom: 2px;
-  border: 0; background: transparent; cursor: pointer;
-  padding: 3px 7px; border-radius: 6px;
-  font-size: 10.5px; color: var(--text-soft); line-height: 1.5;
-  opacity: 0; transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+.user-msg-bar {
+  position: absolute; right: 0; bottom: -26px; z-index: 4;
+  display: flex; align-items: center; gap: 1px;
+  height: 24px; padding: 0 2px;
+  opacity: 0; pointer-events: none;
+  transition: opacity 0.12s ease;
 }
-.message.user:hover .msg-edit, .msg-edit:focus-visible { opacity: 1; }
-.msg-edit:hover { background: var(--surface-canvas); color: var(--text-body); }
-.msg-edit:focus-visible { outline: 2px solid #b9d1ff; outline-offset: 1px; }
+.message.user:hover .user-msg-bar,
+.message.user:focus-within .user-msg-bar { opacity: 1; pointer-events: auto; }
+.user-msg-time {
+  margin-right: 4px; font-size: 11px; color: var(--text-soft); white-space: nowrap;
+}
+.user-msg-act {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px;
+  background: transparent; color: var(--text-soft); cursor: pointer;
+}
+.user-msg-act:hover:not(:disabled) { background: var(--surface-raised); color: var(--text-body); }
+.user-msg-act:disabled { opacity: 0.4; cursor: not-allowed; }
+.user-msg-act:focus-visible { outline: 2px solid #b9d1ff; outline-offset: 1px; }
+.user-msg-more { position: relative; }
+.user-msg-menu {
+  position: absolute; top: 100%; right: 0; z-index: 5;
+  min-width: 128px; margin-top: 4px; padding: 4px;
+  background: var(--surface-panel); border: 1px solid var(--border-line);
+  border-radius: 8px; box-shadow: 0 8px 24px #284a8018;
+}
+.user-msg-menu button {
+  display: block; width: 100%; text-align: left;
+  border: 0; background: transparent; cursor: pointer;
+  padding: 6px 8px; border-radius: 6px;
+  font-size: 12px; color: var(--text-body);
+}
+.user-msg-menu button:hover { background: var(--surface-raised); }
+.user-msg-restore {
+  border: 0; background: transparent; cursor: pointer;
+  font-size: 12px; color: var(--text-soft); padding: 4px 0;
+}
+.user-msg-restore:hover { color: var(--text-body); }
 .message-content {
   white-space: pre-wrap; line-height: 1.75; max-width: 88%; padding: 13px 16px;
   border-radius: 13px; background: var(--surface-canvas); border: 1px solid #e7edf7; color: var(--ink-2);
