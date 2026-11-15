@@ -70,8 +70,18 @@ check("主进程源码语法可解析（批量替换没留下 await/async 机械
 
 check("宿主侧 handleCall 动态分发（新增方法零成本透传）", () => {
   const h = src("electron/session-host.ts");
-  assert(/rt\[method\]/.test(h) && /fn\.apply\(/.test(h),
-    "未找到 rt[method] / fn.apply 动态分发");
+  /**
+   * 守的是不变量「按方法名查表并调用」，不是某个写法。
+   * ADR-0017 收尾时为了支持 getter（currentTrust 等）把取值处改成了
+   * `rt as unknown as Record<string, unknown>` + `fn as (...)=>unknown`，
+   * 旧的 `rt[method]` 字面量断言因此假红。
+   */
+  const looksUp = /rt\[method\]/.test(h);
+  /* 三种等价形态：fn.apply( / (fn as (...)=c>unknown).apply( / await fn( */
+  const callsFn = /fn\.apply\(/.test(h)
+    || /\)\.apply\(\s*runtime/.test(h)
+    || /await\s+fn\(/.test(h);
+  assert(looksUp && callsFn, "未找到按 method 查表 + fn.apply 动态分发");
 });
 
 /**
