@@ -1941,26 +1941,42 @@ td b { color: var(--text-strong); font-weight: 600; }
 .file-row span.changed { color: var(--green-deep); font-weight: 600; }
 .dot-changed { width: 6px; height: 6px; border-radius: 50%; background: var(--green-deep); }
 
-/* 设置 */
-.settings-layout { display: grid; grid-template-columns: 170px 1fr; gap: 18px; }
-.settings-menu { display: flex; flex-direction: column; gap: 5px; max-height: calc(100vh - 150px); overflow: auto; }
+/* 设置：左导航固定，右面板按企业后台的密度排，不把每项撑成卡片。 */
+.settings-layout { display: grid; grid-template-columns: 188px minmax(0, 1fr); gap: 22px; align-items: start; }
+.settings-menu {
+  display: flex; flex-direction: column; gap: 2px;
+  position: sticky; top: 12px;
+  max-height: calc(100vh - 132px); overflow: auto;
+  padding: 6px; border: 1px solid var(--border-line); border-radius: 10px;
+  background: var(--surface-canvas);
+}
 .settings-menu button {
-  border: 0; background: transparent; text-align: left; padding: 11px 13px;
-  color: var(--text-muted); border-radius: 8px; font-size: 11px;
+  border: 0; background: transparent; text-align: left; padding: 8px 10px;
+  color: var(--text-body); border-radius: 6px; font-size: 13px; cursor: pointer;
 }
-.settings-menu button.active { background: var(--surface-subtle); color: var(--brand-deep); font-weight: 600; }
-.settings-panel { background: var(--surface-canvas); border: 1px solid #e4eaf4; border-radius: 12px; padding: 20px; }
-.settings-panel h3 { font-size: 14px; margin: 0 0 12px; }
+.settings-menu button:hover { background: var(--surface-subtle); color: var(--text-strong); }
+.settings-menu button.active {
+  background: var(--brand-soft); color: var(--brand-deep); font-weight: 600;
+  box-shadow: inset 2px 0 0 var(--brand-deep);
+}
+.settings-panel {
+  background: var(--surface-canvas); border: 1px solid var(--border-line);
+  border-radius: 10px; padding: 8px 22px 18px; min-width: 0;
+}
+.settings-panel h3 {
+  font-size: 16px; font-weight: 650; letter-spacing: 0; margin: 16px 0 4px; color: var(--text-strong);
+}
 /* 同面板里的后续分区标题，统一上间距，不再逐处写 marginTop */
-.settings-panel h3.sub { margin-top: 24px; }
-.settings-panel h4 { margin: 18px 0 8px; font-size: 12.5px; color: var(--text-strong); font-weight: 600; }
+.settings-panel h3.sub { margin-top: 28px; padding-top: 8px; }
+.settings-panel h4 { margin: 18px 0 8px; font-size: 13px; color: var(--text-strong); font-weight: 600; }
+.settings-panel .muted-text { margin: 0 0 8px; font-size: 12px; line-height: 1.6; color: var(--text-muted); }
 .setting-row {
-  min-height: 70px; display: flex; align-items: center; justify-content: space-between;
-  gap: 15px; border-top: 1px solid #edf1f7;
+  min-height: 58px; display: flex; align-items: center; justify-content: space-between;
+  gap: 24px; padding: 12px 0; border-top: 1px solid var(--border-line);
 }
-.setting-row > div { display: flex; flex-direction: column; gap: 6px; }
-.setting-row b { font-size: 11px; }
-.setting-row small { font-size: 10px; color: var(--text-soft); overflow-wrap: anywhere; line-height: 1.6; }
+.setting-row > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.setting-row b { font-size: 13px; font-weight: 600; color: var(--text-strong); }
+.setting-row small { font-size: 12px; color: var(--text-muted); overflow-wrap: anywhere; line-height: 1.5; }
 
 /** 纵向排布的行：说明在上、控件在下（分段控件比开关宽，横排会挤） */
 .setting-row-col { flex-direction: column; align-items: flex-start; gap: 10px; }
@@ -1973,19 +1989,19 @@ td b { color: var(--text-strong); font-weight: 600; }
  * 下拉会隐藏选项、多一次点击。选项超过 5 个才该换下拉。
  */
 .segmented {
-  display: inline-flex; gap: 2px; padding: 2px; flex-wrap: wrap;
-  background: var(--surface-canvas); border-radius: 8px; border: 1px solid #e6ecf6;
+  display: inline-flex; gap: 2px; padding: 3px; flex-wrap: nowrap; flex-shrink: 0;
+  background: var(--surface-panel); border-radius: 8px; border: 1px solid var(--border-line);
 }
 .segmented button {
   border: 0; background: transparent; cursor: pointer;
-  padding: 5px 11px; border-radius: 6px;
-  font-size: 11px; color: var(--text-muted); line-height: 1.4;
+  padding: 5px 10px; border-radius: 6px;
+  font-size: 12px; color: var(--text-body); line-height: 1.4; white-space: nowrap;
   transition: background 0.12s ease, color 0.12s ease;
 }
-.segmented button:hover { color: var(--text-body); }
+.segmented button:hover { color: var(--text-strong); }
 .segmented button.active {
-  background: var(--surface-canvas); color: var(--blue); font-weight: 500;
-  box-shadow: 0 1px 3px #284a8014;
+  background: var(--surface-canvas); color: var(--brand-deep); font-weight: 600;
+  box-shadow: 0 1px 2px #1c2b4514;
 }
 .segmented button:focus-visible { outline: 2px solid #b9d1ff; outline-offset: 1px; }
 
@@ -2623,6 +2639,20 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   background: var(--green-soft); border-color: var(--border-strong); color: var(--green-deep); font-weight: 600;
 }
 .switch.on:hover { background: var(--surface-canvas); }
+.setting-row .switch {
+  width: 36px; height: 20px; padding: 0; border: 0; border-radius: 999px;
+  background: #c5d0e0; color: transparent; position: relative; font-size: 0; gap: 0;
+}
+.setting-row .switch::after {
+  content: ""; width: 16px; height: 16px; margin-left: 2px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 2px #1c2b4526;
+  transition: transform .12s ease;
+}
+.setting-row .switch svg { display: none; }
+.setting-row .switch:hover { background: #b3c1d6; }
+.setting-row .switch.on { background: var(--brand-deep); }
+.setting-row .switch.on::after { transform: translateX(16px); }
+.setting-row .switch.on:hover { background: #274fae; }
 
 .editor-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
 .preset-editor {
