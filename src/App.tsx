@@ -2,8 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
-  MessageSquare, MoreHorizontal, Palette, PanelLeftClose, PanelLeftOpen, PanelRightClose,
-  PanelRightOpen, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
+  MessageSquare, MoreHorizontal, Palette, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
   CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput,   ListChecks, Globe,
   LogOut, AlertCircle,
 } from "lucide-react";
@@ -17,6 +16,7 @@ import { FileViewer } from "./FileViewer";
 import { extractPreviewUrl } from "./live-preview";
 import { shortenPath } from "./components";
 import { CortexAvatar } from "./CortexAvatar";
+import { SidebarToggleIcon } from "./SidebarToggleIcon";
 import expertBadgeUrl from "./assets/expert-rabbit.png";
 import {
   EMPTY_META, archiveSession, archivedCount, bucketSidebar, isArchived, isPinned, loadMeta,
@@ -874,7 +874,7 @@ export default function App() {
           <button className="icon-button collapse-button" title={navOpen ? "收起侧栏" : "展开侧栏"}
             aria-label={navOpen ? "收起侧栏" : "展开侧栏"}
             onClick={toggleNav}>
-            {navOpen ? <PanelLeftClose size={16} /> : <PanelLeftOpen size={16} />}
+            <SidebarToggleIcon side="left" size={16} />
           </button>
         </div>
         {navOpen && (
@@ -1381,7 +1381,7 @@ export default function App() {
             if (ui) void rt.saveSettings({ ui: { ...ui, inspectorOpen: next } });
           }}
         >
-          {inspectorOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
+          <SidebarToggleIcon side="right" size={16} />
         </button>
 
         {page === "新建任务" && (

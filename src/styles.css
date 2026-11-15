@@ -587,6 +587,9 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   border-radius: 8px; display: inline-grid; place-items: center;
 }
 .icon-button:hover { background: var(--surface-subtle); color: var(--brand-deep); }
+/* 侧栏开关比普通图标按钮重一档：品牌行里唯一的控件，不能跟正文图标一样灰 */
+.collapse-button { color: var(--text-body); }
+.collapse-button:hover { color: var(--brand-deep); }
 
 /* ══════════════ 对话：首页 ══════════════ */
 .chat-page {
