@@ -16,6 +16,7 @@ import type {
 } from "./bridge";
 import { DEFAULT_DENSITY, normalizeDensity, type TranscriptDensity } from "./density";
 import { DEFAULT_POLICY, type SessionPolicy } from "./permission";
+import { describeRuntimeError, NO_RESPONSE_MESSAGE, NO_RESPONSE_TIMEOUT_MS } from "./runtime-error";
 import { approvalOutcomeBlocks } from "./approval-note";
 import { applyCompactionEvent } from "./compaction";
 import { settleRunningTools } from "./tool-settle";
@@ -228,6 +229,11 @@ export function usePiRuntime(opts: {
   /** 只读查看：目标会话没挂 runtime，主区显示的是它的历史。发消息必须被拦。 */
   const [viewingOnly, setViewingOnly] = useState(false);
   const viewingOnlyRef = useRef(false);
+  /** 本轮是否已画过错误块：error 事件与 prompt 的 {ok:false} 可能同时到，只画一次。 */
+  const turnErrorReportedRef = useRef(false);
+  /** 本轮是否收到过任何模型/工具进展，供「零响应」看门狗判断。 */
+  const turnSawEventRef = useRef(false);
+  const noResponseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   viewingOnlyRef.current = viewingOnly;
   /** 给 start() 读，避免把 conn 放进依赖导致每次切会话重建回调。 */
   const connRef = useRef<ConnState>("idle");
@@ -542,6 +548,12 @@ export function usePiRuntime(opts: {
     settingsLoaded.current = settingsPromise;
 
     const off = b.onEvent((e: RuntimeEvent) => {
+      /* 任何真实进展都算「有响应」；看门狗只管一个事件都没到的静默失败。 */
+      if (
+        e.type === "text" || e.type === "thinking" || e.type === "tool-start"
+        || e.type === "tool-end" || e.type === "turn-end" || e.type === "settled"
+        || e.type === "error" || e.type === "agent-progress"
+      ) turnSawEventRef.current = true;
       switch (e.type) {
         case "ready":
           setWorkspace(e.workspace);
@@ -1057,7 +1069,10 @@ export function usePiRuntime(opts: {
         }
 
         case "error":
-          setBlocks((prev) => [...closeOpenThinking(prev), { id: nextId(), kind: "error", at: Date.now(), text: e.message }]);
+          turnErrorReportedRef.current = true;
+          setBlocks((prev) => [...closeOpenThinking(prev), {
+            id: nextId(), kind: "error", at: Date.now(), text: describeRuntimeError(e.message),
+          }]);
           setStreaming(false);
           return;
 
@@ -1244,10 +1259,41 @@ export function usePiRuntime(opts: {
     setSelfReview(null);
     setGate(null);
     setBypass([]);
-    const r = await b.prompt(clean, activeConvIdRef.current || undefined);
-    if (!r.ok) {
+    /**
+     * 一轮只报一次错。零响应看门狗从这一刻计时：SDK 空回复、宿主挂住、
+     * 事件被登记键闸门掐断时，一个 pi:event 都到不了渲染层，只有它能兜底。
+     */
+    turnErrorReportedRef.current = false;
+    turnSawEventRef.current = false;
+    if (noResponseTimerRef.current) clearTimeout(noResponseTimerRef.current);
+    noResponseTimerRef.current = setTimeout(() => {
+      if (turnSawEventRef.current || turnErrorReportedRef.current) return;
+      setBlocks((prev) => [...prev, {
+        id: nextId(), kind: "notice", at: Date.now(), text: NO_RESPONSE_MESSAGE,
+      }]);
       setStreaming(false);
-      setBlocks((prev) => [...prev, { id: nextId(), kind: "error", at: Date.now(), text: r.error }]);
+    }, NO_RESPONSE_TIMEOUT_MS);
+    try {
+      const r = await b.prompt(clean, activeConvIdRef.current || undefined);
+      if (!r.ok && !turnErrorReportedRef.current) {
+        setBlocks((prev) => [...prev, {
+          id: nextId(), kind: "error", at: Date.now(), text: describeRuntimeError(r.error),
+        }]);
+      }
+    } catch (err) {
+      if (!turnErrorReportedRef.current) {
+        setBlocks((prev) => [...prev, {
+          id: nextId(), kind: "error", at: Date.now(),
+          text: describeRuntimeError((err as Error)?.message ?? String(err)),
+        }]);
+      }
+    } finally {
+      if (noResponseTimerRef.current) {
+        clearTimeout(noResponseTimerRef.current);
+        noResponseTimerRef.current = null;
+      }
+      /* b.prompt 等整轮结束才 resolve；无论事件有没有送到，执行态都必须收。 */
+      setStreaming(false);
     }
   }, []);
 
