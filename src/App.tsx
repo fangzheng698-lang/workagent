@@ -447,12 +447,18 @@ export default function App() {
     const marked = rt.conversations.find((c) => c.id === id)?.activity;
     if (marked === "confirming" || marked === "running") return marked;
     /*
-     * 只读查看时，主区的历史块不是这条会话的执行态。
-     * 星标只跟主进程记下的 activity 走，避免看历史的那一行被标成正在跑。
+     * 兜底只看「正在看的这条会话自己的执行态」，不看全局 rt.streaming。
+     *
+     * ADR-0017 后每条会话各跑各的宿主，rt.streaming 反映的是**当前挂着的
+     * 那条**；从别的会话切过来时它还留着上一条的 true，activeConvId 恰好
+     * 是新会话，于是新会话被错标成 running（status-e2e 实测：拒绝审批后
+     * 圆点不消失）。等主进程回传的 activity 为准，本地只补「当前会话正在
+     * 流式输出且主进程还没来得及写标记」这一拍。
      */
-    if (id === activeConvId && rt.streaming) {
+    if (id === activeConvId && rt.streaming && !marked) {
+      /* 主进程已明确写了 idle（无标记）时不再用本地猜：多会话下本地态滞后。 */
       if (localConfirm) return "confirming";
-      return "running";
+      return rt.snapshot?.conversationId === id ? "running" : "";
     }
     return "";
   };

@@ -13105,6 +13105,13 @@ export class PiRuntime {
         scope: decision === "always" ? "session" : "once",
       });
       this.emit({ type: "tool-end", callId: id, tool: "bash", ok: true, result: "测试审批已结束，命令未执行" });
+      /**
+       * 补一个 turn-end：这张卡是"只发卡、不执行"的假审批，没有真实轮次
+       * 会来收尾。少了它，渲染层 `streaming` 永远是 true，侧栏那一行会
+       * 一直标成「正在处理」（status-e2e 实测：拒绝后黄点变蓝点不消失）。
+       * 真实审批由 turn-end 自然收尾，这里只是把假审批补齐成同形态。
+       */
+      this.emit({ type: "turn-end" });
       this.noteLiveActivity();
     });
     return { id };

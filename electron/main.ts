@@ -260,6 +260,25 @@ const MAX_SESSION_HOSTS = 12;
  */
 let appliedGatewaySignature = "";
 
+/**
+ * 会话列表的最近一份有效快照。
+ *
+ * ADR-0017 后新建会话要经历「旧宿主 kill → 新宿主 init」的空窗（几百 ms
+ * 到数秒），期间 runtime 为 null。侧栏每秒轮询这份列表，空窗里返回 []
+ * 会让侧栏闪空、也让前端「切出另一条会话」的判定失败（status-e2e 实测）。
+ * 用上一份快照兜住，只清 active。
+ */
+let lastConversations: ConversationSnapshot[] = [];
+
+/**
+ * 正在创建中的宿主目标（`conversationKey` 形态）。
+ *
+ * createRuntime 是 await 的：init 期间 runtime 仍是 null，而前端在这个
+ * 窗口期问「现在看的是哪条」，答案必须是 start 的目标，不是旧缓存。
+ * 建完即清空，之后一律以 runtime.conversationKey() 为准。
+ */
+let pendingStartKey: string | null = null;
+
 /** 每个活着的运行时都能看见其它会话，侧栏才不会只显示当前这一条的状态。 */
 function linkPeers(): void {
   const all = [...parked.values()];
@@ -536,9 +555,38 @@ async function anyRuntimeExecuting(): Promise<boolean> {
  * 忙时切换会把 runtime 置空（事件不能再推进只读视图），
  * 但侧栏的会话列表还要每秒刷新。列表本身与「正在看哪条」无关，
  * 用任意一条活着的运行时来算即可 —— 停放中的实例照样知道全部会话。
+ *
+ * ADR-0017：宿主进程会崩溃/被 kill，退出后的代理仍在 parked 里（要等
+ * onClose 清理，而 onClose 只在下一轮事件循环跑）。对着死代理发 RPC 会
+ * 直接回「宿主进程已退出」，侧栏列表与 conversations 一起空掉 —— 优先挑
+ * alive() 的，一个都没有才退回当前条目。
  */
 function anyLiveRuntime(): RuntimeHost | null {
+  if (runtime && runtime.alive()) return runtime;
+  for (const rt of parked.values()) {
+    if (rt.alive()) return rt;
+  }
   return runtime ?? [...parked.values()][0] ?? null;
+}
+
+/**
+ * 等「当前会话的 runtime」就绪（新建会话的 init 窗口期用）。
+ *
+ * ADR-0017 后 pi:start 是 await 的：旧宿主 park、新宿主 init 期间 runtime
+ * 为 null。这段窗口里进来的 RPC（prompt / 审批 / 快照）不该直接回
+ * 「运行时未启动」—— 那是把正常的启动过程当成故障。
+ * 有 pendingStartKey 才等；没有就立即返回当前状态。
+ */
+async function waitForRuntime(timeoutMs: number): Promise<boolean> {
+  if (runtime) return true;
+  if (!pendingStartKey) return false;
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 100));
+    if (runtime) return true;
+    if (!pendingStartKey) break; /* 创建失败或被取消，别白等 */
+  }
+  return Boolean(runtime);
 }
 
 /** 只有当前正在看的运行时才能往界面推事件。停在一边的会话继续跑，但不改当前画面。 */
@@ -1468,14 +1516,14 @@ app.whenReady().then(async () => {
     if (!activeAccount && patch.tenantId) identity.tenantId = patch.tenantId;
     if (patch.conversationId) identity.conversationId = patch.conversationId;
     // 安全中心配置热更：保存即生效，不等重启（与 setTrust 同一条理）
-    if (patch.security && runtime) runtime.setSecurityConfig(settings.security ?? patch.security);
+    if (patch.security && runtime) await runtime.call("setSecurityConfig", settings.security ?? patch.security);
     // 技能飞轮热更（ADR-0013 P1）：开关/预算保存即生效，不等重启
-    if (patch.skillFlywheel && runtime) runtime.setSkillFlywheel(patch.skillFlywheel);
+    if (patch.skillFlywheel && runtime) await runtime.call("setSkillFlywheel", patch.skillFlywheel);
     if (typeof patch.workGraphEnabled === "boolean" && runtime) {
-      await runtime.setWorkGraphEnabled(patch.workGraphEnabled);
+      await runtime.call("setWorkGraphEnabled", patch.workGraphEnabled);
     }
     if (Array.isArray(patch.fallbackChain) && runtime) {
-      runtime.setFallbackChain(settings.fallbackChain ?? []);
+      await runtime.call("setFallbackChain", settings.fallbackChain ?? []);
     }
     if (patch.gateway !== undefined) {
       const effective = settings.gateway ?? null;
@@ -1484,7 +1532,7 @@ app.whenReady().then(async () => {
        * 只换当前这一条，切回另一条就又是旧 key。
        */
       for (const rt of [runtime, ...parked.values()]) {
-        if (rt) rt.setGateway(effective);
+        if (rt) await rt.call("setGateway", effective);
       }
       if (!effective) {
         /* 清空自定义网关：撤掉灌进环境的覆盖，下一次启动重新读 .env.local */
@@ -1710,8 +1758,8 @@ app.whenReady().then(async () => {
         ) {
           current.setEventSink((e: RuntimeEvent) => pushFrom(current, e));
           linkPeers();
-          current.replayPendingApprovals();
-          current.replayTaskList();
+          void current.call("replayPendingApprovals");
+          void current.call("replayTaskList");
           return {
             ok: true as const,
             workspace: current.workspace,
@@ -1745,9 +1793,9 @@ app.whenReady().then(async () => {
           parkedHit.setEventSink((e: RuntimeEvent) => pushFrom(parkedHit, e));
           runtime = parkedHit;
           linkPeers();
-          parkedHit.replayPendingApprovals();
+          void parkedHit.call("replayPendingApprovals");
           /* 接回的是本会话的 runtime，把它的清单重新推给 UI（切回来不该空着）。 */
-          parkedHit.replayTaskList();
+          void parkedHit.call("replayTaskList");
           return {
             ok: true as const,
             workspace: parkedHit.workspace,
@@ -1780,30 +1828,28 @@ app.whenReady().then(async () => {
          */
 
         /**
-         * 旧的 runtime（可能是同会话重建，也可能是空闲实例）：
-         * 有宿主进程就先收掉，再建新的。
+         * 旧的 runtime 已在上面的 `parkRuntime(current)` 里停放（宿主继续跑、
+         * 事件停推）。这里**不能**再 kill：新会话是并行宿主，A 的审批卡与
+         * 未完成任务都要留在 A 自己的进程里等用户回去处理。
+         * 唯一该 kill 的场景是"同一条会话重建"（下面 createRuntime 的
+         * sessionHosts 检查里已覆盖），不是新会话。
          */
-        if (runtime) {
-          const oldKey = runtime.conversationKey();
-          const oldProxy = sessionHosts.get(oldKey);
-          if (oldProxy) {
-            sessionHosts.delete(oldKey);
-            oldProxy.kill();
-          } else {
-            /* 无宿主登记的兜底（不应发生）；代理的 kill 走到这里等价 */
-            runtime.kill();
-          }
-          runtime = null;
-          linkPeers();
-        }
 
-        const created = await createRuntime({
-          tenantId,
-          conversationId,
-          trust: opts.trust ?? settings.trust,
-          cwd: opts.cwd,
-          projectId: opts.projectId,
-        });
+        pendingStartKey = opts.projectId ? `${opts.projectId}::${conversationId}` : conversationId;
+        let created: RuntimeHost;
+        try {
+          created = await createRuntime({
+            tenantId,
+            conversationId,
+            trust: opts.trust ?? settings.trust,
+            cwd: opts.cwd,
+            projectId: opts.projectId,
+          });
+        } catch (e) {
+          pendingStartKey = null;
+          throw e;
+        }
+        pendingStartKey = null;
         runtime = created;
         linkPeers();
         /* 只有真的用这份配置建起来了，才把它记成「已应用」 */
@@ -1999,8 +2045,8 @@ app.whenReady().then(async () => {
    * 用途：界面能直接显示「这次压缩要求摘要保留什么」，门禁也能拿到
    * 真实下发值（而不是只验证 pure function 返回了什么）。
    */
-  ipcMain.handle("pi:compact:instructions", () =>
-    runtime?.compactionInstructionsInfo() ?? { instructions: "", explicit: false, domains: [] },
+  ipcMain.handle("pi:compact:instructions", async () =>
+    (await runtime?.call("compactionInstructionsInfo")) ?? { instructions: "", explicit: false, domains: [] },
   );
 
   /**
@@ -2028,7 +2074,7 @@ app.whenReady().then(async () => {
    */
   ipcMain.handle("pi:workgraph:mode", async (_e, enabled: boolean) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
-    return runtime.setWorkGraphMode(enabled === true);
+    return runtime.call("setWorkGraphMode", enabled === true);
   });
 
   ipcMain.handle("pi:policy", async (_e, policy: unknown, opts?: { persist?: boolean }) => {
@@ -2098,8 +2144,8 @@ app.whenReady().then(async () => {
    * "我要拿到这个文件"，不是"帮我在某个隐藏目录生成一个"。少一步找路。
    */
   ipcMain.handle("cerebro:trajectory:export", async () => {
-    const r = runtime?.exportTrajectory();
-    if (r && r.ok) shell.showItemInFolder(r.file);
+    const r = await runtime?.call<{ ok: boolean; file?: string }>("exportTrajectory");
+    if (r && r.ok && r.file) shell.showItemInFolder(r.file);
     return r ?? { ok: false as const, error: "运行时未启动" };
   });
 
@@ -2296,7 +2342,7 @@ app.whenReady().then(async () => {
          * 就能拆），门禁一条都没红 —— 因为它测的不是那条路径。
          * 共用 `decideTaskShape` 才能保证"测的就是跑的"。
          */
-        const shape = runtime.decideTaskShape(norm.goal);
+        const shape = await runtime.call<Record<string, unknown>>("decideTaskShape", norm.goal);
         return { ok: true, ...shape };
       } catch (e) {
         return { ok: false, reason: (e as Error).message };
@@ -2311,7 +2357,7 @@ app.whenReady().then(async () => {
     const viewing = ck === id || ck.endsWith(`::${id}`);
     if (viewing) return await runtime?.call("history") ?? [];
     const parkedHit = [...parked.values()].find((rt) => rt.conversationKey() === id || rt.conversationKey().endsWith(`::${id}`));
-    if (parkedHit) return parkedHit.history();
+    if (parkedHit) return await parkedHit.call("history");
     const root = projectRootFor(String(req?.projectId ?? ""), identity.tenantId);
     return readConversationHistory({
       tenantId: identity.tenantId,
@@ -2328,8 +2374,8 @@ app.whenReady().then(async () => {
 
   /* ─────────── 长期记忆（租户级 MEMORY.md，每轮注入系统提示） ─────────── */
 
-  ipcMain.handle("cerebro:memory", () =>
-    runtime?.memoryInfo() ?? { path: "", exists: false, content: "", enabled: true },
+  ipcMain.handle("cerebro:memory", async () =>
+    (await runtime?.call("memoryInfo")) ?? { path: "", exists: false, content: "", enabled: true },
   );
 
   /**
@@ -2433,7 +2479,7 @@ app.whenReady().then(async () => {
   /** 手动触发一次自动萃取（force=true 绕过节流）。 */
   ipcMain.handle("cerebro:memory:extract", async (_e, payload?: { turnText?: string }) => {
     if (!runtime) return { applied: 0, skipped: 0 };
-    if (typeof payload?.turnText === "string") runtime.noteTurnText(payload.turnText);
+    if (typeof payload?.turnText === "string") await runtime.call("noteTurnText", payload.turnText);
     return await runtime.runMemoryExtract(true);
   });
 
@@ -2766,7 +2812,7 @@ app.whenReady().then(async () => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
     try {
       await runtime.setIdleBeforeTurn(typeof payload?.ms === "number" ? payload.ms : null);
-      return { ok: true as const, info: runtime.proactiveCompactInfo() };
+      return { ok: true as const, info: await runtime.call("proactiveCompactInfo") };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
@@ -2881,12 +2927,12 @@ app.whenReady().then(async () => {
     return onlyRunning ? all.filter((t: { status: string }) => t.status === "running") : all;
   });
 
-  ipcMain.handle("cerebro:bg-cancel", (_e, id: string) => ({
-    ok: runtime?.cancelBackgroundTask(id) ?? false,
+  ipcMain.handle("cerebro:bg-cancel", async (_e, id: string) => ({
+    ok: (await runtime?.call("cancelBackgroundTask", id)) ?? false,
   }));
 
-  ipcMain.handle("cerebro:bg-log", (_e, id: string) =>
-    runtime?.readBackgroundLog(id) ?? { ok: false, content: "", truncated: false },
+  ipcMain.handle("cerebro:bg-log", async (_e, id: string) =>
+    (await runtime?.call("readBackgroundLog", id)) ?? { ok: false, content: "", truncated: false },
   );
 
   /* ─────────── 多 Agent 协作 ─────────── */
@@ -3011,12 +3057,21 @@ app.whenReady().then(async () => {
    * 让 UI 能区分"决定了"和"点晚了"，而不是静默吞掉。
    */
   ipcMain.handle("cerebro:approve", async (_e, id: string, decision: "allow" | "always" | "deny") => {
-    const applied = await runtime?.call("resolveApproval",id, decision) ?? false;
+    /*
+     * 点审批卡的瞬间可能正处在新建会话的 init 窗口期（runtime 为 null）。
+     * 不等就直接回 false，界面表现为「点了允许没反应」，卡还挂着。
+     */
+    await waitForRuntime(30_000);
+    if (!runtime) return { ok: false };
+    const applied = (await runtime.call("resolveApproval", id, decision)) ?? false;
     return { ok: applied };
   });
 
   /** 当前待审批列表（重开窗口后能恢复审批卡，避免模型永远挂着）。 */
-  ipcMain.handle("cerebro:pending-approvals", async () => await runtime?.call("pendingApprovalList") ?? []);
+  ipcMain.handle("cerebro:pending-approvals", async () => {
+    await waitForRuntime(30_000);
+    return (await runtime?.call("pendingApprovalList")) ?? [];
+  });
 
   /**
    * 多会话状态点的测试出口：只弹审批卡，不执行命令。
@@ -3024,7 +3079,13 @@ app.whenReady().then(async () => {
    */
   ipcMain.handle("cerebro:e2e-hold-approval", async (_e, command: string) => {
     if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
-    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    /**
+     * 新建会话的窗口期：createRuntime 还在 await，runtime 仍是 null。
+     * 等它落地（最多 30s）再弹卡，否则门禁与真实调用都会在这个几百 ms
+     * 的缝隙里读到「运行时未启动」。
+     */
+    const ready = await waitForRuntime(30_000);
+    if (!ready || !runtime) return { ok: false as const, error: "运行时未启动" };
     return { ok: true as const, ...(await runtime.call<Record<string, unknown>>("holdApproval", String(command ?? ""))) };
   });
 
@@ -3239,9 +3300,71 @@ app.whenReady().then(async () => {
   /** 磁盘上真实存在的会话目录。 */
   ipcMain.handle("cerebro:conversations", async (): Promise<ConversationSnapshot[]> => {
     const rt = anyLiveRuntime();
-    if (!rt) return [];
-    /* ADR-0017：listConversations 走宿主 RPC；peers 在宿主内有自己的视野 */
-    return (await rt.call<ConversationSnapshot[]>("listConversations")) ?? [];
+    /**
+     * 新建会话的窗口期：旧宿主已 park、新宿主还在 init，runtime 为 null。
+     * 这时列表不能空：前端「切出另一条会话」靠这份列表判断 active 变化
+     * （status-e2e 实测），空列表会把切换判失败。
+     * 顺序：当前 runtime → 任一活着的 parked 宿主 → 上一份缓存（清 active）。
+     */
+    if (!rt) {
+      const base = lastConversations.map((c) => ({ ...c, active: false }));
+      /* 窗口期也要如实回答「现在正在切到哪条」，否则前端读不到新会话。 */
+      const pendingId = pendingStartKey
+        ? (pendingStartKey.includes("::") ? pendingStartKey.split("::").pop()! : pendingStartKey)
+        : "";
+      if (!pendingId) return base;
+      const hit = base.find((c) => c.id === pendingId);
+      if (hit) return base.map((c) => ({ ...c, active: c.id === pendingId }));
+      return [...base, {
+        id: pendingId,
+        path: "",
+        files: 0,
+        updatedAt: new Date().toISOString(),
+        active: true,
+        title: "",
+        preview: "",
+        titleCustom: false,
+      }];
+    }
+    /**
+     * ADR-0017：listConversations 在宿主里跑，宿主只知道**自己**是哪条会话，
+     * 于是 active 恒为本宿主的那条。主进程可能正在看另一条（停放中的代理
+     * 返回的列表里，正在看的会话 active=false，侧栏高亮与横幅全错）。
+     * 这里按主进程「当前正在看」重算 active，宿主只负责目录与元数据。
+     */
+    const list = (await rt.call<ConversationSnapshot[]>("listConversations")) ?? [];
+    /**
+     * "正在看哪条"要以**挂起的 start 目标**为准。
+     *
+     * createRuntime 是 await 的：新宿主 init 期间 runtime 还是 null，此时
+     * 查询进来只能走缓存（缓存里没有新会话）。用 pendingStart 记住这个
+     * 过渡目标，扫描结果与补项都按它算 active —— 前端那一刻问"现在是谁"，
+     * 答案必须是刚切过去的那条，而不是上一拍缓存。
+     */
+    const viewingKey = runtime?.conversationKey() ?? pendingStartKey ?? "";
+    const viewingId = viewingKey.includes("::") ? viewingKey.split("::").pop()! : viewingKey;
+    const tagged = list.map((c) => ({ ...c, active: Boolean(viewingId) && c.id === viewingId }));
+    /**
+     * 刚建好的会话可能还没被宿主扫进列表（目录刚 mkdir、readdir 早了一拍）。
+     * 正在看的会话必须在列表里 —— 否则前端 `find(c => c.active)` 得到
+     * undefined，会把「新建成功」判成「没切出去」（status-e2e 实测）。
+     * 缺失就补一条最小记录，元数据等下一拍宿主扫描再补全。
+     */
+    if (viewingId && !tagged.some((c) => c.id === viewingId)) {
+      tagged.push({
+        id: viewingId,
+        path: runtime?.workspace ?? "",
+        files: 0,
+        updatedAt: new Date().toISOString(),
+        active: true,
+        title: "",
+        preview: "",
+        titleCustom: false,
+        /* 刚建的会话还没有 activity 标记文件 = 空闲，不传该字段 */
+      });
+    }
+    if (tagged.length > 0) lastConversations = tagged;
+    return tagged;
   });
 
   /* ─────────── 项目（Project） ─────────── */
@@ -3316,10 +3439,18 @@ app.whenReady().then(async () => {
   ipcMain.handle("pi:preset:apply", async (_e, preset: AgentPreset) => {
     try {
       settings = writeSettings({ ...settings, activeAgentId: preset.id });
-      runtime?.setExpertGrowthContext({
-        activeAgentId: preset.id,
-        conversationAgents: settings.conversationAgents,
-      });
+      /**
+       * 宿主侧方法走 call；直调在代理上不存在会抛，外层 catch 会连
+       * 后面的「会话绑定专家」一起跳过（实测：绑定了但 bound=undefined）。
+       */
+      try {
+        await runtime?.call("setExpertGrowthContext", {
+          activeAgentId: preset.id,
+          conversationAgents: settings.conversationAgents,
+        });
+      } catch (e) {
+        console.warn(`[cerebro] 同步专家成长上下文失败：${(e as Error).message}`);
+      }
       /**
        * ★ 会话绑定专家（权威记录点）：把本次切换绑定到**当前会话**名下。
        *
@@ -3344,10 +3475,20 @@ app.whenReady().then(async () => {
          * IPC 触发（不经 React 的 rt.applyPreset），渲染层 settings 镜像
          * 不重拉就慢一拍——真实 UI 走查抓到的"绑定了但徽标不出"。
          */
-        runtime?.setExpertGrowthContext({
-          activeAgentId: settings.activeAgentId,
-          conversationAgents: settings.conversationAgents,
-        });
+        /**
+         * setExpertGrowthContext 是宿主侧方法：ADR-0017 后必须走 call，
+         * 直调在代理上不存在（取值是 undefined），会抛 TypeError 把整个
+         * 绑定链路断在这里，且被外层 catch 吞成「应用预设失败」。
+         * 失败不该挡绑定写盘，单独兜住。
+         */
+        try {
+          await runtime?.call("setExpertGrowthContext", {
+            activeAgentId: settings.activeAgentId,
+            conversationAgents: settings.conversationAgents,
+          });
+        } catch (e) {
+          console.warn(`[cerebro] 同步专家成长上下文失败：${(e as Error).message}`);
+        }
         win?.webContents.send("pi:event", {
           type: "settings-changed",
           conversationId: boundConv,
@@ -3365,7 +3506,7 @@ app.whenReady().then(async () => {
        * await 之后返回的是**重扫完的真实状态**，前端拿到的即所见。
        */
       await runtime?.reloadSkills();
-      return { ok: true as const, ...applied, ...(runtime?.skillFilterInfo() ?? {}) };
+      return { ok: true as const, ...applied, ...((await runtime?.call("skillFilterInfo")) ?? {}) };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
@@ -3390,7 +3531,7 @@ app.whenReady().then(async () => {
   /** 切换当前智能体的技能域（不换预设，只调域；空数组 = 不过滤）。 */
   ipcMain.handle("cerebro:skills:domains", async (_e, domains: string[]) => {
     try {
-      runtime?.setSkillDomains(domains);
+      await runtime?.call("setSkillDomains", domains);
       await runtime?.reloadSkills();
       return { ok: true as const, skillDomains: domains };
     } catch (e) {
