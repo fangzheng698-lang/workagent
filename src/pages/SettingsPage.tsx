@@ -140,7 +140,7 @@ function FontSizeRow() {
     return () => window.removeEventListener("cortex:font-size", onChange);
   }, []);
   return (
-    <div className="setting-row setting-row-col">
+    <div className="setting-row">
       <div>
         <b>聊天字号</b>
         <small>只改对话正文和输入框。默认第 2 档，正文 15px。⌘/Ctrl 加 +/-/0 同样生效。</small>
@@ -190,7 +190,7 @@ function ThemeRow() {
   const resolved = resolveTheme(mode, systemDark);
 
   return (
-    <div className="setting-row setting-row-col">
+    <div className="setting-row">
       <div>
         <b>主题</b>
         <small>
