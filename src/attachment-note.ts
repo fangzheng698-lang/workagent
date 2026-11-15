@@ -73,6 +73,37 @@ const OFFICE: Record<string, string> = {
   pdf: "用 pdftotext 或 python 抽文本再 read；扫出来的页再看图",
 };
 
+/**
+ * 附件卡片上的类型角标。
+ *
+ * 只服务「一眼认出这是什么文件」，不承担给模型的读法提示
+ * （那是 attachmentNote 的事，两套文案不能混）。
+ * 角标用大写短词，和豆包的「PDF / MD」同一信息密度，但词表按
+ * Cortex 实际会收到的扩展名收，不照抄它的配色。
+ */
+const KIND_LABEL: Record<string, string> = {
+  pdf: "PDF",
+  md: "MD", markdown: "MD",
+  txt: "TXT", log: "LOG",
+  doc: "DOC", docx: "DOC", dot: "DOC", dotx: "DOC", wps: "DOC", wpt: "DOC",
+  xls: "XLS", xlsx: "XLS", xlsm: "XLS", csv: "CSV", tsv: "TSV",
+  ppt: "PPT", pptx: "PPT",
+  png: "IMG", jpg: "IMG", jpeg: "IMG", gif: "IMG", webp: "IMG", bmp: "IMG", svg: "SVG",
+  zip: "ZIP", tar: "TAR", gz: "GZ", tgz: "GZ", rar: "RAR", "7z": "7Z",
+  mp4: "VID", mov: "VID", mkv: "VID", webm: "VID",
+  mp3: "AUD", wav: "AUD", m4a: "AUD", flac: "AUD",
+  json: "JSON", yaml: "YML", yml: "YML", xml: "XML", html: "HTML",
+  ts: "TS", tsx: "TSX", js: "JS", jsx: "JSX", py: "PY", go: "GO", rs: "RS",
+};
+
+/** 卡片角标。目录优先于扩展名——目录没有「类型」，标 DIR 比空着清楚。 */
+export function attachmentKind(path: string, isDir = false): string {
+  if (isDir || path.endsWith("/")) return "DIR";
+  const ext = extOf(path);
+  if (!ext) return "FILE";
+  return KIND_LABEL[ext] ?? ext.slice(0, 4).toUpperCase();
+}
+
 /** 取小写扩展名（不含点）。没有扩展名返回空串。 */
 export function extOf(path: string): string {
   const base = path.split("/").pop() ?? "";

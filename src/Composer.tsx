@@ -15,6 +15,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { rankFileCandidates } from "./file-candidates";
+import { attachmentKind } from "./attachment-note";
 import { isPreviewableImage } from "./paste-image";
 import { Bot, FileText, FolderOpen, Sparkles, SquareTerminal, X } from "lucide-react";
 import type { SkillInfo } from "./bridge";
@@ -346,46 +347,86 @@ export function usePrefixComposer(opts: {
  * 用 `file://` 加载：这是 Electron 渲染进程，本地绝对路径能直接读。
  * 浏览器预览下会失败，所以 `onError` 要降级回文件名（不显示破图）。
  */
-export function AttachmentBar({ files, onRemove }: { files: string[]; onRemove: (f: string) => void }) {
+/**
+ * 悬停时把被截断的文件名滑到头。
+ *
+ * 卡片宽度是固定的（长名字必须截断，否则一行塞不下几个附件）。
+ * 悬停时不弹 tooltip、也不把卡片撑宽——撑宽会把旁边的卡片挤走，
+ * 鼠标一离开又缩回来，附件条会抖。改成名字自己在卡片里往左滑：
+ * 滑动量 = 溢出的那一段，滑完刚好看到结尾，卡片外框不动。
+ */
+function slideName(el: HTMLElement, on: boolean) {
+  const clip = el.querySelector<HTMLElement>(".attach-name");
+  const track = clip?.firstElementChild as HTMLElement | null;
+  if (!clip || !track) return;
+  if (!on) {
+    track.style.transform = "";
+    return;
+  }
+  /* 溢出量按内层全文宽减外层可视宽。外层自己带省略号，量它的 scrollWidth 永远等于 clientWidth。 */
+  const overflow = track.scrollWidth - clip.clientWidth;
+  if (overflow > 4) track.style.transform = `translateX(-${overflow}px)`;
+}
+
+export function AttachmentBar({
+  files, dirs, onRemove,
+}: {
+  files: string[];
+  /** 哪些路径是目录。不传就不标 DIR——宁可少标，不能把文件标成目录。 */
+  dirs?: string[];
+  onRemove: (f: string) => void;
+}) {
   if (files.length === 0) return null;
+  const dirSet = new Set(dirs ?? []);
   return (
     <div className="attach-bar">
-      {files.map((f) => (
-        <span className={`attach-chip${isPreviewableImage(f) ? " is-img" : ""}`} key={f} title={f}>
-          {isPreviewableImage(f) ? (
-            <img
-              className="attach-thumb"
-              src={`file://${f}`}
-              alt=""
-              /* 加载失败就退回文件图标 —— 不留破图 */
-              onError={(e) => {
-                const img = e.currentTarget;
-                img.style.display = "none";
-                img.nextElementSibling?.removeAttribute("hidden");
-              }}
-            />
-          ) : null}
-          {isPreviewableImage(f) ? null : <FileText size={12} className="attach-ic" />}
-          {/*
-            文件名必须**单独一层**，不能是裸文本节点。
-            chip 是 flex 容器、`max-width: 220px` + `overflow: hidden`：
-            文件名作为匿名文本节点时 `text-overflow: ellipsis` 不生效
-            （它只对元素盒子起作用），于是长文件名不省略，直接把后面的
-            删除按钮顶出容器、被 overflow 裁掉 —— 按钮在 DOM 里存在、
-            但用户看不到也点不到（实测 35 字符的 docx 文件名把按钮推到
-            chip 外 111px）。包一层之后省略号正常，按钮有 `flex-shrink: 0`
-            兜住，永远留在可视区内。
-          */}
-          <span className="attach-name">{f.split("/").pop()}</span>
-          <button
-            onClick={() => onRemove(f)}
-            title="移除"
-            aria-label={`移除附件 ${f.split("/").pop()}`}
+      {files.map((f) => {
+        const name = f.split("/").pop() || f;
+        const isDir = dirSet.has(f);
+        const preview = !isDir && isPreviewableImage(f);
+        return (
+          <span
+            className={`attach-chip${preview ? " is-img" : ""}`}
+            key={f}
+            title={f}
+            onMouseEnter={(e) => slideName(e.currentTarget, true)}
+            onMouseLeave={(e) => slideName(e.currentTarget, false)}
           >
-            <X size={11} />
-          </button>
-        </span>
-      ))}
+            {preview ? (
+              <img
+                className="attach-thumb"
+                src={`file://${f}`}
+                alt=""
+                /* 加载失败就退回类型角标 —— 不留破图 */
+                onError={(e) => {
+                  const img = e.currentTarget;
+                  img.style.display = "none";
+                  img.nextElementSibling?.removeAttribute("hidden");
+                }}
+              />
+            ) : null}
+            <span className={`attach-kind k-${attachmentKind(f, isDir).toLowerCase()}`} hidden={preview || undefined}>
+              {isDir ? <FolderOpen size={13} /> : <FileText size={13} />}
+              <em>{attachmentKind(f, isDir)}</em>
+            </span>
+            {/*
+              文件名必须**单独一层**，不能是裸文本节点。
+              chip 是 flex 容器、宽度固定 + overflow: hidden：
+              文件名作为匿名文本节点时 text-overflow 不生效，长名字会把
+              删除按钮顶出卡片。包一层之后省略号正常；悬停时这一层整体
+              平移，卡片外框和删除按钮都不动。
+            */}
+            <span className="attach-name"><span>{name}</span></span>
+            <button
+              onClick={() => onRemove(f)}
+              title="移除"
+              aria-label={`移除附件 ${name}`}
+            >
+              <X size={11} />
+            </button>
+          </span>
+        );
+      })}
     </div>
   );
 }

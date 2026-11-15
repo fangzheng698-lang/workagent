@@ -2023,15 +2023,14 @@ export default function ChatPage({
           </ul>
         </div>
       ) : null}
+      {/*
+        移除附件时必须同时清掉目录标记。只 filter attachments 会留下孤儿标记：
+        用户删掉目录 D、之后又拖入一个同路径的普通文件时，dirAttachments 仍命中，
+        模型会被要求先 ls 一个文件。
+      */}
       <AttachmentBar
         files={attachments}
-        /*
-         * 移除附件时**必须同时清掉目录标记**。
-         *
-         * 只 filter attachments 会留下孤儿标记：用户删掉目录 D、之后又拖入
-         * 一个同名（或同路径）的普通文件时，`dirAttachments.includes(p)`
-         * 仍为 true，于是给它贴上"目录，先 ls"——模型会去 ls 一个文件。
-         */
+        dirs={dirAttachments}
         onRemove={(f) => {
           setAttachments((p) => p.filter((x) => x !== f));
           setDirAttachments((p) => p.filter((x) => x !== f));
