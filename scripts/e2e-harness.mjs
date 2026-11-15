@@ -44,7 +44,7 @@
  */
 import * as os from "node:os";
 import * as path from "node:path";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { _electron as electron } from "playwright";
 
 /** Electron 可执行文件（相对仓库根）。 */
@@ -169,6 +169,43 @@ export async function launchApp(opts = {}) {
    */
   const udDir = path.join(os.tmpdir(), `cortex-${runId}-ud`);
   const wsDir = opts.workspaceHost ?? path.join(os.tmpdir(), `cortex-${runId}-ws`);
+
+  /**
+   * 真实模型网关（可选）。
+   *
+   * 门禁默认跑在「未配置模型」状态（skip 配置页即可进主界面），但需要
+   * 真跑一轮模型的门禁（会话并行、插话、压缩）必须给出可用凭据。
+   * 用环境变量传入，**不写死在仓库里**：
+   *   CEREBRO_E2E_GATEWAY_BASE_URL / _API_KEY / _MODEL
+   * 给了就在启动前落一份 cerebro-settings.json（userData 是本次 run 的临时目录）。
+   */
+  const gwUrl = process.env.CEREBRO_E2E_GATEWAY_BASE_URL;
+  const gwKey = process.env.CEREBRO_E2E_GATEWAY_API_KEY;
+  const gwModel = process.env.CEREBRO_E2E_GATEWAY_MODEL;
+  if (gwUrl && gwKey && gwModel) {
+    try {
+      mkdirSync(udDir, { recursive: true });
+      writeFileSync(
+        path.join(udDir, "cerebro-settings.json"),
+        JSON.stringify(
+          {
+            gateway: {
+              baseUrl: gwUrl,
+              apiKey: gwKey,
+              model: gwModel,
+              providerId: "baizhi",
+              api: "openai-completions",
+            },
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+    } catch (e) {
+      console.warn(`[e2e] 写网关设置失败（继续以无模型状态跑）：${e?.message ?? e}`);
+    }
+  }
 
   const app = await electron.launch({
     executablePath: ELECTRON_BIN,

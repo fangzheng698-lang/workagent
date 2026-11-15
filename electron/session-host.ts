@@ -160,6 +160,13 @@ async function handleCall(seq: number, method: string, args: unknown[], msgId?: 
   if (method === "init") {
     try {
       const info = await initRuntime(args[0] as Record<string, unknown> | undefined, msgId ?? runtimeId);
+      /**
+       * ready 必须照发：代理的 workspace/hasSession/conversationKey 等
+       * 同步读属性全靠 ready 消息填 info。call-init 只回 result 不发
+       * ready 的话，init 明明成功、代理仍当宿主未就绪（hasSession=false），
+       * 界面上就是「应用预设失败：会话尚未就绪」。
+       */
+      post({ t: "ready", id: runtimeId, info });
       post({ t: "result", id: runtimeId, seq, ok: true, value: info });
     } catch (e) {
       runtime = null;
@@ -171,14 +178,24 @@ async function handleCall(seq: number, method: string, args: unknown[], msgId?: 
     post({ t: "result", id: runtimeId, seq, ok: false, value: "宿主未初始化" });
     return;
   }
-  const rt = runtime as unknown as Record<string, (...a: unknown[]) => unknown>;
+  const rt = runtime as unknown as Record<string, unknown>;
   const fn = rt[method];
   if (typeof fn !== "function") {
+    /**
+     * getter 兜底：PiRuntime 上有一批同步 getter（currentTrust 等），
+     * 主进程统一按 call(method) 调。方法表里没有就试着当属性读一次，
+     * 命中 getter 就回它的值 —— 语义与主进程内直读一致。
+     */
+    const getterValue = (rt as unknown as { [k: string]: unknown })[method];
+    if (getterValue !== undefined && typeof getterValue !== "function") {
+      post({ t: "result", id: runtimeId, seq, ok: true, value: getterValue });
+      return;
+    }
     post({ t: "result", id: runtimeId, seq, ok: false, value: `宿主没有方法 ${method}` });
     return;
   }
   try {
-    const value = await fn.apply(runtime, args);
+    const value = await (fn as (...a: unknown[]) => unknown).apply(runtime, args);
     post({ t: "result", id: runtimeId, seq, ok: true, value: value === undefined ? null : value });
   } catch (e) {
     post({ t: "result", id: runtimeId, seq, ok: false, value: (e as Error)?.message ?? String(e) });

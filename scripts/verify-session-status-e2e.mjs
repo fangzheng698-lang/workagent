@@ -71,11 +71,27 @@ try {
   await page.getByRole("button", { name: "新建任务（发出第一条消息时才创建会话）" }).click();
   await page.locator(".composer textarea").fill("只回复一个字：好。不要调用任何工具。");
   await page.locator(".composer textarea").press("Enter");
+  /**
+   * 30s → 90s：ADR-0017 后每次新建会话都要 fork 一个宿主进程并冷启动
+   * SDK（实测 2-6s），配真实网关（grok）首轮还要等模型。20s 在真模型
+   * 场景频繁超时，超时后 convB 为空会一路把后面 5 条断言带红。
+   */
+  /**
+   * 判定用 snapshot().conversationId（主进程 runtime 的权威值），不用
+   * conversations().active —— ADR-0017 新建会话要经历「旧宿主 park →
+   * 新宿主 init」的空窗，这段窗口期列表只能回缓存（active 为空），
+   * 用列表判会把成功的新建读成失败。
+   */
   await page.waitForFunction(async (prev) => {
-    const list = await window.cerebro.conversations();
-    const active = (list || []).find((c) => c.active)?.id || "";
-    return Boolean(active) && active !== prev;
-  }, convA, { timeout: 20000 }).catch(() => null);
+    const snap = await window.cerebro.snapshot().catch(() => null);
+    return Boolean(snap?.conversationId) && snap.conversationId !== prev;
+  }, convA, { timeout: 90_000 }).catch(() => null);
+  /* 列表随后补上（宿主扫描目录有延迟），等它出现再断言侧栏。 */
+  await page.waitForFunction(async (prev) => {
+    const list = await window.cerebro.conversations().catch(() => []);
+    const act = (list || []).find((c) => c.active)?.id || "";
+    return Boolean(act) && act !== prev;
+  }, convA, { timeout: 30_000 }).catch(() => null);
 
   const second = await ids(page);
   const convB = second.current;
@@ -175,6 +191,15 @@ try {
 
   /* 四段互斥后同一会话只有一行；.first() 只是防止别处再引入重复行时脚本崩掉。 */
   await page.locator(`.recent-item[data-conv="${convB}"]`).first().click();
+  /*
+   * 点完要等切换真正落地再点审批：ADR-0017 新建/接回宿主都要 init，
+   * 同一帧内 approve 会撞在窗口期上（主进程已加 waitForRuntime 兜底，
+   * 这里仍等一步，让断言看的是"拒绝之后"的状态而不是"还在切"）。
+   */
+  await page.waitForFunction(async (want) => {
+    const snap = await window.cerebro.snapshot().catch(() => null);
+    return snap?.conversationId === want;
+  }, convB, { timeout: 30_000 }).catch(() => null);
   await page.evaluate((id) => window.cerebro.approve(id, "deny"), holdB.id);
   const quietB = await waitTone(page, convB, "none");
   check("拒绝审批后回到日期，不再显示黄点", quietB === "none", quietB);
