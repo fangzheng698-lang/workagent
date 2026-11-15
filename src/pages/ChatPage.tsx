@@ -2031,6 +2031,7 @@ export default function ChatPage({
       <AttachmentBar
         files={attachments}
         dirs={dirAttachments}
+        onOpen={onOpenFile}
         onRemove={(f) => {
           setAttachments((p) => p.filter((x) => x !== f));
           setDirAttachments((p) => p.filter((x) => x !== f));

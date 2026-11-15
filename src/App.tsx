@@ -13,6 +13,7 @@ import { ConvInfoPanel, ExpertInfoPanel, SpaceSection } from "./InspectorPanels"
 import { BrowserPanel } from "./BrowserPanel";
 import { LivePreview } from "./LivePreview";
 import { FileViewer } from "./FileViewer";
+import { PanelHome } from "./PanelHome";
 import { extractPreviewUrl } from "./live-preview";
 import { shortenPath } from "./components";
 import { CortexAvatar } from "./CortexAvatar";
@@ -1438,6 +1439,9 @@ export default function App() {
         <aside className="inspector">
           <div className="inspector-header">
             <div className="inspector-tabs">
+              <button className={inspectorTab === "file" ? "active" : ""} onClick={() => setInspectorTab("file")} title={openFile?.path || "文件"}>
+                {openFile ? (openFile.path.split("/").pop() ?? "文件").slice(0, 18) : "文件"}
+              </button>
               <button className={inspectorTab === "conv" ? "active" : ""} onClick={() => setInspectorTab("conv")}>
                 对话信息
               </button>
@@ -1478,7 +1482,13 @@ export default function App() {
           </div>
 
           {inspectorTab === "file" && openFile ? (
-            <FileViewer file={openFile} onClose={() => { setOpenFile(null); setInspectorTab("conv"); }} />
+            <div className="inspector-stage">
+              <FileViewer file={openFile} onClose={() => { setOpenFile(null); setInspectorTab("conv"); }} />
+            </div>
+          ) : inspectorTab === "file" ? (
+            <div className="inspector-stage">
+              <PanelHome rt={rt} onOpenFile={openFileInPanel} />
+            </div>
           ) : inspectorTab === "preview" && previewUrl ? (
             <LivePreview url={previewUrl} onClose={() => { setPreviewDismissed(previewUrl); setInspectorTab("conv"); }} />
           ) : inspectorTab === "conv" ? (

@@ -2010,8 +2010,9 @@ td b { color: var(--text-strong); font-weight: 600; }
 
 /* ══════════════ 右侧执行面板 ══════════════ */
 .inspector {
-  width: 300px; flex-shrink: 0; background: var(--surface-canvas); border-left: 1px solid #e5ebf5;
-  padding: 21px 17px 16px; display: flex; flex-direction: column; overflow: auto;
+  /* 对照 WorkBuddy 右侧产物栏：默认 400，下限 360。信息页不必更宽。 */
+  width: 400px; min-width: 360px; flex-shrink: 0; background: var(--surface-canvas); border-left: 1px solid #e5ebf5;
+  padding: 16px 14px 14px; display: flex; flex-direction: column; overflow: auto;
 }
 .inspector-header { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 20px; }
 .inspector-header h2 { margin: 4px 0 0; font-size: 17px; }
@@ -2088,7 +2089,7 @@ td b { color: var(--text-strong); font-weight: 600; }
 }
 
 @media (max-width: 1300px) {
-  .inspector { width: 268px; }
+  .inspector { width: 360px; min-width: 320px; }
   .sidebar { width: 214px; }
   .suggestion-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tree-layout, .workspace-layout { grid-template-columns: minmax(0, 1fr) 250px; }
@@ -3188,6 +3189,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   overflow: hidden;
 }
 .attach-chip:hover { border-color: var(--border-strong); background: var(--surface-canvas); }
+.attach-chip.openable { cursor: pointer; }
 /* 类型角标：浅底 + 短词，颜色跟文件类型走，不另造一套品牌色 */
 .attach-kind {
   flex: 0 0 auto; display: inline-flex; flex-direction: column; align-items: center; justify-content: center;
@@ -4046,7 +4048,7 @@ body { min-width: 0; min-height: 560px; }
 .main-area { min-width: 0; }
 
 @media (max-width: 1180px) {
-  .inspector { width: 262px; padding: 18px 13px 14px; }
+  .inspector { width: 360px; min-width: 300px; padding: 14px 12px 12px; }
   .sidebar { width: 208px; }
   .chat-page, .conversation-page { padding-left: 18px; padding-right: 18px; }
   .connection:nth-of-type(n+3) { display: none; }  /* 顶栏徽标过多时隐藏次要项 */
@@ -4055,7 +4057,7 @@ body { min-width: 0; min-height: 560px; }
 
 @media (max-width: 980px) {
   /* 窄窗下执行面板让位（用户可用顶栏按钮再打开） */
-  .inspector { width: 232px; }
+  .inspector { width: min(360px, 42vw); min-width: 0; }
   .agent-grid, .tool-grid, .suggestion-grid { grid-template-columns: 1fr; }
   .app-footer { padding: 0 16px; font-size: 9px; }
   .app-footer span:last-child { display: none; }
@@ -4767,6 +4769,44 @@ body { min-width: 0; min-height: 560px; }
 
 /* 右侧文件与本地预览。窄栏只看目录和本机页面，不做成浏览器。 */
 .inspector-tabs { flex-wrap: wrap; }
+/*
+ * 看文件时右栏才加宽。信息页停在 400，页面和图片需要更多横向空间。
+ * 上限跟对话区抢宽度，不把主对话挤没。
+ */
+.inspector:has(.inspector-stage) { width: min(640px, 48vw); padding: 12px 12px 10px; overflow: hidden; }
+.inspector-stage { flex: 1; min-height: 0; display: flex; }
+.file-view { display: flex; flex-direction: column; height: 100%; min-height: 0; width: 100%; }
+.fv-bar { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.fv-bar b {
+  flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fv-path {
+  font-size: 10.5px; color: var(--text-soft); padding: 2px 2px 6px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.fv-body { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-canvas); }
+.fv-msg { padding: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
+.fv-msg .secondary-button { font-size: 12px; }
+.panel-home { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; }
+.panel-entry, .panel-file {
+  border: 1px solid var(--line); background: var(--surface-canvas); color: var(--text-body);
+  border-radius: 8px; font-size: 12px; text-align: left; padding: 8px 10px;
+  display: flex; align-items: center; gap: 8px;
+}
+.panel-entry:hover, .panel-file:hover { border-color: var(--border-strong); color: var(--brand-deep); }
+.panel-entry:disabled { opacity: 0.45; cursor: not-allowed; }
+.panel-files { display: flex; flex-direction: column; gap: 4px; min-height: 0; }
+.panel-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fv-code { border-collapse: collapse; width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
+.fv-code td { padding: 0 10px 0 4px; white-space: pre-wrap; word-break: break-all; color: var(--text-body); line-height: 1.55; vertical-align: top; }
+.fv-no { text-align: right; color: var(--text-soft); padding: 0 8px; user-select: none; width: 1px; white-space: nowrap; }
+.fv-code tr.changed.add { background: #2e9e5b14; }
+.fv-code tr.changed.del { background: #d95c4a14; }
+.fv-code tr.changed.ctx { background: #3b82f60d; }
+.fv-frame, .fv-image { display: block; width: 100%; border: 0; background: var(--surface-canvas); }
+.fv-frame { height: 100%; min-height: 420px; }
+.fv-image { height: auto; object-fit: contain; }
 .session-files { min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .sf-root, .sf-row {
   display: flex; align-items: center; gap: 6px; min-width: 0;
