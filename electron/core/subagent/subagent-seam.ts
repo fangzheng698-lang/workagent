@@ -22,6 +22,7 @@
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { createWorktree, planEditWorktree, type GitRunner } from "../worktree.js";
 
 export const SUBAGENT_LIMITS = {
   maxTaskChars: 32_000,
@@ -42,6 +43,8 @@ export interface SubagentStartRequest {
   /** 允许子 agent 自主改文件（claude: acceptEdits；codex: workspace-write）。 */
   allowEdits?: boolean;
   timeoutMs?: number;
+  /** 测试注入。生产不传，走真实 git。 */
+  runGit?: GitRunner;
 }
 
 export interface SubagentResult {
@@ -75,6 +78,26 @@ export function appendSubagentTrace(
   }
 }
 
+/**
+ * allowEdits 为真时，子进程不得写父目录。
+ * 未提交改动、不是 git 仓库、建树失败，都拒绝，不退回父目录。
+ */
+export function isolateEditCwd(
+  parentCwd: string,
+  req: Pick<SubagentStartRequest, "allowEdits" | "label" | "runGit">,
+): { ok: true; cwd: string } | { ok: false; reason: string } {
+  if (req.allowEdits !== true) return { ok: true, cwd: parentCwd };
+  const plan = planEditWorktree(parentCwd, req.label || "edit", req.runGit, {
+    rootExists: req.runGit ? () => true : undefined,
+  });
+  if (!plan.ok) return { ok: false, reason: plan.reason };
+  const created = createWorktree(plan.worktrees[0], plan.repoRoot, req.runGit);
+  if (!created.ok || !created.path) {
+    return { ok: false, reason: created.error || "worktree 创建失败" };
+  }
+  return { ok: true, cwd: created.path };
+}
+
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max)}…(+${text.length - max} chars)` : text;
 }
@@ -88,8 +111,22 @@ export async function startSubagent(
   if (!req.task.trim()) throw new Error("task is required");
   if (req.task.length > SUBAGENT_LIMITS.maxTaskChars) throw new Error(`task too long (max ${SUBAGENT_LIMITS.maxTaskChars} chars)`);
   const timeoutMs = Math.min(Math.max(req.timeoutMs ?? SUBAGENT_LIMITS.defaultTimeoutMs, 5_000), SUBAGENT_LIMITS.maxTimeoutMs);
-  const cwd = path.resolve(req.cwd ?? process.cwd());
-  if (!fs.existsSync(cwd)) throw new Error(`cwd does not exist: ${cwd}`);
+  const parentCwd = path.resolve(req.cwd ?? process.cwd());
+  if (!fs.existsSync(parentCwd)) throw new Error(`cwd does not exist: ${parentCwd}`);
+  const isolated = isolateEditCwd(parentCwd, req);
+  if (!isolated.ok) {
+    return {
+      ok: false,
+      provider,
+      answer: isolated.reason,
+      durationMs: 0,
+      exitCode: null,
+      timedOut: false,
+      tracePath: "",
+      error: "worktree-refused",
+    };
+  }
+  const cwd = isolated.cwd;
 
   const startedAt = Date.now();
   const tracePath = path.join(subagentTraceDir(userDataDir), `subagent-${startedAt.toString(36)}-${provider}.trace.jsonl`);

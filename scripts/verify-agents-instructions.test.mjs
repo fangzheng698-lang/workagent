@@ -10,9 +10,13 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import {
   resolveInstructions,
+  prepareInstructionRaw,
+  tailWithinBudget,
   MAX_INSTRUCTIONS_BYTES,
+  MAX_INVARIANTS_BYTES,
   MAX_TOTAL_INSTRUCTIONS_BYTES,
 } from "../electron/core/agents-instructions.ts";
 
@@ -74,6 +78,57 @@ test("null / undefined 不抛异常", () => {
     { scope: "project", path: "/p/AGENTS.md", raw: undefined },
   ]);
   assert.equal(r.text, "");
+});
+
+test("不变量排在项目规约之后，超 4KB 整份拒绝", () => {
+  const r = resolveInstructions([
+    { scope: "project", path: "/p/AGENTS.md", raw: "项目规则" },
+    { scope: "invariants", path: "/p/INVARIANTS.md", raw: "口令单源" },
+  ]);
+  assert.ok(r.text.indexOf("口令单源") > r.text.indexOf("项目规则"));
+  const huge = "守".repeat(MAX_INVARIANTS_BYTES);
+  const rejected = resolveInstructions([
+    { scope: "invariants", path: "/p/INVARIANTS.md", raw: huge },
+  ]);
+  assert.equal(rejected.text, "");
+  assert.match(rejected.rejected[0].reason, /超过单份上限/);
+});
+
+test("删掉不变量的一行后，注入文本里那一行消失", () => {
+  const before = resolveInstructions([
+    { scope: "invariants", path: "/p/INVARIANTS.md", raw: "口令单源\n禁止自造厂商名" },
+  ]);
+  const after = resolveInstructions([
+    { scope: "invariants", path: "/p/INVARIANTS.md", raw: "口令单源" },
+  ]);
+  assert.match(before.text, /禁止自造厂商名/);
+  assert.doesNotMatch(after.text, /禁止自造厂商名/);
+  assert.match(after.text, /口令单源/);
+});
+
+test("超限会话记录只留尾部完整行，半行不得注入", () => {
+  const head = "旧失败 ".repeat(900);
+  const tail = "src/new.ts 无对应验证";
+  const prepared = prepareInstructionRaw("ledger", `${head}\n${tail}`);
+  assert.ok(!prepared.includes("旧失败"));
+  assert.match(prepared, /src\/new\.ts 无对应验证/);
+  assert.ok(Buffer.byteLength(prepared, "utf8") <= MAX_INVARIANTS_BYTES);
+  const untouched = prepareInstructionRaw("invariants", "口令单源\n禁止自造厂商名");
+  assert.equal(untouched, "口令单源\n禁止自造厂商名");
+  /* 变异：readInstructions 直接把原文交给解析器，本断言必须变红。 */
+  const runtime = readFileSync(new URL("../electron/pi-runtime.ts", import.meta.url), "utf8");
+  assert.equal(runtime.includes("prepareInstructionRaw(c.scope, raw)"), true);
+  assert.equal(runtime.includes("verifyEditedFiles(abs, files)"), true);
+  assert.equal(runtime.includes("ledgerBlock(edits, gate)"), true);
+  const trimmed = tailWithinBudget(`${head}\n${tail}`, 64);
+  assert.ok(!trimmed.includes("旧失败"));
+  assert.equal(trimmed, tail);
+  assert.ok(Buffer.byteLength(trimmed, "utf8") <= 64);
+  const injected = resolveInstructions([
+    { scope: "ledger", path: "/s/session-ledger.md", raw: trimmed },
+  ]);
+  assert.match(injected.text, /src\/new\.ts 无对应验证/);
+  assert.equal(injected.rejected.length, 0);
 });
 
 test("BOM 被剥掉，内容首行不被污染", () => {

@@ -36,10 +36,13 @@
 /** 单份规约的字节上限。超了整份拒绝而不是截断（半条规则比没规则更危险）。 */
 export const MAX_INSTRUCTIONS_BYTES = 24 * 1024;
 
+/** 不变量比规约更短。超限整份拒绝，不允许截成半条契约。 */
+export const MAX_INVARIANTS_BYTES = 4 * 1024;
+
 /** 两级合计上限。防两个大文件叠加吃掉窗口。 */
 export const MAX_TOTAL_INSTRUCTIONS_BYTES = 32 * 1024;
 
-export type InstructionsScope = "workspace" | "project";
+export type InstructionsScope = "workspace" | "project" | "invariants" | "ledger";
 
 export interface InstructionsSource {
   scope: InstructionsScope;
@@ -75,6 +78,36 @@ export function byteLength(text: string): number {
 }
 
 /**
+ * 读盘后、解析前的唯一裁剪点。
+ *
+ * 不变量超限仍原样交给解析器整份拒绝。会话记录只留尾部完整行：
+ * 最近一次没验证的改动必须还在，旧记录可以丢。
+ */
+export function prepareInstructionRaw(
+  scope: InstructionsScope,
+  raw: string,
+): string {
+  if (scope !== "ledger") return raw;
+  return tailWithinBudget(raw, MAX_INVARIANTS_BYTES);
+}
+
+/** 会话记录只保留尾部完整行。旧记录可以被丢掉，半行不行。 */
+export function tailWithinBudget(raw: string, maxBytes: number): string {
+  const text = String(raw ?? "");
+  if (byteLength(text) <= maxBytes) return text;
+  const lines = text.split("\n");
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const lineBytes = byteLength(lines[i]) + 1;
+    if (used + lineBytes > maxBytes) break;
+    kept.push(lines[i]);
+    used += lineBytes;
+  }
+  return kept.reverse().join("\n");
+}
+
+/**
  * 纯逻辑解析：给定两级原文，产出注入文本。
  *
  * 不做 IO —— 读盘由调用方负责，这样预算与拒绝规则能被 node --test 直接钉死。
@@ -90,7 +123,10 @@ export function resolveInstructions(
     const text = normalize(input.raw ?? "");
     if (!text) continue;
     const bytes = byteLength(text);
-    if (bytes > MAX_INSTRUCTIONS_BYTES) {
+    const cap = input.scope === "invariants" || input.scope === "ledger"
+      ? MAX_INVARIANTS_BYTES
+      : MAX_INSTRUCTIONS_BYTES;
+    if (bytes > cap) {
       /*
        * 整份拒绝，不截断。
        *
@@ -102,11 +138,12 @@ export function resolveInstructions(
         scope: input.scope,
         path: input.path,
         bytes,
-        reason: `超过单份上限 ${MAX_INSTRUCTIONS_BYTES} 字节`,
+        reason: `超过单份上限 ${cap} 字节`,
       });
       continue;
     }
-    if (total + bytes > MAX_TOTAL_INSTRUCTIONS_BYTES) {
+    const pinned = input.scope === "invariants" || input.scope === "ledger";
+    if (!pinned && total + bytes > MAX_TOTAL_INSTRUCTIONS_BYTES) {
       rejected.push({
         scope: input.scope,
         path: input.path,
@@ -115,7 +152,7 @@ export function resolveInstructions(
       });
       continue;
     }
-    total += bytes;
+    if (!pinned) total += bytes;
     sources.push({ scope: input.scope, path: input.path, text, bytes });
   }
 
@@ -127,13 +164,20 @@ export function resolveInstructions(
    * 项目级在后，离请求更近、权重更高 —— 与记忆注入"画像在前、项目事实在后"
    * 的方向相反，因为这里的项目规约本身就比通用规约更具体、更该赢。
    */
-  const ordered = [...sources].sort((a, b) =>
-    a.scope === b.scope ? 0 : a.scope === "workspace" ? -1 : 1,
-  );
+  const rank: Record<InstructionsScope, number> = {
+    workspace: 0,
+    project: 1,
+    invariants: 2,
+    ledger: 3,
+  };
+  const ordered = [...sources].sort((a, b) => rank[a.scope] - rank[b.scope]);
 
   const body = ordered
     .map((s) => {
-      const label = s.scope === "workspace" ? "工作区规约" : "项目规约";
+      const label = s.scope === "workspace" ? "工作区规约"
+        : s.scope === "project" ? "项目规约"
+        : s.scope === "invariants" ? "项目不变量"
+        : "会话记录";
       return `<!-- ${label}: ${s.path} -->\n${s.text}`;
     })
     .join("\n\n");

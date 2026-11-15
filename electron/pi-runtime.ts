@@ -181,7 +181,8 @@ import {
 import { skillNameFromPath, findPruneCandidates, summarizeUsage } from "./core/skill-usage.js";
 import { flywheelState, decideAdmission, archiveSkillDir, type FlywheelCandidate } from "./core/skill-flywheel.js";
 import { buildCompactionInstructions } from "./core/compaction-instructions.js";
-import { resolveInstructions } from "./core/agents-instructions.js";
+import { prepareInstructionRaw, resolveInstructions } from "./core/agents-instructions.js";
+import { verifyEditedFiles, ledgerBlock } from "./core/large-project-turn.js";
 import { ConversationTitleIndex, readWithTitleIndex } from "./core/conversation-index.js";
 import {
   planFileRecall,
@@ -307,7 +308,7 @@ import {
 import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation, type SandboxConfig } from "./core/sandbox-exec.js";
 import { createSandboxedBashTool } from "./core/sandboxed-bash.js";
 import { selfReview } from "./plugins/enterprise/self-review.js";
-import { checkCompletionGate, inferTaskClass, type GateResult } from "./plugins/enterprise/completion-gate.js";
+import { checkCompletionGate, inferTaskClass, type GateResult, type MappedCheck } from "./plugins/enterprise/completion-gate.js";
 import { auditBypass, actionableFindings, type BypassAuditInput, type BypassFinding } from "./plugins/enterprise/bypass-audit.js";
 import { normalizeTrace, summarize, appendOutcomeEvents, clipDeep, MAX_DETAIL_DEEP, type TrajectoryEvent, type TrajectoryDeepView, type TraceRow } from "./plugins/enterprise/trajectory.js";
 import { OutcomeStore } from "./core/outcome-store.js";
@@ -588,7 +589,7 @@ export type RuntimeEvent =
    */
   | { type: "settings-changed"; conversationId: string; conversationAgents: Record<string, string>; activeAgentId: string }
   /** 完成门禁结论（证据是否充分；诊断式，不阻断）。 */
-  | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip"; failures: string[]; reason: string } }
+  | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip" | "unverified"; failures: string[]; reason: string } }
   /** 轮次级工作区改动快照（git status/diff，fail-open 可能不出现）。 */
   | { type: "workspace-changes"; snapshot: { files: Array<{ path: string; status: string; added: number; removed: number }>; totalAdded: number; totalRemoved: number; hasUntracked: boolean } }
   /** 自动记忆萃取结论（本轮沉淀进 MEMORY.md / USER.md 多少条；仅真写入时发出）。 */
@@ -1548,6 +1549,8 @@ export class PiRuntime {
   /** 本轮日记素材：用户问题 / 工具调用 / 助手回复（agent_end 时汇总落盘）。 */
   private turnUserText = "";
   private turnToolCalls: Array<{ callId: string; tool: string; arg: string; ok: boolean }> = [];
+  /** 本轮成功改过的文件。完成门只认这些路径，不认「写工具退出码是 0」。 */
+  private turnEditedFiles: string[] = [];
   private repeatCalls: RepeatCall[] = [];
   /** 被拦住的那一次调用。参数一变就不再拦。 */
   private repeatStopKey = "";
@@ -2979,6 +2982,7 @@ export class PiRuntime {
     this.skillUsage = new SkillUsageStore(ws, this.opts.userDataDir);
     this.turnUserText = "";
     this.turnToolCalls = [];
+    this.turnEditedFiles = [];
     this.stepHold = null;
     this.stepHoldTaskId = "";
     this.turnSkillHits = [];
@@ -3150,6 +3154,10 @@ export class PiRuntime {
         // 日记素材：把本轮对应调用的结果标记上
         const turnCall = this.turnToolCalls.find((c) => c.callId === callId);
         if (turnCall) turnCall.ok = !isError;
+        if (!isError && isEditTool(tool)) {
+          const target = editTarget(tool, callId ? this.rawCallArgs.get(callId) : undefined, raw);
+          if (target && !this.turnEditedFiles.includes(target.file)) this.turnEditedFiles.push(target.file);
+        }
         this.emit({
           type: "tool-end",
           callId: callId ?? "",
@@ -3894,6 +3902,7 @@ export class PiRuntime {
             { name: JOURNAL_BLOCK_NAMES.agentProfile, content: persona },
             { name: JOURNAL_BLOCK_NAMES.userProfile, content: userProfile },
             { name: JOURNAL_BLOCK_NAMES.instructions, content: instructions.text },
+            { name: JOURNAL_BLOCK_NAMES.invariants, content: instructions.invariants },
             { name: JOURNAL_BLOCK_NAMES.memory, content: memory },
             { name: JOURNAL_BLOCK_NAMES.capability, content: capability },
             { name: JOURNAL_BLOCK_NAMES.catalog, content: catalog },
@@ -7600,14 +7609,17 @@ export class PiRuntime {
    * 于是"改 A 仓库却影响了 B 仓库的会话"，且注入了哪些文件不可枚举。
    * 两级路径可以被 journal 逐个记账，审计时能回答"当时注入了哪份规约"。
    */
-  private instructionCandidates(): Array<{ scope: "workspace" | "project"; path: string }> {
-    const out: Array<{ scope: "workspace" | "project"; path: string }> = [
+  private instructionCandidates(): Array<{ scope: "workspace" | "project" | "invariants" | "ledger"; path: string }> {
+    const out: Array<{ scope: "workspace" | "project" | "invariants" | "ledger"; path: string }> = [
       { scope: "workspace", path: path.join(CEREBRO_WORKSPACE, "AGENTS.md") },
     ];
     const root = this.resolveProjectRoot();
     if (root) {
       /* projectRoot 是相对工作卷的路径，拼回绝对路径才能读 */
-      out.push({ scope: "project", path: path.resolve(CEREBRO_WORKSPACE, root, "AGENTS.md") });
+      const abs = path.resolve(CEREBRO_WORKSPACE, root);
+      out.push({ scope: "project", path: path.join(abs, "AGENTS.md") });
+      out.push({ scope: "invariants", path: path.join(abs, "INVARIANTS.md") });
+      out.push({ scope: "ledger", path: path.join(this.workspace, "session-ledger.md") });
     }
     return out;
   }
@@ -7625,6 +7637,7 @@ export class PiRuntime {
   private readInstructions(): {
     text: string;
     paths: string[];
+    invariants: string;
     rejected: Array<{ path: string; bytes: number; reason: string }>;
   } {
     const inputs = this.instructionCandidates().map((c) => {
@@ -7634,12 +7647,13 @@ export class PiRuntime {
       } catch {
         /* 不存在/读不到 = 没有这份规约，不是错误 */
       }
-      return { scope: c.scope, path: c.path, raw };
+      return { scope: c.scope, path: c.path, raw: prepareInstructionRaw(c.scope, raw) };
     });
     const resolved = resolveInstructions(inputs);
     return {
       text: resolved.text,
       paths: resolved.sources.map((s) => s.path),
+      invariants: resolved.sources.find((s) => s.scope === "invariants")?.text ?? "",
       rejected: resolved.rejected.map((r) => ({ path: r.path, bytes: r.bytes, reason: r.reason })),
     };
   }
@@ -9744,6 +9758,7 @@ export class PiRuntime {
     this.turnUserText = String(text ?? "");
     this.turnAssistantText = "";
     this.turnToolCalls = [];
+    this.turnEditedFiles = [];
   }
 
   /**
@@ -10067,7 +10082,7 @@ export class PiRuntime {
       // 写穿：结论落盘，重启后仍能查到"这轮自评发现了什么"
       this.outcomes?.append("self_review", { ...result, userTask: userTask.slice(0, 200) });
     }
-    this.emitGate(result);
+    await this.emitGate(result);
   }
 
   /**
@@ -10076,16 +10091,48 @@ export class PiRuntime {
    * 为什么单独一个 emit：前端要把它画成"这次做得怎么样"的结论条，
    * 与自评（"答复质量"）是两个维度 —— 自评看内容，门禁看证据。
    */
-  private emitGate(selfReviewResult: {
+  /**
+   * 本轮改动对照项目根 verify-map.json。
+   * 映射由人写。解析失败时每个文件都没有命令，完成门只能是 unverified。
+   */
+  private async checksForEditedFiles(): Promise<Array<{ path: string; check: MappedCheck | null }>> {
+    const files = [...this.turnEditedFiles];
+    this.turnEditedFiles = [];
+    if (files.length === 0) return [];
+    const root = this.resolveProjectRoot();
+    const abs = root ? path.resolve(CEREBRO_WORKSPACE, root) : this.workspace;
+    return verifyEditedFiles(abs, files);
+  }
+
+  /** 失败和未验证写入会话记录。下一轮原样注入，不进压缩摘要。 */
+  private appendSessionLedger(
+    edits: Array<{ path: string; check: MappedCheck | null }>,
+    gate: GateResult,
+  ): void {
+    const block = ledgerBlock(edits, gate);
+    if (!block) return;
+    const file = path.join(this.workspace, "session-ledger.md");
+    try {
+      fs.mkdirSync(this.workspace, { recursive: true });
+      fs.appendFileSync(file, block, "utf8");
+    } catch {
+      /* 记录写失败不阻断答复 */
+    }
+  }
+
+  private async emitGate(selfReviewResult: {
     confidence: number; verdict: "pass" | "flag" | "fail"; issues: string[];
-  } | null): void {
+  } | null): Promise<void> {
+    const edits = await this.checksForEditedFiles();
     const gate: GateResult = checkCompletionGate({
       taskClass: inferTaskClass(this.turnToolCalls),
       toolCalls: this.turnToolCalls.map((c) => ({ tool: c.tool, ok: c.ok })),
       answer: this.turnAssistantText,
       selfReview: selfReviewResult,
       aborted: this.turnAborted,
+      edits,
     });
+    this.appendSessionLedger(edits, gate);
     this.emit({ type: "completion-gate", gate });
     this.outcomes?.append("completion_gate", {
       ...gate,
@@ -10111,7 +10158,7 @@ export class PiRuntime {
        * **不能**计入 passAfterHit（那会把闲聊算成技能的功劳）。
        * 所以 skip 直接跳过打标，让这个技能的统计保持"未判定"。
        */
-      if (gate.decision !== "skip") {
+      if (gate.decision === "pass" || gate.decision === "fail") {
         this.skillUsage?.labelTurnOutcome({
           names: [...new Set(this.turnSkillHits)],
           verdict: gate.decision,
@@ -13082,6 +13129,7 @@ export class PiRuntime {
     // 开始新一轮记录（日记在 agent_end 时落盘）
     this.turnUserText = text;
     this.turnToolCalls = [];
+    this.turnEditedFiles = [];
     this.turnSkillHits = [];
     this.skillWriteGrants.clear();
     this.skillSedimentNewborn.clear();
