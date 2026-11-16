@@ -5636,89 +5636,56 @@ body { min-width: 0; min-height: 560px; }
 .setup-foot .link-button { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; }
 .setup-mixed { font-size: 10.5px; line-height: 1.6; }
 
-/* ══════════════ 模型未配置 / 连接异常 横幅 ══════════════ */
+/* ══════════════ 模型未配置 / 连接异常 提示 ══════════════ */
 /**
- * 常驻在主区顶部，与 `.confirm-banner` 同一横向层级但**不重叠**。
+ * 浮在主区右上，单行、按内容收缩。不进文档流，所以不把首页内容往下推。
  *
- * ## 为什么不用 absolute 定位
+ * 左缘停在 macOS hiddenInset 红绿灯右侧（灯约占 x 0–78），
+ * 右缘给检查器开关留 48px。审批横幅仍居中（z-index 8），这条 z-index 6，
+ * 两者同时出现时审批盖在上面 —— 审批是"有人等着你"。
  *
- * `.confirm-banner` 是 `position: absolute; top: 10px` —— 它浮在内容之上。
- * 两条都这么做就会叠在一起（审批横幅正好在中间，模型横幅无处可放）。
- *
- * 所以这条走**文档流**：作为 `.main-area` 的第一个子元素占一行高度，
- * 内容自然下移。审批横幅仍浮在它上面 —— 优先级更高是对的：
- * 审批是"有人等着你"，模型未配置是"你发消息才会撞墙"。
+ * 按钮必须 no-drag：这一带是窗口拖拽区，否则「去配置」点不动。
  */
 .model-banner {
-  flex: none;
-  display: flex; align-items: center; gap: 9px;
-  margin: 8px 14px 0;
-  padding: 8px 10px 8px 12px;
-  border-radius: 10px;
+  position: absolute;
+  top: 8px;
+  left: 92px;
+  right: 52px;
+  z-index: 6;
+  width: max-content;
+  max-width: calc(100% - 144px);
+  display: flex; align-items: center; gap: 6px;
+  height: 28px;
+  padding: 0 4px 0 8px;
+  border-radius: 8px;
   border: 1px solid var(--border-line);
-  background: var(--surface-subtle);
-  font-size: 12px;
-  text-align: left;
+  background: var(--surface-canvas);
+  box-shadow: 0 4px 14px #17284d12;
+  font-size: 11.5px;
+  line-height: 1;
+  -webkit-app-region: no-drag;
 }
 /* 未配置用警告色（可操作、不紧急），连接异常用危险色（已配但坏） */
-.model-banner.warn { border-color: var(--amber-deep); color: var(--amber-deep); }
-.model-banner.danger { border-color: var(--red-deep); color: var(--red-deep); }
-.model-banner-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.model-banner-copy b { font-size: 12.5px; font-weight: 500; }
-.model-banner-copy small { font-size: 11px; color: var(--text-muted); }
+.model-banner.warn { border-color: #f0d59a; color: var(--amber-deep); background: #fffdf6; }
+.model-banner.danger { border-color: #f3c4c4; color: var(--red-deep); background: #fff8f8; }
+.model-banner > svg { flex: none; }
+.model-banner-copy {
+  min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-weight: 500;
+}
 .model-banner-action {
-  flex: none; height: 26px; padding: 0 10px; border-radius: 7px;
-  font-size: 12px; background: var(--surface-canvas);
+  flex: none; height: 20px; padding: 0 7px; border-radius: 5px;
+  font-size: 11px; background: var(--surface-canvas);
   border: 1px solid currentColor; color: inherit;
+  -webkit-app-region: no-drag;
 }
 .model-banner-action:hover { background: var(--surface-raised); }
 .model-banner-close {
-  flex: none; width: 22px; height: 22px; display: grid; place-items: center;
-  border: 0; border-radius: 6px; background: transparent;
+  flex: none; width: 18px; height: 18px; display: grid; place-items: center;
+  border: 0; border-radius: 5px; background: transparent;
   color: var(--text-muted);
-}
-.model-banner-close:hover { background: var(--surface-raised); color: var(--text-body); }
-
-/* ══════════════ 模型未配置 / 连接异常 横幅 ══════════════ */
-/**
- * 常驻在主区顶部，与 `.confirm-banner` 同一横向层级但**不重叠**。
- *
- * ## 为什么不用 absolute 定位
- *
- * `.confirm-banner` 是 `position: absolute; top: 10px` —— 它浮在内容之上。
- * 两条都这么做就会叠在一起（审批横幅正好在中间，模型横幅无处可放）。
- *
- * 所以这条走**文档流**：作为 `.main-area` 的第一个子元素占一行高度，
- * 内容自然下移。审批横幅仍浮在它上面 —— 优先级更高是对的：
- * 审批是"有人等着你"，模型未配置是"你发消息才会撞墙"。
- */
-.model-banner {
-  flex: none;
-  display: flex; align-items: center; gap: 9px;
-  margin: 8px 14px 0;
-  padding: 8px 10px 8px 12px;
-  border-radius: 10px;
-  border: 1px solid var(--border-line);
-  background: var(--surface-subtle);
-  font-size: 12px;
-  text-align: left;
-}
-/* 未配置用警告色（可操作、不紧急），连接异常用危险色（已配但坏） */
-.model-banner.warn { border-color: var(--amber-deep); color: var(--amber-deep); }
-.model-banner.danger { border-color: var(--red-deep); color: var(--red-deep); }
-.model-banner-copy { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.model-banner-copy b { font-size: 12.5px; font-weight: 500; }
-.model-banner-copy small { font-size: 11px; color: var(--text-muted); }
-.model-banner-action {
-  flex: none; height: 26px; padding: 0 10px; border-radius: 7px;
-  font-size: 12px; background: var(--surface-canvas);
-  border: 1px solid currentColor; color: inherit;
-}
-.model-banner-action:hover { background: var(--surface-raised); }
-.model-banner-close {
-  flex: none; width: 22px; height: 22px; display: grid; place-items: center;
-  border: 0; border-radius: 6px; background: transparent;
-  color: var(--text-muted);
+  -webkit-app-region: no-drag;
 }
 .model-banner-close:hover { background: var(--surface-raised); color: var(--text-body); }
 

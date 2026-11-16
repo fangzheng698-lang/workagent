@@ -318,8 +318,15 @@ console.log("── D. 跳过向导后的提醒链路 ──");
   check("跳过时门放行、由横幅接管", gate.includes("if (cred.skipped) return <>{children}</>;"));
 
   const css = fs.readFileSync(path.resolve("src/styles.css"), "utf-8");
-  check("横幅样带走文档流（不与审批横幅重叠）",
-    /\.model-banner\s*\{[^}]*flex:\s*none/.test(css) && !/\.model-banner\s*\{[^}]*position:\s*absolute/.test(css));
+  /*
+   * 2026-11-16：整宽文档流会把首页内容下推、并盖住红绿灯。
+   * 现为右上角单行浮层。仍须低于审批横幅（z-index 8），且按钮可点（no-drag）。
+   */
+  const bannerCss = css.match(/\.model-banner\s*\{[^}]*\}/)?.[0] ?? "";
+  check("横幅是右上角浮层、不进文档流",
+    /position:\s*absolute/.test(bannerCss) && /z-index:\s*6/.test(bannerCss));
+  check("横幅低于审批横幅，且按钮可点",
+    /\.model-banner[^{]*\{[^}]*-webkit-app-region:\s*no-drag/.test(css));
   check("横幅两种色彩状态都有", /\.model-banner\.warn/.test(css) && /\.model-banner\.danger/.test(css));
 }
 
