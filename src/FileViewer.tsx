@@ -7,13 +7,15 @@
  *   · HTML：iframe 渲染页面
  *   · 图片：直接显示
  *   · PDF / 表格文档 / 音视频：栏内不渲染，说明原因后交给系统打开
- * 工具栏只留刷新、用系统打开、打开所在文件夹、关闭。不在栏内编辑。
+ * 文本文件可以就地改（按行编辑，行号固定住），保存走 cerebro:file-save。
+ * 编辑是用户的动作，不弹审批卡，但落点范围与只读预览完全一致：
+ * 会话目录，或这次会话打开过的关联目录。二进制 / 超大文件不给编辑入口。
  *
  * 超过 512KB / 工作区外的文件由主进程拒绝，这里把拒绝翻成人话。
  */
 
-import { useEffect, useState } from "react";
-import { AppWindow, ExternalLink, FolderOpen, RefreshCw, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AppWindow, ExternalLink, FolderOpen, Pencil, RefreshCw, Save, X } from "lucide-react";
 import { fileUrl, previewError, previewKind, rendersInline, unsupported, type PreviewKind } from "./file-preview";
 
 export interface FileViewerData {
@@ -38,12 +40,24 @@ export function FileViewer({
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0);
   const [resolved, setResolved] = useState("");
+  /** 只在纯文本时给编辑入口：HTML/图片/二进制在这里改没有意义。 */
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [saveMsg, setSaveMsg] = useState("");
+
+  const canEdit = kind === "text" && !error && text !== null;
+  const dirty = editing && draft !== (text ?? "");
 
   useEffect(() => {
     let stop = false;
     setText(null);
     setError("");
     setResolved("");
+    /* 换文件时退出编辑态，避免把 A 的草稿存进 B。 */
+    setEditing(false);
+    setDraft("");
+    setSaveMsg("");
     if (!inline) {
       setResolved(file.path.startsWith("/") ? file.path : "");
       setError(unsupported(kind));
@@ -73,6 +87,50 @@ export function FileViewer({
   const name = file.path.split("/").pop() ?? file.path;
   const shown = resolved || file.path;
   const lines = (text ?? "").split("\n");
+
+  const startEdit = () => {
+    setDraft(text ?? "");
+    setEditing(true);
+    setSaveMsg("");
+  };
+  const cancelEdit = () => {
+    setEditing(false);
+    setDraft("");
+    setSaveMsg("");
+  };
+  /**
+   * 保存。带上打开时的原文做冲突检测：编辑期间 agent 或别的程序改过这个文件，
+   * 主进程会拒写并说明，而不是把别人的改动静默覆盖掉。
+   */
+  const save = async () => {
+    if (!canEdit || saving) return;
+    setSaving(true);
+    setSaveMsg("");
+    try {
+      const r = await window.cerebro?.fileSave({
+        path: resolved || file.path,
+        content: draft,
+        ...(text !== null ? { expectedText: text } : {}),
+      });
+      if (r?.ok) {
+        setText(draft);
+        setEditing(false);
+        setSaveMsg(`已保存${typeof r.bytes === "number" ? ` · ${r.bytes} 字节` : ""}`);
+      } else {
+        setSaveMsg(r?.error || "保存失败");
+      }
+    } catch (e) {
+      setSaveMsg((e as Error).message || "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** 未保存时关闭/刷新要拦一下，否则改动静默丢掉。 */
+  const guardDirty = (action: () => void) => {
+    if (dirty && !window.confirm("有未保存的改动，确定丢弃？")) return;
+    action();
+  };
   const src = resolved && inline && !error ? `${fileUrl(resolved)}${tick ? `?t=${tick}` : ""}` : "";
   const openExternal = () => { if (shown) void window.cerebro?.openPath(shown); };
   const reveal = () => {
@@ -89,9 +147,27 @@ export function FileViewer({
   return (
     <div className="file-view">
       <div className="fv-bar">
-        <b title={shown}>{name}</b>
-        {inline && (
-          <button className="icon-button" title="重新读取" onClick={() => setTick((n) => n + 1)}>
+        <b title={shown}>
+          {name}
+          {dirty && <span className="fv-dirty" title="有未保存的改动">●</span>}
+        </b>
+        {canEdit && !editing && (
+          <button className="icon-button" title="在这一栏里编辑" onClick={startEdit}>
+            <Pencil size={14} />
+          </button>
+        )}
+        {editing && (
+          <>
+            <button className="icon-button" title="保存" disabled={saving || !dirty} onClick={() => void save()}>
+              <Save size={14} />
+            </button>
+            <button className="icon-button" title="放弃改动" onClick={cancelEdit}>
+              <X size={14} />
+            </button>
+          </>
+        )}
+        {inline && !editing && (
+          <button className="icon-button" title="重新读取" onClick={() => guardDirty(() => setTick((n) => n + 1))}>
             <RefreshCw size={14} />
           </button>
         )}
@@ -106,11 +182,12 @@ export function FileViewer({
             <AppWindow size={14} />
           </button>
         )}
-        <button className="icon-button" title="关闭预览，回到对话" onClick={onClose}>
+        <button className="icon-button" title="关闭预览，回到对话" onClick={() => guardDirty(onClose)}>
           <X size={14} />
         </button>
       </div>
       <div className="fv-path" title={shown}>{shown}</div>
+      {saveMsg && <div className="fv-save-msg">{saveMsg}</div>}
 
       <div className="fv-body">
         {inline && src ? (
@@ -122,6 +199,8 @@ export function FileViewer({
           </div>
         ) : text === null ? (
           <p className="muted-text fv-msg">加载中…</p>
+        ) : editing ? (
+          <LineEditor value={draft} onChange={setDraft} />
         ) : (
           <table className="fv-code">
             <tbody>
@@ -140,6 +219,96 @@ export function FileViewer({
           </table>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * 按行编辑。
+ *
+ * 不用一整块 textarea：侧栏只有 400px，长文件一滚动就看不到行号。
+ * 每行一个输入框，行号钉在左边；回车拆行、退格到行首合并上一行、
+ * 方向键上下在行首/行尾时跨行移动。粘贴多行按换行摊开。
+ *
+ * 不做语法高亮 —— 编辑态要的是准确改字，不是好看。
+ */
+function LineEditor({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+  const lines = useMemo(() => value.split("\n"), [value]);
+
+  const replaceLine = (index: number, next: string) => {
+    const copy = value.split("\n");
+    copy[index] = next;
+    onChange(copy.join("\n"));
+  };
+  const insertAfter = (index: number, addition: string) => {
+    const copy = value.split("\n");
+    (copy as string[]).splice(index + 1, 0, addition);
+    onChange(copy.join("\n"));
+  };
+  const removeLine = (index: number) => {
+    if (index === 0) return;
+    const copy = value.split("\n");
+    const merged = `${copy[index - 1] ?? ""}${copy[index] ?? ""}`;
+    copy.splice(index - 1, 2, merged);
+    onChange(copy.join("\n"));
+  };
+
+  return (
+    <div className="fv-edit">
+      {lines.map((line, i) => (
+        <div className="fv-edit-row" key={i}>
+          <span className="fv-no">{i + 1}</span>
+          <input
+            className="fv-input"
+            value={line}
+            spellCheck={false}
+            data-line={i}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (next.includes("\n")) {
+                const parts = next.split("\n");
+                const copy = value.split("\n");
+                copy.splice(i, 1, ...parts);
+                onChange(copy.join("\n"));
+              } else {
+                replaceLine(i, next);
+              }
+            }}
+            onKeyDown={(e) => {
+              const el = e.currentTarget;
+              const atStart = el.selectionStart === 0 && el.selectionEnd === 0;
+              const atEnd = el.selectionStart === el.value.length && el.selectionEnd === el.value.length;
+              if (e.key === "Enter") {
+                e.preventDefault();
+                insertAfter(i, "");
+                window.setTimeout(() => {
+                  document.querySelector<HTMLInputElement>(`.fv-input[data-line="${i + 1}"]`)?.focus();
+                }, 0);
+                return;
+              }
+              if (e.key === "Backspace" && atStart && i > 0) {
+                e.preventDefault();
+                removeLine(i);
+                const caret = (lines[i - 1] ?? "").length;
+                window.setTimeout(() => {
+                  const prev = document.querySelector<HTMLInputElement>(`.fv-input[data-line="${i - 1}"]`);
+                  prev?.focus();
+                  prev?.setSelectionRange(caret, caret);
+                }, 0);
+                return;
+              }
+              if ((e.key === "ArrowUp" && atStart && i > 0) || (e.key === "ArrowDown" && atEnd && i < lines.length - 1)) {
+                e.preventDefault();
+                const target = e.key === "ArrowUp" ? i - 1 : i + 1;
+                const next = document.querySelector<HTMLInputElement>(`.fv-input[data-line="${target}"]`);
+                next?.focus();
+                const caret = Math.min(el.selectionStart ?? 0, next?.value.length ?? 0);
+                next?.setSelectionRange(caret, caret);
+              }
+            }}
+          />
+        </div>
+      ))}
     </div>
   );
 }

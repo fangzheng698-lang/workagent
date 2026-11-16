@@ -77,6 +77,8 @@
     "verify:editgroup": "node scripts/verify-edit-group.mjs",
     "verify:approval": "node scripts/verify-approval.mjs",
     "verify:file-preview": "node scripts/verify-file-preview.mjs",
+    "verify:browser-relay": "node scripts/verify-browser-relay.mjs",
+    "verify:file-save": "node scripts/verify-file-save.mjs",
     "verify:panel-tabs": "node scripts/verify-panel-tabs.mjs",
     "verify:panel-tabs-e2e": "node scripts/verify-panel-tabs-e2e.mjs",
     "verify:runring": "node scripts/verify-sidebar-run-ring.mjs",

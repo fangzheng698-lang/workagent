@@ -62,6 +62,7 @@ export type RuntimeEvent =
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
   | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; timeoutMs: number; issuedAt: number }
   | { type: "browser-secret-input"; id: string; origin: string; method: string; timeoutMs: number; issuedAt: number }
+  | { type: "browser-show"; url: string; threadId: string }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
   /**
@@ -1031,6 +1032,7 @@ export interface CerebroBridge {
   browserSecretInput(payload: { id: string; value: string | null }): Promise<{ ok: boolean }>;
 
   fileRead(p: string): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }>;
+  fileSave(payload: { path: string; content: string; expectedText?: string }): Promise<{ ok: boolean; path?: string; bytes?: number; error?: string }>;
   workspaceChanges(): Promise<{
     ok: boolean;
     workspace?: string;

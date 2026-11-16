@@ -10,7 +10,7 @@
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { ExternalBrowser } from "./external-browser.js";
-import { CHROME_TOOL_DEFINITIONS, parseChromeToolCall, type ChromeToolCall } from "./external-browser-schema.js";
+import { CHROME_TOOL_DEFINITIONS, chromeToolJsonSchema, parseChromeToolCall, type ChromeToolCall } from "./external-browser-schema.js";
 
 const READ_ONLY = new Set(["status", "list_pages", "snapshot", "screenshot", "evaluate"]);
 
@@ -66,7 +66,7 @@ export function buildExternalBrowserTools(hooks: ExternalBrowserToolHooks): Tool
       readOnlyHint: READ_ONLY.has(definition.name),
       openWorldHint: true,
     },
-    parameters: definition.schema as unknown as ToolDefinition["parameters"],
+    parameters: chromeToolJsonSchema(definition.schema) as unknown as ToolDefinition["parameters"],
     execute: async (_id: string, params: unknown) => {
       try {
         const call = parseChromeToolCall(definition.name, params);

@@ -25,7 +25,9 @@
  *                { t: "event", id, event }               该条的 RuntimeEvent
  *                { t: "fatal", id?, message }            不可恢复错误
  *                { t: "seatbelt", id, seq, command, cwd, cfg }
+ *                { t: "browser", id, seq, tool, ctx, args }
  *   main → host  { t: "seatbelt-result", id, seq, ok, value }
+ *                { t: "browser-result", id, seq, ok, value }
  *
  * ## 回调类 opts 的处理
  *
@@ -35,7 +37,7 @@
  */
 
 import { pathToFileURL } from "node:url";
-import { bindHostSeatbelt } from "./host-seatbelt.js";
+import { bindHostBrowser, bindHostSeatbelt } from "./host-seatbelt.js";
 import * as path from "node:path";
 import * as fs from "node:fs";
 
@@ -55,10 +57,12 @@ function bootstrapPaths(mainEntryDir: string): void {
 
 interface HostMessage {
   t: string;
+  tool?: string;
+  ctx?: { threadId: string; agentId: string | null };
   id?: string | null;
   seq?: number;
   method?: string;
-  args?: unknown[];
+  args?: unknown[] | unknown;
   opts?: Record<string, unknown>;
   event?: unknown;
   info?: Record<string, unknown>;
@@ -188,6 +192,8 @@ async function initRuntime(
 let activeCallSessionId = "";
 let seatbeltSeq = 0;
 const seatbeltPending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+let browserSeq = 0;
+const browserPending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 
 /** 宿主进程在 Chromium 沙箱里，seatbelt 只能回主进程套。 */
 async function requestSeatbelt(
@@ -216,6 +222,36 @@ async function requestSeatbelt(
       };
     }
     post({ t: "seatbelt", id: activeCallSessionId, seq, command, cwd, cfg });
+  });
+}
+
+/** 内置浏览器视图在主窗口。工具调用交回主进程，等结果再给模型。 */
+function requestBrowser(
+  tool: string,
+  ctx: { threadId: string; agentId: string | null },
+  args: unknown,
+): Promise<unknown> {
+  const seq = ++browserSeq;
+  return new Promise((resolve, reject) => {
+    browserPending.set(seq, { resolve, reject });
+    const timer = setTimeout(() => {
+      browserPending.delete(seq);
+      reject(new Error("主进程内置浏览器回包超时"));
+    }, 60_000);
+    const pending = browserPending.get(seq);
+    if (pending) {
+      const orig = pending.resolve;
+      pending.resolve = (v) => {
+        clearTimeout(timer);
+        orig(v);
+      };
+      const origReject = pending.reject;
+      pending.reject = (e) => {
+        clearTimeout(timer);
+        origReject(e);
+      };
+    }
+    post({ t: "browser", id: activeCallSessionId, seq, tool, ctx, args });
   });
 }
 
@@ -312,6 +348,14 @@ async function main(): Promise<void> {
         else pending.reject(new Error(String(msg.value ?? "seatbelt 失败")));
         return;
       }
+      case "browser-result": {
+        const pending = browserPending.get(Number(msg.seq));
+        if (!pending) return;
+        browserPending.delete(Number(msg.seq));
+        if (msg.ok) pending.resolve(msg.value);
+        else pending.reject(new Error(String(msg.value ?? "内置浏览器操作失败")));
+        return;
+      }
       case "call": {
         await handleCall(Number(msg.seq), String(msg.method), Array.isArray(msg.args) ? msg.args : [], msg.id);
         return;
@@ -373,6 +417,7 @@ async function main(): Promise<void> {
   });
 
   bindHostSeatbelt(requestSeatbelt);
+  bindHostBrowser(requestBrowser);
   post({ t: "host-up" });
 }
 

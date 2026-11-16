@@ -57,6 +57,22 @@ function browserTool<T extends z.ZodTypeAny>(def: { name: string; description: s
   return { name: def.name, description: def.description, schema: def.shape };
 }
 
+/**
+ * 给模型看的参数必须是 JSON Schema（properties / required）。
+ *
+ * zod 对象的 JSON 形态是 `{ def, type }`。网关按 JSON Schema 读时看不到
+ * 字段，模型就会发 `{}`。open 因此丢 url，snapshot 丢 tabId，侧栏打不开。
+ * 校验仍用原来的 zod；这里只改声明。
+ */
+export function browserToolJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  const json = z.toJSONSchema(schema, { target: "draft-7", io: "input" }) as Record<string, unknown>;
+  delete json.$schema;
+  if (json.type !== "object" || !json.properties || typeof json.properties !== "object") {
+    throw new Error("浏览器工具参数必须是带 properties 的 JSON Schema");
+  }
+  return json;
+}
+
 /** 第一期 12 + takeover 工具（ADR-0011 §2）。顺序即建议的使用顺序。 */
 export const BROWSER_TOOL_DEFINITIONS = [
   browserTool({
