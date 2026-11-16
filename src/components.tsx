@@ -127,7 +127,12 @@ export function ToolCallCard({
           {phase === "running" ? <RefreshCw size={12} className="spin" /> : <ToolIcon id={call.tool} size={12} />}
         </span>
         <span className="tool-line-verb">{toolVerb(call, phase)}</span>
-        <CommandPeek tool={call.tool} arg={call.arg || "—"} />
+        <CommandPeek
+          tool={call.tool}
+          arg={call.arg || "—"}
+          pathHint={targetFile}
+          onOpen={clickable ? () => onOpenFile?.(targetFile!, changed) : undefined}
+        />
         {call.diffStat && clickable ? (
           <button
             type="button"
@@ -234,13 +239,23 @@ export function toolArgPreview(arg: string, limit = 72): string {
  * 不用原生 title：它又慢、又单行，长脚本会被压成一行。
  * 卡片挂到 body 上，避免被对话滚动区裁掉。
  */
-function CommandPeek({ tool, arg }: { tool: string; arg: string }) {
+function CommandPeek({
+  tool, arg, pathHint, onOpen,
+}: {
+  tool: string;
+  arg: string;
+  /** 文件类工具的真实路径。有它时，悬停始终露出位置，不等文本被截断。 */
+  pathHint?: string | null;
+  /** 点文件名在右侧打开。命令行不传，避免把 bash 当成文件。 */
+  onOpen?: () => void;
+}) {
   const ref = useRef<HTMLElement>(null);
   const [box, setBox] = useState<{ left: number; top: number; width: number } | null>(null);
   const first = toolArgPreview(arg);
+  const fileish = Boolean(pathHint);
   const show = (el: HTMLElement) => {
     const clipped = el.scrollWidth > el.clientWidth + 1 || arg.includes("\n");
-    if (!clipped) { setBox(null); return; }
+    if (!clipped && !fileish) { setBox(null); return; }
     const r = el.getBoundingClientRect();
     const width = Math.min(560, window.innerWidth - 24);
     const left = Math.max(12, Math.min(r.left, window.innerWidth - width - 12));
@@ -251,17 +266,19 @@ function CommandPeek({ tool, arg }: { tool: string; arg: string }) {
     <>
       <code
         ref={ref}
-        className="tool-line-arg"
+        className={`tool-line-arg${onOpen ? " openable" : ""}`}
+        title={pathHint || undefined}
         onMouseEnter={(e) => show(e.currentTarget)}
         onMouseLeave={() => setBox(null)}
+        onClick={onOpen ? (e) => { e.stopPropagation(); onOpen(); } : undefined}
       >{first}</code>
       {box && createPortal(
         <div
           className={`cmd-peek${box.top < (ref.current?.getBoundingClientRect().top ?? 0) ? " above" : ""}`}
           style={{ left: box.left, width: box.width, top: box.top }}
         >
-          <b>{tool} · {first}</b>
-          <pre>{arg}</pre>
+          <b>{fileish ? pathHint : `${tool} · ${first}`}</b>
+          {!fileish || arg !== pathHint ? <pre>{arg}</pre> : null}
         </div>,
         document.body,
       )}

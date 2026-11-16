@@ -76,9 +76,14 @@ export function FileViewer({
   const src = resolved && inline && !error ? `${fileUrl(resolved)}${tick ? `?t=${tick}` : ""}` : "";
   const openExternal = () => { if (shown) void window.cerebro?.openPath(shown); };
   const reveal = () => {
-    const slash = shown.lastIndexOf("/");
-    const dir = slash > 0 ? shown.slice(0, slash) : shown;
-    if (dir) void window.cerebro?.openPath(dir);
+    if (!shown) return;
+    const api = window.cerebro;
+    if (api?.revealPath) void api.revealPath(shown);
+    else {
+      const slash = shown.lastIndexOf("/");
+      const dir = slash > 0 ? shown.slice(0, slash) : shown;
+      if (dir) void api?.openPath(dir);
+    }
   };
 
   return (
@@ -93,7 +98,7 @@ export function FileViewer({
         <button className="icon-button" title="用系统应用打开" onClick={openExternal}>
           <ExternalLink size={14} />
         </button>
-        <button className="icon-button" title="打开所在文件夹" onClick={reveal}>
+        <button className="icon-button" title="在访达中显示" onClick={reveal}>
           <FolderOpen size={14} />
         </button>
         {onPopout && (

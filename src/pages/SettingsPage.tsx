@@ -578,13 +578,17 @@ export default function SettingsPage({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
 
-  /* ── 数据管理：工作区真实统计 ── */
-  const [wsStats, setWsStats] = useState<{ root: string; totalBytes: number; totalFiles: number; buckets: { label: string; bytes: number; files: number; cleanable?: boolean }[] } | null>(null);
+  /* ── 数据管理：工作区真实统计。清理只放这里，不占右侧栏。 ── */
+  const [wsStats, setWsStats] = useState<{ root: string; totalBytes: number; totalFiles: number; buckets: { key: string; label: string; bytes: number; files: number; cleanable: boolean; hint: string }[] } | null>(null);
+  const [wsArmed, setWsArmed] = useState<string | null>(null);
+  const [wsBusy, setWsBusy] = useState(false);
+  const loadWsStats = useCallback(async () => {
+    setWsStats(await rt.workspaceStats());
+  }, [rt.workspaceStats]);
   useEffect(() => {
     if (tab !== "数据管理") return;
-    void (async () => setWsStats(await rt.workspaceStats()))();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab]);
+    void loadWsStats();
+  }, [tab, loadWsStats]);
 
   /* ── 安全中心 ── */
   const sec = rt.settings?.security ?? null;
@@ -1413,11 +1417,33 @@ export default function SettingsPage({
                   </div>
                   <div className="space-rows" style={{ margin: "4px 0 12px" }}>
                     {wsStats.buckets.map((b) => (
-                      <div className="space-row" key={b.label}>
+                      <div className="space-row" key={b.key}>
                         <span className={`space-dot ${b.cleanable ? "cleanable" : ""}`} />
-                        <span className="space-label">{b.label}</span>
+                        <span className="space-label" title={b.hint}>{b.label}</span>
                         <small>{b.files}</small>
                         <b>{formatBytes(b.bytes)}</b>
+                        {b.cleanable && b.bytes > 0 && (
+                          <button
+                            className={`space-clean ${wsArmed === b.key ? "arm" : ""}`}
+                            disabled={wsBusy}
+                            title={wsArmed === b.key ? "再点一次确认删除" : b.hint}
+                            onClick={() => void (async () => {
+                              if (wsArmed !== b.key) {
+                                setWsArmed(b.key);
+                                window.setTimeout(() => setWsArmed((cur) => (cur === b.key ? null : cur)), 3000);
+                                return;
+                              }
+                              setWsBusy(true);
+                              const r = await rt.workspaceClean(b.key);
+                              setWsBusy(false);
+                              setWsArmed(null);
+                              if (r.ok) await loadWsStats();
+                              else notify(r.error || "清理失败");
+                            })()}
+                          >
+                            {wsArmed === b.key ? "确认删除？" : "清理"}
+                          </button>
+                        )}
                       </div>
                     ))}
                   </div>

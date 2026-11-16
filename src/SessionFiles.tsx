@@ -110,7 +110,14 @@ export function SessionFiles({
 
   const rows = useMemo(() => flattenTree(tree), [tree]);
   const root = rt.workspace || "";
-  const fullPath = (rel: string) => (root ? `${root}/${rel}` : rel);
+  const fullPath = (rel: string) => (rel.startsWith("/") ? rel : root ? `${root}/${rel}` : rel);
+  /** 在访达里选中这个路径。没有定位接口时才退回直接打开。 */
+  const reveal = (target: string) => {
+    const api = window.cerebro;
+    if (!target || !api) return;
+    if (api.revealPath) void api.revealPath(target);
+    else void api.openPath(target);
+  };
 
   const open = async (rel: string) => {
     setSelected(rel);
@@ -124,7 +131,7 @@ export function SessionFiles({
       <div className="sf-root" title={root || "工作区未就绪"}>
         <FolderTree size={13} />
         <code>{root || "工作区未就绪"}</code>
-        <button className="icon-button" title="在访达中打开这个目录" onClick={() => { if (root) void window.cerebro?.openPath(root); }}>
+        <button className="icon-button" title="在访达中显示工作区" onClick={() => reveal(root)}>
           <FolderOpen size={13} />
         </button>
         <button className="icon-button" title="刷新目录" onClick={() => void load()}>
@@ -149,7 +156,7 @@ export function SessionFiles({
                   key={rel}
                   className="sf-where"
                   title={`在访达中显示 ${fullPath(rel)}`}
-                  onClick={() => void window.cerebro?.openPath(fullPath(rel))}
+                  onClick={() => reveal(fullPath(rel))}
                 >
                   <code>{rel}</code>
                   <FolderOpen size={12} />
@@ -178,7 +185,7 @@ export function SessionFiles({
           {showRoots && (
             <div className="sf-paths">
               {outsideRoots.map((dir) => (
-                <button key={dir} className="sf-where" title={`在访达中打开 ${dir}`} onClick={() => void window.cerebro?.openPath(dir)}>
+                <button key={dir} className="sf-where" title={`在访达中显示 ${dir}`} onClick={() => reveal(dir)}>
                   <code>{dir}</code>
                   <FolderOpen size={12} />
                 </button>
@@ -193,23 +200,36 @@ export function SessionFiles({
       ) : (
         <div className="sf-list">
           {rows.map((row) => (
-            <button
+            <div
               key={row.path}
               className={`sf-row ${selected === row.path ? "active" : ""} ${touched.has(row.path) ? "touched" : ""}`}
               style={{ paddingLeft: 8 + row.depth * 12 }}
-              onClick={() => { if (row.kind === "file") void open(row.path); }}
-              title={fullPath(row.path)}
             >
-              {row.kind === "dir" ? <FolderOpen size={12} /> : <FileText size={12} />}
-              <span>{row.path.split("/").at(-1)}</span>
+              <button
+                type="button"
+                className="sf-row-main"
+                onClick={() => { if (row.kind === "file") void open(row.path); }}
+                title={fullPath(row.path)}
+              >
+                {row.kind === "dir" ? <FolderOpen size={12} /> : <FileText size={12} />}
+                <span>{row.path.split("/").at(-1)}</span>
+              </button>
+              <button
+                type="button"
+                className="sf-reveal"
+                title="在访达中显示"
+                onClick={() => reveal(fullPath(row.path))}
+              >
+                <FolderOpen size={12} />
+              </button>
               {touched.has(row.path) ? <em>{owner === "agent" ? "智能体" : "对话"}</em> : null}
-            </button>
+            </div>
           ))}
         </div>
       )}
       {selected && (
         <>
-          <button className="sf-where" title="在访达中显示这个文件" onClick={() => void window.cerebro?.openPath(fullPath(selected))}>
+          <button className="sf-where" title="在访达中显示这个文件" onClick={() => reveal(fullPath(selected))}>
             <FolderOpen size={12} />
             <code>{fullPath(selected)}</code>
           </button>

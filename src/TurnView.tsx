@@ -508,6 +508,7 @@ export function TurnView({
   onDisclosureChange,
   actions,
   density,
+  onOpenFile,
 }: {
   turn: TurnGroup;
   live: boolean;
@@ -515,6 +516,8 @@ export function TurnView({
   showThinking: boolean;
   disclosure: DisclosureState;
   onDisclosureChange: (updater: (prev: DisclosureState) => DisclosureState) => void;
+  /** 点改过的文件，在右侧打开内容。 */
+  onOpenFile?: (path: string, changedLines?: Set<number>) => void;
   /**
    * 消息级操作。**可选** —— 挂载页（e2e）和只读场景不传。
    *
@@ -648,6 +651,7 @@ export function TurnView({
               showThinking={showThinking}
               disclosure={disclosure}
               onDisclosureChange={onDisclosureChange}
+              onOpenFile={onOpenFile}
             />
           </div>
         </section>
@@ -715,6 +719,7 @@ export function TurnView({
               showThinking={showThinking}
               disclosure={disclosure}
               onDisclosureChange={onDisclosureChange}
+              onOpenFile={onOpenFile}
             />
           </div>
         </section>
@@ -727,6 +732,7 @@ export function TurnView({
           key={b.id}
           disclosure={disclosure}
           onDisclosureChange={onDisclosureChange}
+          onOpenFile={onOpenFile}
         />
       ))}
     </div>
@@ -858,11 +864,13 @@ function ProcessRows({
   showThinking,
   disclosure,
   onDisclosureChange,
+  onOpenFile,
 }: {
   items: DensityItem[];
   showThinking: boolean;
   disclosure: DisclosureState;
   onDisclosureChange: (updater: (prev: DisclosureState) => DisclosureState) => void;
+  onOpenFile?: (path: string, changedLines?: Set<number>) => void;
 }) {
   return (
     <>
@@ -875,11 +883,12 @@ function ProcessRows({
               showThinking={showThinking}
               disclosure={disclosure}
               onDisclosureChange={onDisclosureChange}
+              onOpenFile={onOpenFile}
             />
           </div>
         ) : item.kind === "edit-group" ? (
           <div className="tp-row" key={item.key}>
-            <EditGroupCard group={item.group} />
+            <EditGroupCard group={item.group} onOpenFile={onOpenFile} />
           </div>
         ) : (
           <div
@@ -892,6 +901,7 @@ function ProcessRows({
               showThinking={showThinking}
               disclosure={disclosure}
               onDisclosureChange={onDisclosureChange}
+              onOpenFile={onOpenFile}
             />
           </div>
         ),
@@ -907,7 +917,13 @@ function ProcessRows({
  * 它聚合的是 2~N 行，摊薄后每行成本更低。只在过程折叠体内渲染：
  * 它描述的是"这一轮改了哪批文件"，属于过程，不是答案。
  */
-function EditGroupCard({ group }: { group: ChatBlock[] }) {
+function EditGroupCard({
+  group,
+  onOpenFile,
+}: {
+  group: ChatBlock[];
+  onOpenFile?: (path: string, changedLines?: Set<number>) => void;
+}) {
   const calls = group.map((b) => b.call!).filter(Boolean);
   const files = new Set(calls.map((c) => shortFile(c.arg)));
   const running = calls.some((c) => c.phase === "running");
@@ -930,7 +946,7 @@ function EditGroupCard({ group }: { group: ChatBlock[] }) {
         )}
       </div>
       <div className="edit-group-rows">
-        {group.map((b) => <BlockView key={b.id} b={b} />)}
+        {group.map((b) => <BlockView key={b.id} b={b} onOpenFile={onOpenFile} />)}
       </div>
     </div>
   );

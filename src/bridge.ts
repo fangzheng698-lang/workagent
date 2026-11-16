@@ -210,7 +210,7 @@ export interface HistoryMessage {
    */
   kind: "user" | "assistant" | "tool" | "notice" | "thinking";
   text?: string;
-  tool?: { name: string; arg?: string; ok?: boolean; result?: string };
+  tool?: { name: string; arg?: string; ok?: boolean; result?: string; file?: string };
   at?: string;
 }
 
@@ -957,6 +957,8 @@ export interface CerebroBridge {
   env(): Promise<AppEnv>;
   chooseDirectory(opts?: { title?: string }): Promise<string | null>;
   openPath(p: string): Promise<void>;
+  /** 在访达中定位这个文件，而不是打开它所在的目录。 */
+  revealPath(p: string): Promise<void>;
   identity(): Promise<{ tenantId: string; conversationId: string; projectRoot?: string }>;
 
   /* ── 本机账户（ADR-0016） ──
@@ -1002,6 +1004,24 @@ export interface CerebroBridge {
   sandboxProbe(): Promise<SandboxProbe>;
 
   /* ── 内嵌浏览器面板（ADR-0011）── */
+  browserCapability(): Promise<{
+    main: {
+      process: "main" | "session-host";
+      inAppHost: boolean;
+      inAppReason: string;
+      externalConstructable: boolean;
+      externalReason: string;
+    };
+    session: {
+      process: "main" | "session-host";
+      inAppHost: boolean;
+      inAppReason: string;
+      externalConstructable: boolean;
+      externalReason: string;
+      toolNames: string[];
+      activeToolNames: string[];
+    } | null;
+  }>;
   browserState(threadId: string): Promise<BrowserPanelState>;
   browserOpen(payload: { threadId: string; url: string }): Promise<{ ok: boolean; tab?: BrowserTabSummary; error?: string }>;
   browserClose(payload: { threadId: string; tabId: string }): Promise<{ ok: boolean; closed?: boolean; error?: string }>;
