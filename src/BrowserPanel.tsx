@@ -32,6 +32,19 @@ interface BrowserPanelProps {
   onClose: () => void;
 }
 
+/**
+ * 地址栏输入归一。
+ *
+ * 没写协议的按 https 补上，和主进程 normalizeBrowserUrl 同一口径。
+ * 这里先补，是为了回车后栏里立刻变成可打开的地址，而不是等失败再猜。
+ */
+function normalizeAddress(raw: string): string {
+  const value = raw.trim();
+  if (!value) return "";
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return value;
+  return `https://${value}`;
+}
+
 const HOST_OF = (url: string): string => {
   try {
     return new URL(url).hostname.replace(/^www\./, "");
@@ -186,6 +199,8 @@ export function BrowserPanel({ rt, threadId, open, embedded, onClose }: BrowserP
   const [activeId, setActiveId] = useState<string | null>(null);
   const [addressDraft, setAddressDraft] = useState("");
   const [busy, setBusy] = useState(false);
+  /** 上次打开/导航失败。空表示没失败。轮询成功拿到页面后清掉。 */
+  const [openError, setOpenError] = useState("");
   const containerRef = useRef<HTMLDivElement | null>(null);
   /**
    * native WebContentsView 只对位**页面显示区**（工具行下方的 flex 块）。
@@ -201,10 +216,13 @@ export function BrowserPanel({ rt, threadId, open, embedded, onClose }: BrowserP
       setTabs(state.tabs ?? []);
       setActiveId(state.active?.id ?? null);
       if (state.active) {
+        setOpenError("");
         setAddressDraft((d) => (document.activeElement?.id !== "browser-address" ? state.active!.url : d));
+      } else if (state.enabled === false) {
+        setOpenError("内置浏览器宿主没起来，回车打不开页面");
       }
-    } catch {
-      /* 主进程未就绪（浏览器关闭）时保持静默 */
+    } catch (err) {
+      setOpenError((err as Error).message || "读不到浏览器状态");
     }
   }, [rt, threadId]);
 
@@ -245,29 +263,38 @@ export function BrowserPanel({ rt, threadId, open, embedded, onClose }: BrowserP
     };
   }, [rt, open]);
 
-  const openUrl = useCallback(async () => {
-    if (!addressDraft.trim()) return;
+  /**
+   * 地址栏回车：有当前 tab 就在里面导航，否则开新 tab。
+   *
+   * 失败必须写到栏下。以前 `ok: false` 被吞掉，宿主没起来或 URL 被拒时
+   * 回车看起来完全没反应。
+   */
+  const submitAddress = useCallback(async () => {
+    const url = normalizeAddress(addressDraft);
+    if (!url) return;
+    setAddressDraft(url);
     setBusy(true);
-    try {
-      await rt.browserOpen({ threadId, url: addressDraft.trim() });
-      await refresh();
-    } finally {
-      setBusy(false);
-    }
-  }, [rt, threadId, addressDraft, refresh]);
-
-  /** 地址栏回车：有 active tab 时在当前 tab 导航，否则开新 tab。 */
-  const navigateActive = useCallback(async () => {
-    if (!addressDraft.trim()) return;
-    setBusy(true);
+    setOpenError("");
     try {
       if (activeId) {
-        const res = await rt.browserNavigate({ threadId, tabId: activeId, url: addressDraft.trim() });
-        if (!res.ok) await rt.browserOpen({ threadId, url: addressDraft.trim() });
+        const nav = await rt.browserNavigate({ threadId, tabId: activeId, url });
+        if (!nav.ok) {
+          const opened = await rt.browserOpen({ threadId, url });
+          if (!opened.ok) {
+            setOpenError(opened.error || nav.error || "打不开这个地址");
+            return;
+          }
+        }
       } else {
-        await rt.browserOpen({ threadId, url: addressDraft.trim() });
+        const opened = await rt.browserOpen({ threadId, url });
+        if (!opened.ok) {
+          setOpenError(opened.error || "打不开这个地址");
+          return;
+        }
       }
       await refresh();
+    } catch (err) {
+      setOpenError((err as Error).message || "打不开这个地址");
     } finally {
       setBusy(false);
     }
@@ -376,7 +403,10 @@ export function BrowserPanel({ rt, threadId, open, embedded, onClose }: BrowserP
           placeholder="搜索或输入网址"
           onChange={(e) => setAddressDraft(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") void (activeId ? navigateActive() : openUrl());
+            if (e.key !== "Enter") return;
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            void submitAddress();
           }}
           style={{
             flex: 1,
@@ -406,6 +436,11 @@ export function BrowserPanel({ rt, threadId, open, embedded, onClose }: BrowserP
           </span>
         ) : null}
       </div>
+      {openError ? (
+        <div role="alert" style={{ padding: "0 14px 6px", fontSize: 11.5, color: "#b45309", lineHeight: 1.4 }}>
+          {openError}
+        </div>
+      ) : null}
 
       {/* ── 页面显示区：native view 对位这里 ── */}
       <div

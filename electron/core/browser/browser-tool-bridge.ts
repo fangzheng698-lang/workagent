@@ -16,12 +16,17 @@
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { BrowserHost, type BrowserToolContext } from "./browser-host.js";
-import { BROWSER_TOOL_DEFINITIONS, parseBrowserToolCall, type BrowserToolCall } from "./browser-schema.js";
+import { BROWSER_TOOL_DEFINITIONS, browserToolJsonSchema, parseBrowserToolCall, type BrowserToolCall } from "./browser-schema.js";
 
 const MAX_TOOL_OUTPUT_BYTES = 128 * 1024;
 
 export type BrowserToolHooks = {
-  host: BrowserHost;
+  /**
+   * 主进程里是真宿主。会话进程拿不到窗口，改走 call。
+   * 两者只填一个。
+   */
+  host?: BrowserHost;
+  call?: (tool: string, ctx: BrowserToolContext, args: unknown) => Promise<unknown>;
   /** 当前会话上下文（threadId 隔离 tab 可见性）。 */
   context: () => BrowserToolContext;
   /**
@@ -57,6 +62,13 @@ function truncateSnapshotJson(text: string): string {
 }
 
 async function dispatch(hooks: BrowserToolHooks, ctx: BrowserToolContext, call: BrowserToolCall): Promise<unknown> {
+  if (!hooks.host) {
+    if (!hooks.call) throw new Error("内置浏览器没接上");
+    if (call.tool === "submit_secret") {
+      throw new Error("密码填充还不能从会话进程发起。用 request_takeover 让用户在侧栏里填。");
+    }
+    return hooks.call(call.tool, ctx, call.args);
+  }
   const host = hooks.host;
   const a = call.args as Record<string, unknown>;
   switch (call.tool) {
@@ -163,7 +175,7 @@ export function buildBrowserTools(hooks: BrowserToolHooks): ToolDefinition[] {
     exposure: "direct" as const,
     defaultActive: true,
     annotations: { readOnlyHint: definition.name === "snapshot" || definition.name === "list_tabs", openWorldHint: true },
-    parameters: definition.schema as unknown as ToolDefinition["parameters"],
+    parameters: browserToolJsonSchema(definition.schema) as unknown as ToolDefinition["parameters"],
     execute: async (_id: string, params: unknown) => {
       const ctx = hooks.context();
       try {

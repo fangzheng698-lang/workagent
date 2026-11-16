@@ -17,6 +17,16 @@ function chromeTool<T extends z.ZodTypeAny>(def: { name: string; description: st
   return { name: def.name, description: def.description, schema: def.shape };
 }
 
+/** 与内置浏览器同一问题：zod 的 `{ def }` 不能当工具参数发给模型。 */
+export function chromeToolJsonSchema(schema: z.ZodType): Record<string, unknown> {
+  const json = z.toJSONSchema(schema, { target: "draft-7", io: "input" }) as Record<string, unknown>;
+  delete json.$schema;
+  if (json.type !== "object" || !json.properties || typeof json.properties !== "object") {
+    throw new Error("外部浏览器工具参数必须是带 properties 的 JSON Schema");
+  }
+  return json;
+}
+
 export const CHROME_TOOL_DEFINITIONS = [
   chromeTool({
     name: "status",

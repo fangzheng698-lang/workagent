@@ -37,14 +37,21 @@ type ElectronBrowserApi = {
 let electronBrowserApi: ElectronBrowserApi | null = null;
 function electronBrowser(): ElectronBrowserApi {
   if (!electronBrowserApi) {
-    const req = (0, eval)("typeof require === 'function' ? require : null") as
-      | ((id: string) => unknown)
-      | null;
-    const m = req?.("electron") as ElectronBrowserApi | undefined;
-    if (!m?.session || !m?.WebContentsView) {
+    /**
+     * 不能 require("electron")。
+     *
+     * 会话宿主也是 Node，require 会拿到 npm 的 electron 包（路径字符串），
+     * 不是主进程 API。WebContentsView 因此恒为 undefined，打开被拒，
+     * 侧栏一直是空的。主进程的 app/BrowserWindow 已经在 global 上。
+     */
+    const g = globalThis as { BrowserWindow?: ElectronBrowserApi["BrowserWindow"] };
+    const fromProcess = process.versions?.electron && g.BrowserWindow
+      ? (g as unknown as ElectronBrowserApi)
+      : null;
+    if (!fromProcess?.WebContentsView || !fromProcess.session) {
       throw new Error("浏览器工具只能在 Electron 主进程中使用");
     }
-    electronBrowserApi = m;
+    electronBrowserApi = fromProcess;
   }
   return electronBrowserApi;
 }
@@ -279,7 +286,16 @@ export class BrowserHost {
     this.tabs.set(tab.id, tab);
     this.bindTabEvents(tab);
     this.rememberThreadTab(ctx.threadId, tab.id);
-    void view.webContents.loadURL(normalized);
+    /**
+     * 先挂上窗口再加载。
+     *
+     * 只 loadURL 不 attach 时，页面在内存里，侧栏仍是空的「输入网址」。
+     * 地址栏回车走的就是这条路径，必须和 remember 失败时一样兜底挂上。
+     */
+    if (this.attachedViewId !== tab.id) this.attachToWindow(tab);
+    void view.webContents.loadURL(normalized).catch(() => {
+      /* 导航失败由 did-fail-load / 面板错误条呈现，不让未处理拒绝冒泡 */
+    });
     this.schedulePersist();
     return this.summaryOf(tab);
   }

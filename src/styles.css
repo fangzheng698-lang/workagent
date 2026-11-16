@@ -4981,6 +4981,15 @@ body { min-width: 0; min-height: 560px; }
 .fv-code { border-collapse: collapse; width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; }
 .fv-code td { padding: 0 10px 0 4px; white-space: pre-wrap; word-break: break-all; color: var(--text-body); line-height: 1.55; vertical-align: top; }
 .fv-no { text-align: right; color: var(--text-soft); padding: 0 8px; user-select: none; width: 1px; white-space: nowrap; }
+.fv-dirty { color: var(--brand-deep); margin-left: 4px; font-size: 9px; vertical-align: super; }
+.fv-save-msg { font-size: 10.5px; color: var(--text-soft); padding: 0 2px 6px; }
+.fv-edit { display: flex; flex-direction: column; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px; padding: 2px 0; }
+.fv-edit-row { display: flex; align-items: center; }
+.fv-input {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
+  font: inherit; color: var(--text-body); padding: 1px 6px 1px 2px; line-height: 1.55;
+}
+.fv-edit-row:focus-within { background: var(--surface-canvas); box-shadow: inset 2px 0 0 var(--brand-deep); }
 .fv-code tr.changed.add { background: #2e9e5b14; }
 .fv-code tr.changed.del { background: #d95c4a14; }
 .fv-code tr.changed.ctx { background: #3b82f60d; }

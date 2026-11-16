@@ -35,7 +35,15 @@ type HostOutMessage =
   | { t: "result"; id: string; seq: number; ok: boolean; value?: unknown }
   | { t: "event"; id: string; event: RuntimeEvent }
   | { t: "fatal"; id?: string; message: string }
-  | { t: "seatbelt"; id?: string; seq: number; command: string; cwd: string; cfg: unknown };
+  | { t: "seatbelt"; id?: string; seq: number; command: string; cwd: string; cfg: unknown }
+  | {
+      t: "browser";
+      id?: string;
+      seq: number;
+      tool: string;
+      ctx: { threadId: string; agentId: string | null };
+      args: unknown;
+    }
 
 /** main.ts 需要同步读的属性（原 PiRuntime getter）。 */
 export interface RuntimeLike {
@@ -88,6 +96,7 @@ const LONG_METHODS = new Set(["prompt", "runMultiAgentTask", "runMemoryExtract"]
 const CALL_TIMEOUT_MS = 12 * 60 * 60 * 1000; // 长任务上限，即一天内有效
 
 const seatbeltClaimed = new Set<string>();
+const browserClaimed = new Set<string>();
 /** 每条代理的回包序号从不同区间起，避免共享端口上 seq 撞车。 */
 let proxySeqBase = 1;
 function nextProxySeqBase(): number {
@@ -99,6 +108,15 @@ function nextProxySeqBase(): number {
 async function runSeatbeltOnMain(command: string, cwd: string, cfg: unknown): Promise<unknown> {
   const { runInSandbox } = await import("./core/sandbox-exec.js");
   return runInSandbox(command, cwd, cfg as never);
+}
+
+async function runBrowserOnMain(
+  tool: string,
+  ctx: { threadId: string; agentId: string | null },
+  args: unknown,
+): Promise<unknown> {
+  const { runInAppBrowserTool } = await import("./pi-runtime.js");
+  return runInAppBrowserTool(tool, ctx, args);
 }
 
 export function spawnRuntimeProxy(
@@ -178,6 +196,24 @@ export function spawnRuntimeProxy(
           (err: Error) => {
             try {
               proc.postMessage({ t: "seatbelt-result", id: msg.id, seq: msg.seq, ok: false, value: err.message });
+            } catch { /* 端口已关 */ }
+          },
+        );
+        return;
+      }
+      case "browser": {
+        const claim = `${msg.id ?? ""}:${msg.seq}`;
+        if (browserClaimed.has(claim)) return;
+        browserClaimed.add(claim);
+        void runBrowserOnMain(msg.tool, msg.ctx, msg.args).then(
+          (value) => {
+            try {
+              proc.postMessage({ t: "browser-result", id: msg.id, seq: msg.seq, ok: true, value });
+            } catch { /* 端口已关 */ }
+          },
+          (err: Error) => {
+            try {
+              proc.postMessage({ t: "browser-result", id: msg.id, seq: msg.seq, ok: false, value: err.message });
             } catch { /* 端口已关 */ }
           },
         );

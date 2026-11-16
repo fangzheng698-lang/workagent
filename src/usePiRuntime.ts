@@ -378,6 +378,8 @@ export function usePiRuntime(opts: {
   const [approvals, setApprovals] = useState<import("./Approval").ApprovalRequest[]>([]);
   /** 内嵌浏览器的 secret 输入卡（值经专用 IPC 回传，不进事件流）。 */
   const [secretInput, setSecretInput] = useState<{ id: string; origin: string; method: string; timeoutMs: number; issuedAt: number } | null>(null);
+  /** 主进程已经打开的内置页。界面据此切到侧栏，避免页面开了人看不见。 */
+  const [pendingBrowserOpen, setPendingBrowserOpen] = useState<{ url: string; threadId: string; at: number } | null>(null);
   /**
    * 待审批请求的元信息（id → tool/target）。
    *
@@ -774,6 +776,9 @@ export function usePiRuntime(opts: {
         }
 
         /** 内嵌浏览器的 secret 输入卡（值经专用 IPC 回传，不进事件流）。 */
+        case "browser-show":
+          setPendingBrowserOpen({ url: e.url, threadId: e.threadId, at: Date.now() });
+          return;
         case "browser-secret-input":
           setSecretInput({ id: e.id, origin: e.origin, method: e.method, timeoutMs: e.timeoutMs, issuedAt: e.issuedAt });
           return;
@@ -2565,6 +2570,7 @@ export function usePiRuntime(opts: {
     approvals, approvalBusy, decideApproval, retry, compacting,
     workspaceChanges,
     secretInput, setSecretInput,
+    pendingBrowserOpen, setPendingBrowserOpen,
     skillDraft, skillDraftBusy, confirmSkillDraft,
     openPath, mcpServers, saveMcpServer, mcpConfigPath,
     auditInstall, installMcp, uninstallMcp, probeMcp, dryRunMcp,

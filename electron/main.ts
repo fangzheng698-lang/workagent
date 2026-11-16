@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, screen, utilityProcess, type UtilityProcess } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, shell, screen, session, utilityProcess, WebContentsView, type UtilityProcess } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
@@ -24,6 +24,13 @@ import { sanitizeStore } from "./core/project-model.js";
  */
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+/**
+ * 内嵌浏览器在另一个模块里建 WebContentsView。
+ * 那个模块不能 require("electron")：会话宿主里 require 拿到的是 npm 包。
+ * 主进程启动时把真正的构造器放到 global，浏览器模块只从这里取。
+ */
+Object.assign(globalThis, { app, BrowserWindow, session, WebContentsView });
 
 /**
  * 可选的 userData 覆盖（供 e2e / 多开隔离用）。
@@ -124,7 +131,7 @@ import {
   type GuardProbeResult,
   type TraceRecord,
 } from "./pi-runtime.js";
-import { browserCapabilityProbe, initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
+import { bindBrowserShown, browserCapabilityProbe, initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
 import { spawnSessionHost } from "./session-spawn.js";
 import { type RuntimeLike, type RuntimeHost } from "./runtime-proxy.js";
 
@@ -804,6 +811,17 @@ async function waitForRuntime(timeoutMs: number): Promise<boolean> {
     if (!pendingStartKey) break; /* 创建失败或被取消，别白等 */
   }
   return Boolean(runtime);
+}
+
+/**
+ * 展开右侧内置浏览器。
+ *
+ * 地址栏和 agent 的 open 都走这里。agent 跑在会话进程，没有窗口，
+ * 所以通知不能只挂在 IPC handler 上。
+ */
+function showInAppBrowser(threadId: string, url: string): void {
+  if (!url) return;
+  win?.webContents.send("pi:event", { type: "browser-show", url, threadId });
 }
 
 /** 只有当前正在看的运行时才能往界面推事件。停在一边的会话继续跑，但不改当前画面。 */
@@ -1677,6 +1695,27 @@ app.whenReady().then(async () => {
       return { ok: false as const, error: (e as Error).message };
     }
   });
+
+  /**
+   * 侧栏在线编辑保存。范围判定全在 runtime.saveFile 里（与会话目录/关联目录同口径），
+   * 主进程这层只做转发和错误翻译，不另写第二套路径规则。
+   */
+  ipcMain.handle(
+    "cerebro:file-save",
+    async (_e, payload: { path: string; content: string; expectedText?: string }) => {
+      if (!runtime) return { ok: false as const, error: "运行时未启动" };
+      try {
+        const r = await runtime.call<
+          { ok: true; path: string; bytes: number } | { ok: false; error: string }
+        >("saveFile", String(payload?.path ?? ""), String(payload?.content ?? ""), {
+          ...(payload?.expectedText !== undefined ? { expectedText: String(payload.expectedText) } : {}),
+        });
+        return r;
+      } catch (e) {
+        return { ok: false as const, error: (e as Error).message };
+      }
+    },
+  );
 
   /* ─────────── Cerebro / Pi Runtime ─────────── */
 
@@ -4036,6 +4075,8 @@ app.whenReady().then(async () => {
     }
   });
 
+  bindBrowserShown((threadId, url) => showInAppBrowser(threadId, url));
+
   /* ─────────── 内嵌浏览器面板（ADR-0011）：状态/接管/视口对位 ─────────── */
 
   /** 面板拉取当前 tab 状态（active + 会话内 tabs）。 */
@@ -4050,12 +4091,21 @@ app.whenReady().then(async () => {
   /** 用户在面板里打开/关闭 tab（与 agent 工具同一条路径，策略一致）。 */
   ipcMain.handle("cerebro:browser:open", (_e, payload: { threadId: string; url: string }) => {
     const host = sharedBrowser();
-    if (!host) return { ok: false as const, error: "browser unavailable" };
+    if (!host) return { ok: false as const, error: "内置浏览器宿主没起来。重启应用后再回车。" };
     try {
       const tab = host.openTab(String(payload.url ?? ""), { threadId: String(payload.threadId ?? ""), agentId: null });
+      showInAppBrowser(String(payload.threadId ?? ""), tab.url);
       return { ok: true as const, tab };
     } catch (e) {
-      return { ok: false as const, error: (e as Error).message };
+      const code = (e as Error).message;
+      const error = code === "browserUrlRequired"
+        ? "地址是空的"
+        : code === "browserUrlProtocol"
+          ? "只接受 http 或 https"
+          : code === "browserUrlTooLong"
+            ? "地址太长"
+            : code || "打不开这个地址";
+      return { ok: false as const, error };
     }
   });
 

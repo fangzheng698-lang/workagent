@@ -258,6 +258,17 @@ export default function App() {
   }, [rt.blocks]);
 
   useEffect(() => {
+    const pending = rt.pendingBrowserOpen;
+    if (!pending) return;
+    const current = rt.snapshot?.conversationId || rt.settings?.conversationId || "";
+    if (pending.threadId && current && pending.threadId !== current) return;
+    setOpenExtras((prev) => (prev.includes("browser") ? prev : [...prev, "browser"]));
+    setInspectorOpen(true);
+    setInspectorTab("browser");
+    rt.setPendingBrowserOpen(null);
+  }, [rt.pendingBrowserOpen, rt.snapshot?.conversationId, rt.settings?.conversationId, rt]);
+
+  useEffect(() => {
     if (!previewUrl || previewUrl === previewDismissed) return;
     /* 浏览器开着时不抢当前页。标签会出现，用户要看再点。 */
     setOpenExtras((prev) => (prev.includes("preview") ? prev : [...prev, "preview"]));
@@ -1518,7 +1529,7 @@ export default function App() {
             <div className="inspector-stage">
               <BrowserPanel
                 rt={rt}
-                threadId={rt.snapshot?.session?.id ?? ""}
+                threadId={rt.snapshot?.conversationId || rt.settings?.conversationId || ""}
                 open
                 embedded
                 onClose={() => dismissExtra("browser")}

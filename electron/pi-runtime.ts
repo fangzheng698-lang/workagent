@@ -44,6 +44,7 @@ import {
   type ExtensionAPI,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { getCurrentTools, toToolDeclaration } from "@earendil-works/pi-ai";
 import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 import {
   applyMemoryOps,
@@ -254,8 +255,9 @@ import { buildMemorySearchTool } from "./plugins/enterprise/memory/memory-search
  * 链接期就会抛 `does not provide an export named 'BrowserWindow'`，
  * 整个 pi-runtime 加载失败。该类型在本文件里没有任何使用点，直接不留。
  */
-import { BrowserHost } from "./core/browser/browser-host.js";
+import { BrowserHost, type BrowserToolContext } from "./core/browser/browser-host.js";
 import { buildBrowserTools } from "./core/browser/browser-tool-bridge.js";
+import { hostBrowserAvailable, requestHostBrowser } from "./host-seatbelt.js";
 import { ExternalBrowser } from "./core/browser/external-browser.js";
 import { buildExternalBrowserTools } from "./core/browser/external-browser-tools.js";
 import { buildDelegateTaskTool } from "./core/subagent/delegate-tool.js";
@@ -657,6 +659,11 @@ export type RuntimeEvent =
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
   | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; timeoutMs: number; issuedAt: number }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
+  /**
+   * agent 打开了内置浏览器标签。渲染层据此展开右侧「浏览器」。
+   * 地址栏 IPC 也会发同一条；这里补的是工具路径，否则标签只存在内存里。
+   */
+  | { type: "browser-show"; url: string; threadId: string }
   /** 网络/网关失败后的自动重试状态。Pi 内置指数退避，这里只负责让它可见。 */
   | { type: "retry"; phase: "start" | "end" | "failed"; attempt: number; maxAttempts?: number; delayMs?: number; message: string }
   | { type: "snapshot"; snapshot: RuntimeSnapshot }
@@ -1775,6 +1782,57 @@ export class PiRuntime {
     return SessionManager.open(file, sessionDir, ws);
   }
 
+  /**
+   * 把当前可调用工具写进恢复会话的开场名单。
+   *
+   * 百智这类 OpenAI 兼容网关不认对话中途的 toolsAdded。
+   * 只在激活集里补 cortex_browser_*，请求的 tools 字段仍是开场那份，
+   * 模型看不见新工具，就会说「这条会话没有 cortex_browser_open」。
+   * 必须改文件：SessionManager 打开后不再重读。没有开场消息时不造一条。
+   */
+  private rebaseRestoredToolFile(file: string, tools: ToolDefinition[]): void {
+    if (!fs.existsSync(file)) return;
+    let lines: string[];
+    try {
+      lines = fs.readFileSync(file, "utf8").split("\n");
+    } catch {
+      return;
+    }
+    const live = tools.map((tool) => toToolDeclaration(tool));
+    const messages: Array<{ role?: string; toolsAdded?: unknown; toolsRemoved?: unknown }> = [];
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line) as { type?: string; message?: { role?: string; toolsAdded?: unknown; toolsRemoved?: unknown } };
+        if (entry.type === "message" && entry.message) messages.push(entry.message);
+      } catch {
+        return;
+      }
+    }
+    const previous = getCurrentTools(messages as never);
+    const same = previous.length === live.length
+      && previous.every((tool, index) => tool.name === live[index]?.name);
+    if (same) return;
+    let patched = false;
+    const next = lines.map((line) => {
+      if (patched || !line.trim()) return line;
+      let entry: { type?: string; message?: { role?: string; toolsAdded?: unknown } };
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        return line;
+      }
+      if (entry.type !== "message" || entry.message?.role !== "system") return line;
+      entry.message.toolsAdded = live;
+      patched = true;
+      return JSON.stringify(entry);
+    });
+    if (!patched) return;
+    const tmp = `${file}.rebase-tools`;
+    fs.writeFileSync(tmp, `${next.filter((line, index) => line.trim() || index < next.length - 1).join("\n").replace(/\n*$/, "\n")}`, "utf8");
+    fs.renameSync(tmp, file);
+  }
+
   /** 切回这条会话时换事件出口。停放期间的事件不能画进当前画面。 */
   setEventSink(emit: (e: RuntimeEvent) => void): void {
     /* 同构造函数：换出口也要保住 lastEventAt 心跳，否则停放会话的僵死判定失效。 */
@@ -2612,6 +2670,9 @@ export class PiRuntime {
      */
     const sessionDir = path.join(ws, ".cerebro", "sessions");
     fs.mkdirSync(sessionDir, { recursive: true });
+    const startupTools = await sessionToolsFor(this, ws);
+    const sessionFile = path.join(sessionDir, `${this.opts.conversationId.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 80) || "session"}.jsonl`);
+    if (fs.existsSync(sessionFile)) this.rebaseRestoredToolFile(sessionFile, startupTools);
     const sessionManager = this.openSessionFile(ws, sessionDir);
     const resumed = sessionManager.getEntryCount() > 0;
     // 记住"这是恢复的会话"：首轮能力通知要显式作废 transcript 里的陈旧结论
@@ -2696,7 +2757,7 @@ export class PiRuntime {
        * 用 bash 拼 `ls`/`grep` —— 而 bash **不受路径归一约束**，
        * 等于绕过了刚建好的隔离。这不是功能缺失，是隔离漏洞。
        */
-      customTools: await sessionToolsFor(this, ws),
+      customTools: startupTools,
       /**
        * ★ 必须显式列出允许清单，自定义工具才会被选中。
        *
@@ -2927,6 +2988,9 @@ export class PiRuntime {
     fs.mkdirSync(ws, { recursive: true });
     const sessionDir = path.join(ws, ".cerebro", "sessions");
     fs.mkdirSync(sessionDir, { recursive: true });
+    const adoptedTools = await sessionToolsFor(this, ws);
+    const adoptedFile = path.join(sessionDir, `${this.opts.conversationId.replace(/[^a-zA-Z0-9-]/g, "").slice(0, 80) || "session"}.jsonl`);
+    if (fs.existsSync(adoptedFile)) this.rebaseRestoredToolFile(adoptedFile, adoptedTools);
     const sessionManager = this.openSessionFile(ws, sessionDir);
     this.resumedWithHistory = sessionManager.getEntryCount() > 0;
 
@@ -2956,7 +3020,7 @@ export class PiRuntime {
       resourceLoader: this.resourceLoader,
       modelRuntime: this.modelRuntimeRef,
       model: this.pinnedModelRef,
-      customTools: await sessionToolsFor(this, ws),
+      customTools: adoptedTools,
       tools: this.allowlist(),
     });
 
@@ -12036,6 +12100,75 @@ export class PiRuntime {
   }
 
   /**
+   * 侧栏里保存用户手改的内容。
+   *
+   * 这是**用户自己**的编辑，不是 agent 的写工具：不弹审批卡，但范围必须和
+   * 只读预览一模一样（会话目录，或这次会话打开过的关联目录）。
+   * 不新开更宽的口子 —— 否则侧栏就成了绕过路径守卫的第二条写通道。
+   *
+   * 另外做两件事：
+   *   · 只接受文本，不覆盖二进制；
+   *   · 带 expectedText 时先比对，文件在编辑期间被 agent 或别的程序改过就拒写，
+   *     免得静默吞掉别人的改动。
+   */
+  saveFile(relPath: string, content: string, opts?: { expectedText?: string }): {
+    ok: true;
+    path: string;
+    bytes: number;
+  } | { ok: false; error: string } {
+    if (!this.session) return { ok: false, error: "Pi Runtime 未启动" };
+    const ws = this.workspace;
+    if (!ws) return { ok: false, error: "会话工作区未解析" };
+
+    const externalFirst = path.isAbsolute(relPath) ? this.previewLinkedFile(relPath) : "";
+    let abs: string;
+    if (externalFirst) {
+      abs = externalFirst;
+    } else {
+      try {
+        abs = resolvePathStrict(relPath, this.wctx);
+      } catch (e) {
+        const external = this.previewLinkedFile(relPath);
+        if (!external) return { ok: false, error: (e as Error).message };
+        abs = external;
+      }
+    }
+    if (!isUnder(abs, ws) && !this.previewLinkedFile(abs)) {
+      return { ok: false, error: `拒绝写入：${abs} 不在会话目录 ${ws} 之内` };
+    }
+
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(abs);
+    } catch {
+      return { ok: false, error: `文件不存在：${relPath}` };
+    }
+    if (!st.isFile()) return { ok: false, error: `不是文件：${relPath}` };
+
+    let current = "";
+    try {
+      current = fs.readFileSync(abs, "utf-8");
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+    if (current.slice(0, 8192).includes("\u0000")) {
+      return { ok: false, error: `二进制文件，不能在侧栏里改：${relPath}` };
+    }
+    if (opts?.expectedText !== undefined && current !== opts.expectedText) {
+      return { ok: false, error: "文件在编辑期间被改动过，先刷新再改，避免覆盖别人的修改" };
+    }
+    const bytes = Buffer.byteLength(content, "utf-8");
+    if (bytes > 512 * 1024) return { ok: false, error: `内容太大（${Math.round(bytes / 1024)}KB > 512KB）` };
+
+    try {
+      fs.writeFileSync(abs, content, "utf-8");
+    } catch (e) {
+      return { ok: false, error: (e as Error).message };
+    }
+    return { ok: true, path: abs, bytes };
+  }
+
+  /**
    * 关联目录的只读预览落点。
    *
    * 没在会话里打开过、借 `..` 逃出去、或是系统保护路径，一律返回空串。
@@ -14047,9 +14180,13 @@ function delegateToolsFor(rt: PiRuntime): ToolDefinition[] {
 function browserToolsFor(rt: PiRuntime): ToolDefinition[] {
   if (process.env.CEREBRO_BROWSER_TOOLS === "0") return [];
   const host = getSharedBrowserHost();
-  if (!host) return [];
+  /**
+   * 会话进程建不了窗口视图，但工具仍要出现在模型视野里。
+   * 调用经回程交给主进程的 BrowserHost。回程没接上才不注册。
+   */
+  if (!host && !hostBrowserAvailable()) return [];
   return buildBrowserTools({
-    host,
+    ...(host ? { host } : { call: (tool, ctx, args) => requestHostBrowser(tool, ctx, args) }),
     context: () => ({ threadId: rt.browserThreadId, agentId: null }),
     /**
      * submit_secret 的 UI 侧编排：审批卡（"此次填充到该 HTTPS origin"）
@@ -14063,6 +14200,7 @@ function browserToolsFor(rt: PiRuntime): ToolDefinition[] {
         method: req.method,
       });
       if (secret === null) return { status: "denied" as const };
+      if (!host) return { status: "failed" as const, error: "密码填充只能在主进程里完成。用 request_takeover。" };
       try {
         return await host.submitSecretFlow(
           req.tabId,
@@ -14184,9 +14322,11 @@ export function browserCapabilityProbe(): {
     inAppHost: sharedBrowserHost !== null,
     inAppReason: sharedBrowserHost
       ? "本进程已有内嵌浏览器宿主"
-      : inMain
-        ? "主进程里宿主还没初始化"
-        : "会话进程建不了窗口内的浏览器视图",
+      : hostBrowserAvailable()
+        ? "会话进程经回程调用主窗口里的内置浏览器"
+        : inMain
+          ? "主进程里宿主还没初始化"
+          : "会话进程建不了窗口内的浏览器视图",
     externalConstructable,
     externalReason,
     toolNames: [],
@@ -14197,6 +14337,113 @@ export function browserCapabilityProbe(): {
 /** 供 IPC 层操作共享浏览器（面板状态/接管/视口对位）；未初始化返回 null。 */
 export function sharedBrowser(): BrowserHost | null {
   return sharedBrowserHost;
+}
+
+/**
+ * agent 开标签后通知渲染层展开右侧浏览器。
+ *
+ * 会话进程没有窗口，不能自己发 IPC。主进程在启动时把 sink 接到当前窗口。
+ * 地址栏那条 IPC 也走同一个 sink，避免只修一条路径。
+ */
+let browserShownSink: ((threadId: string, url: string) => void) | null = null;
+
+export function bindBrowserShown(sink: ((threadId: string, url: string) => void) | null): void {
+  browserShownSink = sink;
+}
+
+function notifyBrowserShown(threadId: string, url: string): void {
+  if (!url) return;
+  browserShownSink?.(threadId, url);
+}
+
+/**
+ * 会话进程回程过来的内置浏览器操作。
+ * 只在主进程执行。截图的 Buffer 过不了消息端口，这里改成 base64。
+ */
+export async function runInAppBrowserTool(
+  tool: string,
+  ctx: BrowserToolContext,
+  args: unknown,
+): Promise<unknown> {
+  const host = sharedBrowserHost;
+  if (!host) throw new Error("内置浏览器宿主没起来");
+  const a = (args ?? {}) as Record<string, unknown>;
+  const tabId = String(a.tabId ?? "");
+  switch (tool) {
+    case "open": {
+      const tab = host.openTab(String(a.url ?? ""), ctx);
+      notifyBrowserShown(ctx.threadId, tab.url);
+      return tab;
+    }
+    case "list_tabs":
+      return { tabs: host.listTabs(ctx) };
+    case "close_tab":
+      return host.closeTab(tabId);
+    case "snapshot":
+      return host.snapshot(tabId, ctx);
+    case "navigate":
+      return host.navigate(tabId, ctx, {
+        ...(a.url !== undefined ? { url: String(a.url) } : {}),
+        ...(a.direction !== undefined ? { direction: a.direction as "back" | "forward" | "reload" } : {}),
+        ...(a.timeoutMs !== undefined ? { timeoutMs: Number(a.timeoutMs) } : {}),
+      });
+    case "click":
+      return host.act(tabId, ctx, { type: "click", args: { target: a.target } });
+    case "type":
+      return host.act(tabId, ctx, { type: "type", args: { target: a.target, text: a.text } });
+    case "press":
+      return host.act(tabId, ctx, {
+        type: "press",
+        args: { key: a.key, ...(a.modifiers !== undefined ? { modifiers: a.modifiers } : {}) },
+      });
+    case "scroll":
+      return host.act(tabId, ctx, { type: "scroll", args: { deltaY: a.deltaY } });
+    case "select_option":
+      return host.act(tabId, ctx, { type: "select_option", args: { target: a.target, value: a.value } });
+    case "wait_for":
+      return host.waitFor(tabId, ctx, {
+        ...(a.text !== undefined ? { text: String(a.text) } : {}),
+        ...(a.url !== undefined ? { url: String(a.url) } : {}),
+        ...(a.state !== undefined ? { state: a.state as "load" | "domcontentloaded" | "dom-quiet" } : {}),
+        ...(a.timeoutMs !== undefined ? { timeoutMs: Number(a.timeoutMs) } : {}),
+      });
+    case "evaluate":
+      return { value: await host.evaluate(tabId, ctx, String(a.expression ?? "")) };
+    case "screenshot": {
+      const png = await host.screenshot(tabId, ctx);
+      return { imageBase64: png.toString("base64"), mime: "image/jpeg" };
+    }
+    case "fill_fields":
+      return host.fillFields(tabId, ctx, {
+        fields: (a.fields as Array<{ ref: string; text: string }>) ?? [],
+        revision: Number(a.revision ?? 0),
+        ...(a.timeoutMs !== undefined ? { timeoutMs: Number(a.timeoutMs) } : {}),
+      });
+    case "set_environment":
+      await host.setEnvironment(tabId, ctx, {
+        ...(a.preset !== undefined ? { preset: a.preset as "fill" | "desktop" | "tablet" | "mobile" | "custom" } : {}),
+        ...(a.width !== undefined ? { width: Number(a.width) } : {}),
+        ...(a.height !== undefined ? { height: Number(a.height) } : {}),
+        ...(a.deviceScaleFactor !== undefined ? { deviceScaleFactor: Number(a.deviceScaleFactor) } : {}),
+        ...(a.colorScheme !== undefined ? { colorScheme: a.colorScheme as "light" | "dark" | "system" } : {}),
+        ...(a.reducedMotion !== undefined ? { reducedMotion: Boolean(a.reducedMotion) } : {}),
+      });
+      return { ok: true, note: "environment applied. Take a fresh snapshot if layout-dependent refs are stale." };
+    case "recording_start":
+      return host.recordingStart(tabId, ctx);
+    case "recording_stop":
+      return { artifact: await host.recordingStop(tabId, ctx) };
+    case "request_takeover":
+      host.setTakeover(tabId, true);
+      return {
+        status: "takeover-requested",
+        message: "用户已收到接管请求。此期间浏览器工具会被拒绝；用户释放后重新 snapshot 再继续。",
+      };
+    case "submit_secret":
+      throw new Error("密码填充不走回程。用 request_takeover。");
+    default:
+      throw new Error(`未知内置浏览器工具: ${tool}`);
+  }
 }
 
 /**
