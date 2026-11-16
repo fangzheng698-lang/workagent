@@ -9,7 +9,7 @@
  * 分项 token 是按字符量估算后**等比缩放到真实总量**的，
  * 所以分项相加恰好等于总量，且每个分项标注「估算」。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { RefreshCw, Minimize2, X, Check, AlertTriangle } from "lucide-react";
 import type { ContextBreakdown } from "./bridge";
 import type { Runtime } from "./usePiRuntime";
@@ -48,6 +48,7 @@ export function ContextPopover({ rt, notify, onClose }: {
    * 常常比压缩省下的空间还大。不显示它的话，"压缩有效"永远只是个感觉。
    */
   const [payoff, setPayoff] = useState<Awaited<ReturnType<Runtime["contextPayoff"]>> | null>(null);
+  const popRef = useRef<HTMLDivElement>(null);
 
   const load = async () => {
     setBusy(true);
@@ -100,6 +101,27 @@ export function ContextPopover({ rt, notify, onClose }: {
 
   useEffect(() => { void load(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []);
 
+  /**
+   * 弹层从输入框向上长。压缩后多出收益、损失、累计三段，
+   * 高度会超过对话区，而 `.conversation-page` 是 overflow:hidden，
+   * 顶部就被窗口裁掉。这里按裁剪祖先的上沿封顶，正文在弹层内滚。
+   */
+  useEffect(() => {
+    const el = popRef.current;
+    if (!el) return;
+    const fit = () => {
+      const page = el.closest(".chat-page");
+      const limitTop = (page?.getBoundingClientRect().top ?? 0) + 8;
+      const available = Math.floor(el.getBoundingClientRect().bottom - limitTop);
+      if (available < 80) return;
+      const next = `${available}px`;
+      if (el.style.maxHeight !== next) el.style.maxHeight = next;
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    return () => window.removeEventListener("resize", fit);
+  }, [data, payoff, budget, compactMsg]);
+
   const total = data?.total ?? 0;
   const win = data?.window ?? 0;
   const percent = data?.percent ?? (win > 0 ? (total / win) * 100 : 0);
@@ -108,7 +130,7 @@ export function ContextPopover({ rt, notify, onClose }: {
   const biggest = shown[0];
 
   return (
-    <div className="ctx-pop" onClick={(e) => e.stopPropagation()}>
+    <div className="ctx-pop" ref={popRef} onClick={(e) => e.stopPropagation()}>
       <div className="ctx-pop-head">
         <b>上下文用量</b>
         <div className="ctx-pop-actions">
@@ -123,6 +145,7 @@ export function ContextPopover({ rt, notify, onClose }: {
         <p className="muted-text">{busy ? "读取中…" : "读不到上下文用量（运行时未就绪）"}</p>
       ) : (
         <>
+        <div className="ctx-pop-scroll">
           <div className="ctx-pop-total">
             <span className="ctx-pop-pct">{percent.toFixed(0)}%</span>
             <span className="ctx-pop-num">
@@ -335,6 +358,7 @@ export function ContextPopover({ rt, notify, onClose }: {
           <p className="ctx-pop-note">
             压缩保留：验收标准（原样）· 失败方向与原因 · 未决问题 · 结论出处。其余细节会被摘要替换。
           </p>
+        </div>
 
           <div className="ctx-pop-foot">
             {compactMsg && (
