@@ -13452,6 +13452,21 @@ export class PiRuntime {
   }
 
   /**
+   * 门禁专用：往会话里追加一条用户消息，不发给模型。
+   *
+   * 压缩的切分点按字符估算，保留最近 20000 token。真实短对话过不了这条线，
+   * 但「内容不够」和「调用没到达宿主」是两回事。这里只补估算体量，
+   * 真正的摘要仍由 compact() 调模型生成。
+   */
+  __debugAppendUser(text: string): { ok: true; chars: number } | { ok: false; error: string } {
+    const sm = this.session?.sessionManager as { appendMessage?: (message: unknown) => string } | undefined;
+    if (!sm?.appendMessage) return { ok: false, error: "会话未启动" };
+    const content = String(text ?? "");
+    sm.appendMessage({ role: "user", content, timestamp: Date.now() });
+    return { ok: true, chars: content.length };
+  }
+
+  /**
    * 压缩上下文。
    *
    * ## 为什么要传指令（而且是默认传）
