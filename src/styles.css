@@ -311,12 +311,46 @@ code { font-family: var(--mono); }
   box-shadow: 0 5px 12px #4d83ee33;
 }
 /*
- * 品牌在红绿灯正下方，不跟灯挤在同一行。
- * 大字是应用名，小字是界面品牌，对齐 WorkBuddy 的「名称 + 版本」两行。
+ * 品牌在红绿灯正下方，不跟灯挤在同一行（灯行只留折叠按钮）。
+ * 形态：透明底机器人 + 上面聆析、下面 cortex。
+ * 不套卡片、不描边、不留版本号。截图里的红框是标注，不是样式。
  */
-.brand-copy { padding: 2px 4px 14px; min-width: 0; }
-.brand-name { font-size: 16px; font-weight: 700; letter-spacing: -.3px; color: var(--text-strong); line-height: 1.2; }
-.brand-sub { font-size: 11px; color: var(--text-soft); margin-top: 2px; white-space: nowrap; font-weight: 500; }
+.brand-copy {
+  display: flex; align-items: center; gap: 8px;
+  margin: 0 2px 12px; padding: 0 2px;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+/*
+ * 只要机器人本身，不要应用图标那块蓝方底。
+ * 侧栏是浅灰，蓝块会跳出来；透明底的机器人贴着底色才自然。
+ */
+.brand-icon {
+  width: 34px; height: 34px; flex-shrink: 0;
+  display: grid; place-items: center;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
+}
+.brand-icon .cortex-avatar {
+  width: 34px; height: 34px; display: block;
+  object-fit: contain; border-radius: 0;
+  background: transparent;
+}
+.brand-text { min-width: 0; flex: 1; }
+.brand-name {
+  font-size: 15px; font-weight: 700; letter-spacing: -.2px;
+  color: var(--text-strong); line-height: 1.15;
+}
+.brand-sub {
+  font-size: 10px; color: var(--text-soft); margin-top: 1px;
+  white-space: nowrap; font-weight: 500; line-height: 1.2;
+  overflow: hidden; text-overflow: ellipsis;
+}
 .collapse-button { margin-left: auto; }
 /* 收起时只有 76px 宽，红绿灯(~70px)会盖住整行 —— 把按钮挪到灯下面 */
 .collapsed .brand-row { justify-content: center; padding-top: 36px; min-height: 0; }
