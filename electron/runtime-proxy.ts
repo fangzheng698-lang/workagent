@@ -60,12 +60,15 @@ export interface RuntimeLike {
 }
 
 /**
- * main.ts 全文 70+ 处旧式直调（prompt/abort/dispose/sessionBusy/…）。
- * 代理逐个实现等于复制接口；索引签名让旧代码零改动落到 call()。
+ * 索引签名只骗过 tsc，运行时并不会生成方法。
  *
- * 值类型 any：进程边界的一次性豁免，集中在这一行，注释说明原因
- * （调用面 70+ 方法逐个声明签名 = 复制 pi-runtime.ts 公共接口，
- * 之后每加一个方法都要改两处）。调用点仍受 tsc strict 其余约束。
+ * `runtime.compact()` 在类型上合法，代理对象上却是 undefined，
+ * 一点就抛 `runtime?.compact is not a function`。宿主方法一律走
+ * `runtime.call("方法名", ...参数)`。代理自己真正挂上的只有
+ * RuntimeLike 里那几个（call / alive / kill / conversationKey / …）。
+ *
+ * 值类型 any：进程边界的一次性豁免，集中在这一行。
+ * 调用点仍受 tsc strict 其余约束。
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type RuntimeHost = RuntimeLike & {

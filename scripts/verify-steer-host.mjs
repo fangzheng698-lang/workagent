@@ -122,12 +122,28 @@ const callForms = [
   ["插话发送 pi:steer", "steer", /runtime\.steer\(/],
   ["停止 pi:abort", "abort", /runtime\.abort\(/],
   ["主消息 prompt", "prompt", /runtime\.prompt\(/],
+  ["压缩 pi:compact", "compact", /runtime\??\.compact\(/],
+  ["会话树跳转 pi:navigate", "navigateTree", /runtime\??\.navigateTree\(/],
+  ["检查点列表", "listCheckpoints", /runtime\??\.listCheckpoints\(/],
+  ["回退 rewind", "rewind", /runtime\??\.rewind\(/],
+  ["记忆萃取", "runMemoryExtract", /runtime\??\.runMemoryExtract\(/],
+  ["终端命令", "runShell", /runtime\??\.runShell\(/],
+  ["多智能体", "runMultiAgentTask", /runtime\??\.runMultiAgentTask\(/],
+  ["安装审查", "auditInstall", /runtime\??\.auditInstall\(/],
+  ["MCP 安装", "installMcpServer", /runtime\??\.installMcpServer\(/],
+  ["MCP 探活", "probeMcp", /runtime\??\.probeMcp\(/],
+  ["MCP 试运行", "dryRunInstall", /runtime\??\.dryRunInstall\(/],
+  ["技能安装", "installSkillFrom", /runtime\??\.installSkillFrom\(/],
+  ["技能仓库扫描", "scanSkillRepo", /runtime\??\.scanSkillRepo\(/],
+  ["技能卸载", "uninstallSkill", /runtime\??\.uninstallSkill\(/],
+  ["技能重扫", "reloadSkills", /runtime\??\.reloadSkills\(/],
 ];
 for (const [label, method, direct] of callForms) {
   check(`${label} 走代理 call 形式`, () => {
     if (dynamicProxy) return "（Proxy 动态转发，直调合法）";
     assert(!direct.test(mainSrc), `仍存在直调 ${direct}；代理对象上没有该方法`);
-    const pure = new RegExp(`runtime\\.call\\s*(?:<[^>]*>)?\\s*\\(\\s*"${method}"`);
+    /* 泛型参数里可以再嵌 <>，不能用 [^>]*。类型实参不含引号和括号。 */
+    const pure = new RegExp(`runtime\\??\\.call\\s*(?:<[^("]*>)?\\s*\\(\\s*"${method}"`);
     const compat = new RegExp(`callRuntime\\s*(?:<[^>]*>)?\\s*\\(\\s*[^,]+,\\s*"${method}"`);
     assert(pure.test(mainSrc) || compat.test(mainSrc),
       `未找到 call("${method}") 或 callRuntime(rt, "${method}")`);
@@ -160,6 +176,35 @@ check("三处 RuntimeEvent 镜像都含 queue-update", () => {
   for (const f of ["electron/pi-runtime.ts", "src/bridge.ts", "src/pi/runtime.ts"]) {
     assert(src(f).includes('"queue-update"'), `${f} 缺 queue-update`);
   }
+});
+
+/**
+ * 上面的名单是已知漏网。这里再扫一遍全文：代理没挂上的方法，
+ * 只要还写成 runtime.xxx()，运行时就是 is not a function。
+ * 注释已被 strip 掉，字符串字面量里的 runtime. 不算调用。
+ */
+check("主进程不再直调代理上不存在的方法", () => {
+  if (dynamicProxy) return "（Proxy 动态转发，直调合法）";
+  const proxyOwn = new Set([
+    "call", "alive", "kill", "conversationKey", "currentConversationId",
+    "onExit", "crashHost", "inflight", "setEventSink",
+    "workspace", "modelName", "hasSession", "currentTrust",
+  ]);
+  const bad = [];
+  const re = /runtime\??\.([A-Za-z_][A-Za-z0-9_]*)\s*\(/g;
+  for (const line of mainSrc.split("\n")) {
+    let m;
+    while ((m = re.exec(line))) {
+      if (!proxyOwn.has(m[1])) bad.push(m[1]);
+    }
+  }
+  assert(bad.length === 0, `仍在直调：${[...new Set(bad)].join(", ")}`);
+});
+
+check("主进程产物的压缩走 call（不是 runtime?.compact）", () => {
+  const built = raw("dist-electron/main.js");
+  assert(built.includes('call("compact"'), "dist-electron/main.js 未含 call(\"compact\")，需重新编译主进程");
+  assert(!/runtime\?\.compact\(/.test(built), "产物里仍是 runtime?.compact()，界面压缩还会报 is not a function");
 });
 
 check("主进程产物含插话撤回与 queue-update（产物不陈旧）", () => {

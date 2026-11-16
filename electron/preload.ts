@@ -326,6 +326,8 @@ contextBridge.exposeInMainWorld("cerebro", {
   e2eGateAwait: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate-await", req),
   /** 测试环境才可用：把当前 runtime 标成真在跑（验证 Script aborted 保护）。 */
   e2eHoldExecution: (on: boolean) => ipcRenderer.invoke("cerebro:e2e-hold-execution", on),
+  /** 测试环境才可用：追加用户消息，不发给模型。给压缩门禁补估算体量。 */
+  e2eAppendUser: (text: string) => ipcRenderer.invoke("cerebro:e2e-append-user", text),
   e2eHostCount: () => ipcRenderer.invoke("cerebro:e2e-host-count"),
   e2eCrashHost: () => ipcRenderer.invoke("cerebro:e2e-crash-host"),
   /** 测试环境才可用：把技能挂到当前专家，并通知专家页。 */

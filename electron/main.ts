@@ -2377,7 +2377,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle("pi:compact", async (_e, instructions?: string) => {
     try {
-      await runtime?.compact(instructions);
+      await runtime?.call("compact", instructions);
       return { ok: true as const };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
@@ -2447,7 +2447,7 @@ app.whenReady().then(async () => {
 
   ipcMain.handle("pi:navigate", async (_e, entryId: string) => {
     try {
-      await runtime?.navigateTree(entryId);
+      await runtime?.call("navigateTree", entryId);
       return { ok: true as const };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
@@ -2529,7 +2529,7 @@ app.whenReady().then(async () => {
   ipcMain.handle("cerebro:checkpoints", async () => {
     if (!runtime) return { ok: false, error: "运行时未启动", items: [] };
     try {
-      return { ok: true, items: await runtime.listCheckpoints() };
+      return { ok: true, items: await runtime.call("listCheckpoints") };
     } catch (e) {
       return { ok: false, error: (e as Error).message, items: [] };
     }
@@ -2553,7 +2553,7 @@ app.whenReady().then(async () => {
        */
       const scope = req.scope === "code" || req.scope === "conversation" ? req.scope : "both";
       try {
-        return await runtime.rewind(req.entryId, scope, req.codeId);
+        return await runtime.call("rewind", req.entryId, scope, req.codeId);
       } catch (e) {
         return { ok: false, reason: (e as Error).message };
       }
@@ -2579,13 +2579,13 @@ app.whenReady().then(async () => {
       if (!runtime) return { ok: false, reason: "运行时未启动" };
       const fsMod = await import("node:fs");
       try {
-        const id = runtime.__debugBeginCheckpoint(req.prompt);
+        const id = await runtime.call("__debugBeginCheckpoint", req.prompt);
         for (const w of req.writes) {
           /* 与 tool_call 钩子里完全相同的调用顺序：先快照，再写 */
-          runtime.__debugSnapshotForTool(w.tool, { path: w.path });
+          await runtime.call("__debugSnapshotForTool", w.tool, { path: w.path });
           if (typeof w.content === "string") fsMod.writeFileSync(w.path, w.content);
         }
-        return { ok: true, checkpointId: id, current: runtime.__debugCheckpointCurrent() };
+        return { ok: true, checkpointId: id, current: await runtime.call("__debugCheckpointCurrent") };
       } catch (e) {
         return { ok: false, reason: (e as Error).message };
       }
@@ -2672,7 +2672,7 @@ app.whenReady().then(async () => {
       if (process.env.CEREBRO_E2E !== "1") return { ok: false, reason: "非测试环境" };
       if (!runtime) return { ok: false, reason: "运行时未启动" };
       try {
-        const r = await runtime.__debugGate(req.tool, req.args);
+        const r = await runtime.call<{ outcome: string; reason: string }>("__debugGate", req.tool, req.args);
         return { ok: true, ...r };
       } catch (e) {
         return { ok: false, reason: (e as Error).message };
@@ -2845,7 +2845,7 @@ app.whenReady().then(async () => {
   ipcMain.handle("cerebro:memory:extract", async (_e, payload?: { turnText?: string }) => {
     if (!runtime) return { applied: 0, skipped: 0 };
     if (typeof payload?.turnText === "string") await runtime.call("noteTurnText", payload.turnText);
-    return await runtime.runMemoryExtract(true);
+    return await runtime.call("runMemoryExtract", true);
   });
 
   /** 自动萃取开关：落盘 + 即时生效。 */
@@ -3176,7 +3176,7 @@ app.whenReady().then(async () => {
   ipcMain.handle("cerebro:context:proactive:idle", async (_e, payload: { ms: number | null }) => {
     if (!runtime) return { ok: false as const, error: "运行时未启动" };
     try {
-      await runtime.setIdleBeforeTurn(typeof payload?.ms === "number" ? payload.ms : null);
+      await runtime.call("setIdleBeforeTurn", typeof payload?.ms === "number" ? payload.ms : null);
       return { ok: true as const, info: await runtime.call("proactiveCompactInfo") };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
@@ -3315,7 +3315,7 @@ app.whenReady().then(async () => {
        * 模型上下文**的语义。逐个白名单传递，避免将来新增选项时被前端
        * 顺手改掉一个本不该由它决定的开关。
        */
-      return { ok: true as const, ...(await runtime?.runShell(command, { noEscalate: opts?.noEscalate === true })) };
+      return { ok: true as const, ...(await runtime?.call<Record<string, unknown>>("runShell", command, { noEscalate: opts?.noEscalate === true })) };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
@@ -3374,7 +3374,7 @@ app.whenReady().then(async () => {
       return { ok: false, summary: "", topology: null, details: [], unfinished: [], messageCount: 0, error: "Pi Runtime 未启动" };
     }
     try {
-      return await runtime.runMultiAgentTask(req);
+      return await runtime.call("runMultiAgentTask", req);
     } catch (e) {
       return {
         ok: false, summary: "", topology: null, details: [], unfinished: [], messageCount: 0,
@@ -3548,8 +3548,8 @@ app.whenReady().then(async () => {
       if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, reason: "非测试环境" };
       if (!runtime) return { ok: false as const, reason: "运行时未启动" };
       try {
-        const r = await runtime.__debugGateAwait(req.tool, req.args);
-        return { ok: true as const, ...r, mandates: runtime.__debugMandateCount() };
+        const r = await runtime.call<Record<string, unknown>>("__debugGateAwait", req.tool, req.args);
+        return { ok: true as const, ...r, mandates: await runtime.call("__debugMandateCount") };
       } catch (e) {
         return { ok: false as const, reason: (e as Error).message };
       }
@@ -3575,6 +3575,12 @@ app.whenReady().then(async () => {
       sessions: sessionHosts.size,
       shared: sharedSessionProc != null,
     };
+  });
+
+  ipcMain.handle("cerebro:e2e-append-user", async (_e, text: string) => {
+    if (process.env.CEREBRO_E2E !== "1") return { ok: false as const, error: "非测试环境" };
+    if (!runtime) return { ok: false as const, error: "运行时未启动" };
+    return await runtime.call("__debugAppendUser", String(text ?? ""));
   });
 
   ipcMain.handle("cerebro:e2e-hold-execution", async (_e, on: boolean) => {
@@ -3637,16 +3643,27 @@ app.whenReady().then(async () => {
     name: string; scriptPath?: string; packageSpec?: string;
   }) => {
     try {
-      return await runtime?.auditInstall(req) ?? { verdict: "blocked" as const, findings: [], capabilities: { network: [], filesystem: false, shell: false, credentials: false }, secureCredStore: false };
+      return await runtime?.call("auditInstall", req) ?? { verdict: "blocked" as const, findings: [], capabilities: { network: [], filesystem: false, shell: false, credentials: false }, secureCredStore: false };
     } catch (e) {
       return { verdict: "blocked" as const, findings: [{ rule: "internal", severity: "block" as const, message: (e as Error).message }], capabilities: { network: [], filesystem: false, shell: false, credentials: false }, secureCredStore: false };
     }
   });
 
   /** 安装 MCP 服务器（含 npx 预热、真实握手探活、写 mcp.json）。 */
-  ipcMain.handle("cerebro:mcp:install", async (_e, req: Parameters<NonNullable<typeof runtime>["installMcpServer"]>[0]) => {
+  ipcMain.handle("cerebro:mcp:install", async (_e, req: {
+    name: string;
+    source: "npx" | "script";
+    packageSpec?: string;
+    scriptPath?: string;
+    args?: string[];
+    description?: string;
+    requiredEnv?: string[];
+    confirmed?: boolean;
+    skipDryRun?: boolean;
+    trust?: "partial" | "full";
+  }) => {
     try {
-      return await runtime?.installMcpServer(req) ?? { ok: false, error: "运行时未启动" };
+      return await runtime?.call("installMcpServer", req) ?? { ok: false, error: "运行时未启动" };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
@@ -3667,7 +3684,7 @@ app.whenReady().then(async () => {
     owner?: string; requiredEnv?: string[];
   }) => {
     try {
-      return await runtime?.probeMcp(req) ?? { ok: false, tools: [], error: "运行时未启动" };
+      return await runtime?.call("probeMcp", req) ?? { ok: false, tools: [], error: "运行时未启动" };
     } catch (e) {
       return { ok: false, tools: [], error: (e as Error).message, stage: "spawn" as const };
     }
@@ -3679,7 +3696,7 @@ app.whenReady().then(async () => {
     owner?: string; requiredEnv?: string[]; timeoutMs?: number;
   }) => {
     try {
-      return await runtime?.dryRunInstall(req) ?? { ok: false, started: false, accesses: [], divergence: { sensitivePaths: [], internalHosts: [], spawned: [] }, exitCode: null, stderrTail: "", elapsedMs: 0, error: "运行时未启动" };
+      return await runtime?.call("dryRunInstall", req) ?? { ok: false, started: false, accesses: [], divergence: { sensitivePaths: [], internalHosts: [], spawned: [] }, exitCode: null, stderrTail: "", elapsedMs: 0, error: "运行时未启动" };
     } catch (e) {
       return { ok: false, started: false, accesses: [], divergence: { sensitivePaths: [], internalHosts: [], spawned: [] }, exitCode: null, stderrTail: "", elapsedMs: 0, error: (e as Error).message };
     }
@@ -3707,7 +3724,7 @@ app.whenReady().then(async () => {
     confirmed?: boolean; trust?: "partial" | "full";
   }) => {
     try {
-      return await runtime?.installSkillFrom(req) ?? { ok: false, error: "运行时未启动" };
+      return await runtime?.call("installSkillFrom", req) ?? { ok: false, error: "运行时未启动" };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
@@ -3716,7 +3733,7 @@ app.whenReady().then(async () => {
   /** 扫描技能仓库（克隆 → 找技能 → 逐个审查，不安装）。 */
   ipcMain.handle("cerebro:skill:scan", async (_e, repoUrl: string) => {
     try {
-      return await runtime?.scanSkillRepo(repoUrl) ?? { ok: false, error: "运行时未启动", skills: [] };
+      return await runtime?.call("scanSkillRepo", repoUrl) ?? { ok: false, error: "运行时未启动", skills: [] };
     } catch (e) {
       return { ok: false, error: (e as Error).message, skills: [] };
     }
@@ -3754,7 +3771,7 @@ app.whenReady().then(async () => {
   /** 卸载技能。 */
   ipcMain.handle("cerebro:skill:uninstall", async (_e, name: string, file?: string) => {
     try {
-      return await runtime?.uninstallSkill(name, file) ?? { ok: false, error: "运行时未启动" };
+      return await runtime?.call("uninstallSkill", name, file) ?? { ok: false, error: "运行时未启动" };
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
@@ -3971,7 +3988,7 @@ app.whenReady().then(async () => {
        * 渗透智能体拿到的是编码域的技能清单，且界面显示"已切换"。
        * await 之后返回的是**重扫完的真实状态**，前端拿到的即所见。
        */
-      await runtime?.reloadSkills();
+      await runtime?.call("reloadSkills");
       return { ok: true as const, ...applied, ...((await runtime?.call("skillFilterInfo")) ?? {}) };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
@@ -3998,7 +4015,7 @@ app.whenReady().then(async () => {
   ipcMain.handle("cerebro:skills:domains", async (_e, domains: string[]) => {
     try {
       await runtime?.call("setSkillDomains", domains);
-      await runtime?.reloadSkills();
+      await runtime?.call("reloadSkills");
       return { ok: true as const, skillDomains: domains };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
