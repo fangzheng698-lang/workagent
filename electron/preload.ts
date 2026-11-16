@@ -18,6 +18,21 @@ contextBridge.exposeInMainWorld("cerebro", {
   chooseDirectory: (opts?: { title?: string }): Promise<string | null> =>
     ipcRenderer.invoke("dialog:choose-directory", opts),
   openPath: (p: string): Promise<void> => ipcRenderer.invoke("shell:open-path", p),
+  workspaceChanges: () => ipcRenderer.invoke("cerebro:workspace-changes"),
+  openPreviewWindow: (p: string) => ipcRenderer.invoke("cerebro:open-preview-window", p),
+  panelTerminalStart: () => ipcRenderer.invoke("cerebro:panel-terminal:start"),
+  panelTerminalWrite: (text: string) => ipcRenderer.invoke("cerebro:panel-terminal:write", text),
+  panelTerminalStop: () => ipcRenderer.invoke("cerebro:panel-terminal:stop"),
+  onPanelTerminal: (fn: (msg: { stream?: "out" | "err"; text?: string; code?: number | null; kind: "data" | "exit" }) => void) => {
+    const onData = (_e: unknown, payload: { stream: "out" | "err"; text: string }) => fn({ ...payload, kind: "data" });
+    const onExit = (_e: unknown, payload: { code: number | null }) => fn({ ...payload, kind: "exit" });
+    ipcRenderer.on("cerebro:panel-terminal:data", onData);
+    ipcRenderer.on("cerebro:panel-terminal:exit", onExit);
+    return () => {
+      ipcRenderer.removeListener("cerebro:panel-terminal:data", onData);
+      ipcRenderer.removeListener("cerebro:panel-terminal:exit", onExit);
+    };
+  },
 
   identity: () => ipcRenderer.invoke("cerebro:identity"),
 

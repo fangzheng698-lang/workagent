@@ -1,5 +1,5 @@
 import { app, BrowserWindow, ipcMain, dialog, shell, screen, utilityProcess, type UtilityProcess } from "electron";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import * as crypto from "node:crypto";
@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { loadLoginShellEnv } from "./core/shell-env.js";
 import { CEREBRO_WORKSPACE } from "./core/workspace.js";
 import { applyContextReferences } from "./core/context-reference.js";
+import { captureWorkspaceChanges } from "./core/workspace-changes.js";
 import { sanitizeStore } from "./core/project-model.js";
 
 /**
@@ -637,6 +638,8 @@ function takeParked(conversationId: string, projectId?: string): RuntimeHost | u
   return rt;
 }
 let win: BrowserWindow | null = null;
+/** 从右侧栏「在新窗口打开」拉起的文件预览窗。关掉主窗时一起关，不留孤儿。 */
+const previewWindows = new Set<BrowserWindow>();
 let settings: Settings = DEFAULT_SETTINGS;
 
 /**
@@ -927,6 +930,11 @@ async function applyPreset(
   return { activeTools, trust, persona: preset.persona, skillDomains: preset.domains ?? [] };
 }
 
+function previewWindowUrl(query: string): string {
+  if (process.env.CEREBRO_DEV_SERVER === "1") return `http://127.0.0.1:5173/?${query}`;
+  return `file://${encodeURI(path.join(__dirname, "../dist2/index.html"))}?${query}`;
+}
+
 function createWindow() {
   // 受限宿主（CI / 某些沙箱）里 Chromium 的子进程沙箱会 init 失败，
   // 表现为 GPU/network service 反复崩溃。这是环境限制，不是应用缺陷。
@@ -1048,6 +1056,10 @@ function createWindow() {
 
   win.on("closed", () => {
     win = null;
+    for (const extra of previewWindows) {
+      if (!extra.isDestroyed()) extra.close();
+    }
+    previewWindows.clear();
   });
 
   /**
@@ -1559,6 +1571,56 @@ app.whenReady().then(async () => {
    * 绝对路径必须在某条允许的工作区内（与 runtime.workspace 同源校验），
    * 大小上限 512KB —— 超限拒绝并提示用编辑器打开。
    */
+  /**
+   * 右侧栏「查看变更」。
+   *
+   * 直接问 git，不读上一轮缓存：用户点开时要看到现在的工作区，
+   * 不是上一轮结束时的快照。非 git 目录返回 null，界面说明原因。
+   */
+  ipcMain.handle("cerebro:workspace-changes", async () => {
+    const workspace = runtime?.workspace;
+    if (!workspace) return { ok: false as const, error: "还没有工作区" };
+    const snap = await captureWorkspaceChanges(workspace);
+    return { ok: true as const, workspace, changes: snap };
+  });
+
+  /**
+   * 右侧栏「在新窗口打开」。
+   *
+   * 只开文件预览，不复制会话、审批和运行时。主窗口仍是唯一对话窗。
+   * 相对路径按当前工作区解析；工作区外的文件不在新窗口里读。
+   */
+  ipcMain.handle("cerebro:open-preview-window", async (_e, target: string) => {
+    const workspace = runtime?.workspace;
+    if (!workspace) return { ok: false as const, error: "还没有工作区，无法在新窗口打开" };
+    const raw = String(target ?? "").trim();
+    if (!raw) return { ok: false as const, error: "没有要打开的文件" };
+    const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(workspace, raw);
+    if (!abs.startsWith(path.resolve(workspace) + path.sep) && abs !== path.resolve(workspace)) {
+      return { ok: false as const, error: "这个文件不在当前工作区" };
+    }
+    const extra = new BrowserWindow({
+      width: 920,
+      height: 720,
+      minWidth: 640,
+      minHeight: 420,
+      title: path.basename(abs),
+      backgroundColor: "#ffffff",
+      parent: win ?? undefined,
+      webPreferences: {
+        preload: path.join(__dirname, "preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    previewWindows.add(extra);
+    extra.on("closed", () => previewWindows.delete(extra));
+    const query = `previewFile=${encodeURIComponent(abs)}`;
+    await extra.loadURL(previewWindowUrl(query));
+    return { ok: true as const, path: abs };
+  });
+
   ipcMain.handle("cerebro:file-read", async (_e, target: string) => {
     try {
       const workspace = runtime?.workspace;
@@ -3138,6 +3200,60 @@ app.whenReady().then(async () => {
    * 注意：**不**经过信任级别的模型侧阻断 —— 这是用户的知情操作，
    * 不是模型自主决定。边界仍由 cwd（会话目录）+ 超时保证。
    */
+  /**
+   * 右侧栏终端。
+   *
+   * 一条交互式 shell，工作目录锁在当前工作区。不是另一套审批通道：
+   * 用户在栏里自己敲的命令，结果只画在这一栏，不进模型上下文。
+   * 关掉标签就杀掉进程，不留后台 shell。
+   */
+  const panelTerms = new Map<number, { child: ChildProcessWithoutNullStreams; cwd: string }>();
+  ipcMain.handle("cerebro:panel-terminal:start", (e) => {
+    const workspace = runtime?.workspace;
+    if (!workspace) return { ok: false as const, error: "还没有工作区，终端无法启动" };
+    const id = e.sender.id;
+    const prev = panelTerms.get(id);
+    if (prev && prev.child.exitCode === null && !prev.child.killed) {
+      return { ok: true as const, cwd: prev.cwd, reused: true };
+    }
+    const shellBin = process.env.SHELL || "/bin/zsh";
+    const child = spawn(shellBin, ["-il"], {
+      cwd: workspace,
+      env: { ...process.env, TERM: "xterm-256color" },
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const send = (stream: "out" | "err", chunk: Buffer) => {
+      if (e.sender.isDestroyed()) return;
+      e.sender.send("cerebro:panel-terminal:data", { stream, text: chunk.toString("utf8") });
+    };
+    child.stdout.on("data", (chunk: Buffer) => send("out", chunk));
+    child.stderr.on("data", (chunk: Buffer) => send("err", chunk));
+    child.on("exit", (code) => {
+      panelTerms.delete(id);
+      if (!e.sender.isDestroyed()) {
+        e.sender.send("cerebro:panel-terminal:exit", { code });
+      }
+    });
+    panelTerms.set(id, { child, cwd: workspace });
+    return { ok: true as const, cwd: workspace, reused: false };
+  });
+  ipcMain.handle("cerebro:panel-terminal:write", (e, text: string) => {
+    const term = panelTerms.get(e.sender.id);
+    if (!term || term.child.killed || term.child.stdin.destroyed) {
+      return { ok: false as const, error: "终端还没启动" };
+    }
+    term.child.stdin.write(String(text ?? ""));
+    return { ok: true as const };
+  });
+  ipcMain.handle("cerebro:panel-terminal:stop", (e) => {
+    const term = panelTerms.get(e.sender.id);
+    if (term) {
+      term.child.kill("SIGTERM");
+      panelTerms.delete(e.sender.id);
+    }
+    return { ok: true as const };
+  });
+
   ipcMain.handle("cerebro:shell", async (_e, command: string, opts?: { noEscalate?: boolean }) => {
     try {
       /**

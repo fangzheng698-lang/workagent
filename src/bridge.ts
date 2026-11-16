@@ -1011,6 +1011,22 @@ export interface CerebroBridge {
   browserSecretInput(payload: { id: string; value: string | null }): Promise<{ ok: boolean }>;
 
   fileRead(p: string): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }>;
+  workspaceChanges(): Promise<{
+    ok: boolean;
+    workspace?: string;
+    error?: string;
+    changes?: {
+      files: Array<{ path: string; status: string; added: number; removed: number }>;
+      totalAdded: number;
+      totalRemoved: number;
+      hasUntracked: boolean;
+    } | null;
+  }>;
+  openPreviewWindow(p: string): Promise<{ ok: boolean; path?: string; error?: string }>;
+  panelTerminalStart(): Promise<{ ok: boolean; cwd?: string; reused?: boolean; error?: string }>;
+  panelTerminalWrite(text: string): Promise<{ ok: boolean; error?: string }>;
+  panelTerminalStop(): Promise<{ ok: boolean }>;
+  onPanelTerminal(fn: (msg: { stream?: "out" | "err"; text?: string; code?: number | null; kind: "data" | "exit" }) => void): () => void;
 
   /* ── 定时任务 ── */
   schedulesList(): Promise<Array<{ id: string; name: string; prompt: string; tenantId: string; conversationId: string; trigger: { kind: string; at?: string; hour?: number; minute?: number; minutes?: number }; enabled: boolean; lastRunAt?: string; lastResult?: string; createdAt: string }>>;
