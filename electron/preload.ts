@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   chooseDirectory: (opts?: { title?: string }): Promise<string | null> =>
     ipcRenderer.invoke("dialog:choose-directory", opts),
   openPath: (p: string): Promise<void> => ipcRenderer.invoke("shell:open-path", p),
+  revealPath: (p: string): Promise<void> => ipcRenderer.invoke("shell:reveal-path", p),
   workspaceChanges: () => ipcRenderer.invoke("cerebro:workspace-changes"),
   openPreviewWindow: (p: string) => ipcRenderer.invoke("cerebro:open-preview-window", p),
   panelTerminalStart: () => ipcRenderer.invoke("cerebro:panel-terminal:start"),
@@ -155,6 +156,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   memoryCuration: () => ipcRenderer.invoke("cerebro:memory:curation"),
 
   /* ── 内嵌浏览器面板（ADR-0011）── */
+  browserCapability: () => ipcRenderer.invoke("cerebro:browser:capability"),
   browserState: (threadId: string) => ipcRenderer.invoke("cerebro:browser:state", threadId),
   browserOpen: (payload: { threadId: string; url: string }) =>
     ipcRenderer.invoke("cerebro:browser:open", payload),

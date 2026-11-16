@@ -9,7 +9,7 @@ import {
 import type { Page } from "./data";
 import type { AgentPreset } from "./bridge";
 import { usePiRuntime } from "./usePiRuntime";
-import { ConvInfoPanel, ExpertInfoPanel, SpaceSection } from "./InspectorPanels";
+import { ConvInfoPanel, ExpertInfoPanel } from "./InspectorPanels";
 import { BrowserPanel } from "./BrowserPanel";
 import { LivePreview } from "./LivePreview";
 import { FileViewer } from "./FileViewer";
@@ -1528,13 +1528,11 @@ export default function App() {
               <ChangesPanel active onOpenFile={openFileInPanel} />
             </div>
           ) : inspectorTab === "conv" ? (
-            <ConvInfoPanel rt={rt} />
+            <ConvInfoPanel rt={rt} onOpenFile={openFileInPanel} />
           ) : (
             <ExpertInfoPanel rt={rt} notify={notify} />
           )}
 
-          {/* 空间管理：两个 tab 都需要的常驻信息，不随 tab 切换消失 */}
-          <SpaceSection rt={rt} />
         </aside>
       )}
 

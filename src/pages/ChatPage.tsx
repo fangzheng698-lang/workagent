@@ -2684,6 +2684,7 @@ export default function ChatPage({
                     onDisclosureChange={setDisclosure}
                     actions={turnActions(turnSeen, turnTotal)}
                     density={rt.density}
+                    onOpenFile={onOpenFile}
                   />
                 );
               })}

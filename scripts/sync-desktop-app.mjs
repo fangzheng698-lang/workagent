@@ -64,7 +64,17 @@ const diffDir = (name) => {
   const src = snapshot(path.join(REPO, name));
   const dst = snapshot(path.join(APP_ROOT, name));
   const missing = [...src.keys()].filter((k) => !dst.has(k));
-  const stale = [...src.keys()].filter((k) => dst.has(k) && dst.get(k).size !== src.get(k).size);
+  /*
+   * 大小相同不等于内容相同。vite 产物经常体积不变、内容已换，
+   * 只比 size 会把新界面留在仓库里，桌面 App 仍跑旧代码。
+   */
+  const stale = [...src.keys()].filter((k) => {
+    if (!dst.has(k)) return false;
+    if (dst.get(k).size !== src.get(k).size) return true;
+    const a = fs.readFileSync(path.join(REPO, name, k));
+    const b = fs.readFileSync(path.join(APP_ROOT, name, k));
+    return !a.equals(b);
+  });
   const extra = [...dst.keys()].filter((k) => !src.has(k));
   return { name, srcCount: src.size, dstCount: dst.size, missing, stale, extra };
 };

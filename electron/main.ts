@@ -124,7 +124,7 @@ import {
   type GuardProbeResult,
   type TraceRecord,
 } from "./pi-runtime.js";
-import { initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
+import { browserCapabilityProbe, initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
 import { spawnSessionHost } from "./session-spawn.js";
 import { type RuntimeLike, type RuntimeHost } from "./runtime-proxy.js";
 
@@ -1566,6 +1566,22 @@ app.whenReady().then(async () => {
     await shell.openPath(target);
   });
 
+  /** 在访达中选中这个文件。目录则直接打开。 */
+  ipcMain.handle("shell:reveal-path", async (_e, target: string) => {
+    const abs = path.resolve(String(target ?? ""));
+    if (!abs || abs === path.parse(abs).root) return;
+    try {
+      const stat = await fs.promises.stat(abs);
+      if (stat.isDirectory()) {
+        await shell.openPath(abs);
+        return;
+      }
+    } catch {
+      /* 文件已不在，仍尝试定位，让系统给出找不到的反馈 */
+    }
+    shell.showItemInFolder(abs);
+  });
+
   /**
    * 读文件文本（右侧文件查看器用）。
    * 绝对路径必须在某条允许的工作区内（与 runtime.workspace 同源校验），
@@ -1628,7 +1644,23 @@ app.whenReady().then(async () => {
       // 相对路径（diff 里的 b/src/x.ts）按 workspace 解析；绝对路径原样
       const raw = String(target ?? "");
       const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(workspace, raw);
-      if (!abs.startsWith(path.resolve(workspace) + path.sep)) {
+      const root = path.resolve(workspace);
+      if (abs !== root && !abs.startsWith(root + path.sep)) {
+        /**
+         * 对话里打开过的桌面文件不在会话目录里。
+         * 只读预览走 runtime.readFile：它只放行本会话打开过或项目关联的目录。
+         */
+        const external = runtime
+          ? await runtime.call<{ ok: true; path: string; content: string } | { ok: false; error: string }>("readFile", abs)
+          : null;
+        if (external?.ok) {
+          return {
+            ok: true as const,
+            text: external.content,
+            lines: external.content.split("\n").length,
+            path: external.path,
+          };
+        }
         return { ok: false as const, error: "path outside workspace" };
       }
       const stat = await fs.promises.stat(abs);
@@ -2460,6 +2492,26 @@ app.whenReady().then(async () => {
     const r = await runtime?.call<{ ok: boolean; file?: string }>("exportTrajectory");
     if (r && r.ok && r.file) shell.showItemInFolder(r.file);
     return r ?? { ok: false as const, error: "运行时未启动" };
+  });
+
+  /**
+   * 浏览器能力分两边看。
+   * 主进程回答「窗口内浏览器宿主在不在」。
+   * 会话进程回答「模型此刻能不能看见 cortex_* 工具」。
+   * 两边不能互相代替：宿主在主进程，工具注册在会话进程。
+   */
+  ipcMain.handle("cerebro:browser:capability", async () => {
+    const main = browserCapabilityProbe();
+    const session = await runtime?.call<ReturnType<typeof browserCapabilityProbe>>("browserCapability").catch((err: Error) => ({
+      process: "session-host" as const,
+      inAppHost: false,
+      inAppReason: err.message,
+      externalConstructable: false,
+      externalReason: err.message,
+      toolNames: [] as string[],
+      activeToolNames: [] as string[],
+    }));
+    return { main, session: session ?? null };
   });
 
   ipcMain.handle("cerebro:snapshot", async (): Promise<RuntimeSnapshot | null> => {

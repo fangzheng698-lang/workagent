@@ -181,6 +181,45 @@ function addAbsolute(out: Set<string>, raw: string, workspace: string): void {
   }
 }
 
+/**
+ * bash 里的工作目录。
+ *
+ * 相对路径不能一律拼到会话目录。命令先 `cd` 到桌面项目时，
+ * `scripts/supervisor.py` 在那个项目里，不在会话目录里。
+ */
+export function commandCwd(arg?: string): string {
+  if (!arg) return "";
+  let text = arg;
+  try {
+    const parsed = JSON.parse(arg) as { command?: unknown; cwd?: unknown };
+    if (typeof parsed.cwd === "string" && parsed.cwd.startsWith("/")) {
+      return parsed.cwd.replace(/\/+$/, "");
+    }
+    if (typeof parsed.command === "string") text = parsed.command;
+  } catch {
+    /* 不是 JSON，就在原文里找 cd */
+  }
+  const match = text.match(/(?:^|[;&|]\s*)cd\s+(?:"([^"]+)"|'([^']+)'|(\/[^\s;|&]+))/);
+  return (match?.[1] || match?.[2] || match?.[3] || "").replace(/\/+$/, "");
+}
+
+/**
+ * 侧栏要点开的文件必须是绝对路径。
+ *
+ * 有命令工作目录时，相对路径拼到那里；否则才拼会话目录。
+ * 没有扩展名的目录名不是可预览文件。
+ */
+export function absoluteOutputPath(raw: string, workspace: string, cwd = ""): string | null {
+  const value = raw.trim().replace(/\\/g, "/");
+  if (!value || value === "." || value === "*" || value.endsWith("/")) return null;
+  const base = value.split("/").pop() || "";
+  if (!base || base === "*" || base.startsWith(".") || !/[.]/.test(base)) return null;
+  if (value.startsWith("/")) return value;
+  const root = (cwd || workspace).replace(/\/+$/, "");
+  if (!root) return null;
+  return `${root}/${value.replace(/^\.\//, "")}`;
+}
+
 /** 本轮写过或改过的相对路径。读文件不算。 */
 export function touchedPaths(sources: TouchSource[], workspace: string): string[] {
   const out = new Set<string>();

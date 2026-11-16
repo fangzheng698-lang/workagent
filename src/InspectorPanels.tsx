@@ -7,11 +7,12 @@
  *              （filetree）/ 日记（trace 活动记录）/ 技能 / 工具
  */
 import { useEffect, useMemo, useState } from "react";
-import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, HardDrive, RefreshCw, Search, ChevronDown, ChevronRight } from "lucide-react";
+import { Brain, FolderTree, Save, Sparkles, Wrench, FileText, Search, ChevronDown, ChevronRight, Clock, Coins, FolderOpen, Eye, RefreshCw } from "lucide-react";
 import { CortexAvatar } from "./CortexAvatar";
 import { fmtDuration } from "./components";
 import type { Runtime } from "./usePiRuntime";
-import type { WorkspaceStats, MemoryInfo, CurationItem, TrajectoryDeepView } from "./bridge";
+import { absoluteOutputPath, commandCwd, externalTouchedPaths, touchedPaths } from "./session-files";
+import type { MemoryInfo, CurationItem, TrajectoryDeepView } from "./bridge";
 import { aggregateUsage, metricsOf, pct, type UsageItem } from "./usage-metrics";
 import { SessionFiles } from "./SessionFiles";
 
@@ -24,10 +25,13 @@ function fmtTokens(n: number): string {
 
 /* ══════════════ 对话信息 ══════════════ */
 
-export function ConvInfoPanel({ rt }: { rt: Runtime }) {
+export function ConvInfoPanel({ rt, onOpenFile }: { rt: Runtime; onOpenFile?: (path: string) => void }) {
   const userMsgs = rt.blocks.filter((b) => b.kind === "user");
   const toolCalls = rt.blocks.filter((b) => b.kind === "tool" && b.call);
   const toolOk = toolCalls.filter((b) => b.call!.phase === "ok" && !b.call!.blocked).length;
+  const [stepsOpen, setStepsOpen] = useState(true);
+  const [filesOpen, setFilesOpen] = useState(true);
+  const [chainOpen, setChainOpen] = useState(false);
   const firstUser = userMsgs[0]?.text ?? "";
   const topic = firstUser ? (firstUser.length > 42 ? `${firstUser.slice(0, 42)}…` : firstUser) : "";
 
@@ -149,45 +153,80 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
     return out;
   }, [rt.trajectory, rt.blocks, rt.streaming]);
 
+  const durationMs = toolCalls.reduce((n, b) => n + (b.call!.durationMs ?? 0), 0);
+  const tokens = rt.snapshot?.stats?.tokens.total;
+  /**
+   * 只收这一轮真正写出的文件。
+   *
+   * 工具参数里扫出来的 `.git`、`*`、`bin` 是命令碎片，不是产出。
+   * 有明确 file 字段的优先；没有时只认写工具参数里的真实路径。
+   */
+  const outputs = useMemo(() => {
+    const named = new Map<string, string>();
+    const root = (rt.workspace || "").replace(/\/+$/, "");
+    const add = (abs: string | null) => {
+      if (!abs) return;
+      const base = abs.split("/").pop() || "";
+      if (!base || !/[.]/.test(base)) return;
+      named.set(abs, base);
+    };
+    for (const b of toolCalls) {
+      const c = b.call!;
+      const cwd = commandCwd(c.arg);
+      const source = { tool: c.tool, arg: c.arg, result: c.result };
+      if (c.file) add(absoluteOutputPath(c.file, root, cwd));
+      for (const rel of touchedPaths([source], root)) add(absoluteOutputPath(rel, root, cwd));
+      for (const abs of externalTouchedPaths([source], root)) add(absoluteOutputPath(abs, root, cwd));
+    }
+    return [...named.entries()].map(([path, name]) => ({ path, name }));
+  }, [toolCalls, rt.workspace]);
+
   return (
     <>
-      <div className="inspector-section">
-        <div className="section-title">会话概况</div>
-        {rt.blocks.length === 0 ? (
-          <p className="muted-text">还没有对话内容。</p>
-        ) : (
-          <>
-            {topic && <div className="mini-row"><span>主题</span><b className="deposit-topic">{topic}</b></div>}
-            <div className="mini-row"><span>消息</span><b>{userMsgs.length} 问 / {rt.blocks.filter((b) => b.kind === "assistant").length} 答</b></div>
-            <div className="mini-row"><span>工具调用</span><b>{toolOk}/{toolCalls.length} 成功</b></div>
-            <div className="mini-row"><span>证据链</span><b>{rt.snapshot?.trace.count ?? 0} 条</b></div>
-          </>
+      <div className="exec-stack">
+      <div className="exec-card">
+        <button type="button" className="exec-card-head" onClick={() => setStepsOpen((v) => !v)}>
+          <span>执行详情</span>
+          <em>
+            {toolCalls.length} 个
+            {stepsOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          </em>
+        </button>
+        {stepsOpen && (
+          toolCalls.length === 0 ? (
+            <p className="muted-text">工具调用会出现在这里。没有规划、验证这类预设阶段。</p>
+          ) : (
+            <div className="exec-steps">
+              {toolCalls.slice(-6).map((b) => {
+                const c = b.call!;
+                const tone = c.phase === "error" ? "bad" : c.phase === "running" ? "run" : c.blocked ? "wait" : "ok";
+                return (
+                  <div className="exec-step" key={b.id}>
+                    <span className={`exec-dot ${tone}`} />
+                    <div>
+                      <b>{c.tool}</b>
+                      {c.arg && <span>{c.arg.slice(0, 72)}</span>}
+                    </div>
+                    <em>{c.phase === "running" ? "进行中" : c.durationMs ? fmtDuration(c.durationMs) : c.phase === "error" ? "失败" : ""}</em>
+                  </div>
+                );
+              })}
+            </div>
+          )
         )}
       </div>
 
-      <div className="inspector-section">
-        <div className="section-title">
+      <div className="exec-card">
+        <button type="button" className="exec-card-head" onClick={() => setChainOpen((v) => !v)}>
           <span>事件链</span>
-          <b className="sec-count">{liveChain.length} 步</b>
-        </div>
-        {liveChain.length === 0 ? (
+          <em>
+            {liveChain.length} 步
+            {chainOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          </em>
+        </button>
+        {chainOpen && (liveChain.length === 0 ? (
           <p className="muted-text">还没有对话内容。</p>
         ) : (
-          /**
-           * 事件链：**已落盘轨迹 + 本轮实时进度** 合并成一条链。
-           *
-           * ## 为什么必须合并两段
-           *
-           * 落盘轨迹（rt.trajectory）只覆盖**已结束的轮次** —— trace 是在
-           * agent_end 时才写完的。如果只画它，正在跑的这一轮在面板里完全
-           * 看不见，用户盯着一个不动的列表不知道现在进行到哪一步。
-           *
-           * 反过来只用内存 blocks 也不行：刷新/切页就回到只剩几条。
-           *
-           * 所以：落盘那段负责"历史可回溯"，内存这段负责"当下看得见"，
-           * 拼成一条时间上连续的链。二者用时间戳去重，避免同一轮
-           * 在结束瞬间出现两份（落盘刚写完、blocks 还没被替换的交叠期）。
-           */
           <div className="conv-timeline">
             {liveChain.slice(-40).map((e) => {
               const tone = eventTone(e.type, e.status);
@@ -208,12 +247,81 @@ export function ConvInfoPanel({ rt }: { rt: Runtime }) {
               );
             })}
           </div>
+        ))}
+      </div>
+
+      <div className="exec-card">
+        <button type="button" className="exec-card-head" onClick={() => setFilesOpen((v) => !v)}>
+          <span>产出结果</span>
+          <em>
+            {outputs.length > 0 ? `${outputs.length} 个` : "无"}
+            {filesOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+          </em>
+        </button>
+        {filesOpen && (
+          <>
+            {outputs.length === 0 ? (
+              <p className="muted-text">这一轮还没有写出文件。</p>
+            ) : (
+              <div className="exec-files">
+                {outputs.map((f) => (
+                  <div className="exec-file" key={f.path} title={f.path}>
+                    <FileText size={14} />
+                    <button type="button" className="exec-file-name" onClick={() => onOpenFile?.(f.path)}>
+                      {f.name}
+                    </button>
+                    <span className="exec-file-ops">
+                      <button type="button" title="打开预览" onClick={() => onOpenFile?.(f.path)}>
+                        <Eye size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        title="在访达中显示"
+                        onClick={() => void window.cerebro?.revealPath?.(f.path)}
+                      >
+                        <FolderOpen size={13} />
+                      </button>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <SessionFiles rt={rt} owner="conversation" />
+          </>
         )}
+      </div>
+      </div>
+
+      <div className="exec-metrics">
+        <div>
+          <Wrench size={13} />
+          <span>使用工具</span>
+          <b>{toolCalls.length} 个</b>
+        </div>
+        <div>
+          <Clock size={13} />
+          <span>执行时长</span>
+          <b>{durationMs > 0 ? fmtDuration(durationMs) : "—"}</b>
+        </div>
+        <div>
+          <Coins size={13} />
+          <span>消耗 Tokens</span>
+          <b>{typeof tokens === "number" && tokens > 0 ? fmtTokens(tokens) : "—"}</b>
+        </div>
       </div>
 
       <div className="inspector-section">
-        <div className="section-title">本次对话产出</div>
-        <SessionFiles rt={rt} owner="conversation" />
+        <div className="section-title">会话概况</div>
+        {rt.blocks.length === 0 ? (
+          <p className="muted-text">还没有对话内容。</p>
+        ) : (
+          <>
+            {topic && <div className="mini-row"><span>主题</span><b className="deposit-topic">{topic}</b></div>}
+            <div className="mini-row"><span>消息</span><b>{userMsgs.length} 问 / {rt.blocks.filter((b) => b.kind === "assistant").length} 答</b></div>
+            <div className="mini-row"><span>工具调用</span><b>{toolOk}/{toolCalls.length} 成功</b></div>
+            <div className="mini-row"><span>证据链</span><b>{rt.snapshot?.trace.count ?? 0} 条</b></div>
+          </>
+        )}
       </div>
 
     </>
@@ -642,99 +750,6 @@ function eventLabel(type: string): string {
     default: return type;
   }
 }
-
-/* ══════════════ 空间管理（真实递归统计 + 白名单清理） ══════════════ */
-
-export function SpaceSection({ rt }: { rt: Runtime }) {
-  const [stats, setStats] = useState<WorkspaceStats | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [armed, setArmed] = useState<string | null>(null);
-
-  const load = async () => setStats(await rt.workspaceStats());
-
-  /**
-   * 必须在 workspace 就绪后重新拉一次。
-   *
-   * 本组件比 Runtime 更早挂载（右栏随 App 一起渲染，Runtime 由 Renderer
-   * 异步 start），首次调用时 runtime.workspace 还是空串，后端返回
-   * root:"" → 界面永远停在"工作区未就绪"，且 useEffect([]) 只跑一次
-   * 不会自愈。实测就是这个表现。
-   */
-  useEffect(() => {
-    void load();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rt.workspace]);
-
-  const cleanableBytes = (stats?.buckets ?? [])
-    .filter((b) => b.cleanable)
-    .reduce((s, b) => s + b.bytes, 0);
-
-  return (
-    <div className="inspector-section">
-      <div className="section-title">
-        <span className="sec-ic"><HardDrive size={12} /></span> 空间管理
-        <button onClick={() => void load()}>
-          <RefreshCw size={11} className={busy ? "spin" : ""} />
-        </button>
-      </div>
-      {stats === null ? (
-        <p className="muted-text">统计中…</p>
-      ) : !stats.root ? (
-        <p className="muted-text">工作区未就绪。</p>
-      ) : (
-        <>
-          <div className="space-total">
-            <b>{fmtBytes(stats.totalBytes)}</b>
-            <span>{stats.totalFiles} 个文件</span>
-          </div>
-          <div className="space-bar">
-            {(stats.buckets ?? []).map((b) => (
-              <span key={b.key}
-                className={`space-seg ${b.cleanable ? "cleanable" : ""}`}
-                style={{ width: `${stats.totalBytes > 0 ? (b.bytes / stats.totalBytes) * 100 : 0}%` }}
-                title={`${b.label} ${fmtBytes(b.bytes)}`} />
-            ))}
-          </div>
-          <div className="space-rows">
-            {(stats.buckets ?? []).map((b) => (
-              <div className="space-row" key={b.key}>
-                <span className={`space-dot ${b.cleanable ? "cleanable" : ""}`} />
-                <span className="space-label" title={b.hint}>{b.label}</span>
-                <small>{b.files}</small>
-                <b>{b.bytes > 0 ? fmtBytes(b.bytes) : "空"}</b>
-                {b.cleanable && b.bytes > 0 && (
-                  <button className={`space-clean ${armed === b.key ? "arm" : ""}`}
-                    title={armed === b.key ? "再点一次确认删除" : b.hint}
-                    onClick={() => void (async () => {
-                      if (armed !== b.key) { setArmed(b.key); window.setTimeout(() => setArmed(null), 3000); return; }
-                      setBusy(true);
-                      const r = await rt.workspaceClean(b.key);
-                      setBusy(false);
-                      setArmed(null);
-                      if (r.ok) await load();
-                    })()}>
-                    {armed === b.key ? "确认删除？" : "清理"}
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-          <p className="space-note">
-            可清理 {fmtBytes(cleanableBytes)}（会话快照与证据链）。产出文件不提供清理入口 —— 那是你的真实工作成果。
-          </p>
-        </>
-      )}
-    </div>
-  );
-}
-
-function fmtBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
-  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
-}
-
 
 /* ══════════════ 专家信息 ══════════════ */
 

@@ -486,6 +486,7 @@ export function usePiRuntime(opts: {
               arg: h.tool?.arg ?? "",
               phase: (h.tool?.ok === false ? "error" : "ok") as "ok" | "error",
               result: h.tool?.result,
+              file: h.tool?.file,
             } satisfies ToolInvocation,
           };
         }

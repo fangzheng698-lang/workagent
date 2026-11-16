@@ -156,7 +156,7 @@ import {
 import { filterSkillsByDomain } from "./core/skill-domains.js";
 import { resolveBundledOfficeSkillsDir, seedEngineeringSkills, seedOfficeSkills } from "./core/office-skills.js";
 import { renderCapabilityNotice, type CatalogMcpServer, type CatalogSkill } from "./core/capability-catalog.js";
-import { residentToolNames, withBrowserTools } from "./core/capability-install.js";
+import { RESIDENT_TOOLS, residentToolNames, withBrowserTools } from "./core/capability-install.js";
 /** 工作图默认关闭。开着时才动态加载挂载入口，默认路径不建库。 */
 function workGraphEnabled(opts?: { workGraphEnabled?: boolean }): boolean {
   return opts?.workGraphEnabled === true || process.env.CEREBRO_WORKGRAPH === "1";
@@ -528,7 +528,7 @@ export interface HistoryMessage {
   kind: "user" | "assistant" | "tool" | "notice" | "thinking";
   text?: string;
   /** 工具块：名称 + 结果摘要。 */
-  tool?: { name: string; arg?: string; ok?: boolean; result?: string };
+  tool?: { name: string; arg?: string; ok?: boolean; result?: string; file?: string };
   at?: string;
 }
 
@@ -864,19 +864,15 @@ export class PiRuntime {
   private workGraphResumeText: string | null = null;
 
   private allowlist(): string[] {
-    return this.activeToolNames([
-      "read", "write", "edit", "ls", "grep", "find",
-      "bash", "powershell",
-      "fetch", "web_search",
-      "task_list",
-      "capability_search",
-      "install_capability",
-      "skill_manage",
-      "tool_search",
-      "codemode",
-      "task",
-      "graph_overview", "add_work", "list_facts", "record_fact", "complete_work",
-    ]);
+    /**
+     * 这里必须把常驻名单原样传进去。
+     *
+     * SDK 重建注册表时用这份名字过滤 customTools。以前手写一份短名单，
+     * 漏了 cortex_browser_* / cortex_chrome_*。工具函数返回了定义，
+     * 也会被滤掉，模型快照里就永远没有它们。
+     * residentToolNames 仍会丢掉当前没注册的名字，关闭旗标时不会硬塞。
+     */
+    return this.activeToolNames(RESIDENT_TOOLS);
   }
 
   private activeToolNames(available: readonly string[]): string[] {
@@ -3178,12 +3174,14 @@ export class PiRuntime {
            * read 等只读工具也带 path —— 用户点"已读取"也能看文件。
            */
           file: (() => {
-            const argsRaw = callId ? this.callArgs.get(callId) ?? "" : "";
-            try {
-              const parsed = JSON.parse(argsRaw) as Record<string, unknown>;
-              const cand = parsed.path ?? parsed.file_path ?? parsed.filePath;
-              if (typeof cand === "string" && cand) return cand;
-            } catch { /* 非结构化参数（老格式）走 diff 抽取兜底 */ }
+            /*
+             * 必须用原始参数，不能用 callArgs。
+             * callArgs 存的是给对话看的摘要，不是 JSON。拿它 JSON.parse
+             * 一定失败，file 就丢了，点文件名打不开预览。
+             */
+            const rawArgs = callId ? this.rawCallArgs.get(callId) : undefined;
+            const fromRaw = fileArgOf(rawArgs);
+            if (fromRaw) return fromRaw;
             return undefined;
           })(),
           /**
@@ -5531,6 +5529,23 @@ export class PiRuntime {
     } catch (e) {
       return { ok: false, error: (e as Error).message };
     }
+  }
+
+  /**
+   * 这条会话自己的浏览器诊断。
+   * 工具名从已建好的会话读。没有会话就只报进程侧原因，不临时建一个。
+   */
+  browserCapability(): ReturnType<typeof browserCapabilityProbe> {
+    const probe = browserCapabilityProbe();
+    const session = this.session;
+    if (!session) return probe;
+    const all = session.getAllTools().map((tool) => tool.name);
+    const active = new Set(session.getActiveToolNames());
+    return {
+      ...probe,
+      toolNames: all.filter((name) => name.startsWith("cortex_browser_") || name.startsWith("cortex_chrome_")),
+      activeToolNames: all.filter((name) => active.has(name) && (name.startsWith("cortex_browser_") || name.startsWith("cortex_chrome_"))),
+    };
   }
 
   snapshot(): RuntimeSnapshot {
@@ -11962,18 +11977,25 @@ export class PiRuntime {
     const ws = this.workspace;
     if (!ws) return { ok: false, error: "会话工作区未解析" };
 
+    /**
+     * 右侧预览这次对话打开过的会话外文件。
+     * 绝对路径先走这里：resolvePathStrict 会把桌面路径当成越界直接拒绝，
+     * 侧栏明明列出来，点开却说文件不存在。
+     * 只读，且必须落在这条会话打开过（或项目关联）的目录之内。
+     * 写操作仍走原来的审批，这里不开第二条写通道。
+     */
+    const externalFirst = path.isAbsolute(relPath) ? this.previewLinkedFile(relPath) : "";
     let abs: string;
-    try {
-      abs = resolvePathStrict(relPath, this.wctx);
-    } catch (e) {
-      /**
-       * 右侧预览这次对话打开过的会话外文件。
-       * 只读，且必须落在这条会话打开过（或项目关联）的目录之内。
-       * 写操作仍走原来的审批，这里不开第二条写通道。
-       */
-      const external = this.previewLinkedFile(relPath);
-      if (!external) return { ok: false, error: (e as Error).message };
-      abs = external;
+    if (externalFirst) {
+      abs = externalFirst;
+    } else {
+      try {
+        abs = resolvePathStrict(relPath, this.wctx);
+      } catch (e) {
+        const external = this.previewLinkedFile(relPath);
+        if (!external) return { ok: false, error: (e as Error).message };
+        abs = external;
+      }
     }
     if (!isUnder(abs, ws) && !this.previewLinkedFile(abs)) {
       return { ok: false, error: `拒绝读取：${abs} 不在会话目录 ${ws} 之内` };
@@ -12039,7 +12061,7 @@ export class PiRuntime {
       if (ws && (value === ws || value.startsWith(ws + path.sep))) return;
       out.add(path.resolve(value));
     };
-    for (const row of this.traceTail(400)) {
+    for (const row of this.traceTail(2000)) {
       const text = `${row.requested ?? ""}\n${row.resolved ?? ""}`;
       for (const match of text.matchAll(/(\/(?:Users|home|opt|tmp)\/[^\s"'`,;，。|&]+)/g)) add(match[1]);
     }
@@ -14116,6 +14138,47 @@ function getSharedBrowserHost(): BrowserHost | null {
   return sharedBrowserHost;
 }
 
+/**
+ * 浏览器能力诊断。只给验证用，不注册工具、不打开页面。
+ *
+ * 内嵌浏览器的视图只能建在主窗口进程。会话工具跑在另一个进程，
+ * 那边的 sharedBrowserHost 恒为 null。快照里没有 cortex_browser_*
+ * 不能单独当成「能力被删了」。
+ */
+export function browserCapabilityProbe(): {
+  process: "main" | "session-host";
+  inAppHost: boolean;
+  inAppReason: string;
+  externalConstructable: boolean;
+  externalReason: string;
+  toolNames: string[];
+  activeToolNames: string[];
+} {
+  const inMain = typeof process.parentPort === "undefined";
+  let externalConstructable = false;
+  let externalReason = "";
+  try {
+    getSharedExternalBrowser();
+    externalConstructable = true;
+    externalReason = "外部浏览器对象可建。还没启动 Chrome。";
+  } catch (err) {
+    externalReason = (err as Error).message;
+  }
+  return {
+    process: inMain ? "main" : "session-host",
+    inAppHost: sharedBrowserHost !== null,
+    inAppReason: sharedBrowserHost
+      ? "本进程已有内嵌浏览器宿主"
+      : inMain
+        ? "主进程里宿主还没初始化"
+        : "会话进程建不了窗口内的浏览器视图",
+    externalConstructable,
+    externalReason,
+    toolNames: [],
+    activeToolNames: [],
+  };
+}
+
 /** 供 IPC 层操作共享浏览器（面板状态/接管/视口对位）；未初始化返回 null。 */
 export function sharedBrowser(): BrowserHost | null {
   return sharedBrowserHost;
@@ -14294,7 +14357,12 @@ function historyFromEntries(entries: Array<{ type?: string; timestamp?: string; 
           out.push({
             kind: "tool",
             at,
-            tool: { name: o.name, arg: summarizeArgs(o.arguments), ok: true },
+            tool: {
+              name: o.name,
+              arg: summarizeArgs(o.arguments),
+              ok: true,
+              file: fileArgOf(o.arguments),
+            },
           });
         }
       }
@@ -14338,6 +14406,14 @@ function historyFromEntries(entries: Array<{ type?: string; timestamp?: string; 
 }
 
 /** 参数摘要：只取最有信息量的一个字段，避免把整个 input 灌给 UI。 */
+/** 文件类工具的路径。历史回放靠它打开右侧预览，不能只留被截断的摘要。 */
+function fileArgOf(args: unknown): string | undefined {
+  if (!args || typeof args !== "object") return undefined;
+  const o = args as Record<string, unknown>;
+  const cand = o.path ?? o.file_path ?? o.filePath;
+  return typeof cand === "string" && cand.trim() ? cand : undefined;
+}
+
 function summarizeArgs(args: unknown): string {
   if (!args || typeof args !== "object") return "";
   const o = args as Record<string, unknown>;
