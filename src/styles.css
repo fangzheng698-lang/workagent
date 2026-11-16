@@ -4102,9 +4102,16 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 /* ══════════════ 上下文详情弹层 ══════════════ */
 .ctx-pop {
   position: absolute; right: 0; bottom: 58px; width: 330px; z-index: 12;
+  display: flex; flex-direction: column; overflow: hidden;
+  /* 压缩后内容会高于窗口。先给一个视口上限，JS 再按对话区上沿收紧。 */
+  max-height: calc(100vh - 140px);
   background: var(--surface-canvas); border: 1px solid #e2e9f5; border-radius: 13px;
   padding: 12px 13px; box-shadow: 0 16px 44px #17284d26;
 }
+.ctx-pop-scroll {
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+}
+.ctx-pop-head, .ctx-pop-foot { flex-shrink: 0; }
 .ctx-pop-head { display: flex; align-items: center; justify-content: space-between; }
 .ctx-pop-head b { font-size: 12px; color: var(--text-strong); }
 .ctx-pop-actions { display: flex; gap: 2px; }

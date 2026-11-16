@@ -59,24 +59,36 @@ export interface ContextWindowSpec {
  * 匹配按「前缀最长优先」。`qwen-plus` 不能被更短的 `qwen` 抢走。
  * 名字对不上就返回 unknown，不按厂商猜一个大窗口。
  *
- * 数字出处（检索日 2026-11-04）：
- * - DeepSeek V4：1M / 最大输出 384K。deepseek-chat / deepseek-reasoner 是兼容名。
+ * 数字出处（复核日 2026-11-16）：
+ * - DeepSeek：deepseek-flash（V4.1 Flash）与 deepseek-v4-pro 均为 1M / 最大输出 384K。
+ *   旧名 deepseek-v4-flash 仍被接受，由 V4.1 Flash 承接。
  *   https://api-docs.deepseek.com/quick_start/pricing
- * - Qwen-Plus：上下文 1,000,000，最大输出 32,768。
- *   https://help.aliyun.com/zh/model-studio/qwen-plus
- * - Qwen-Flash / Qwen3-Coder-Plus 上下文 1M；Qwen3-Max / Qwen3-VL-Plus 上下文 256K。
- *   最大输出未在同一页写明的，沿用同系列已写明的 32,768，不另猜。
- *   https://tongyi.aliyun.com/landing/?family=qwen
- * - GLM-5.2：1M / 最大输出 128K。
- *   https://docs.bigmodel.cn/cn/guide/models/text/glm-5.2
- * - GLM-4.7-Flash：200K / 最大输出 128K。
- *   https://docs.bigmodel.cn/cn/guide/models/free/glm-4.7-flash
- * - Claude API：Opus 5 / 4.8 / 4.7 / 4.6、Sonnet 5 / 4.6、Fable、Mythos 为 1M，单次输出 128K。
- *   其余 Claude（含 Sonnet 4.5）为 200K。带 [1m] 后缀的按 1M。
+ * - 千问：qwen4-max、qwen3.8-max、qwen3.8-flash、qwen3.7-plus/max/flash、
+ *   qwen3.6-plus/flash、qwen3.5-plus/flash、qwen-plus、qwen-flash 均为 1M。
+ *   qwen3-coder-plus / qwen3-coder-flash 1M；qwen3-max / qwen3-vl-plus 256K。
+ *   开源尺寸档（qwen3.6-35b、qwen3.5-27b 等）是 256K，不能被 1M 前缀盖住。
+ *   最大输出同页写明的用同页数字；没写的沿用同系列已写明值，不另猜。
+ *   https://help.aliyun.com/zh/model-studio/qwen4-max
+ *   https://www.alibabacloud.com/help/zh/model-studio/text-generation-model
+ * - GLM：5.3 / 5.3-Flash / 5.2 为 1M / 128K。5.1 / 5 / 5-Turbo / 4.7 / 4.6 为 200K / 128K。
+ *   4.5-Air 为 128K / 96K。点号版本必须各写一条，`glm-5.2` 匹配不到 `glm-5.3`。
+ *   https://docs.bigmodel.cn/cn/guide/start/model-overview
+ *   https://docs.bigmodel.cn/cn/guide/models/text/glm-5.3
+ * - Kimi：K3 / K3.1 Pro 上下文 1,048,576，max_completion_tokens 上限同为 1,048,576。
+ *   K2.6 / K2.7 Code 上下文 262,144；最大输出该页未写，不另猜。
+ *   https://platform.kimi.ai/docs/pricing/chat
+ *   https://platform.kimi.ai/docs/guide/kimi-k3-1-pro-quickstart
+ * - Claude：Fable / Mythos 5 与 5.1 / 5.2、Opus 5.5 / 5 / 4.8 / 4.7 / 4.6、
+ *   Sonnet 5.5 / 5 / 4.6、Haiku 5.5 为 1M，单次输出 128K。
+ *   其余 Claude（含 Sonnet 4.5、Haiku 4.5）为 200K。带 [1m] 后缀的按 1M。
  *   https://platform.claude.com/docs/en/build-with-claude/context-windows
- * - Grok 4.6：500K。Grok 4.20 / 4-fast / 4-1-fast：2M。grok-code-fast：256K。
+ * - Grok：4.7 / 4.6 / 4.5 为 500K。4.3 与 4.20 系列为 1M（2026-11-16 官方模型页，
+ *   不再沿用旧的 2M）。grok-build-0.1 / grok-code-fast 为 256K。
+ *   这些页都没写最大输出，不另猜，沿用同系列已写明的 32,768。
  *   https://docs.x.ai/developers/models
- * - Gemini 2.5 / 3：输入 1,048,576，输出 65,536。
+ *   https://docs.x.ai/developers/models/grok-4.20
+ * - Gemini 2.5 / 3：输入 1,048,576，输出 65,536。Gemini 4 文本模型页本次被登录墙挡住，
+ *   不把「1M」从二手页抄进表。
  *   https://ai.google.dev/gemini-api/docs/models/gemini-2.5-pro
  */
 const CONTEXT_CATALOG: Array<{ prefix: string; window: number; maxTokens: number }> = [
@@ -84,13 +96,43 @@ const CONTEXT_CATALOG: Array<{ prefix: string; window: number; maxTokens: number
   { prefix: "deepseek-flash", window: 1_000_000, maxTokens: 384_000 },
   { prefix: "deepseek-chat", window: 1_000_000, maxTokens: 384_000 },
   { prefix: "deepseek-reasoner", window: 1_000_000, maxTokens: 384_000 },
+  /* 开源尺寸档必须比同系列 1M 前缀更长，否则 qwen3.5-27b 会被 qwen3.5 抢走。 */
+  { prefix: "qwen3.6-35b-a3b", window: 256_000, maxTokens: 65_536 },
+  { prefix: "qwen3.5-397b-a17b", window: 256_000, maxTokens: 65_536 },
+  { prefix: "qwen3.5-122b-a10b", window: 256_000, maxTokens: 65_536 },
+  { prefix: "qwen3.5-35b-a3b", window: 256_000, maxTokens: 65_536 },
+  { prefix: "qwen3.5-27b", window: 256_000, maxTokens: 65_536 },
+  { prefix: "qwen4-max", window: 1_000_000, maxTokens: 262_144 },
+  { prefix: "qwen3.8-max", window: 1_000_000, maxTokens: 131_072 },
+  { prefix: "qwen3.8-flash", window: 1_000_000, maxTokens: 131_072 },
+  { prefix: "qwen3.7-max", window: 1_000_000, maxTokens: 131_072 },
+  { prefix: "qwen3.7-plus", window: 1_000_000, maxTokens: 131_072 },
+  { prefix: "qwen3.7-flash", window: 1_000_000, maxTokens: 65_536 },
+  { prefix: "qwen3.6-plus", window: 1_000_000, maxTokens: 65_536 },
+  { prefix: "qwen3.6-flash", window: 1_000_000, maxTokens: 65_536 },
+  { prefix: "qwen3.5-plus", window: 1_000_000, maxTokens: 65_536 },
+  { prefix: "qwen3.5-flash", window: 1_000_000, maxTokens: 65_536 },
   { prefix: "qwen3-coder-plus", window: 1_000_000, maxTokens: 32_768 },
+  { prefix: "qwen3-coder-flash", window: 1_000_000, maxTokens: 32_768 },
   { prefix: "qwen3-vl-plus", window: 256_000, maxTokens: 32_768 },
   { prefix: "qwen3-max", window: 256_000, maxTokens: 32_768 },
   { prefix: "qwen-plus", window: 1_000_000, maxTokens: 32_768 },
   { prefix: "qwen-flash", window: 1_000_000, maxTokens: 32_768 },
+  { prefix: "qwen-long", window: 10_000_000, maxTokens: 32_768 },
+  { prefix: "glm-5.3", window: 1_000_000, maxTokens: 128_000 },
   { prefix: "glm-5.2", window: 1_000_000, maxTokens: 128_000 },
+  { prefix: "glm-5.1", window: 200_000, maxTokens: 128_000 },
+  { prefix: "glm-5-turbo", window: 200_000, maxTokens: 128_000 },
+  { prefix: "glm-5v-turbo", window: 200_000, maxTokens: 128_000 },
+  { prefix: "glm-5", window: 200_000, maxTokens: 128_000 },
+  { prefix: "glm-4.7-flashx", window: 200_000, maxTokens: 128_000 },
   { prefix: "glm-4.7-flash", window: 200_000, maxTokens: 128_000 },
+  { prefix: "glm-4.7", window: 200_000, maxTokens: 128_000 },
+  { prefix: "glm-4.6", window: 200_000, maxTokens: 128_000 },
+  { prefix: "glm-4.5-air", window: 128_000, maxTokens: 96_000 },
+  { prefix: "kimi-k3", window: 1_048_576, maxTokens: 1_048_576 },
+  { prefix: "kimi-k2.7-code", window: 262_144, maxTokens: 32_768 },
+  { prefix: "kimi-k2.6", window: 262_144, maxTokens: 32_768 },
   { prefix: "claude-fable", window: 1_000_000, maxTokens: 128_000 },
   { prefix: "claude-mythos", window: 1_000_000, maxTokens: 128_000 },
   { prefix: "claude-opus-5", window: 1_000_000, maxTokens: 128_000 },
@@ -99,13 +141,17 @@ const CONTEXT_CATALOG: Array<{ prefix: string; window: number; maxTokens: number
   { prefix: "claude-opus-4-6", window: 1_000_000, maxTokens: 128_000 },
   { prefix: "claude-sonnet-5", window: 1_000_000, maxTokens: 128_000 },
   { prefix: "claude-sonnet-4-6", window: 1_000_000, maxTokens: 128_000 },
-  { prefix: "claude-haiku-5-5", window: 1_000_000, maxTokens: 128_000 },
+  { prefix: "claude-haiku-5", window: 1_000_000, maxTokens: 128_000 },
   { prefix: "claude-", window: 200_000, maxTokens: 64_000 },
+  { prefix: "grok-4.7", window: 500_000, maxTokens: 32_768 },
   { prefix: "grok-4.6", window: 500_000, maxTokens: 32_768 },
-  { prefix: "grok-4.20", window: 2_000_000, maxTokens: 32_768 },
-  { prefix: "grok-4-20", window: 2_000_000, maxTokens: 32_768 },
+  { prefix: "grok-4.5", window: 500_000, maxTokens: 32_768 },
+  { prefix: "grok-4.3", window: 1_000_000, maxTokens: 32_768 },
+  { prefix: "grok-4.20", window: 1_000_000, maxTokens: 32_768 },
+  { prefix: "grok-4-20", window: 1_000_000, maxTokens: 32_768 },
   { prefix: "grok-4-1-fast", window: 2_000_000, maxTokens: 32_768 },
   { prefix: "grok-4-fast", window: 2_000_000, maxTokens: 32_768 },
+  { prefix: "grok-build-0.1", window: 256_000, maxTokens: 32_768 },
   { prefix: "grok-code-fast", window: 256_000, maxTokens: 32_768 },
   { prefix: "gemini-2.5", window: 1_048_576, maxTokens: 65_536 },
   { prefix: "gemini-3", window: 1_048_576, maxTokens: 65_536 },
@@ -163,7 +209,18 @@ function markedOneMillion(model: string): boolean {
 function matchesPrefix(id: string, prefix: string): boolean {
   if (id === prefix || id.endsWith(`/${prefix}`)) return true;
   if (prefix.endsWith("-")) return id.startsWith(prefix) || id.includes(`/${prefix}`);
-  return id.startsWith(`${prefix}-`) || id.includes(`/${prefix}-`) || id.startsWith(`${prefix}/`);
+  /*
+   * 点号也是版本分隔符。`glm-5` 必须能接住 `glm-5-turbo`，
+   * 但不能接住 `glm-5.3`——后者有自己的窗口，漏配会静默用错。
+   */
+  const boundary = (subject: string, at: number) => {
+    const next = subject[at];
+    return next === "-" || next === "." || next === ":";
+  };
+  if (id.startsWith(prefix) && boundary(id, prefix.length)) return true;
+  const nested = `/${prefix}`;
+  const nestedAt = id.indexOf(nested);
+  return nestedAt >= 0 && boundary(id, nestedAt + nested.length);
 }
 
 /**
@@ -192,6 +249,10 @@ const REASONING_MODEL_PREFIXES = [
   "deepseek-chat",
   "glm-5",
   "glm-4.7",
+  "glm-4.6",
+  "kimi-k3",
+  "kimi-k2",
+  "qwen4",
   "qwen3",
   "claude-fable",
   "claude-mythos",
