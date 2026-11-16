@@ -907,8 +907,13 @@ export default function App() {
         </div>
         {navOpen && (
           <div className="brand-copy">
-            <div className="brand-name">聆析</div>
-            <div className="brand-sub">cortex</div>
+            <span className="brand-icon" aria-hidden>
+              <CortexAvatar size={34} variant="welcome" />
+            </span>
+            <div className="brand-text">
+              <div className="brand-name">聆析</div>
+              <div className="brand-sub">cortex</div>
+            </div>
           </div>
         )}
 
