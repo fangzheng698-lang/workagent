@@ -1341,18 +1341,19 @@ export default function App() {
       {/* ══════ 主区域 ══════ */}
       <main className="main-area">
         {/*
-          模型未配置横幅。
-          
+          模型未配置提示。
+
           ## 为什么跳过向导之后还要有这条
-          
+
           用户在向导里点"稍后配置"后进入了主界面，但那时**发不出任何消息**。
-          没有这条横幅的话，他会以为已经能用了 —— 直到按下发送才撞墙，
+          没有这条提示的话，他会以为已经能用了 —— 直到按下发送才撞墙，
           而那时离"我刚才跳过了什么"已经很远。
-          
-          这条与 `confirm-banner` 是互斥的两种紧急提示：
-          审批需要人立刻回来（会话可能停在等确认），模型未配置是
-          持续状态、可以稍后。两者同时出现时审批优先（它在上面一层，
-          且宽度更窄居中），不会互相遮挡。
+
+          ## 为什么浮在右上，而不是整宽占一行
+
+          整宽两行会把首页头像和能力标签整块下推，也盖住 macOS 红绿灯。
+          这是持续状态、不紧急：缩成单行小条，停在窗口按钮右侧，
+          不进文档流。审批横幅仍居中浮着，两者不叠。
         */}
         <CredentialBanner
           rt={rt}
@@ -2064,17 +2065,18 @@ function CredentialBanner({
       ? (cred.status as { message?: string })?.message || "模型连接异常"
       : "模型配置未生效，检查后重启运行时";
 
+  const detail = unconfigured
+    ? "填好接口地址、API Key 和模型 ID 就能开始对话。"
+    : "已有配置，但当前运行时拿不到可用凭据。";
+
   return (
-    <div className={`model-banner ${unconfigured ? "warn" : "danger"}`} role="status">
-      <AlertCircle size={15} />
-      <div className="model-banner-copy">
-        <b>{message}</b>
-        <small>
-          {unconfigured
-            ? "填好接口地址、API Key 和模型 ID 就能开始对话。"
-            : "已有配置，但当前运行时拿不到可用凭据。"}
-        </small>
-      </div>
+    <div
+      className={`model-banner ${unconfigured ? "warn" : "danger"}`}
+      role="status"
+      title={`${message} ${detail}`}
+    >
+      <AlertCircle size={13} />
+      <span className="model-banner-copy">{message}</span>
       <button
         type="button"
         className="model-banner-action"
@@ -2095,7 +2097,7 @@ function CredentialBanner({
         aria-label="关闭提示"
         onClick={() => setDismissed(true)}
       >
-        <X size={13} />
+        <X size={12} />
       </button>
     </div>
   );
