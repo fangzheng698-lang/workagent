@@ -6,6 +6,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { Plus, X } from "lucide-react";
+import { PanelExpandIcon } from "./PanelExpandIcon";
 import {
   EXTRA_PANELS,
   PINNED_PANELS,
@@ -23,6 +24,8 @@ export function PanelTabs({
   openExtras,
   extraLabel,
   previewReady,
+  expanded,
+  onToggleExpand,
   onSelect,
   onOpenExtra,
   onCloseExtra,
@@ -31,6 +34,8 @@ export function PanelTabs({
   openExtras: ExtraPanel[];
   extraLabel: (id: ExtraPanel) => string;
   previewReady: boolean;
+  expanded: boolean;
+  onToggleExpand: () => void;
   onSelect: (id: PanelTab) => void;
   onOpenExtra: (id: ExtraPanel) => void;
   onCloseExtra: (id: ExtraPanel) => void;
@@ -88,16 +93,28 @@ export function PanelTabs({
           </span>
         </button>
       ))}
-      <button
-        type="button"
-        className="panel-plus"
-        title="打开文件、预览或浏览器"
-        aria-label="打开更多面板"
-        aria-expanded={menu}
-        onClick={() => setMenu((v) => !v)}
-      >
-        <Plus size={14} />
-      </button>
+      <span className="panel-actions">
+        <button
+          type="button"
+          className="panel-plus"
+          title="打开文件、预览或浏览器"
+          aria-label="打开更多面板"
+          aria-expanded={menu}
+          onClick={() => setMenu((v) => !v)}
+        >
+          <Plus size={14} />
+        </button>
+        <button
+          type="button"
+          className={`panel-expand${expanded ? " on" : ""}`}
+          title={expanded ? "还原预览" : "最大化预览"}
+          aria-label={expanded ? "还原预览" : "最大化预览"}
+          aria-pressed={expanded}
+          onClick={onToggleExpand}
+        >
+          <PanelExpandIcon expanded={expanded} />
+        </button>
+      </span>
       {menu && (
         <div className="panel-menu" role="menu">
           {EXTRA_PANELS.map((item) => {

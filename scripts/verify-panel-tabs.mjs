@@ -37,6 +37,8 @@ assert.match(app, /onOpenFile=\{openFileInPanel\}/);
 assert.match(app, /PanelTabs/);
 const menu = strip(readFileSync("src/PanelTabs.tsx", "utf8"));
 assert.match(menu, /还没有可预览的页面/);
+assert.match(menu, /最大化预览/);
+assert.match(menu, /还原预览/);
 assert.match(readFileSync("src/panel-tabs.ts", "utf8"), /终端/);
 assert.match(readFileSync("src/panel-tabs.ts", "utf8"), /变更/);
 assert.match(readFileSync("electron/main.ts", "utf8"), /cerebro:panel-terminal:start/);
