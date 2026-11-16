@@ -95,6 +95,20 @@ try {
   await page.waitForTimeout(200);
   check("关掉文件标签后不再占栏头", await page.locator(".panel-chip", { hasText: "文件" }).count() === 0);
   check("关掉后回到对话信息", (await page.locator(".inspector-tabs button.active").innerText()).includes("对话信息"));
+
+  const expand = page.getByRole("button", { name: "最大化预览" });
+  await expand.waitFor({ timeout: 4000 });
+  await expand.click();
+  await page.locator(".app-shell.inspector-expanded").waitFor({ timeout: 4000 });
+  const expandedBox = await page.locator(".inspector").boundingBox();
+  const windowBox = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  check("最大化后右侧栏铺满当前窗口", Boolean(expandedBox) && expandedBox.width >= windowBox.w - 8);
+  check("最大化后左侧导航让开", await page.locator(".sidebar").isVisible() === false);
+  check("最大化后对话区让开", await page.locator(".main-area").isVisible() === false);
+  const restore = page.getByRole("button", { name: "还原预览" });
+  await restore.click();
+  await page.locator(".app-shell:not(.inspector-expanded)").waitFor({ timeout: 4000 });
+  check("再点一次还原左侧导航", await page.locator(".sidebar").isVisible());
 } catch (err) {
   console.log("❌ 窗口流程中断", err instanceof Error ? err.message : err);
   fails++;

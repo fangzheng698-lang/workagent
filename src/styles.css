@@ -4769,19 +4769,44 @@ body { min-width: 0; min-height: 560px; }
 
 /* 右侧栏头：常驻两页，其余从 + 打开。 */
 .inspector-tabs { position: relative; flex: 1; min-width: 0; flex-wrap: wrap; align-items: center; }
+.inspector-tabs .panel-plus,
+.inspector-tabs .panel-expand {
+  padding: 0; flex: none;
+}
 .panel-plus {
-  width: 26px; height: 26px; border-radius: 8px; border: 1px solid var(--line);
+  width: 28px; height: 28px; border-radius: 8px; border: 1px solid var(--line);
   background: var(--surface-canvas); color: var(--text-body);
   display: inline-flex; align-items: center; justify-content: center; padding: 0;
 }
 .panel-plus:hover { border-color: var(--border-strong); color: var(--brand-deep); }
+.panel-actions {
+  margin-left: auto; display: inline-flex; align-items: center; gap: 6px; flex: none;
+}
+.inspector-tabs .panel-expand {
+  width: 26px; height: 26px; border-radius: 7px; border: 0;
+  background: transparent; color: var(--text-body);
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.inspector-tabs .panel-expand:hover,
+.inspector-tabs .panel-expand.on { color: var(--brand-deep); background: var(--surface-subtle); }
+.inspector-tabs .panel-expand svg { width: 14px; height: 14px; flex: none; }
+/*
+ * 最大化预览：右侧栏占满当前窗口，左侧导航让开。
+ * 不是另开窗口，也不是系统全屏。再点一次去掉这个类即还原。
+ */
+.app-shell.inspector-expanded > .sidebar,
+.app-shell.inspector-expanded > .main-area { display: none; }
+.app-shell.inspector-expanded > .inspector {
+  width: 100%; min-width: 0; border-left: 0;
+  padding-top: 8px;
+}
 .panel-chip {
   display: inline-flex; align-items: center; gap: 4px; max-width: 148px;
 }
 .panel-chip span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .panel-chip-x { display: inline-flex; color: var(--text-soft); }
 .panel-menu {
-  position: absolute; top: 34px; left: 0; z-index: 8; width: 220px;
+  position: absolute; top: 34px; right: 0; z-index: 8; width: 220px;
   background: var(--surface-canvas); border: 1px solid var(--line); border-radius: 10px;
   padding: 4px; display: flex; flex-direction: column;
 }

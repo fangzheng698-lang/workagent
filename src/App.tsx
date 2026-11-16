@@ -145,6 +145,8 @@ export default function App() {
   const [navOpen, setNavOpen] = useState(true);
   /** 右侧执行面板默认收起：用户想看自己点顶栏按钮展开（2026-11-09）。 */
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  /** 右侧栏铺满当前窗口。再点一次还原，不另开窗口。 */
+  const [inspectorExpanded, setInspectorExpanded] = useState(false);
   const [localSecretDone, setLocalSecretDone] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<PanelTab>("conv");
   /** 点 + 之后才出现的标签。常驻页不进这里。 */
@@ -882,7 +884,7 @@ export default function App() {
   const compact = rt.settings?.ui?.compact ?? false;
 
   return (
-    <div className={`app-shell ${compact ? "compact" : ""}`}>
+    <div className={`app-shell ${compact ? "compact" : ""} ${inspectorExpanded ? "inspector-expanded" : ""}`}>
       {/* ══════ 左侧栏 ══════ */}
       <aside className={`sidebar ${navOpen ? "" : "collapsed"}`}>
         {/*
@@ -1478,6 +1480,8 @@ export default function App() {
               onSelect={setInspectorTab}
               onOpenExtra={revealExtra}
               onCloseExtra={dismissExtra}
+              expanded={inspectorExpanded}
+              onToggleExpand={() => setInspectorExpanded((v) => !v)}
             />
             <button
               className="icon-button"
