@@ -27,6 +27,8 @@ interface BrowserPanelProps {
   threadId: string;
   /** 面板是否展开（收起时通知主进程清掉 rect）。 */
   open: boolean;
+  /** 嵌在右侧栏里时不再画自己的左边框，关闭交给栏头标签。 */
+  embedded?: boolean;
   onClose: () => void;
 }
 
@@ -179,7 +181,7 @@ function CircleButton({
   );
 }
 
-export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps) {
+export function BrowserPanel({ rt, threadId, open, embedded, onClose }: BrowserPanelProps) {
   const [tabs, setTabs] = useState<BrowserTabSummary[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [addressDraft, setAddressDraft] = useState("");
@@ -319,9 +321,10 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
         display: "flex",
         flexDirection: "column",
         height: "100%",
-        minWidth: 340,
-        background: "#f6f7f9",
-        borderLeft: "1px solid rgba(15,23,42,0.06)",
+        minWidth: embedded ? 0 : 340,
+        width: "100%",
+        background: embedded ? "transparent" : "#f6f7f9",
+        borderLeft: embedded ? "0" : "1px solid rgba(15,23,42,0.06)",
       }}
     >
       {/* ── tab 行：胶囊 tab + 新开按钮（豆包式，无下边框，靠明度差分层） ── */}
@@ -349,9 +352,11 @@ export function BrowserPanel({ rt, threadId, open, onClose }: BrowserPanelProps)
             <Grip size={15} />
           </CircleButton>
         ) : null}
-        <CircleButton title="收起面板" onClick={onClose}>
-          <PanelRightClose size={16} />
-        </CircleButton>
+        {embedded ? null : (
+          <CircleButton title="收起面板" onClick={onClose}>
+            <PanelRightClose size={16} />
+          </CircleButton>
+        )}
       </div>
 
       {/* ── 工具行：导航按钮 + 地址栏胶囊 ── */}

@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { ExternalLink, FolderOpen, RefreshCw, X } from "lucide-react";
+import { AppWindow, ExternalLink, FolderOpen, RefreshCw, X } from "lucide-react";
 import { fileUrl, previewError, previewKind, rendersInline, unsupported, type PreviewKind } from "./file-preview";
 
 export interface FileViewerData {
@@ -25,9 +25,12 @@ export interface FileViewerData {
 export function FileViewer({
   file,
   onClose,
+  onPopout,
 }: {
   file: FileViewerData;
   onClose: () => void;
+  /** 在新窗口只看这个文件。不传就不显示按钮。 */
+  onPopout?: () => void;
 }) {
   const kind = previewKind(file.path);
   const inline = rendersInline(kind);
@@ -93,6 +96,11 @@ export function FileViewer({
         <button className="icon-button" title="打开所在文件夹" onClick={reveal}>
           <FolderOpen size={14} />
         </button>
+        {onPopout && (
+          <button className="icon-button" title="在新窗口打开" onClick={onPopout}>
+            <AppWindow size={14} />
+          </button>
+        )}
         <button className="icon-button" title="关闭预览，回到对话" onClick={onClose}>
           <X size={14} />
         </button>

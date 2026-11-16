@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import {
   Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
   MessageSquare, MoreHorizontal, Palette, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
-  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput,   ListChecks, Globe,
+  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput,   ListChecks,
   LogOut, AlertCircle,
 } from "lucide-react";
 import type { Page } from "./data";
@@ -14,6 +14,10 @@ import { BrowserPanel } from "./BrowserPanel";
 import { LivePreview } from "./LivePreview";
 import { FileViewer } from "./FileViewer";
 import { PanelHome } from "./PanelHome";
+import { PanelTabs } from "./PanelTabs";
+import { PanelTerminal } from "./PanelTerminal";
+import { ChangesPanel } from "./ChangesPanel";
+import { closeExtra, openExtra, type ExtraPanel, type PanelTab } from "./panel-tabs";
 import { extractPreviewUrl } from "./live-preview";
 import { shortenPath } from "./components";
 import { CortexAvatar } from "./CortexAvatar";
@@ -141,10 +145,11 @@ export default function App() {
   const [navOpen, setNavOpen] = useState(true);
   /** 右侧执行面板默认收起：用户想看自己点顶栏按钮展开（2026-11-09）。 */
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  /** 内嵌浏览器面板（ADR-0011）：右缘与 inspector 并列，收起时 native view 让位。 */
-  const [browserPanelOpen, setBrowserPanelOpen] = useState(false);
   const [localSecretDone, setLocalSecretDone] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<"conv" | "expert" | "preview" | "file">("conv");
+  const [inspectorTab, setInspectorTab] = useState<PanelTab>("conv");
+  /** 点 + 之后才出现的标签。常驻页不进这里。 */
+  const [openExtras, setOpenExtras] = useState<ExtraPanel[]>([]);
+  const [openFile, setOpenFile] = useState<{ path: string; changedLines?: Set<number> } | null>(null);
   const [previewDismissed, setPreviewDismissed] = useState("");
   const [toast, setToast] = useState("");
   const [isHome, setIsHome] = useState(true);
@@ -252,11 +257,10 @@ export default function App() {
 
   useEffect(() => {
     if (!previewUrl || previewUrl === previewDismissed) return;
-    // 浏览器面板开着时不抢 tab——用户正在用浏览器，dev server 预览
-    // 需要时手动点"预览"tab（tab 按钮只在有 previewUrl 时出现）。
-    if (browserPanelOpen) return;
+    /* 浏览器开着时不抢当前页。标签会出现，用户要看再点。 */
+    setOpenExtras((prev) => (prev.includes("preview") ? prev : [...prev, "preview"]));
     setInspectorOpen(true);
-    setInspectorTab("preview");
+    setInspectorTab((cur) => (cur === "browser" ? cur : "preview"));
   }, [previewUrl, previewDismissed]);
 
   const notify = (m: string) => {
@@ -704,7 +708,6 @@ export default function App() {
    */
   const [traceViewConvId, setTraceViewConvId] = useState<string | null>(null);
   /** 右侧文件查看器（点工具行的 +N −M 打开）。null = 无文件 tab。 */
-  const [openFile, setOpenFile] = useState<{ path: string; changedLines?: Set<number> } | null>(null);
   const viewTraceOf = async (convId: string, projectId: string) => {
     setTraceViewConvId(convId);
     if (!convId.startsWith(projectId || "")) {
@@ -716,8 +719,30 @@ export default function App() {
    * 在右侧打开文件查看器（工具行 +N −M 点击入口）。
    * changedLines 由调用方从 diff 解析传入（+/- 行号）。
    */
+  const revealExtra = (id: ExtraPanel) => {
+    const next = openExtra(openExtras, id, { previewReady: Boolean(previewUrl) });
+    if (next.error) {
+      notify(next.error);
+      return;
+    }
+    setOpenExtras(next.open);
+    setInspectorTab(next.active);
+    setInspectorOpen(true);
+  };
+
+  const dismissExtra = (id: ExtraPanel) => {
+    if (id === "terminal") void window.cerebro?.panelTerminalStop?.();
+    if (id === "browser") void window.cerebro?.browserRect?.(null);
+    const next = closeExtra(openExtras, id, inspectorTab);
+    setOpenExtras(next.open);
+    setInspectorTab(next.active);
+    if (id === "file") setOpenFile(null);
+    if (id === "preview" && previewUrl) setPreviewDismissed(previewUrl);
+  };
+
   const openFileInPanel = (path: string, changedLines?: Set<number>) => {
     setOpenFile({ path, changedLines });
+    setOpenExtras((prev) => (prev.includes("file") ? prev : [...prev, "file"]));
     setInspectorTab("file");
     setInspectorOpen(true);
   };
@@ -1438,42 +1463,24 @@ export default function App() {
       {inspectorOpen && (
         <aside className="inspector">
           <div className="inspector-header">
-            <div className="inspector-tabs">
-              <button className={inspectorTab === "file" ? "active" : ""} onClick={() => setInspectorTab("file")} title={openFile?.path || "文件"}>
-                {openFile ? (openFile.path.split("/").pop() ?? "文件").slice(0, 18) : "文件"}
-              </button>
-              <button className={inspectorTab === "conv" ? "active" : ""} onClick={() => setInspectorTab("conv")}>
-                对话信息
-              </button>
-              <button className={inspectorTab === "expert" ? "active" : ""} onClick={() => setInspectorTab("expert")}>
-                专家信息
-              </button>
-              {previewUrl && (
-                <button className={inspectorTab === "preview" ? "active" : ""} onClick={() => setInspectorTab("preview")}>
-                  预览
-                </button>
-              )}
-            </div>
-            <button
-              className="icon-button"
-              title="内置浏览器（应用内面板，不是外部 Chrome）"
-              onClick={() => {
-                setBrowserPanelOpen((v) => {
-                  const next = !v;
-                  // 豆包式互斥：浏览器面板吃主宽度，inspector 同时开会挤成一窄条
-                  if (next) {
-                    setInspectorOpen(false);
-                    if (ui) void rt.saveSettings({ ui: { ...ui, inspectorOpen: false } });
-                  }
-                  return next;
-                });
+            <PanelTabs
+              active={inspectorTab}
+              openExtras={openExtras}
+              previewReady={Boolean(previewUrl)}
+              extraLabel={(id) => {
+                if (id === "file") return (openFile?.path.split("/").pop() ?? "文件").slice(0, 18);
+                if (id === "preview") return "预览";
+                if (id === "browser") return "浏览器";
+                if (id === "terminal") return "终端";
+                return "变更";
               }}
-              style={browserPanelOpen ? { color: "var(--accent, #3b82f6)" } : undefined}
-            >
-              <Globe size={17} />
-            </button>
+              onSelect={setInspectorTab}
+              onOpenExtra={revealExtra}
+              onCloseExtra={dismissExtra}
+            />
             <button
               className="icon-button"
+              title="收起右侧面板"
               onClick={() => {
                 setInspectorOpen(false);
                 if (ui) void rt.saveSettings({ ui: { ...ui, inspectorOpen: false } });
@@ -1483,14 +1490,38 @@ export default function App() {
 
           {inspectorTab === "file" && openFile ? (
             <div className="inspector-stage">
-              <FileViewer file={openFile} onClose={() => { setOpenFile(null); setInspectorTab("conv"); }} />
+              <FileViewer
+                file={openFile}
+                onClose={() => dismissExtra("file")}
+                onPopout={() => void window.cerebro?.openPreviewWindow?.(openFile.path)}
+              />
             </div>
           ) : inspectorTab === "file" ? (
             <div className="inspector-stage">
               <PanelHome rt={rt} onOpenFile={openFileInPanel} />
             </div>
           ) : inspectorTab === "preview" && previewUrl ? (
-            <LivePreview url={previewUrl} onClose={() => { setPreviewDismissed(previewUrl); setInspectorTab("conv"); }} />
+            <div className="inspector-stage">
+              <LivePreview url={previewUrl} onClose={() => dismissExtra("preview")} />
+            </div>
+          ) : inspectorTab === "browser" ? (
+            <div className="inspector-stage">
+              <BrowserPanel
+                rt={rt}
+                threadId={rt.snapshot?.session?.id ?? ""}
+                open
+                embedded
+                onClose={() => dismissExtra("browser")}
+              />
+            </div>
+          ) : inspectorTab === "terminal" ? (
+            <div className="inspector-stage">
+              <PanelTerminal active />
+            </div>
+          ) : inspectorTab === "changes" ? (
+            <div className="inspector-stage">
+              <ChangesPanel active onOpenFile={openFileInPanel} />
+            </div>
           ) : inspectorTab === "conv" ? (
             <ConvInfoPanel rt={rt} />
           ) : (
@@ -1548,17 +1579,6 @@ export default function App() {
         </div>
       )}
 
-      {/* ══════ 内嵌浏览器面板（ADR-0011）：native WebContentsView 对位区 ══════ */}
-      {browserPanelOpen && (
-        <aside className="browser-aside" style={{ width: 560, minWidth: 460, display: "flex", flexDirection: "column" }}>
-          <BrowserPanel
-            rt={rt}
-            threadId={rt.snapshot?.session?.id ?? ""}
-            open={browserPanelOpen}
-            onClose={() => setBrowserPanelOpen(false)}
-          />
-        </aside>
-      )}
 
 
       {toast && <div className="toast"><CircleHelp size={16} />{toast}</div>}
