@@ -358,6 +358,8 @@ function isTransientText(lower: string): boolean {
     lower.includes("econnreset") ||
     lower.includes("econnrefused") ||
     lower.includes("enotfound") ||
+    lower.includes("enetunreach") ||
+    lower.includes("ehostunreach") ||
     lower.includes("fetch failed") ||
     lower.includes("network") ||
     lower.includes("socket hang up") ||

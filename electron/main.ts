@@ -872,7 +872,7 @@ function pushFrom(source: RuntimeHost, e: RuntimeEvent, registeredKey?: string) 
    * 一旦被这里静默 return，用户就只看到自己刚发的那句和转圈。
    * 后台会话的错误仍由上面的 source !== runtime 拦住，不会串进当前画面。
    */
-  if (registeredKey && e.type !== "error") {
+  if (registeredKey && e.type !== "error" && e.type !== "retry") {
     const currentId = runtime ? parkKey(runtime) : "";
     const sourceId = registeredKey.split("::").pop() || registeredKey;
     if (currentId && sourceId !== currentId) return;

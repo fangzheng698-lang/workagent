@@ -3361,15 +3361,23 @@ export class PiRuntime {
          * 没有工具调用、也不是用户主动中止，就当成失败报出去。
          */
         {
-          const failed = (e as { message?: { stopReason?: string; errorMessage?: string } }).message;
+          const ended = e as { willRetry?: boolean; message?: { stopReason?: string; errorMessage?: string } };
+          /**
+           * SDK 即将自动重试时，这一轮的空回复不是终态。
+           * 钉成 error 块会在倒计时期间一直挂着，而且结束事件若被闸门丢掉就永不消失。
+           * 重试条自己负责这段等待；只有重试预算用尽才报失败。
+           * 这里不能 return 整个 agent_end：思考收尾、活动标记、上下文推送仍要走。
+           */
+          const failed = ended.willRetry ? undefined : ended.message;
           const why = failed?.errorMessage
             || (failed?.stopReason === "error" ? "模型没有返回内容" : "");
-          const emptyTurn = !this.turnAborted
+          const emptyTurn = !ended.willRetry
+            && !this.turnAborted
             && !this.turnAssistantText.trim()
             && this.turnToolCalls.length === 0;
           if (why || emptyTurn) {
             const reason = why
-              || "本轮没有收到任何模型回复（可能是网关额度不足、Key 无效或网络异常）";
+              || "本轮没有收到任何模型回复";
             this.lastTurnError = reason;
             this.noteRouteError?.(reason);
             this.emit({ type: "error", message: `模型没有回复：${reason}` });

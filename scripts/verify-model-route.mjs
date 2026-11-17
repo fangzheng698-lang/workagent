@@ -81,6 +81,11 @@ check("虚拟模型 id 不是物理模型名（撞名会被 SDK 拒绝注册）"
   assert.notEqual(VIRTUAL_ROUTE_ID, selected.model);
 });
 
+check("ENETUNREACH 是暂时故障，不是计费或未知", () => {
+  assert.equal(classifyRouteFailure("connect ENETUNREACH 43.179.238.22:443").kind, "transient");
+  assert.equal(classifyRouteFailure("connect EHOSTUNREACH 10.0.0.1:443").kind, "transient");
+});
+
 check("没配链：重试也停在选中模型，且不发换路说明", () => {
   const d = decide({
     reason: "retry",
