@@ -9,6 +9,7 @@ import { loadLoginShellEnv } from "./core/shell-env.js";
 import { CEREBRO_WORKSPACE } from "./core/workspace.js";
 import { applyContextReferences } from "./core/context-reference.js";
 import { captureWorkspaceChanges } from "./core/workspace-changes.js";
+import { canPagePreview, renderPagePreview } from "./core/doc-preview.js";
 import { sanitizeStore } from "./core/project-model.js";
 
 /**
@@ -1710,6 +1711,9 @@ app.whenReady().then(async () => {
       }
       const stat = await fs.promises.stat(abs);
       if (!stat.isFile()) return { ok: false as const, error: "not a file" };
+      if (canPagePreview(abs)) {
+        return { ok: false as const, error: "binary file (cannot preview)" };
+      }
       if (stat.size > 512 * 1024) {
         return { ok: false as const, error: `file too large (${Math.round(stat.size / 1024)}KB > 512KB)` };
       }
@@ -1718,6 +1722,43 @@ app.whenReady().then(async () => {
       if (buf.includes(0)) return { ok: false as const, error: "binary file (cannot preview)" };
       const text = buf.toString("utf8");
       return { ok: true as const, text, lines: text.split("\n").length, path: abs };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /**
+   * PDF / Office 的栏内分页预览。
+   *
+   * 先复用 file-read 的范围：会话目录，或这次对话打开过的关联目录。
+   * 范围不对就不转换。转换本身可能要几十秒，失败只回原因。
+   */
+  ipcMain.handle("cerebro:doc-preview", async (_e, target: string) => {
+    const read = await (async () => {
+      const workspace = runtime?.workspace;
+      if (!workspace) return { ok: false as const, error: "no workspace" };
+      const raw = String(target ?? "");
+      const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(workspace, raw);
+      const root = path.resolve(workspace);
+      const inside = abs === root || abs.startsWith(root + path.sep);
+      if (!inside) {
+        const external = runtime
+          ? await runtime.call<{ ok: true; path: string } | { ok: false; error: string }>("readFile", abs)
+          : null;
+        /**
+         * 二进制被拒，说明路径守卫已经放行，只是读不了正文。
+         * 分页预览要的就是这类文件，不能把「是二进制」当成「不在工作区」。
+         */
+        if (external?.ok) return { ok: true as const, path: external.path };
+        if ((external?.error ?? "").includes("二进制")) return { ok: true as const, path: abs };
+        return { ok: false as const, error: "path outside workspace" };
+      }
+      if (!fs.existsSync(abs)) return { ok: false as const, error: "ENOENT" };
+      return { ok: true as const, path: abs };
+    })();
+    if (!read.ok) return read;
+    try {
+      return await renderPagePreview(read.path);
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }
