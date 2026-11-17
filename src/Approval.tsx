@@ -19,6 +19,8 @@
  */
 import { useEffect, useState } from "react";
 import { AlertTriangle, Check, FolderOpen, ShieldCheck, ShieldX, Terminal } from "lucide-react";
+import type { RuleOrigin } from "../electron/core/rule-origin.ts";
+import { explainApprovalOrigin } from "../electron/core/rule-origin.ts";
 
 export interface ApprovalRequest {
   id: string;
@@ -39,6 +41,8 @@ export interface ApprovalRequest {
    * 有值时卡片标题写明"命中询问规则"，并提供「查看拦截规则」跳转。
    */
   matchedRule?: string;
+  /** 主进程定位的规则来源。缺省时渲染层按卡上已有字段补一份，不能空白。 */
+  ruleOrigin?: RuleOrigin;
   /**
    * 主进程发卡时刻与等待上限。
    *
@@ -120,12 +124,15 @@ export function ApprovalCard({
         {remain != null && !expired ? (
           <b className={`approval-clock${urgent ? " urgent" : ""}`} title="超时将自动拒绝">{formatRemain(remain)}</b>
         ) : null}
-        {/* 右上角「查看拦截规则」：跳到设置→安全中心的规则编辑区 */}
+        {/* 直接落到设置页那一项，不先停在说明窗。 */}
         <button
           className="approval-rules-link"
-          title="查看与编辑拦截/询问规则"
+          title="打开设置里的这一项"
           onClick={() => {
-            window.dispatchEvent(new CustomEvent("cortex:nav-settings", { detail: { tab: "安全中心" } }));
+            const origin = req.ruleOrigin ?? explainApprovalOrigin(req);
+            window.dispatchEvent(new CustomEvent("cortex:nav-settings", {
+              detail: { tab: "安全中心", anchor: origin.anchor || "security-center" },
+            }));
           }}
         >
           查看拦截规则

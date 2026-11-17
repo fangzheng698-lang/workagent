@@ -451,10 +451,13 @@ export default function SettingsPage({
   rt,
   notify,
   initialTab,
+  focusAnchor,
 }: {
   rt: Runtime;
   notify: (m: string) => void;
   initialTab?: string;
+  /** 规则来源窗点回来时，滚到这一行并短暂高亮。 */
+  focusAnchor?: string;
 }) {
   const [tab, setTab] = useState<Tab>(
     (TABS as string[]).includes(initialTab ?? "") ? (initialTab as Tab) : "个人主页",
@@ -487,6 +490,11 @@ export default function SettingsPage({
   }, []);
   useEffect(() => { void reloadAccount(); }, [reloadAccount]);
   /*
+   * 安全设置要在焦点 effect 之前声明。
+   * effect 依赖 sec：规则行是 sec 渲染出来的，sec 还没到就滚，锚点不在 DOM 里。
+   */
+  const sec = rt.settings?.security ?? null;
+  /*
    * 深链要跟着切，但不能盖掉用户已经点过的分区。
    * 父组件晚一拍才把 tab 传进来时，会把已经选中的项打回默认。
    */
@@ -494,6 +502,19 @@ export default function SettingsPage({
     if (tabTouched.current) return;
     if ((TABS as string[]).includes(initialTab ?? "")) setTab(initialTab as Tab);
   }, [initialTab]);
+  useEffect(() => {
+    if (!focusAnchor || tab !== "安全中心") return;
+    const timer = window.setTimeout(() => {
+      const el = document.querySelector(`[data-rule-anchor="${focusAnchor}"]`);
+      const scroller = el?.closest(".content-page");
+      if (!(el instanceof HTMLElement) || !(scroller instanceof HTMLElement)) return;
+      const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+      scroller.scrollTo({ top: Math.max(0, top - scroller.clientHeight / 3) });
+      el.classList.add("rule-anchor-hit");
+      window.setTimeout(() => el.classList.remove("rule-anchor-hit"), 2400);
+    }, 40);
+    return () => window.clearTimeout(timer);
+  }, [focusAnchor, tab, sec]);
 
   /* ── 模型 ── */
   const [gwBase, setGwBase] = useState(rt.settings?.gateway?.baseUrl ?? "");
@@ -612,7 +633,6 @@ export default function SettingsPage({
   }, [tab, loadWsStats]);
 
   /* ── 安全中心 ── */
-  const sec = rt.settings?.security ?? null;
   const [audit, setAudit] = useState<Awaited<ReturnType<Runtime["securityAuditList"]>>>([]);
   /** 沙箱真实探测结果（docker 是否可用 + 镜像是否在本地）。 */
   const [sbxProbe, setSbxProbe] = useState<Awaited<ReturnType<Runtime["sandboxProbe"]>>>(null);
@@ -1520,7 +1540,7 @@ export default function SettingsPage({
 
           {tab === "安全中心" && (
             <>
-              <h3>AI 安全防护</h3>
+              <h3 data-rule-anchor="security-center">AI 安全防护</h3>
               <p className="muted-text">AI 智能分析、审批处理风险行为。</p>
 
               {/*
@@ -1635,7 +1655,7 @@ export default function SettingsPage({
                 <EmptyState title="安全配置不可用" hint="需要cortex就绪后才能读写安全中心配置。" />
               ) : (
                 <>
-                  <div className="setting-row">
+                  <div className="setting-row" data-rule-anchor="behavior-review">
                     <div>
                       <b>模型行为智能审查</b>
                       <small>在工具执行前识别高风险操作并请求确认 —— 即使完全信任也生效。</small>
@@ -1645,7 +1665,7 @@ export default function SettingsPage({
                       {sec.behaviorReview ? <><Check size={12} /> 开</> : "关"}
                     </button>
                   </div>
-                  <div className="setting-row">
+                  <div className="setting-row" data-rule-anchor="injection-protection">
                     <div>
                       <b>工具内容注入防护</b>
                       <small>识别工具返回中诱导危险操作的指令，命中时加注警告并留审计记录。</small>
@@ -1667,15 +1687,21 @@ export default function SettingsPage({
                       {sec.enabled ? <><Check size={12} /> 开</> : "关"}
                     </button>
                   </div>
-                  <RuleEditor title="命令安全" desc="按优先级控制命令前缀的放行或询问"
-                    rules={sec.commandRules}
-                    onChange={(next) => void saveSec({ ...sec, commandRules: next })} />
-                  <RuleEditor title="文件安全" desc="按优先级控制文件路径的读取、写入和删除"
-                    rules={sec.fileRules}
-                    onChange={(next) => void saveSec({ ...sec, fileRules: next })} />
-                  <RuleEditor title="网络安全" desc="按优先级控制域名访问（写根域名可覆盖全部子域名）"
-                    rules={sec.networkRules}
-                    onChange={(next) => void saveSec({ ...sec, networkRules: next })} />
+                  <div data-rule-anchor="command-rules">
+                    <RuleEditor title="命令安全" desc="按优先级控制命令前缀的放行或询问"
+                      rules={sec.commandRules}
+                      onChange={(next) => void saveSec({ ...sec, commandRules: next })} />
+                  </div>
+                  <div data-rule-anchor="file-rules">
+                    <RuleEditor title="文件安全" desc="按优先级控制文件路径的读取、写入和删除"
+                      rules={sec.fileRules}
+                      onChange={(next) => void saveSec({ ...sec, fileRules: next })} />
+                  </div>
+                  <div data-rule-anchor="network-rules">
+                    <RuleEditor title="网络安全" desc="按优先级控制域名访问（写根域名可覆盖全部子域名）"
+                      rules={sec.networkRules}
+                      onChange={(next) => void saveSec({ ...sec, networkRules: next })} />
+                  </div>
 
                   <div className="setting-row">
                     <div>
@@ -1706,7 +1732,7 @@ export default function SettingsPage({
                   </div>
 
                   <h3 className="sub">数据安全</h3>
-                  <div className="setting-row">
+                  <div className="setting-row" data-rule-anchor="sensitive-protection">
                     <div>
                       <b>敏感保护</b>
                       <small>检测并打码密钥、令牌等敏感信息的意外泄露（联网抓取结果）。</small>
@@ -1716,7 +1742,7 @@ export default function SettingsPage({
                       {sec.sensitiveProtection ? <><Check size={12} /> 开</> : "关"}
                     </button>
                   </div>
-                  <div className="setting-row">
+                  <div className="setting-row" data-rule-anchor="delete-protection">
                     <div>
                       <b>删除保护</b>
                       <small>删除操作优先走确认而不是直接执行。</small>
@@ -1726,7 +1752,7 @@ export default function SettingsPage({
                       {sec.deleteProtection ? <><Check size={12} /> 开</> : "关"}
                     </button>
                   </div>
-                  <div className="setting-row">
+                  <div className="setting-row" data-rule-anchor="batch-delete">
                     <div>
                       <b>批量删除审计</b>
                       <small>一次删除达到该数量时需审批。</small>
@@ -1734,7 +1760,7 @@ export default function SettingsPage({
                     <input className="inline-input" type="number" min={0} value={sec.batchDeleteThreshold}
                       onChange={(e) => void saveSec({ ...sec, batchDeleteThreshold: Number(e.target.value) || 0 })} />
                   </div>
-                  <div className="setting-row">
+                  <div className="setting-row" data-rule-anchor="unmatched-delete">
                     <div>
                       <b>未匹配文件规则的删除</b>
                       <small>删除文件时优先匹配文件规则；未匹配规则时，按此设置处理。</small>
@@ -1792,7 +1818,7 @@ export default function SettingsPage({
                     上面的规则是<strong>策略</strong>（命令在宿主上跑、事前判定）；沙箱是<strong>强制</strong> ——
                     命令在容器里跑，看不到会话目录之外的任何路径，规则绕不过也不需要绕。
                   </p>
-                  <div className="setting-row">
+                  <div className="setting-row" data-rule-anchor="sandbox-mode">
                     <div>
                       <b>执行模式</b>
                       <small>{sbxProbe ? sbxProbe.isolation : "探测中…"}</small>

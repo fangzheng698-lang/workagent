@@ -283,6 +283,7 @@ import {
   type SecurityAuditEntry,
   type SecurityAuditKind,
 } from "./core/security-center.js";
+import { explainApprovalOrigin, type RuleOrigin } from "./core/rule-origin.js";
 import { appendSecurityAudit } from "./plugins/enterprise/security-audit.js";
 import { decideCommandSemantics } from "./core/command-semantics.js";
 import { planToolSurface } from "./core/plan-tools.js";
@@ -657,7 +658,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; timeoutMs: number; issuedAt: number }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: RuleOrigin; timeoutMs: number; issuedAt: number }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   /**
    * agent 打开了内置浏览器标签。渲染层据此展开右侧「浏览器」。
@@ -1531,7 +1532,7 @@ export class PiRuntime {
   /** 待审批的 shell 调用（callId → resolve）。用 Map 而非队列，支持并发审批。 */
   private pendingApprovals = new Map<string, (d: ApprovalDecision) => void>();
   /** 审批元信息（供重开后恢复审批卡）。 */
-  private approvalMeta = new Map<string, { tool: string; command: string; matchedRule?: string }>();
+  private approvalMeta = new Map<string, { tool: string; command: string; matchedRule?: string; ruleOrigin?: RuleOrigin }>();
   /** 本会话内用户选择「总是允许」的工具集合。 */
   private alwaysAllow = new Set<string>();
   /**
@@ -2296,7 +2297,10 @@ export class PiRuntime {
       cfg: () => this.securityCfg,
       requestApproval: async (info: { tool: string; command: string; reason: string; kind: SecurityAuditKind }) => {
         const id = `sec-${Date.now()}-${++this.toolSeq}`;
-        const reply = await this.requestApproval({ id, tool: info.tool, command: info.command, external: false });
+        const reply = await this.requestApproval({
+          id, tool: info.tool, command: info.command, external: false,
+          interceptKind: info.kind, interceptReason: info.reason,
+        });
         this.emit({
           type: "approval-resolved",
           id,
@@ -5164,6 +5168,8 @@ export class PiRuntime {
     parentToolCallId?: string;
     /** 命中的询问规则原文（ask 规则发卡时带上，卡上显示"命中规则"并可跳转规则区）。 */
     matchedRule?: string;
+    interceptKind?: string;
+    interceptReason?: string;
   }): Promise<ApprovalDecision> {
     return new Promise<ApprovalDecision>((resolve) => {
       const timer = setTimeout(() => {
@@ -5180,7 +5186,10 @@ export class PiRuntime {
         this.approvalMeta.delete(req.id);
         resolve(d);
       });
-      this.approvalMeta.set(req.id, { tool: req.tool, command: req.command, matchedRule: req.matchedRule });
+      const ruleOrigin = explainApprovalOrigin(req);
+      this.approvalMeta.set(req.id, {
+        tool: req.tool, command: req.command, matchedRule: req.matchedRule, ruleOrigin,
+      });
 
       writeActivity(this.workspace, "confirming");
       this.emit({
@@ -5192,6 +5201,7 @@ export class PiRuntime {
         external: req.external,
         parentToolCallId: req.parentToolCallId,
         matchedRule: req.matchedRule,
+        ruleOrigin,
         /**
          * 倒计时的唯一时钟在主进程。渲染层用 issuedAt + timeoutMs 自己算剩余，
          * 不另起一个会和这里的 setTimeout 漂移的计时器。
@@ -5348,6 +5358,7 @@ export class PiRuntime {
         tool: meta.tool,
         target: meta.command,
         matchedRule: meta.matchedRule,
+        ruleOrigin: meta.ruleOrigin,
         timeoutMs: APPROVAL_TIMEOUT_MS,
         issuedAt: now,
       });
@@ -5355,10 +5366,10 @@ export class PiRuntime {
   }
 
   /** 当前待审批列表（重连/重开后能恢复审批卡，不至于卡死）。 */
-  pendingApprovalList(): Array<{ id: string; tool: string; command: string; matchedRule?: string }> {
+  pendingApprovalList(): Array<{ id: string; tool: string; command: string; matchedRule?: string; ruleOrigin?: RuleOrigin }> {
     return [...this.pendingApprovals.keys()].map((id) => {
       const p = this.approvalMeta.get(id);
-      return { id, tool: p?.tool ?? "", command: p?.command ?? "", matchedRule: p?.matchedRule };
+      return { id, tool: p?.tool ?? "", command: p?.command ?? "", matchedRule: p?.matchedRule, ruleOrigin: p?.ruleOrigin };
     });
   }
 
