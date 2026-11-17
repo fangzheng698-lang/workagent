@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles, Download, Eraser, Link2, Pencil, Loader2, Eye, EyeOff, Square } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
@@ -153,6 +153,8 @@ function FontSizeRow() {
             onClick={() => {
               applyFontSize(n, document.documentElement.style, localStorage);
               setLevel(n);
+              document.documentElement.dispatchEvent(new CustomEvent("cortex:font-size", { detail: { level: n } }));
+              window.cerebro?.broadcastAppearance?.({ kind: "font", level: n });
             }}
           >
             {FONT_LABEL[n]}
@@ -211,7 +213,9 @@ function ThemeRow() {
                   : "固定深色，不受系统偏好影响"
             }
             onClick={() => {
-              setMode(setThemeMode(m, { storage }));
+              const next = setThemeMode(m, { storage });
+              setMode(next);
+              window.cerebro?.broadcastAppearance?.({ kind: "theme", mode: next });
             }}
           >
             {THEME_LABEL[m]}
@@ -455,6 +459,11 @@ export default function SettingsPage({
   const [tab, setTab] = useState<Tab>(
     (TABS as string[]).includes(initialTab ?? "") ? (initialTab as Tab) : "个人主页",
   );
+  const tabTouched = useRef(false);
+  const setTabByUser = (next: Tab) => {
+    tabTouched.current = true;
+    setTab(next);
+  };
   /**
    * 当前本机账户（ADR-0016）。显示名与 workspaceKey 都从这里拿 ——
    * 不再用 settings.tenantId：那是个兼容字段，个人账户下等于目录名，
@@ -477,8 +486,12 @@ export default function SettingsPage({
     setNameDraft((prev) => prev || me?.name || "");
   }, []);
   useEffect(() => { void reloadAccount(); }, [reloadAccount]);
-  /* 头像菜单每次深链都会带来新的 initialTab —— 必须跟着切，否则只有第一次生效 */
+  /*
+   * 深链要跟着切，但不能盖掉用户已经点过的分区。
+   * 父组件晚一拍才把 tab 传进来时，会把已经选中的项打回默认。
+   */
   useEffect(() => {
+    if (tabTouched.current) return;
     if ((TABS as string[]).includes(initialTab ?? "")) setTab(initialTab as Tab);
   }, [initialTab]);
 
@@ -705,7 +718,7 @@ export default function SettingsPage({
       <div className="settings-layout">
         <div className="settings-menu">
           {TABS.map((x) => (
-            <button key={x} className={tab === x ? "active" : ""} onClick={() => setTab(x)}>{x}</button>
+            <button key={x} className={tab === x ? "active" : ""} onClick={() => setTabByUser(x)}>{x}</button>
           ))}
         </div>
 
@@ -715,7 +728,7 @@ export default function SettingsPage({
               <h3>个人主页</h3>
               <p className="muted-text">
                 本机账户（ADR-0016）：会话与记忆按账户目录隔离，同一台电脑上的
-                其他人看不到你的对话。要换人走左下角头像菜单的「锁定 / 切换用户」。
+                其他人看不到你的对话。要换人，回主窗口左下角头像菜单点「锁定 / 切换用户」。
               </p>
               <div className="setting-row">
                 <div><b>当前用户</b><small>同一用户的所有会话共享记忆与隔离边界</small></div>

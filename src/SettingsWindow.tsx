@@ -14,19 +14,15 @@ import { normalizeThemeMode, setThemeMode } from "./theme";
 
 const TABS = ["个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "插件", "应用管理"];
 
-function readQuery(): { tab: string; anchor: string } {
+function readQuery(): { tab: string } {
   const q = new URLSearchParams(window.location.search);
   const tab = q.get("tab") ?? "";
-  return {
-    tab: TABS.includes(tab) ? tab : "个人主页",
-    anchor: q.get("anchor") ?? "",
-  };
+  return { tab: TABS.includes(tab) ? tab : "个人主页" };
 }
 
 export function SettingsWindow() {
   const initial = readQuery();
   const [tab, setTab] = useState(initial.tab);
-  const [anchor, setAnchor] = useState(initial.anchor);
   const [toast, setToast] = useState("");
   /*
    * observe：只拉设置和快照，不 pi:start。
@@ -42,7 +38,6 @@ export function SettingsWindow() {
   useEffect(() => {
     return window.cerebro?.onSettingsNavigate?.((target) => {
       if (target.tab && TABS.includes(target.tab)) setTab(target.tab);
-      setAnchor(target.anchor ?? "");
     });
   }, []);
 
@@ -76,7 +71,7 @@ export function SettingsWindow() {
           <X size={15} />
         </button>
       </header>
-      <SettingsPage rt={rt} notify={notify} initialTab={tab} focusAnchor={anchor} />
+      <SettingsPage rt={rt} notify={notify} initialTab={tab} />
       {toast && <div className="toast">{toast}</div>}
     </div>
   );
