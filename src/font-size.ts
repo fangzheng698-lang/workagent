@@ -4,7 +4,8 @@
  * 字号：Cmd/Ctrl +/-/0 在 6 档间切换，默认第 2 档。
  *   根字号表 et = {1:16, 2:17.143, 3:18.286, 4:20.571, 5:22.857, 6:26.286}
  *   偏移表 j  = {1:-1, 2:0, 3:1, 4:2, 5:3, 6:4}
- *   正文是根的 0.875em（第 2 档 = 15px）。侧栏、工具卡不跟这张表走。
+ *   正文是根的 0.933em（第 2 档 = 16px，对齐豆包 samantha 正文）。
+ *   侧栏、工具卡不跟这张表走。
  *
  * 列宽：computeDynamicChatContentWidth(containerWidth)
  *   <=1200 → 832；<=1600 → 65%；<=2000 → 60%；否则 min(55%, 1400)。
@@ -36,8 +37,12 @@ export const FONT_SIZE_OFFSET: Record<FontSizeLevel, number> = {
   6: 4,
 };
 
-/** loose 主题正文比例。15 / 17.143。 */
-export const BODY_EM = 0.875;
+/**
+ * 豆包 samantha 正文比例。16 / 17.143。
+ * 根字号档仍是 WorkBuddy 的 6 档表，只把「正文相对根」从 0.875（15px）
+ * 收到豆包默认 16px。行高 1.75 写在 CSS，不进这张表。
+ */
+export const BODY_EM = 0.933;
 
 export function isFontSizeLevel(value: unknown): value is FontSizeLevel {
   return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 6;

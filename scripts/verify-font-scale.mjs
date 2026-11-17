@@ -47,11 +47,12 @@ const build = (entry, name) => {
 const font = await import(pathToFileURL(build("src/font-size.ts", "font.mjs")).href);
 const col = await import(pathToFileURL(build("src/chat-column.ts", "col.mjs")).href);
 
-check("默认第 2 档，根 17.143，正文 15", () => {
+check("默认第 2 档，根 17.143，正文 16（豆包 samantha）", () => {
   assert.equal(font.DEFAULT_FONT_SIZE_LEVEL, 2);
   assert.equal(font.FONT_SIZE_ROOT_PX[2], 17.143);
-  assert.equal(font.bodyPx(2), 17.143 * 0.875);
-  assert.ok(Math.abs(font.bodyPx(2) - 15) < 0.01);
+  assert.equal(font.BODY_EM, 0.933);
+  assert.equal(font.bodyPx(2), 17.143 * 0.933);
+  assert.ok(Math.abs(font.bodyPx(2) - 16) < 0.02);
 });
 
 check("六档根字号表与 WorkBuddy et 一致", () => {
@@ -119,25 +120,32 @@ const main = strip(fs.readFileSync("src/main.tsx", "utf8"));
 const chat = strip(fs.readFileSync("src/pages/ChatPage.tsx", "utf8"));
 const settings = strip(fs.readFileSync("src/pages/SettingsPage.tsx", "utf8"));
 
-check("正文容器用 --cb-md-root，段落仍是 0.875em，字体走系统栈", () => {
+check("正文容器用 --cb-md-root，段落 0.933em / 行高 1.75，字体走系统栈", () => {
   assert.match(css, /\.md-body\s*\{[^}]*font-size:\s*var\(--cb-md-root,\s*17\.143px\)/);
-  assert.match(css, /\.md-body p,\s*\.md-body \.md-p\s*\{[^}]*font-size:\s*0\.875em/);
-  assert.match(css, /\.md-body p,\s*\.md-body \.md-p\s*\{[^}]*line-height:\s*22px/);
-  assert.match(css, /\.md-body ul, \.md-body ol\s*\{[^}]*line-height:\s*22px/);
-  assert.match(css, /\.md-body\s*\{[^}]*font-family:\s*-apple-system/);
+  assert.match(css, /\.md-body\s*\{[^}]*line-height:\s*1\.75/);
+  assert.match(css, /\.md-body p,\s*\.md-body \.md-p\s*\{[^}]*font-size:\s*0\.933em/);
+  assert.match(css, /\.md-body p,\s*\.md-body \.md-p\s*\{[^}]*line-height:\s*1\.75/);
+  assert.match(css, /\.md-body p,\s*\.md-body \.md-p\s*\{[^}]*padding:\s*0 0 12px/);
+  assert.match(css, /\.md-body ul, \.md-body ol\s*\{[^}]*line-height:\s*1\.75/);
+  assert.match(css, /\.md-body li\s*\{[^}]*padding-bottom:\s*8px/);
+  assert.match(css, /--font-reading:\s*"Inter",\s*-apple-system/);
+  assert.match(css, /\.md-body\s*\{[^}]*font-family:\s*var\(--font-reading\)/);
+  assert.match(css, /--font-reading:[^;]*PingFang SC/);
   assert.doesNotMatch(css, /\.md-body\s*\{[^}]*font-size:\s*17\.143px\s*;/);
   assert.doesNotMatch(css, /\.md-body\s*\{[^}]*Noto Sans SC/);
+  assert.doesNotMatch(css, /\.md-body p,\s*\.md-body \.md-p\s*\{[^}]*line-height:\s*22px/);
 });
 
-check("用户气泡与助手正文同档 root×0.875（level2=15px）浅蓝卡片", () => {
-  /* 2026-11-12：浅蓝气泡保留；字号按用户要求与左侧正文对齐，
-     不再用 root×0.76（13px）。 */
+check("用户气泡与助手正文同档 root×0.933（level2=16px）浅蓝卡片", () => {
+  /* 2026-11-12：浅蓝气泡保留；字号与左侧正文对齐。
+     2026-11-17：正文档从 0.875/15px 收到豆包 0.933/16px，行高 1.75。 */
   const m = css.match(/\.message\.user \.message-content\s*\{([^}]+)\}/);
   assert.ok(m, "缺用户气泡规则");
-  assert.match(m[1], /font-size:\s*calc\(var\(--cb-md-root,\s*17\.143px\)\s*\*\s*0\.875\)/);
-  assert.match(m[1], /line-height:\s*22px/);
+  assert.match(m[1], /font-size:\s*calc\(var\(--cb-md-root,\s*17\.143px\)\s*\*\s*0\.933\)/);
+  assert.match(m[1], /line-height:\s*1\.75/);
   assert.match(m[1], /background:\s*var\(--user-bubble\)/);
   assert.doesNotMatch(m[1], /\*\s*0\.76/);
+  assert.doesNotMatch(m[1], /\*\s*0\.875/);
 });
 
 check("对话列和输入框走动态列宽，拖拽覆盖仍优先", () => {
