@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles, Download, Eraser, Link2, Pencil, Loader2 } from "lucide-react";
+import { Check, Plus, RefreshCw, ShieldCheck, Brain, Trash2, FolderOpen, Save, Sparkles, Download, Eraser, Link2, Pencil, Loader2, Eye, EyeOff, Square } from "lucide-react";
 import { EmptyState } from "../components";
 import type { Runtime } from "../usePiRuntime";
 import { DENSITY_META } from "../density";
@@ -487,6 +487,14 @@ export default function SettingsPage({
   const [gwModel, setGwModel] = useState(rt.settings?.gateway?.model ?? "");
   const [gwProvider, setGwProvider] = useState(rt.settings?.gateway?.providerId ?? "");
   const [gwKey, setGwKey] = useState(rt.settings?.gateway?.apiKey ?? "");
+  /** Key 默认遮住。旁边的眼睛只在这一页、这一次点击内显示明文。 */
+  const [gwKeyVisible, setGwKeyVisible] = useState(false);
+  /**
+   * 保存被「还有会话在执行」挡住之后置位。
+   * 那条会话在侧栏里，设置页没有停止按钮，人只能关窗口。
+   * 这里给一个就地停掉的入口，停完可以再点保存。
+   */
+  const [gwBlocked, setGwBlocked] = useState("");
   const [gwApi, setGwApi] = useState<"openai-completions" | "anthropic-messages">(rt.settings?.gateway?.api ?? "openai-completions");
   const [gwBusy, setGwBusy] = useState(false);
   const models = rt.settings?.models ?? [];
@@ -1203,8 +1211,15 @@ export default function SettingsPage({
                 </div>
                 <div className="field-row">
                   <label>API Key</label>
-                  <input type="password" value={gwKey} placeholder="sk-…"
-                    onChange={(e) => setGwKey(e.target.value)} />
+                  <div className="secret-field">
+                    <input type={gwKeyVisible ? "text" : "password"} value={gwKey} placeholder="sk-…"
+                      autoComplete="off" spellCheck={false}
+                      onChange={(e) => setGwKey(e.target.value)} />
+                    <button type="button" className="icon-button" title={gwKeyVisible ? "隐藏 Key" : "查看 Key"}
+                      onClick={() => setGwKeyVisible((v) => !v)}>
+                      {gwKeyVisible ? <EyeOff size={14} /> : <Eye size={14} />}
+                    </button>
+                  </div>
                 </div>
                 <div className="gateway-grid">
                   <div className="field-row">
@@ -1228,20 +1243,53 @@ export default function SettingsPage({
                         return;
                       }
                       setGwBusy(true);
+                      setGwBlocked("");
                       await rt.saveSettings(empty
                         ? { gateway: null }
                         : { gateway: { baseUrl: base, apiKey: key, model, providerId: provider, api: gwApi } });
                       const res = await rt.start();
                       setGwBusy(false);
                       /* "view" 是另一条会话在跑时的只读视图，不是重启成功 —— 以前当成 truthy 报了假绿 */
-                      notify(res === true
-                        ? (empty ? "已清空自定义网关，Runtime 已按 .env.local / 环境变量重建" : "网关已生效，Runtime 已用新配置重启")
-                        : res === "view"
-                          ? "另一条会话还在执行：新 Key 已即时生效，模型 / 地址要等它结束后再重启"
-                          : `重启失败：${rt.error}`);
+                      if (res === true) {
+                        notify(empty ? "已清空自定义网关，Runtime 已按 .env.local / 环境变量重建" : "网关已生效，Runtime 已用新配置重启");
+                      } else if (res === "view") {
+                        notify("另一条会话还在执行：新 Key 已即时生效，模型 / 地址要等它结束后再重启");
+                      } else {
+                        const why = rt.error || "未知错误";
+                        /* 被执行中的会话挡住时，错误留在表单里，旁边给出停止入口 */
+                        if (/还有会话正在执行/.test(why)) setGwBlocked(why);
+                        notify(`重启失败：${why}`);
+                      }
                     })()}>
                     <RefreshCw size={14} /> {gwBusy ? "重启中…" : "保存并重启 Runtime"}
                   </button>
+                  {gwBlocked && (
+                    <button className="secondary-button" disabled={gwBusy}
+                      title="停掉侧栏里还在执行的会话。欠费或网关不可用时那条会话自己停不下来"
+                      onClick={() => void (async () => {
+                        const api = window.cerebro?.abortBusy;
+                        if (!api) { notify("当前窗口停不了会话"); return; }
+                        setGwBusy(true);
+                        const r = await api().catch(() => ({ ok: true as const, stopped: [] as string[] }));
+                        setGwBusy(false);
+                        if (r.stopped.length === 0) {
+                          notify("没有还在执行的会话。再点一次「保存并重启」即可");
+                        } else {
+                          notify(`已停止 ${r.stopped.length} 条会话，正在用新配置重启`);
+                          setGwBusy(true);
+                          const again = await rt.start();
+                          setGwBusy(false);
+                          if (again === true) {
+                            setGwBlocked("");
+                            notify("已停止执行中的会话，Runtime 已用新配置重启");
+                          } else {
+                            notify(again === "view" ? "新 Key 已生效，模型稍后重建" : `仍未重启：${rt.error || "未知错误"}`);
+                          }
+                        }
+                      })()}>
+                      <Square size={12} /> 停止执行中的会话
+                    </button>
+                  )}
                   <button className="secondary-button" disabled={gwProbe?.state === "testing"}
                     title="用表单当前值真发一次最小请求，检查连通性与额度"
                     onClick={() => void runProbe({

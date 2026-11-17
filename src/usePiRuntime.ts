@@ -237,6 +237,8 @@ export function usePiRuntime(opts: {
   const connRef = useRef<ConnState>("idle");
   connRef.current = conn;
   const [error, setError] = useState("");
+  /* start() 失败原因的同步镜像。切会话要在同一个调用里读到它，不能等下一次渲染。 */
+  const errorRef = useRef("");
   const [workspace, setWorkspace] = useState("");
   const [blocks, setBlocks] = useState<ChatBlock[]>([]);
   /**
@@ -261,7 +263,7 @@ export function usePiRuntime(opts: {
    * 两者定义完后立刻写入，send 执行时读到的就是最新的。
    */
   const switchConversationRef = useRef<
-    (id: string, projectId?: string) => Promise<boolean | "view">
+    (id: string, projectId?: string) => Promise<boolean | "view" | "blocked">
   >(async () => false);
   const newProjectConversationRef = useRef<
     (projectId: string) => Promise<{ ok: boolean }>
@@ -1124,6 +1126,7 @@ export function usePiRuntime(opts: {
      */
     if (connRef.current !== "ready") setConn("starting");
     setError("");
+    errorRef.current = "";
     /**
      * 先等设置加载完再启动 —— 否则 trustRef 还是默认值 "partial"，
      * 会被当成显式选择压掉用户保存的偏好（见 settingsLoaded 注释）。
@@ -1193,6 +1196,7 @@ export function usePiRuntime(opts: {
      * 打成 error 会让侧栏变成「启动失败」，和事实相反。
      */
     if (connRef.current !== "ready") setConn("error");
+    errorRef.current = r.error;
     setError(r.error);
     return false;
   }, [refresh, hydrateHistory]);
@@ -1661,7 +1665,7 @@ export function usePiRuntime(opts: {
   const switchConversation = useCallback(async (
     conversationId: string,
     projectId?: string,
-  ): Promise<boolean | "view"> => {
+  ): Promise<boolean | "view" | "blocked"> => {
     /* 用户主动去了别的会话 = 放弃那个还没开口的新任务 */
     pendingNew.current = null;
     setBlocks([]);
@@ -1689,6 +1693,14 @@ export function usePiRuntime(opts: {
       if (next) setSettings(next);
     }
     const started = await start({ conversationId, projectId });
+    if (!started && /还有会话正在执行/.test(errorRef.current)) {
+      /*
+       * 保存被挡住之后，这条错误会留在 rt.error 里。
+       * 人点侧栏只是想换页面看别的会话，不是又保存了一次。
+       * 把原文带回去，上层才不会再弹一次「切换失败：未知错误」。
+       */
+      return "blocked";
+    }
     if (started) {
       const viewedOnly = started === "view";
       viewingOnlyRef.current = viewedOnly;

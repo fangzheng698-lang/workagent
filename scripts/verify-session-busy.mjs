@@ -242,6 +242,32 @@ test("僵死执行有事件心跳判定，网关重建前先自救", () => {
   assert.ok(staleAt !== -1, "网关重建门禁必须先跑僵死自救");
   assert.ok(busyAt !== -1, "网关重建门禁仍要保留忙态拦截（await 形态）");
   assert.ok(staleAt < busyAt, "自救必须发生在忙态拦截之前");
+
+  /*
+   * 2026-11-17：欠费 / Key 无效时 SDK 按间隔重试，taskLive 不掉，
+   * 3 分钟心跳自救打不中（重试本身也是事件）。必须另有一条按
+   * 「本轮失败原因」放行的路径，并且发生在忙态拦截之前。
+   */
+  assert.match(runtime, /unusableExecuting\(\): boolean/, "必须能识别网关不可用仍占着执行态");
+  assert.match(runtime, /async abortIfUnusable\(\)/, "不可用执行必须能自行中止");
+  assert.match(sliceFn(runtime, "unusableExecuting(): boolean"), /402|余额不足/);
+  const unusableAt = body.indexOf("abortIfUnusable");
+  assert.ok(unusableAt !== -1, "网关重建门禁必须先停掉因欠费/Key 无效空转的会话");
+  assert.ok(unusableAt < busyAt, "不可用自救必须发生在忙态拦截之前");
+  /* 拦下时必须告诉用户是哪条，否则人在设置页找不到停止按钮 */
+  assert.match(body, /busySessions/, "被挡住时必须带回还在执行的会话名");
+});
+
+test("设置页换 Key 被挡住时，能就地停掉侧栏里的会话", () => {
+  const main = fs.readFileSync(path.join(root, "electron/main.ts"), "utf8");
+  assert.match(main, /ipcMain\.handle\("pi:abortBusy"/, "必须有停掉全部执行中会话的入口");
+  const handler = main.slice(main.indexOf('ipcMain.handle("pi:abortBusy"'), main.indexOf('ipcMain.handle("pi:abortBusy"') + 900);
+  assert.match(handler, /sessionExecuting/, "只停执行中的，不能把等人点的审批卡一起清掉");
+  assert.match(handler, /parked\.entries\(\)/, "侧栏里停放的会话也要停得到");
+  const page = fs.readFileSync(path.join(root, "src/pages/SettingsPage.tsx"), "utf8");
+  assert.match(page, /停止执行中的会话/, "设置页必须给出停止入口，不能只在 toast 里指路");
+  assert.match(page, /abortBusy/, "停止按钮必须打到停全部执行中会话的入口");
+  assert.match(page, /gwKeyVisible/, "API Key 必须能在设置页查看明文");
 });
 
 test("侧栏状态是文字，不是只有色点", () => {

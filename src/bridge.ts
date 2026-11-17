@@ -1081,7 +1081,7 @@ export interface CerebroBridge {
        */
       executing?: boolean;
     }
-    | { ok: false; error: string }
+    | { ok: false; error: string; busySessions?: string[] }
   >;
   prompt(text: string, conversationId?: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** 执行中插话。空闲时返回 ok:false，不会静默排队。disposition 透传 SDK 原值。 */
@@ -1094,6 +1094,11 @@ export interface CerebroBridge {
   taskHold(id: string, action: "pause" | "resume"): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
   /** 停止本轮；restored 是被一起清掉的未送达插话（不回填就会凭空消失）。 */
   abort(): Promise<{ ok: true; skipped?: boolean; restored: string[] }>;
+  /**
+   * 停掉所有还在执行的会话，包括侧栏里当前没在看的那条。
+   * 设置页换 Key 被「还有会话在执行」挡住时用，审批卡不动。
+   */
+  abortBusy(): Promise<{ ok: true; stopped: string[] }>;
   setThinkingLevel(level: string): Promise<{ ok: true; level: string } | { ok: false; error: string }>;
   thinkingLevel(): Promise<string | null>;
   compact(instructions?: string): Promise<{ ok: true } | { ok: false; error: string }>;

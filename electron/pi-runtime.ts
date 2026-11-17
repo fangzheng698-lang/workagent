@@ -5236,6 +5236,33 @@ export class PiRuntime {
   }
 
   /**
+   * 网关已经明确不可用，还在「执行」的会话按空转处理。
+   *
+   * 欠费（402）、Key 无效、成员被停用时，SDK 不会结束这一轮，
+   * 而是按间隔重试。taskLive 一直是 true，设置页换 Key 就被
+   * 「还有会话在执行」永久挡住，停止按钮又只打当前正在看的那条。
+   *
+   * 只认本轮已经记下来的失败原因，不猜。真在写文件、跑命令的
+   * 会话没有这条原因，不会被这里停掉。
+   */
+  unusableExecuting(): boolean {
+    if (!this.sessionExecuting()) return false;
+    const why = this.lastTurnError || "";
+    return /402|余额不足|额度不足|欠费|payment|invalid api key|api key|unauthorized|401|403|成员.*停用|账户.*停用/i.test(why);
+  }
+
+  async abortIfUnusable(): Promise<boolean> {
+    if (!this.unusableExecuting()) return false;
+    console.warn(`[cerebro] 会话 ${this.opts.conversationId} 因网关不可用仍占着执行态（${this.lastTurnError}），自动中止以放行换 Key`);
+    try {
+      await this.abort();
+    } catch (e) {
+      console.warn(`[cerebro] 不可用中止失败（忽略）：${(e as Error).message}`);
+    }
+    return true;
+  }
+
+  /**
    * 还有没做完的事：真在跑，或停在一张等人点的卡上。
    * 这个判定用于**拆 runtime 之前** —— 拆掉会丢掉原审批卡，
    * 所以等确认也算忙；但不再用于「能不能新建另一条会话」。

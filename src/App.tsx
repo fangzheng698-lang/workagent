@@ -339,7 +339,7 @@ export default function App() {
   const switchConversation = async (id: string) => {
     setBusy(id);
     const r = await rt.switchConversation(id);
-    const ok = r !== false;
+    const ok = r !== false && r !== "blocked";
     if (ok) {
       setIsHome(false);
       setHomeByUser(false);
@@ -350,11 +350,13 @@ export default function App() {
      * 以前 usePiRuntime 把 view 当失败返回 false，于是弹「切换失败：未知错误」，
      * 而且页面不复位，用户以为切会话功能坏了。
      */
-    notify(!ok
-      ? `切换失败：${rt.error || "未知错误"}`
-      : r === "view"
-        ? `已查看会话 ${id}（只读：另一条会话仍在执行或等你确认）`
-        : `已切换到会话 ${id}`);
+    notify(r === "blocked"
+      ? "这条会话还在执行，先回设置页点「停止执行中的会话」，或等它结束"
+      : !ok
+        ? `切换失败：${rt.error || "未知错误"}`
+        : r === "view"
+          ? `已查看会话 ${id}（只读：另一条会话仍在执行或等你确认）`
+          : `已切换到会话 ${id}`);
     setBusy("");
   };
 
@@ -763,18 +765,20 @@ export default function App() {
   const openProjectConversation = async (convId: string, projectId?: string) => {
     setBusy(convId);
     const r = await rt.switchConversation(convId, projectId);
-    const ok = r !== false;
+    const ok = r !== false && r !== "blocked";
     if (ok) {
       setIsHome(false);
       setHomeByUser(false);
       /* 同 switchConversation：会话切过去了，视图也必须回到对话页 */
       setPage("新建任务");
     }
-    notify(!ok
-      ? "切换失败"
-      : r === "view"
-        ? `已查看会话 ${convId}（只读：另一条会话仍在执行或等你确认）`
-        : `已切换到会话 ${convId}`);
+    notify(r === "blocked"
+      ? "这条会话还在执行，先回设置页点「停止执行中的会话」，或等它结束"
+      : !ok
+        ? "切换失败"
+        : r === "view"
+          ? `已查看会话 ${convId}（只读：另一条会话仍在执行或等你确认）`
+          : `已切换到会话 ${convId}`);
     setBusy("");
   };
 

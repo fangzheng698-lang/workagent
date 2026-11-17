@@ -763,6 +763,33 @@ async function anyRuntimeBusy(): Promise<boolean> {
   return false;
 }
 
+/**
+ * 网关重建被挡住时，告诉用户是哪几条还在跑。
+ *
+ * 只回「还有会话正在执行」没有用：那条会话在侧栏里，人在设置页
+ * 看不见停止按钮，只能关掉整个窗口。名字从会话目录的标题来，
+ * 没有标题就用 id 后几位。
+ */
+async function busySessionLabels(): Promise<string[]> {
+  const all = [...(runtime ? [runtime] : []), ...parked.values()];
+  const labels: string[] = [];
+  for (const rt of all) {
+    try {
+      if (!(await rt.call<boolean>("sessionBusy"))) continue;
+    } catch {
+      continue;
+    }
+    const id = rt.conversationKey().split("::").pop() || rt.conversationKey();
+    let title = "";
+    try {
+      const list = await rt.call<Array<{ id: string; title?: string }>>("listConversations");
+      title = list?.find((c) => c.id === id)?.title?.trim() || "";
+    } catch { /* 列不出来就用 id */ }
+    labels.push(title || id.slice(-8));
+  }
+  return labels;
+}
+
 async function anyRuntimeExecuting(): Promise<boolean> {
   const all = [...(runtime ? [runtime] : []), ...parked.values()];
   for (const rt of all) {
@@ -2062,14 +2089,19 @@ app.whenReady().then(async () => {
            * 放行重建。真在干活（有事件心跳）的会话仍然拦，错误里带上
            * 去哪停它的路径。
            */
+          /**
+           * 欠费 / 网关不可用时，模型会按间隔一直重试，taskLive 不会自己掉。
+           * 那种会话已经不是「在干活」，是在空转等一个永远不会来的回复。
+           * 先把这种空转停掉，再看还有没有真在干活的。
+           */
           for (const [key, rt] of [...parked.entries()]) {
-            if (await rt.call<boolean>("abortIfStale")) {
+            if (await rt.call<boolean>("abortIfStale") || await rt.call<boolean>("abortIfUnusable")) {
               rt.kill();
               parked.delete(key);
               sessionHosts.delete(key);
             }
           }
-          if (runtime && await runtime.call<boolean>("abortIfStale")) {
+          if (runtime && (await runtime.call<boolean>("abortIfStale") || await runtime.call<boolean>("abortIfUnusable"))) {
             const rk = runtime.conversationKey();
             runtime.kill();
             sessionHosts.delete(rk);
@@ -2077,9 +2109,12 @@ app.whenReady().then(async () => {
             linkPeers();
           }
           if (await anyRuntimeBusy()) {
+            const names = await busySessionLabels();
+            const where = names.length > 0 ? `（${names.join("、")}）` : "";
             return {
               ok: false as const,
-              error: "新配置已保存，新 Key 已即时生效；但还有会话正在执行。回到那条会话点停止按钮，或等它结束后再点一次「保存并重启」",
+              error: `新配置已保存，新 Key 已即时生效；但还有会话正在执行${where}。点「停止执行中的会话」后再保存，或回到那条会话点停止`,
+              busySessions: names,
             };
           }
           parked.clear();
@@ -2381,6 +2416,28 @@ app.whenReady().then(async () => {
     } catch {
       return [] as string[];
     }
+  });
+
+  /**
+   * 设置页换 Key 被挡住时用：停掉所有还占着执行态的会话，包括侧栏里
+   * 那条用户在设置页看不见停止按钮的。只停执行，不拆进程——
+   * 审批卡还在的会话不动，那是等人点的，不是空转。
+   */
+  ipcMain.handle("pi:abortBusy", async () => {
+    const all: Array<[string, RuntimeHost]> = [
+      ...(runtime ? [["", runtime] as [string, RuntimeHost]] : []),
+      ...parked.entries(),
+    ];
+    const stopped: string[] = [];
+    for (const [key, rt] of all) {
+      let executing = false;
+      try { executing = await rt.call<boolean>("sessionExecuting"); } catch { executing = false; }
+      if (!executing) continue;
+      try { await rt.call("abort"); } catch { /* 宿主已退出 = 已经停了 */ }
+      const id = (key || rt.conversationKey()).split("::").pop() || key;
+      stopped.push(id);
+    }
+    return { ok: true as const, stopped };
   });
 
   ipcMain.handle("pi:abort", async () => {
