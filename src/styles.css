@@ -1274,6 +1274,12 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   width: 32px; height: 32px; border-radius: 7px;
   border: 1px solid #e2e9f4; background: var(--surface-canvas-a); color: var(--text-soft);
   cursor: pointer; transition: color 0.12s ease, border-color 0.12s ease;
+  /*
+   * 主区顶部 40px 是窗口拖拽层（.main-area::before, z-index 5）。
+   * 拖拽层不认 z-index：只要元素本身没标 no-drag，点击就会被吃掉、窗口跟着动。
+   * 搜索按钮和它左边的会话树/任务/工作区都落在这 40px 里。
+   */
+  -webkit-app-region: no-drag;
 }
 .chat-search-toggle:hover { color: var(--text-body); border-color: var(--border-strong); }
 
@@ -1282,6 +1288,8 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   position: absolute; top: 8px; right: 92px; z-index: 6;
   display: flex; gap: 6px;
   height: 32px; align-items: center;
+  /* 同 .chat-search-toggle：落在主区顶部拖拽层里，不标 no-drag 就点不动。 */
+  -webkit-app-region: no-drag;
 }
 .conv-tools button {
   display: inline-flex; align-items: center; gap: 4px;
