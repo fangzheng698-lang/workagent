@@ -17,8 +17,9 @@
  *   · 允许（仅本次）—— **不留痕**。高频动作，留痕必刷屏
  *   · 允许（本会话）—— 留一行灰字。它改变了**后续行为**（同类命令不再问），
  *     不写下来用户就无从知道自己授权过什么；同一工具只留一次
- *   · 拒绝 —— 留一行灰字并**合并计数**。模型少做了一件事，后面答非所问时
- *     用户要能回溯"是不是我刚才拒了它"
+ *   · 拒绝 —— 留一行灰字并**合并计数**，和会话授权一样限时消失。
+ *     模型少做的那件事，工具行上的「已拦截」已经写着；再常驻一句
+ *     「已拒绝执行」对用户没有新信息（用户反馈：有提示就行，过段时间消失）
  *
  * ## 为什么合并放在这里、而不是事件处理里
  *
@@ -79,6 +80,7 @@ export function approvalOutcomeBlocks(
         kind: "notice",
         at,
         quiet: true,
+        ephemeral: true,
         text: sessionGrantText(meta?.tool ?? ""),
       },
     ];
@@ -92,6 +94,7 @@ export function approvalOutcomeBlocks(
       kind: "notice",
       at,
       quiet: true,
+      ephemeral: true,
       deny,
       text: denyNoteText(deny),
     },
@@ -116,4 +119,62 @@ export function mergeDenyNotes(list: ChatBlock[]): ChatBlock[] {
     out.push(b);
   }
   return out;
+}
+
+/**
+ * 点了已失效的审批卡。
+ *
+ * 这是点击瞬间的反馈，不是对话内容。以前每次点击都往对话里推一张
+ * 全宽蓝卡，连点几次就占掉大半个窗口。现在只留一行灰字，重复点击
+ * 合并计数，到点由调用方收掉。
+ */
+export const STALE_APPROVAL_TEXT =
+  "这张审批已经失效，点击没有生效。等模型重新发起后再点「允许本次」。";
+
+/** 一次就一句；连点才加次数，避免几张一样的卡。 */
+export function staleApprovalText(count: number): string {
+  return count > 1 ? `${STALE_APPROVAL_TEXT}（已点 ${count} 次）` : STALE_APPROVAL_TEXT;
+}
+
+/**
+ * 把「点了失效卡」写进对话，且全会话只留一条。
+ *
+ * 不看是否相邻：两次点击之间会夹着工具行，按相邻合并合不上。
+ * 后一次点击只刷新次数，并沿用原来的 id，方便调用方重置消失计时。
+ */
+export function noteStaleApproval(
+  blocks: ChatBlock[],
+  mkId: () => string,
+  at: number,
+): { blocks: ChatBlock[]; id: string; fresh: boolean } {
+  const hit = blocks.find((b) => b.staleApproval);
+  if (hit?.staleApproval) {
+    const count = hit.staleApproval.count + 1;
+    return {
+      fresh: false,
+      id: hit.id,
+      blocks: blocks.map((b) => (
+        b.id === hit.id
+          ? { ...b, at, staleApproval: { count }, text: staleApprovalText(count) }
+          : b
+      )),
+    };
+  }
+  const id = mkId();
+  return {
+    fresh: true,
+    id,
+    blocks: [
+      ...blocks,
+      {
+        id,
+        kind: "notice",
+        at,
+        quiet: true,
+        ephemeral: true,
+        staleApproval: { count: 1 },
+        text: staleApprovalText(1),
+      },
+    ],
+  };
 }
