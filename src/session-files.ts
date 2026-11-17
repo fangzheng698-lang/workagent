@@ -260,3 +260,34 @@ export function flattenTree(
   }
   return out;
 }
+
+/**
+ * 按展开状态出树。
+ *
+ * 文件夹默认收起：子项不进列表，点开才出现。搜索时忽略收起状态，
+ * 否则藏在文件夹里的文件搜不到。
+ */
+export function visibleTree(
+  nodes: TreeNode[],
+  expanded: ReadonlySet<string>,
+  query = "",
+  parent = "",
+  depth = 0,
+): FlatFile[] {
+  const q = query.trim().toLowerCase();
+  const out: FlatFile[] = [];
+  for (const node of nodes) {
+    const path = parent ? `${parent}/${node.name}` : node.name;
+    const kids = node.kind === "dir" ? visibleTree(node.children ?? [], expanded, query, path, depth + 1) : [];
+    const selfHit = !q || node.name.toLowerCase().includes(q) || path.toLowerCase().includes(q);
+    if (q) {
+      if (!selfHit && kids.length === 0) continue;
+      out.push({ path, kind: node.kind, depth });
+      out.push(...kids);
+      continue;
+    }
+    out.push({ path, kind: node.kind, depth });
+    if (node.kind === "dir" && expanded.has(path)) out.push(...kids);
+  }
+  return out;
+}

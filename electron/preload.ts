@@ -21,6 +21,37 @@ contextBridge.exposeInMainWorld("cerebro", {
   revealPath: (p: string): Promise<void> => ipcRenderer.invoke("shell:reveal-path", p),
   workspaceChanges: () => ipcRenderer.invoke("cerebro:workspace-changes"),
   openPreviewWindow: (p: string) => ipcRenderer.invoke("cerebro:open-preview-window", p),
+  /** 独立设置窗。已开着就聚焦并切到指定分区，不叠第二个。 */
+  openSettingsWindow: (target?: { tab?: string; anchor?: string }) =>
+    ipcRenderer.invoke("cerebro:open-settings-window", target),
+  onSettingsSaved: (fn: () => void) => {
+    const handler = () => fn();
+    ipcRenderer.on("cerebro:settings-saved", handler);
+    return () => ipcRenderer.removeListener("cerebro:settings-saved", handler);
+  },
+  onSettingsNavigate: (fn: (target: { tab?: string; anchor?: string }) => void) => {
+    const handler = (_e: unknown, target: { tab?: string; anchor?: string }) => fn(target);
+    ipcRenderer.on("cerebro:settings-navigate", handler);
+    return () => ipcRenderer.removeListener("cerebro:settings-navigate", handler);
+  },
+  /** 设置窗改了主题 / 字号后，让主窗口跟着变。localStorage 跨窗共享，这里只传事件。 */
+  broadcastAppearance: (detail: { kind: "theme" | "font"; mode?: string; level?: number }) =>
+    ipcRenderer.send("cerebro:appearance", detail),
+  onAppearance: (fn: (detail: { kind: "theme" | "font"; mode?: string; level?: number }) => void) => {
+    const handler = (_e: unknown, detail: { kind: "theme" | "font"; mode?: string; level?: number }) => fn(detail);
+    ipcRenderer.on("cerebro:appearance", handler);
+    return () => ipcRenderer.removeListener("cerebro:appearance", handler);
+  },
+  openRuleOrigin: (origin: {
+    title: string; action: "ask" | "allow" | "deny"; source: string; anchor: string; spec?: string; scope?: string;
+  }) => ipcRenderer.invoke("cerebro:open-rule-origin", origin),
+  focusRuleOrigin: (target: { anchor: string; title?: string }) =>
+    ipcRenderer.invoke("cerebro:focus-rule-origin", target),
+  onFocusRuleOrigin: (fn: (target: { anchor: string; title?: string }) => void) => {
+    const handler = (_e: unknown, target: { anchor: string; title?: string }) => fn(target);
+    ipcRenderer.on("cerebro:focus-rule-origin", handler);
+    return () => ipcRenderer.removeListener("cerebro:focus-rule-origin", handler);
+  },
   panelTerminalStart: () => ipcRenderer.invoke("cerebro:panel-terminal:start"),
   panelTerminalWrite: (text: string) => ipcRenderer.invoke("cerebro:panel-terminal:write", text),
   panelTerminalStop: () => ipcRenderer.invoke("cerebro:panel-terminal:stop"),
@@ -174,9 +205,9 @@ contextBridge.exposeInMainWorld("cerebro", {
     ipcRenderer.invoke("cerebro:browser:secret-input", payload),
 
   /* ── 定时任务 ── */
-  fileRead: (p: string): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }> =>
-    ipcRenderer.invoke("cerebro:file-read", p),
-  docPreview: (p: string) => ipcRenderer.invoke("cerebro:doc-preview", p),
+  fileRead: (p: string, opts?: { userPick?: boolean }): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }> =>
+    ipcRenderer.invoke("cerebro:file-read", p, opts),
+  docPreview: (p: string, opts?: { userPick?: boolean }) => ipcRenderer.invoke("cerebro:doc-preview", p, opts),
   fileSave: (payload: { path: string; content: string; expectedText?: string }): Promise<{ ok: boolean; path?: string; bytes?: number; error?: string }> =>
     ipcRenderer.invoke("cerebro:file-save", payload),
   schedulesList: () => ipcRenderer.invoke("schedules:list"),
@@ -475,7 +506,7 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   exportSession: () => ipcRenderer.invoke("cerebro:export-session"),
 
-  filetree: () => ipcRenderer.invoke("cerebro:filetree"),
+  filetree: (root?: string) => ipcRenderer.invoke("cerebro:filetree", root),
 
   /** 订阅运行时事件，返回取消函数。 */
   onEvent: (cb: (e: unknown) => void) => {

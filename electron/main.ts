@@ -648,6 +648,11 @@ function takeParked(conversationId: string, projectId?: string): RuntimeHost | u
 let win: BrowserWindow | null = null;
 /** 从右侧栏「在新窗口打开」拉起的文件预览窗。关掉主窗时一起关，不留孤儿。 */
 const previewWindows = new Set<BrowserWindow>();
+/**
+ * 设置是独立窗口，不是主界面里的一页。
+ * 单例：再点设置只把已有窗口拉到前台并切分区，不叠第二个。
+ */
+let settingsWindow: BrowserWindow | null = null;
 let settings: Settings = DEFAULT_SETTINGS;
 
 /**
@@ -1106,6 +1111,8 @@ function createWindow() {
       if (!extra.isDestroyed()) extra.close();
     }
     previewWindows.clear();
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
+    settingsWindow = null;
   });
 
   /**
@@ -1683,13 +1690,156 @@ app.whenReady().then(async () => {
     return { ok: true as const, path: abs };
   });
 
-  ipcMain.handle("cerebro:file-read", async (_e, target: string) => {
+  /**
+   * 审批卡「查看拦截规则」。
+   *
+   * 独立小窗，不把当前对话整页换成设置。点来源再让主窗口滚到那一行。
+   */
+  ipcMain.handle("cerebro:open-rule-origin", async (_e, raw: {
+    title?: string; action?: string; source?: string; anchor?: string; spec?: string; scope?: string;
+  }) => {
+    const title = String(raw?.title ?? "").trim();
+    const action = raw?.action === "allow" || raw?.action === "deny" ? raw.action : "ask";
+    const source = String(raw?.source ?? "").trim();
+    const anchor = String(raw?.anchor ?? "security-center").trim() || "security-center";
+    if (!title || !source) return { ok: false as const, error: "缺少规则来源" };
+    const q = new URLSearchParams({
+      ruleOrigin: "1",
+      ruleTitle: title.slice(0, 240),
+      ruleAction: action,
+      ruleSource: source.slice(0, 240),
+      ruleAnchor: anchor.slice(0, 80),
+    });
+    if (raw?.spec) q.set("ruleSpec", String(raw.spec).slice(0, 240));
+    if (raw?.scope) q.set("ruleScope", String(raw.scope).slice(0, 40));
+    const extra = new BrowserWindow({
+      width: 420,
+      height: 280,
+      minWidth: 360,
+      minHeight: 220,
+      title: "拦截规则",
+      backgroundColor: "#ffffff",
+      parent: win ?? undefined,
+      webPreferences: {
+        preload: path.join(__dirname, "preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    previewWindows.add(extra);
+    extra.on("closed", () => previewWindows.delete(extra));
+    await extra.loadURL(previewWindowUrl(q.toString()));
+    extra.show();
+    return { ok: true as const };
+  });
+
+  /**
+   * 设置是独立窗口，对齐 WorkBuddy：点设置不换掉当前对话。
+   *
+   * 单例。再点只聚焦并切分区。主窗口关掉时这个窗一起关。
+   * 设置窗不跑 pi:start —— 它只读主进程里已经活着的设置和快照。
+   */
+  const SETTINGS_TABS = new Set([
+    "个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "插件", "应用管理",
+  ]);
+  const openSettingsWindow = async (raw?: { tab?: string; anchor?: string }) => {
+    const tab = SETTINGS_TABS.has(String(raw?.tab ?? "")) ? String(raw?.tab) : "个人主页";
+    const anchor = String(raw?.anchor ?? "").slice(0, 80);
+    if (settingsWindow && !settingsWindow.isDestroyed()) {
+      settingsWindow.webContents.send("cerebro:settings-navigate", { tab, anchor });
+      if (settingsWindow.isMinimized()) settingsWindow.restore();
+      settingsWindow.show();
+      settingsWindow.focus();
+      return { ok: true as const, reused: true };
+    }
+    const extra = new BrowserWindow({
+      width: 900,
+      height: 680,
+      minWidth: 800,
+      minHeight: 640,
+      title: "设置",
+      backgroundColor: "#ffffff",
+      titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+      webPreferences: {
+        preload: path.join(__dirname, "preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    settingsWindow = extra;
+    extra.on("closed", () => {
+      if (settingsWindow === extra) settingsWindow = null;
+    });
+    const q = new URLSearchParams({ settings: "1", tab });
+    if (anchor) q.set("anchor", anchor);
+    await extra.loadURL(previewWindowUrl(q.toString()));
+    extra.show();
+    return { ok: true as const, reused: false };
+  };
+  ipcMain.handle("cerebro:open-settings-window", async (_e, raw?: { tab?: string; anchor?: string }) => {
+    try {
+      return await openSettingsWindow(raw);
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message || "设置窗口打不开" };
+    }
+  });
+
+  /**
+   * 主题和字号写在各自窗口的 localStorage，但同一 origin 的窗口共享这份存储。
+   * 设置窗改完后通知主窗口重读，不必等下次启动。
+   */
+  ipcMain.on("cerebro:appearance", (e, detail: { kind?: string; mode?: string; level?: number }) => {
+    const payload = {
+      kind: detail?.kind === "font" ? "font" as const : "theme" as const,
+      mode: typeof detail?.mode === "string" ? detail.mode : undefined,
+      level: typeof detail?.level === "number" ? detail.level : undefined,
+    };
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (w.isDestroyed() || w.webContents === e.sender) continue;
+      w.webContents.send("cerebro:appearance", payload);
+    }
+  });
+
+  ipcMain.handle("cerebro:focus-rule-origin", async (e, target: { anchor?: string; title?: string }) => {
+    const anchor = String(target?.anchor ?? "security-center");
+    const sender = BrowserWindow.fromWebContents(e.sender);
+    /*
+     * 规则来源不再把主窗口换成设置页。设置是独立窗口，
+     * 点「来源」打开（或聚焦）设置窗并滚到那一行。主对话留在原地。
+     */
+    await openSettingsWindow({ tab: "安全中心", anchor });
+    if (sender && sender !== settingsWindow && sender !== win && !sender.isDestroyed()) sender.close();
+    return { ok: true as const };
+  });
+
+  ipcMain.handle("cerebro:file-read", async (_e, target: string, opts?: { userPick?: boolean }) => {
     try {
       const workspace = runtime?.workspace;
-      if (!workspace) return { ok: false as const, error: "no workspace" };
-      // 相对路径（diff 里的 b/src/x.ts）按 workspace 解析；绝对路径原样
       const raw = String(target ?? "");
-      const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(workspace, raw);
+      const abs = path.isAbsolute(raw)
+        ? path.resolve(raw)
+        : workspace
+          ? path.resolve(workspace, raw)
+          : "";
+      if (!abs) return { ok: false as const, error: "no workspace" };
+      /**
+       * 侧栏里用户自己点开的本机文件，只读预览不再要求落在会话目录。
+       * 写操作仍走原来的审批，这里不放行保存。
+       */
+      if (opts?.userPick && fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        if (canPagePreview(abs)) return { ok: false as const, error: "binary file (cannot preview)" };
+        const stat = fs.statSync(abs);
+        if (stat.size > 512 * 1024) {
+          return { ok: false as const, error: `file too large (${Math.round(stat.size / 1024)}KB > 512KB)` };
+        }
+        const buf = fs.readFileSync(abs);
+        if (buf.includes(0)) return { ok: false as const, error: "binary file (cannot preview)" };
+        const text = buf.toString("utf8");
+        return { ok: true as const, text, lines: text.split("\n").length, path: abs };
+      }
+      if (!workspace) return { ok: false as const, error: "no workspace" };
       const root = path.resolve(workspace);
       if (abs !== root && !abs.startsWith(root + path.sep)) {
         /**
@@ -1733,12 +1883,20 @@ app.whenReady().then(async () => {
    * 先复用 file-read 的范围：会话目录，或这次对话打开过的关联目录。
    * 范围不对就不转换。转换本身可能要几十秒，失败只回原因。
    */
-  ipcMain.handle("cerebro:doc-preview", async (_e, target: string) => {
+  ipcMain.handle("cerebro:doc-preview", async (_e, target: string, opts?: { userPick?: boolean }) => {
     const read = await (async () => {
       const workspace = runtime?.workspace;
-      if (!workspace) return { ok: false as const, error: "no workspace" };
       const raw = String(target ?? "");
-      const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(workspace, raw);
+      const abs = path.isAbsolute(raw)
+        ? path.resolve(raw)
+        : workspace
+          ? path.resolve(workspace, raw)
+          : "";
+      if (!abs) return { ok: false as const, error: "no workspace" };
+      if (opts?.userPick && fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+        return { ok: true as const, path: abs };
+      }
+      if (!workspace) return { ok: false as const, error: "no workspace" };
       const root = path.resolve(workspace);
       const inside = abs === root || abs.startsWith(root + path.sep);
       if (!inside) {
@@ -1955,6 +2113,13 @@ app.whenReady().then(async () => {
     }
     if (Array.isArray(patch.fallbackChain) && runtime) {
       await runtime.call("setFallbackChain", settings.fallbackChain ?? []);
+    }
+    /*
+     * 设置窗和主窗口各有一份渲染层镜像。写盘之后通知所有窗口重读，
+     * 否则主窗口侧栏开关、模型徽标会停在打开设置之前的值。
+     */
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send("cerebro:settings-saved");
     }
     if (patch.gateway !== undefined) {
       const effective = settings.gateway ?? null;
@@ -4297,12 +4462,23 @@ app.whenReady().then(async () => {
     }
   });
 
-  /** 会话工作区文件树（只读，供 UI 展示）。 */
-  ipcMain.handle("cerebro:filetree", async () => {
-    const ws = runtime?.workspace;
+  /**
+   * 文件侧栏树（只读）。
+   *
+   * 不传 root 时扫当前会话目录。传 root 只给侧栏换一个浏览根，
+   * 不改 runtime.workspace —— 任务写出的文件仍落在会话目录。
+   */
+  ipcMain.handle("cerebro:filetree", async (_e, root?: string) => {
+    const fallback = runtime?.workspace;
+    const requested = typeof root === "string" ? root.trim() : "";
+    const ws = requested || fallback;
     if (!ws) return { ok: false as const, error: "未启动" };
+    const resolved = path.resolve(ws);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      return { ok: false as const, error: "目录不存在" };
+    }
     try {
-      return { ok: true as const, tree: readTree(ws, 0) };
+      return { ok: true as const, root: resolved, tree: readTree(resolved, 0) };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }

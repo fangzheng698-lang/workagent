@@ -5,18 +5,26 @@
  * 不是完整编辑器：点文件只读预览，写操作仍走原来的审批。
  */
 import { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, FileText, FolderOpen, FolderTree, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen, PanelLeft, RefreshCw, Search } from "lucide-react";
 import type { Runtime } from "./usePiRuntime";
 import type { FileNode } from "./data";
-import { collapsePaths, externalRoots, externalTouchedPaths, flattenTree, touchedPaths, type TouchSource } from "./session-files";
+import { collapsePaths, externalRoots, externalTouchedPaths, touchedPaths, visibleTree, type TouchSource } from "./session-files";
 
 export function SessionFiles({
   rt,
   owner = "conversation",
+  onOpenFile,
+  selectedPath,
+  onToggleTree,
 }: {
   rt: Runtime;
   /** conversation：这次对话写出的文件。agent：某个智能体运行写出的文件。 */
   owner?: "conversation" | "agent";
+  /** 点文件交给右侧预览。不传时仍在树下读文本，给对话信息页用。 */
+  onOpenFile?: (path: string) => void;
+  selectedPath?: string;
+  /** 文件页用来收起左侧文件树。不传就不显示这个按钮。 */
+  onToggleTree?: () => void;
 }) {
   const [tree, setTree] = useState<FileNode[]>([]);
   const [linked, setLinked] = useState<string[]>([]);
@@ -26,12 +34,19 @@ export function SessionFiles({
   /** 产出文件夹/改过路径默认收拢：先看结论，要细节再点开。 */
   const [showRoots, setShowRoots] = useState(false);
   const [showTouched, setShowTouched] = useState(false);
+  const [query, setQuery] = useState("");
+  /** 侧栏正在看的根。空表示当前会话目录，不改任务的写出位置。 */
+  const [browseRoot, setBrowseRoot] = useState("");
+  const [rootsOpen, setRootsOpen] = useState(false);
+  /** 展开的是相对当前浏览根的目录。换根后清空，避免把上一棵树的展开状态套过来。 */
+  const [openDirs, setOpenDirs] = useState<Set<string>>(() => new Set());
 
-  const load = async () => {
-    const r = await rt.filetree();
+  const load = async (root = browseRoot) => {
+    const r = await rt.filetree(root || undefined);
     if (r.ok) {
       setTree(r.tree as FileNode[]);
       setError("");
+      if (r.root && r.root !== (rt.workspace || "")) setBrowseRoot(r.root);
     } else {
       setTree([]);
       setError(r.error);
@@ -39,10 +54,10 @@ export function SessionFiles({
   };
 
   useEffect(() => {
-    if (rt.conn === "ready") void load();
+    if (rt.conn === "ready") void load(browseRoot);
     // 工具块变化代表可能有新文件，重新扫一次真实目录。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rt.conn, rt.workspace, rt.blocks.length]);
+  }, [rt.conn, rt.workspace, browseRoot, rt.blocks.length]);
 
   useEffect(() => {
     const pid = rt.snapshot?.projectId;
@@ -108,8 +123,48 @@ export function SessionFiles({
   }, [linked, outside]);
   const touchedList = useMemo(() => collapsePaths([...touched]), [touched]);
 
-  const rows = useMemo(() => flattenTree(tree), [tree]);
-  const root = rt.workspace || "";
+  const rows = useMemo(
+    () => visibleTree(tree, openDirs, query),
+    [openDirs, query, tree],
+  );
+  const sessionRoot = rt.workspace || "";
+  const root = browseRoot || sessionRoot;
+  const rootName = root ? root.split("/").filter(Boolean).at(-1) || root : "工作区未就绪";
+  const recentKey = "cortex:file-browse-roots";
+  const [rootStamp, setRootStamp] = useState(0);
+  const recentRoots = useMemo(() => {
+    const saved = (() => {
+      try { return JSON.parse(localStorage.getItem(recentKey) || "[]") as string[]; }
+      catch { return []; }
+    })();
+    return [...new Set([sessionRoot, browseRoot, ...saved].filter(Boolean))].slice(0, 8);
+  }, [browseRoot, rootStamp, sessionRoot]);
+  const rememberRoot = (dir: string) => {
+    const next = [dir, ...recentRoots.filter((item) => item !== dir)].slice(0, 8);
+    localStorage.setItem(recentKey, JSON.stringify(next));
+  };
+  const pickRoot = async () => {
+    const picked = await window.cerebro?.chooseDirectory?.({ title: "选择要浏览的文件夹" });
+    if (!picked) return;
+    rememberRoot(picked);
+    setOpenDirs(new Set());
+    setBrowseRoot(picked);
+    setRootStamp((n) => n + 1);
+    setRootsOpen(false);
+  };
+  const useRoot = (dir: string) => {
+    setOpenDirs(new Set());
+    setBrowseRoot(dir === sessionRoot ? "" : dir);
+    setRootsOpen(false);
+  };
+  const toggleDir = (rel: string) => {
+    setOpenDirs((prev) => {
+      const next = new Set(prev);
+      if (next.has(rel)) next.delete(rel);
+      else next.add(rel);
+      return next;
+    });
+  };
   const fullPath = (rel: string) => (rel.startsWith("/") ? rel : root ? `${root}/${rel}` : rel);
   /** 在访达里选中这个路径。没有定位接口时才退回直接打开。 */
   const reveal = (target: string) => {
@@ -129,8 +184,22 @@ export function SessionFiles({
   return (
     <div className="session-files">
       <div className="sf-root" title={root || "工作区未就绪"}>
-        <FolderTree size={13} />
-        <code>{root || "工作区未就绪"}</code>
+        <button
+          type="button"
+          className="sf-root-pick"
+          aria-expanded={rootsOpen}
+          title={root || "工作区未就绪"}
+          onClick={() => setRootsOpen((v) => !v)}
+        >
+          <Folder size={13} />
+          <b>{rootName}</b>
+          <ChevronDown size={12} />
+        </button>
+        {onToggleTree && (
+          <button className="icon-button" title="收起文件树" aria-expanded onClick={onToggleTree}>
+            <PanelLeft size={13} />
+          </button>
+        )}
         <button className="icon-button" title="在访达中显示工作区" onClick={() => reveal(root)}>
           <FolderOpen size={13} />
         </button>
@@ -138,6 +207,35 @@ export function SessionFiles({
           <RefreshCw size={13} />
         </button>
       </div>
+      {rootsOpen && (
+        <div className="sf-roots" role="listbox" aria-label="切换浏览的文件夹">
+          {recentRoots.map((dir) => (
+            <button
+              key={dir}
+              type="button"
+              className={`sf-root-item ${dir === root ? "active" : ""}`}
+              title={dir}
+              onClick={() => useRoot(dir)}
+            >
+              <Folder size={12} />
+              <span>{dir.split("/").filter(Boolean).at(-1)}</span>
+              {dir === sessionRoot ? <em>当前会话</em> : null}
+            </button>
+          ))}
+          <button type="button" className="sf-root-item" onClick={() => void pickRoot()}>
+            <FolderOpen size={12} />
+            <span>选择其他文件夹</span>
+          </button>
+        </div>
+      )}
+      <label className="sf-search">
+        <Search size={12} />
+        <input
+          value={query}
+          placeholder="搜索文件"
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </label>
       {touched.size > 0 && (
         <div className="sf-group">
           <button
@@ -202,16 +300,27 @@ export function SessionFiles({
           {rows.map((row) => (
             <div
               key={row.path}
-              className={`sf-row ${selected === row.path ? "active" : ""} ${touched.has(row.path) ? "touched" : ""}`}
+              className={`sf-row ${selected === row.path || selectedPath === fullPath(row.path) ? "active" : ""} ${touched.has(row.path) ? "touched" : ""}`}
               style={{ paddingLeft: 8 + row.depth * 12 }}
             >
               <button
                 type="button"
                 className="sf-row-main"
-                onClick={() => { if (row.kind === "file") void open(row.path); }}
+                aria-expanded={row.kind === "dir" ? openDirs.has(row.path) || query.trim().length > 0 : undefined}
+                onClick={() => {
+                  if (row.kind === "dir") {
+                    toggleDir(row.path);
+                    return;
+                  }
+                  if (onOpenFile) onOpenFile(fullPath(row.path));
+                  else void open(row.path);
+                }}
                 title={fullPath(row.path)}
               >
-                {row.kind === "dir" ? <FolderOpen size={12} /> : <FileText size={12} />}
+                {row.kind === "dir"
+                  ? (openDirs.has(row.path) || query.trim() ? <ChevronDown size={12} /> : <ChevronRight size={12} />)
+                  : <span className="sf-chevron-gap" />}
+                {row.kind === "dir" ? <Folder size={12} /> : <FileText size={12} />}
                 <span>{row.path.split("/").at(-1)}</span>
               </button>
               <button
@@ -227,7 +336,7 @@ export function SessionFiles({
           ))}
         </div>
       )}
-      {selected && (
+      {selected && !onOpenFile && (
         <>
           <button className="sf-where" title="在访达中显示这个文件" onClick={() => reveal(fullPath(selected))}>
             <FolderOpen size={12} />
