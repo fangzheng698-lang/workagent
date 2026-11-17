@@ -97,6 +97,8 @@
   --line: #e3eaf5;
   --line-2: #e7eef6;
   --mono: "SF Mono", Menlo, Consolas, monospace;
+  /* 豆包 md-box 正文栈。本机没装 Inter，中文落到苹方，英文落到系统无衬线。 */
+  --font-reading: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
   /* WorkBuddy 第 2 档。initFontSize 会按本地档覆盖。 */
   --cb-md-root: 17.143px;
   --cb-font-size-offset: 0;
@@ -709,11 +711,11 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
 }
 .composer textarea {
   display: block; width: 100%; resize: none; min-height: 52px; max-height: 160px;
-  border: 0; outline: 0; color: var(--text-strong); background: transparent; padding: 4px 4px 10px; line-height: 1.6;
-  /* 输入跟阅读正文同一档、同一套系统字体。Noto 会把 15px 画粗。 */
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
-  font-size: calc(var(--cb-md-root, 17.143px) * 0.875);
-  line-height: 22px;
+  border: 0; outline: 0; color: var(--text-strong); background: transparent; padding: 4px 4px 10px;
+  /* 输入跟阅读正文同一档、同一套系统字体。Noto 会把 16px 中文画粗。 */
+  font-family: var(--font-reading);
+  font-size: calc(var(--cb-md-root, 17.143px) * 0.933);
+  line-height: 1.75;
   font-weight: 400;
   font-synthesis: none;
 }
@@ -1637,7 +1639,7 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   box-shadow: 0 3px 12px #284a8010;
 }
 /* 用户气泡：浅蓝卡片（2026-11-12 按用户要求恢复；11-04 对齐 WorkBuddy 时被改成透明右对齐文字）。
-   字号与助手正文同档：root × 0.875（level2 = 15px），行高跟正文 22px。
+   字号与助手正文同档：root × 0.933（level2 = 16px），行高 1.75，对齐豆包正文。
    曾收成 root × 0.76（13px），用户要求与左侧正文对齐后改回。 */
 .message.user .message-content {
   width: fit-content;
@@ -1645,11 +1647,11 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
   border: 1px solid var(--user-bubble-border);
   box-shadow: none;
   color: var(--user-bubble-ink);
-  font-size: calc(var(--cb-md-root, 17.143px) * 0.875); line-height: 22px;
+  font-size: calc(var(--cb-md-root, 17.143px) * 0.933); line-height: 1.75;
   font-weight: 400;
   padding: 10px 14px;
   border-radius: 13px;
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+  font-family: var(--font-reading);
   font-synthesis: none;
 }
 .message-avatar {
@@ -3148,20 +3150,19 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .app-shell.compact .tool-result pre { max-height: 90px; }
 
 /* ══════════════ Markdown 渲染 ══════════════
- * 对齐 WorkBuddy `.cb-markdown[data-md-theme=loose]`：
- * 容器才是根字号 var(--cb-md-root)，默认 17.143px。
- * 正文 / 列表字号是 0.875em（第 2 档 = 15px）。
- * 行高用 22px，不把 loose 主题的 1.786 套到 15px 上：
- * 1.786em 会把一行撑到约 27px，截图里看起来就像字变大了。
+ * 阅读观感对齐豆包桌面端 theme-samantha（md-box-lazy.css）：
+ *   正文 16px / 行高 28px（1.75），段距 12px，列表项间距 8px。
+ * 容器仍是根字号 var(--cb-md-root)，默认 17.143px。
+ * 正文 / 列表是 0.933em，第 2 档 = 16px，跟豆包 --md-box-samantha-normal-text 对齐。
+ * 行高跟字号走 1.75，不写死 22px：22/15 = 1.47，中文挤；豆包是 28/16 = 1.75。
  * 标题相对根：1.25 / 1.125 / 1em，字重 600。
  * 不能把 17.143 直接写成正文，否则没包进 p 的文字和 h3 都会偏大。
  * 只改阅读正文。侧栏、工具卡、按钮继续用 11–13px。
- * 中文走系统苹方，不走 Inter/Noto：后两者在 15px 以下笔画偏淡。 */
+ * 字体栈跟豆包 md-box：Inter 在前，中文回落苹方。本机未装 Inter，中文仍是苹方。 */
 .md-body {
-  /* 跟 WorkBuddy 一样走系统字体。Noto Sans SC 在 15px 笔画更粗，看起来会大一号。 */
-  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif;
+  font-family: var(--font-reading);
   font-size: var(--cb-md-root, 17.143px);
-  line-height: 22px;
+  line-height: 1.75;
   font-weight: 400;
   font-synthesis: none;
   color: var(--text-strong);
@@ -3169,10 +3170,10 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 }
 .md-body p,
 .md-body .md-p {
-  font-size: 0.875em;
-  line-height: 22px;
+  font-size: 0.933em;
+  line-height: 1.75;
   margin: 0;
-  padding: 0 0 8px;
+  padding: 0 0 12px;
 }
 .md-body p:last-child,
 .md-body .md-p:last-child { padding-bottom: 0; }
@@ -3181,23 +3182,23 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .md-body a:hover { text-decoration: underline; }
 .md-body ul, .md-body ol {
   margin: 0;
-  padding: 0 0 8px 1.4em;
-  font-size: 0.875em;
-  line-height: 22px;
+  padding: 0 0 12px 1.4em;
+  font-size: 0.933em;
+  line-height: 1.75;
 }
-.md-body li { margin: 0; padding-bottom: 2px; line-height: 22px; }
+.md-body li { margin: 0; padding-bottom: 8px; line-height: 1.75; }
 .md-body li:last-child { padding-bottom: 0; }
-/* 嵌套列表不再按 0.875em 二次缩小 */
+/* 嵌套列表不再按 0.933em 二次缩小 */
 .md-body li li,
 .md-body li > p { font-size: 1em; padding-bottom: 4px; }
 .md-body h1, .md-body h2, .md-body h3, .md-body h4 {
   font-weight: 600; color: var(--text-strong); margin: 0;
 }
-.md-body h1 { font-size: 1.25em; line-height: 1.75; padding: 20px 0 16px; }
-.md-body h2 { font-size: 1.125em; line-height: 1.778; padding: 16px 0; }
-.md-body h3 { font-size: 1em; line-height: 1.75; padding: 16px 0 4px; }
+.md-body h1 { font-size: 1.25em; line-height: 1.75; padding: 20px 0 12px; }
+.md-body h2 { font-size: 1.125em; line-height: 1.75; padding: 16px 0 12px; }
+.md-body h3 { font-size: 1em; line-height: 1.75; padding: 16px 0 8px; }
 .md-body h4, .md-body h5, .md-body h6 {
-  font-size: 0.875em; line-height: 1.786; padding: 8px 0 4px;
+  font-size: 0.933em; line-height: 1.75; padding: 8px 0 8px;
 }
 .md-body > :first-child { padding-top: 0; margin-top: 0; }
 .md-body blockquote {
@@ -3237,8 +3238,9 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   border-collapse: collapse;
   margin: 0;
   width: 100%;
-  font-size: 14px;
-  line-height: 22px;
+  /* 豆包表格跟正文同档 16px，行高 1.5 */
+  font-size: 0.933em;
+  line-height: 1.5;
 }
 .md-body th, .md-body td {
   border: 1px solid #ececec;
