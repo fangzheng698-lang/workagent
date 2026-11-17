@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import {
+  DIAGNOSTIC_NOTE_MS, diagnosticExpired, diagnosticFingerprint,
+} from "../diagnostic-note";
 import { useCredentialState } from "../credential-state";
 import {
   Activity, AlertTriangle, ArrowDown, CheckCircle2, Circle, Clock3, FolderOpen, GitBranch, ListChecks, Loader2, Network, Pencil,
@@ -177,6 +180,64 @@ export default function ChatPage({
   const [rewindLoading, setRewindLoading] = useState(false);
   const [rewindBusy, setRewindBusy] = useState(false);
   const [rewindResult, setRewindResult] = useState<Parameters<typeof RewindMenu>[0]["result"]>(null);
+  /**
+   * 完成度检查 / 隔离审计的出现时刻。
+   *
+   * 这两条贴在答案和输入框之间，是「看一眼」的诊断，不是对话内容。
+   * 出现后 `DIAGNOSTIC_NOTE_MS` 自动收掉，腾出主区。内容指纹不变就
+   * 沿用原时刻 —— 同一轮事件重发不能把倒计时重置，否则永远差几秒到点。
+   * 展开明细只改卡片自己的 open，不碰这里。
+   */
+  const [gateStamp, setGateStamp] = useState<{ key: string; at: number } | null>(null);
+  const [bypassStamp, setBypassStamp] = useState<{ key: string; at: number } | null>(null);
+  const [noteNow, setNoteNow] = useState(() => Date.now());
+
+  const gateKey = useMemo(() => {
+    if (rt.gate?.decision === "fail" || rt.gate?.decision === "unverified") {
+      return diagnosticFingerprint([
+        "gate", rt.gate.decision, rt.gate.reason, ...rt.gate.failures,
+        rt.selfReview?.verdict, ...(rt.selfReview?.issues ?? []),
+      ]);
+    }
+    if (rt.selfReview && rt.selfReview.verdict !== "pass") {
+      return diagnosticFingerprint(["review", rt.selfReview.verdict, ...rt.selfReview.issues]);
+    }
+    return "";
+  }, [rt.gate, rt.selfReview]);
+  const bypassKey = useMemo(
+    () => (rt.bypass.length
+      ? diagnosticFingerprint(rt.bypass.flatMap((f) => [f.ruleId, f.severity, f.evidence]))
+      : ""),
+    [rt.bypass],
+  );
+  /**
+   * 内容变了才重新计时。放在渲染期而不是 effect：否则第一帧 stamp 还是空，
+   * 条会闪一下才出现，倒计时也晚一拍。
+   * send() 把 gate/bypass 清成空后 key 变空，旧时刻对不上，条立刻不画；
+   * 下一轮新结论进来再记一次。
+   */
+  if (gateKey && gateStamp?.key !== gateKey) {
+    setGateStamp({ key: gateKey, at: Date.now() });
+  }
+  if (bypassKey && bypassStamp?.key !== bypassKey) {
+    setBypassStamp({ key: bypassKey, at: Date.now() });
+  }
+  const gateDue = gateStamp && gateStamp.key === gateKey
+    ? Math.max(0, gateStamp.at + DIAGNOSTIC_NOTE_MS - noteNow)
+    : 0;
+  const bypassDue = bypassStamp && bypassStamp.key === bypassKey
+    ? Math.max(0, bypassStamp.at + DIAGNOSTIC_NOTE_MS - noteNow)
+    : 0;
+  useEffect(() => {
+    const wait = [gateKey ? gateDue : 0, bypassKey ? bypassDue : 0].filter((n) => n > 0);
+    if (!wait.length) return;
+    const timer = window.setTimeout(() => setNoteNow(Date.now()), Math.min(...wait));
+    return () => window.clearTimeout(timer);
+  }, [gateKey, bypassKey, gateDue, bypassDue]);
+  const showGate = Boolean(gateKey) && Boolean(gateStamp) && gateStamp?.key === gateKey
+    && !diagnosticExpired(gateStamp.at, noteNow);
+  const showBypass = Boolean(bypassKey) && Boolean(bypassStamp) && bypassStamp?.key === bypassKey
+    && !diagnosticExpired(bypassStamp.at, noteNow);
   /**
    * 工作模式：持续状态，不是单条消息的前缀。
    * 切换后之后每条消息都按该方式执行（详见 modes.ts 的说明）。
@@ -2711,16 +2772,21 @@ export default function ChatPage({
           完成门禁失败时不与自评重复：门禁更具体（指名哪次调用没成、
           缺什么证据），所以优先显示它；自评的问题列表并入同一条，
           避免出现两条"这次有问题"的提示互相打架。
+
+          两条都是限时诊断：出现几分钟后自动收掉，不永久占着输入框上方。
+          展开看明细不重置计时 —— 看的是同一份结论，不是一条新提示。
         */}
-        {rt.gate?.decision === "fail" || rt.gate?.decision === "unverified" ? (
-          <GateNote gate={rt.gate} review={rt.selfReview} />
-        ) : (
-          rt.selfReview && rt.selfReview.verdict !== "pass" && (
-            <SelfReviewNote review={rt.selfReview} />
+        {showGate ? (
+          rt.gate?.decision === "fail" || rt.gate?.decision === "unverified" ? (
+            <GateNote gate={rt.gate} review={rt.selfReview} />
+          ) : (
+            rt.selfReview && rt.selfReview.verdict !== "pass" && (
+              <SelfReviewNote review={rt.selfReview} />
+            )
           )
-        )}
+        ) : null}
         {/* 绕过审计：只在隔离真的可能被绕时出现，不与其他提示重复 */}
-        {rt.bypass.length > 0 && <BypassNote findings={rt.bypass} />}
+        {showBypass && rt.bypass.length > 0 && <BypassNote findings={rt.bypass} />}
         {/* 轮次级工作区改动（deliverables 思路）：本轮改了哪些文件，+N −M */}
         {rt.workspaceChanges && rt.workspaceChanges.files.length > 0 && (
           <WorkspaceChangesCard snapshot={rt.workspaceChanges} />
