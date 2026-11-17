@@ -7,7 +7,7 @@
  *    "闪烁"，与对话内折叠体的旋转环不是一套语言 → 改成 LoaderCircle
  *    旋转环（run-ring），running 蓝、confirm 琥珀。
  * 2. 「已按会话授权：后续同类 ×× 自动放行」灰字常驻对话挤占空间 →
- *    授权行标 ephemeral，10 秒后从对话流移除（拒绝行仍留痕）。
+ *    审批旁注（授权和拒绝）标 ephemeral，10 秒后从对话流移除。
  *
  * ## 为什么是源码级而不是 e2e
  *
@@ -113,29 +113,19 @@ await check("EPHEMERAL_NOTICE_MS 常量存在且为 10 秒", () => {
   assert.equal(Number(m[1].replace(/_/g, "")), 10_000, "值不是 10000");
 });
 
-await check("approval-resolved 给授权行（quiet 且非 deny）标 ephemeral", () => {
+await check("approval-resolved 把已标 ephemeral 的审批旁注到点按 id 收掉", () => {
   const m = runtime.match(/case "approval-resolved":\s*\{[\s\S]*?\n        \}/);
   assert.ok(m, "找不到 approval-resolved 分支");
-  assert.ok(/ephemeral:\s*true/.test(m[0]), "分支里没有打 ephemeral 标记");
-  assert.ok(/n\.quiet && !n\.deny/.test(m[0]), "标记条件没有限定 quiet 且非 deny");
+  assert.ok(/n\.ephemeral/.test(m[0]), "移除条件没有看块上的 ephemeral 标记");
+  assert.ok(/dismissEphemeral\(n\.id\)/.test(m[0]), "没有按 id 收掉");
+  assert.ok(!/!n\.deny/.test(m[0].split("dismissEphemeral")[1] ?? ""),
+    "拒绝行不该被排除在限时移除之外");
 });
 
-await check("授权行挂定时器到点按 id 移除", () => {
-  const m = runtime.match(/case "approval-resolved":\s*\{[\s\S]*?\n        \}/);
-  assert.ok(m, "找不到 approval-resolved 分支");
-  assert.ok(/setTimeout/.test(m[0]), "分支里没有定时器");
-  assert.ok(/EPHEMERAL_NOTICE_MS/.test(m[0]), "定时器没有用常量");
-  assert.ok(/p\.id !== n\.id/.test(m[0]), "移除没有按 id 过滤（会误删别的 ephemeral 块）");
-});
-
-await check("拒绝旁注不打 ephemeral（留痕回溯）", () => {
-  const m = runtime.match(/case "approval-resolved":\s*\{[\s\S]*?\n        \}/);
-  assert.ok(m, "找不到 approval-resolved 分支");
-  /* 打标记与定时移除都必须以 !n.deny 为前提 */
-  const marks = m[0].match(/ephemeral:\s*true/g) ?? [];
-  assert.ok(marks.length >= 1, "没有打标记");
-  assert.ok((m[0].match(/!n\.deny/g) ?? []).length >= 2,
-    "打标记与定时移除都应排除 deny 行");
+await check("拒绝旁注在产出时就标 ephemeral（不常驻）", () => {
+  const note = fs.readFileSync(path.resolve("src/approval-note.ts"), "utf8");
+  const deny = note.slice(note.indexOf("const deny: DenyInfo"));
+  assert.ok(/ephemeral:\s*true/.test(deny), "拒绝块没有 ephemeral: true");
 });
 
 console.log("");
