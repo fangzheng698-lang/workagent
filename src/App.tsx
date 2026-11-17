@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import {
   Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
   MessageSquare, MoreHorizontal, Palette, Pin, Plus, Settings, ShieldCheck, Trash2, UserRound, X, FolderKanban,
-  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput,   ListChecks,
+  CircleHelp, Archive, ArchiveRestore, ChevronDown, FolderOpen, Pencil, Share2, AppWindow, FolderInput, PanelLeft, ListChecks,
   LogOut, AlertCircle,
 } from "lucide-react";
 import type { Page } from "./data";
@@ -13,6 +13,7 @@ import { ConvInfoPanel, ExpertInfoPanel } from "./InspectorPanels";
 import { BrowserPanel } from "./BrowserPanel";
 import { LivePreview } from "./LivePreview";
 import { FileViewer } from "./FileViewer";
+import { SessionFiles } from "./SessionFiles";
 import { PanelHome } from "./PanelHome";
 import { PanelTabs } from "./PanelTabs";
 import { PanelTerminal } from "./PanelTerminal";
@@ -39,7 +40,8 @@ import WorkspacePicker from "./WorkspacePicker";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
 import SchedulesPage from "./pages/SchedulesPage";
-import SettingsPage from "./pages/SettingsPage";
+import { applyFontSize, normalizeFontSizeLevel } from "./font-size";
+import { normalizeThemeMode, setThemeMode } from "./theme";
 import { isUnconfigured, useCredentialState } from "./credential-state";
 
 /**
@@ -57,6 +59,44 @@ import { isUnconfigured, useCredentialState } from "./credential-state";
  * running 绿色（--green，"在正常推进"）；confirm（等审批）琥珀 + 慢速。
  * 结束后整颗状态点让位给日期（见 rowTone），不留痕迹。
  */
+function readWidth(key: string, fallback: number): number {
+  const n = Number(localStorage.getItem(key));
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function rememberWidth(key: string, value: number, min: number, max: number): number {
+  const next = Math.min(max, Math.max(min, value));
+  localStorage.setItem(key, String(next));
+  return next;
+}
+
+/** 竖向分隔条。dx 是指针相对按下点的水平位移，调用方决定往哪边加减。 */
+function SplitHandle({ label, onDrag }: { label: string; onDrag: (dx: number) => void }) {
+  return (
+    <button
+      type="button"
+      className="split-handle"
+      aria-label={label}
+      title={label}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        e.currentTarget.setPointerCapture(e.pointerId);
+        let last = e.clientX;
+        const move = (ev: PointerEvent) => {
+          onDrag(ev.clientX - last);
+          last = ev.clientX;
+        };
+        const up = () => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", up);
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+      }}
+    />
+  );
+}
+
 function RunMark() {
   return (
     <svg className="run-ring" viewBox="0 0 16 16" width={14} height={14} aria-hidden>
@@ -147,17 +187,20 @@ export default function App() {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   /** 右侧栏铺满当前窗口。再点一次还原，不另开窗口。 */
   const [inspectorExpanded, setInspectorExpanded] = useState(false);
+  /** 右侧栏宽度。拖完写入本地，下次打开还是这个宽度。 */
+  const [inspectorWidth, setInspectorWidth] = useState(() => readWidth("cortex:inspector-width", 640));
+  /** 文件页里树和预览的分界。存的是树的宽度。 */
+  const [treeWidth, setTreeWidth] = useState(() => readWidth("cortex:file-tree-width", 220));
+  const [treeOpen, setTreeOpen] = useState(() => localStorage.getItem("cortex:file-tree-open") !== "0");
   const [localSecretDone, setLocalSecretDone] = useState(false);
   const [inspectorTab, setInspectorTab] = useState<PanelTab>("conv");
   /** 点 + 之后才出现的标签。常驻页不进这里。 */
   const [openExtras, setOpenExtras] = useState<ExtraPanel[]>([]);
-  const [openFile, setOpenFile] = useState<{ path: string; changedLines?: Set<number> } | null>(null);
+  const [openFile, setOpenFile] = useState<{ path: string; changedLines?: Set<number>; userPick?: boolean } | null>(null);
   const [previewDismissed, setPreviewDismissed] = useState("");
   const [toast, setToast] = useState("");
   const [isHome, setIsHome] = useState(true);
   const [avatarOpen, setAvatarOpen] = useState(false);
-  /** 头像菜单 / 导航深链到设置页的目标 tab（设置页内部会同步它）。 */
-  const [settingsTab, setSettingsTab] = useState("个人主页");
   /**
    * 当前本机账户的显示名（ADR-0016）。空串 = 读不到（未登录/桥接未就绪）。
    *
@@ -177,18 +220,40 @@ export default function App() {
   }, []);
 
   /**
-   * 跨组件跳转：审批卡右上角「查看拦截规则」→ 设置·安全中心。
-   * 用 window 事件而不是层层传 props —— 发卡组件（ChatPage 深处）
-   * 到 App 的距离太远，事件是这里最诚实的解法。
+   * 设置是独立窗口，不再把主区换成设置页。
+   * 审批卡、头像菜单、模型选择器都走这一条，避免各处自己拼 IPC。
    */
+  const openSettings = (tab?: string, anchor?: string) => {
+    void window.cerebro?.openSettingsWindow?.({ tab, anchor }).then((r) => {
+      if (r && !r.ok) notify(r.error || "设置窗口打不开");
+    });
+  };
   useEffect(() => {
     const onNavSettings = (e: Event) => {
-      const tab = (e as CustomEvent<{ tab?: string }>).detail?.tab;
-      if (tab) setSettingsTab(tab);
-      setPage("设置");
+      const detail = (e as CustomEvent<{ tab?: string; anchor?: string }>).detail;
+      openSettings(detail?.tab, detail?.anchor);
     };
     window.addEventListener("cortex:nav-settings", onNavSettings);
-    return () => window.removeEventListener("cortex:nav-settings", onNavSettings);
+    const off = window.cerebro?.onFocusRuleOrigin?.((target) => {
+      openSettings("安全中心", target.anchor || "security-center");
+    });
+    /*
+     * 设置窗改主题 / 字号后，主窗口要马上跟上。
+     * 存储是同一份 localStorage，这里只把档位应用到当前文档。
+     */
+    const offLook = window.cerebro?.onAppearance?.((detail) => {
+      if (detail.kind === "theme" && detail.mode) setThemeMode(normalizeThemeMode(detail.mode));
+      if (detail.kind === "font" && detail.level != null) {
+        const level = normalizeFontSizeLevel(detail.level);
+        applyFontSize(level, document.documentElement.style, null);
+        document.documentElement.dispatchEvent(new CustomEvent("cortex:font-size", { detail: { level } }));
+      }
+    });
+    return () => {
+      window.removeEventListener("cortex:nav-settings", onNavSettings);
+      off?.();
+      offLook?.();
+    };
   }, []);
   /**
    * 用户**主动**点了「对话」回首页 —— 此时即使 blocks 里还有内容，
@@ -756,7 +821,7 @@ export default function App() {
   };
 
   const openFileInPanel = (path: string, changedLines?: Set<number>) => {
-    setOpenFile({ path, changedLines });
+    setOpenFile({ path, changedLines, userPick: true });
     setOpenExtras((prev) => (prev.includes("file") ? prev : [...prev, "file"]));
     setInspectorTab("file");
     setInspectorOpen(true);
@@ -831,7 +896,7 @@ export default function App() {
           : null}
         {archived && <span className="recent-tag">已归档</span>}
         {tone === "confirming"
-          ? <span className="recent-run confirm" title={rowWaitTitle(c.id, "confirming")}><RunMark /></span>
+          ? <span className="recent-pending" title={rowWaitTitle(c.id, "confirming")}>待确认</span>
           : tone === "running"
             ? <span className="recent-run" title={rowWaitTitle(c.id, "working")}><RunMark /></span>
             : <small className="recent-when">{conversationDateLabel(c.id)}</small>}
@@ -934,7 +999,7 @@ export default function App() {
 
         <nav className="nav-list">
           {NAV.map(({ id, label, icon: Icon }) => (
-            <button key={id} data-nav={id} className={`nav-item ${page === label ? "active" : ""}`}
+            <button key={id} data-nav={id} className={`nav-item ${label !== "设置" && page === label ? "active" : ""}`}
               title={label}
               onClick={() => {
                 /**
@@ -956,6 +1021,11 @@ export default function App() {
                     return;
                   }
                   newConversation();
+                  return;
+                }
+                /* 设置不占主区。对话留在原地，设置开到自己的窗口。 */
+                if (label === "设置") {
+                  openSettings();
                   return;
                 }
                 setPage(label);
@@ -1327,13 +1397,11 @@ export default function App() {
                     <button key={label} className="avatar-menu-item" role="menuitem"
                       onClick={() => {
                         setAvatarOpen(false);
-                        if (tab) setSettingsTab(tab);
+                        if (page === "设置" || tab) {
+                          openSettings(tab);
+                          return;
+                        }
                         setPage(page);
-                        /**
-                         * 不碰 isHome —— 有没有消息这条不变式自己会管：
-                         * 有 blocks 时 effect 会把 isHome 拽成 false；
-                         * 没有消息时从首页进设置再回「对话」仍应看到欢迎页。
-                         */
                       }}>
                       <Icon size={15} />
                       <span>{label}</span>
@@ -1379,7 +1447,7 @@ export default function App() {
         */}
         <CredentialBanner
           rt={rt}
-          onOpenSettings={(tab) => { setSettingsTab(tab); setPage("设置"); }}
+          onOpenSettings={(tab) => openSettings(tab)}
         />
         {/*
           整张审批卡只属于正在看的那条对话。
@@ -1442,7 +1510,7 @@ export default function App() {
             onOpenFile={openFileInPanel}
             isHome={isHome}
             onLeaveHome={() => { setIsHome(false); setHomeByUser(false); }}
-            onOpenSettings={() => setPage("设置")}
+            onOpenSettings={() => openSettings("模型")}
             onOpenConversation={(convId, projectId) => void openProjectConversation(convId, projectId)}
             onCreateProject={() => void createProject()}
           >
@@ -1471,7 +1539,6 @@ export default function App() {
         )}
         {page === "专家·工具·技能" && <ExpertsPage rt={rt} notify={notify} onOpenExpertChat={openExpertChat} />}
         {page === "定时任务" && <SchedulesPage rt={rt} notify={notify} />}
-        {page === "设置" && <SettingsPage rt={rt} notify={notify} initialTab={settingsTab} />}
 
         <footer className="app-footer">
           <span><span className="footer-mark">c</span> cortex <span className="footer-muted">· 让 AI 成为你的生产力伙伴</span></span>
@@ -1484,7 +1551,16 @@ export default function App() {
 
       {/* ══════ 右侧面板：对话信息 / 专家信息（对齐 qclaw 布局） ══════ */}
       {inspectorOpen && (
-        <aside className="inspector">
+        <aside
+          className="inspector"
+          style={inspectorExpanded ? undefined : { width: inspectorWidth, minWidth: 320 }}
+        >
+          {!inspectorExpanded && (
+            <SplitHandle
+              label="拖动调整右侧栏宽度"
+              onDrag={(dx) => setInspectorWidth((w) => rememberWidth("cortex:inspector-width", w - dx, 320, 960))}
+            />
+          )}
           <div className="inspector-header">
             <PanelTabs
               active={inspectorTab}
@@ -1513,17 +1589,53 @@ export default function App() {
             ><X size={17} /></button>
           </div>
 
-          {inspectorTab === "file" && openFile ? (
-            <div className="inspector-stage">
-              <FileViewer
-                file={openFile}
-                onClose={() => dismissExtra("file")}
-                onPopout={() => void window.cerebro?.openPreviewWindow?.(openFile.path)}
-              />
-            </div>
-          ) : inspectorTab === "file" ? (
-            <div className="inspector-stage">
-              <PanelHome rt={rt} onOpenFile={openFileInPanel} />
+          {inspectorTab === "file" ? (
+            <div
+              className={`file-workbench${treeOpen ? "" : " tree-closed"}`}
+              style={treeOpen ? { gridTemplateColumns: `${treeWidth}px 8px minmax(0, 1fr)` } : undefined}
+            >
+              {treeOpen && (
+                <SessionFiles
+                  rt={rt}
+                  onOpenFile={openFileInPanel}
+                  selectedPath={openFile?.path}
+                  onToggleTree={() => {
+                    localStorage.setItem("cortex:file-tree-open", "0");
+                    setTreeOpen(false);
+                  }}
+                />
+              )}
+              {!treeOpen && (
+                <button
+                  type="button"
+                  className="sf-tree-toggle"
+                  title="展开文件树"
+                  aria-expanded={false}
+                  onClick={() => {
+                    localStorage.setItem("cortex:file-tree-open", "1");
+                    setTreeOpen(true);
+                  }}
+                >
+                  <PanelLeft size={14} />
+                </button>
+              )}
+              {treeOpen && (
+                <SplitHandle
+                  label="拖动调整预览宽度"
+                  onDrag={(dx) => setTreeWidth((w) => rememberWidth("cortex:file-tree-width", w + dx, 140, 420))}
+                />
+              )}
+              <div className="inspector-stage">
+                {openFile ? (
+                  <FileViewer
+                    file={openFile}
+                    onClose={() => setOpenFile(null)}
+                    onPopout={() => void window.cerebro?.openPreviewWindow?.(openFile.path)}
+                  />
+                ) : (
+                  <PanelHome rt={rt} onOpenFile={openFileInPanel} />
+                )}
+              </div>
             </div>
           ) : inspectorTab === "preview" && previewUrl ? (
             <div className="inspector-stage">

@@ -60,7 +60,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; timeoutMs: number; issuedAt: number }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin; timeoutMs: number; issuedAt: number }
   | { type: "browser-secret-input"; id: string; origin: string; method: string; timeoutMs: number; issuedAt: number }
   | { type: "browser-show"; url: string; threadId: string }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
@@ -1031,9 +1031,9 @@ export interface CerebroBridge {
   browserRect(rect: { x: number; y: number; width: number; height: number } | null): Promise<{ ok: boolean }>;
   browserSecretInput(payload: { id: string; value: string | null }): Promise<{ ok: boolean }>;
 
-  fileRead(p: string): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }>;
+  fileRead(p: string, opts?: { userPick?: boolean }): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }>;
   /** PDF / Office 转成分页 PNG。转换失败时 error 说明原因，不返回空页假装成功。 */
-  docPreview(p: string): Promise<{ ok: boolean; pages?: string[]; via?: string; error?: string }>;
+  docPreview(p: string, opts?: { userPick?: boolean }): Promise<{ ok: boolean; pages?: string[]; via?: string; error?: string }>;
   fileSave(payload: { path: string; content: string; expectedText?: string }): Promise<{ ok: boolean; path?: string; bytes?: number; error?: string }>;
   workspaceChanges(): Promise<{
     ok: boolean;
@@ -1047,6 +1047,18 @@ export interface CerebroBridge {
     } | null;
   }>;
   openPreviewWindow(p: string): Promise<{ ok: boolean; path?: string; error?: string }>;
+  /** 打开独立设置窗。tab / anchor 用来深链到某一分区、某一行。 */
+  openSettingsWindow(target?: { tab?: string; anchor?: string }): Promise<{ ok: boolean; error?: string }>;
+  /** 另一扇窗口改了设置并落盘。收到后重读，不要沿用打开前的镜像。 */
+  onSettingsSaved(fn: () => void): () => void;
+  onSettingsNavigate(fn: (target: { tab?: string; anchor?: string }) => void): () => void;
+  broadcastAppearance(detail: { kind: "theme" | "font"; mode?: string; level?: number }): void;
+  onAppearance(fn: (detail: { kind: "theme" | "font"; mode?: string; level?: number }) => void): () => void;
+  /** 弹出独立窗口，看这条拦截规则来自哪。 */
+  openRuleOrigin(origin: import("../electron/core/rule-origin.ts").RuleOrigin): Promise<{ ok: boolean; error?: string }>;
+  /** 规则来源窗点「来源」时，把主窗口滚到对应设置项。 */
+  focusRuleOrigin(target: { anchor: string; title?: string }): Promise<{ ok: boolean }>;
+  onFocusRuleOrigin(fn: (target: { anchor: string; title?: string }) => void): () => void;
   panelTerminalStart(): Promise<{ ok: boolean; cwd?: string; reused?: boolean; error?: string }>;
   panelTerminalWrite(text: string): Promise<{ ok: boolean; error?: string }>;
   panelTerminalStop(): Promise<{ ok: boolean }>;
@@ -1392,7 +1404,7 @@ export interface CerebroBridge {
    */
   savePastedImage(name: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; error?: string }>;
   approve(id: string, decision: "allow" | "always" | "deny", conversationId?: string): Promise<{ ok: boolean }>;
-  pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string }>>;
+  pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin }>>;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
   /** 测试环境才可用：走真实审批卡，等点击后再回判定。 */
   e2eGateAwait?(req: { tool: string; args: unknown }): Promise<{
@@ -1578,7 +1590,7 @@ export interface CerebroBridge {
   guardProbe(): Promise<GuardProbeResult[]>;
   trace(limit?: number): Promise<TraceRecord[]>;
   exportSession(): Promise<{ ok: true; path: string } | { ok: false; error: string }>;
-  filetree(): Promise<{ ok: true; tree: FileNodeDTO[] } | { ok: false; error: string }>;
+  filetree(root?: string): Promise<{ ok: true; root: string; tree: FileNodeDTO[] } | { ok: false; error: string }>;
   onEvent(cb: (e: RuntimeEvent) => void): () => void;
 }
 

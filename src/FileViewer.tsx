@@ -26,6 +26,8 @@ export interface FileViewerData {
   path: string;
   /** 要高亮的行号（1-based，来自 diff 的 +/- 行）。 */
   changedLines?: Set<number>;
+  /** 用户在侧栏里点开的本机文件。只读预览不再被会话目录拦住。 */
+  userPick?: boolean;
 }
 
 export function FileViewer({
@@ -47,6 +49,8 @@ export function FileViewer({
   /** PDF / Office 转出的分页图。空表示还没转完，或这个格式不走这条路。 */
   const [pages, setPages] = useState<string[]>([]);
   const [page, setPage] = useState(0);
+  /** 分页图默认按栏宽，点「整页」后按原始宽度横滚。 */
+  const [fit, setFit] = useState<"width" | "page">("width");
   /** 只在纯文本时给编辑入口：HTML/图片/二进制在这里改没有意义。 */
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -69,7 +73,7 @@ export function FileViewer({
     setSaveMsg("");
     if (kind === "pdf" || kind === "office") {
       setResolved(file.path.startsWith("/") ? file.path : "");
-      void window.cerebro?.docPreview?.(file.path).then((r) => {
+      void window.cerebro?.docPreview?.(file.path, { userPick: file.userPick }).then((r) => {
         if (stop) return;
         if (r?.ok && r.pages && r.pages.length > 0) {
           setPages(r.pages);
@@ -87,7 +91,7 @@ export function FileViewer({
       return () => { stop = true; };
     }
     void window.cerebro
-      ?.fileRead(file.path)
+      ?.fileRead(file.path, { userPick: file.userPick })
       .then((r) => {
         if (stop) return;
         if (r?.ok) {
@@ -105,7 +109,7 @@ export function FileViewer({
         if (!stop && kind === "text") setError(previewError((e as Error).message, kind));
       });
     return () => { stop = true; };
-  }, [file.path, kind, inline, tick]);
+  }, [file.path, file.userPick, kind, inline, tick]);
 
   const name = file.path.split("/").pop() ?? file.path;
   const shown = resolved || file.path;
@@ -171,9 +175,20 @@ export function FileViewer({
     }
   };
 
-  return (
-    <div className="file-view">
+  const bar = (
       <div className="fv-bar">
+        {pages.length > 0 && (
+          <span className="fv-preview-tools">
+            <span>预览</span>
+            <span className="fv-pages">
+              <button type="button" title="上一页" disabled={page <= 0} onClick={() => setPage((n) => Math.max(0, n - 1))}>‹</button>
+              <em>{page + 1} / {pages.length}</em>
+              <button type="button" title="下一页" disabled={page >= pages.length - 1} onClick={() => setPage((n) => Math.min(pages.length - 1, n + 1))}>›</button>
+              <button type="button" className={fit === "width" ? "on" : ""} onClick={() => setFit("width")}>宽度</button>
+              <button type="button" className={fit === "page" ? "on" : ""} onClick={() => setFit("page")}>整页</button>
+            </span>
+          </span>
+        )}
         <b title={shown}>
           {name}
           {dirty && <span className="fv-dirty" title="有未保存的改动">●</span>}
@@ -204,11 +219,14 @@ export function FileViewer({
         <button className="icon-button" title="在访达中显示" onClick={reveal}>
           <FolderOpen size={14} />
         </button>
-        {pages.length > 1 && (
+        {pages.length > 0 && (
           <span className="fv-pages">
             <button type="button" className="icon-button" title="上一页" disabled={page <= 0} onClick={() => setPage((n) => Math.max(0, n - 1))}>‹</button>
             <em>{page + 1} / {pages.length}</em>
             <button type="button" className="icon-button" title="下一页" disabled={page >= pages.length - 1} onClick={() => setPage((n) => Math.min(pages.length - 1, n + 1))}>›</button>
+            <button type="button" className="fv-fit" onClick={() => setFit((v) => v === "width" ? "page" : "width")}>
+              {fit === "width" ? "宽度" : "整页"}
+            </button>
           </span>
         )}
         {onPopout && (
@@ -216,16 +234,21 @@ export function FileViewer({
             <AppWindow size={14} />
           </button>
         )}
-        <button className="icon-button" title="关闭预览，回到对话" onClick={() => guardDirty(onClose)}>
+        <button className="icon-button" title="关闭预览" onClick={() => guardDirty(onClose)}>
           <X size={14} />
         </button>
       </div>
+  );
+
+  return (
+    <div className="file-view">
+      {bar}
       <div className="fv-path" title={shown}>{shown}</div>
       {saveMsg && <div className="fv-save-msg">{saveMsg}</div>}
 
       <div className="fv-body">
         {pageSrc ? (
-          <img className="fv-page" src={pageSrc} alt={`${name} 第 ${page + 1} 页`} />
+          <img className={`fv-page${fit === "page" ? " page" : ""}`} src={pageSrc} alt={`${name} 第 ${page + 1} 页`} />
         ) : kind === "markdown" && text !== null && !error && !editing ? (
           <div className="fv-markdown"><MessageBody text={text} rich /></div>
         ) : inline && src ? (
