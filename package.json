@@ -230,7 +230,8 @@
     "verify:convidx": "node scripts/verify-conversation-index.mjs",
     "test:tasklease": "node --experimental-strip-types --test scripts/verify-task-lease.test.mjs",
     "verify:tasklease": "node scripts/verify-lease-integration.mjs",
-    "verify:boot": "node scripts/verify-app-boot.mjs"
+    "verify:boot": "node scripts/verify-app-boot.mjs",
+    "verify:rule-origin": "node scripts/verify-rule-origin.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.5.2",
