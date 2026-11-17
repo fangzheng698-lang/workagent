@@ -64,6 +64,14 @@ export type TurnGroup = {
   turnId: string;
   /** 锚定的用户消息 —— turn 的边界。 */
   user: ChatBlock;
+  /**
+   * 执行中插进来的补充说明。
+   *
+   * 它们是 user 块，但**不是新一轮**。若按「每条 user 开一轮」切开，
+   * 上一轮会被立刻标成已完成，正在跑的任务看起来像被打断了。
+   * 判定只看 `steerNote`：普通的下一条提问没有这个标记，仍开新轮。
+   */
+  supplements: ChatBlock[];
   /** 答案：turn 内最后一个有正文的 assistant 块。它永远在折叠体外面。 */
   answer: ChatBlock | null;
   /**
@@ -149,6 +157,16 @@ export function groupTurns(blocks: ChatBlock[]): TurnOrBlock[] {
       continue;
     }
     if (b.kind === "user") {
+      /**
+       * 插话挂在当前轮上，不 flush。
+       *
+       * 没有当前轮时（历史残片、或插话比首条用户消息更早到达）仍单独成轮，
+       * 不把补充说明丢到独立块里让它看起来像系统通知。
+       */
+      if (current && b.steerNote) {
+        current.rest.push(b);
+        continue;
+      }
       flush();
       current = { user: b, rest: [] };
       continue;
@@ -192,8 +210,17 @@ function buildTurn(user: ChatBlock, rest: ChatBlock[]): TurnGroup {
   const body: ChatBlock[] = [];
   const trailing: ChatBlock[] = [];
   const attached: ChatBlock[] = [];
+  const supplements: ChatBlock[] = [];
   for (let i = 0; i < rest.length; i += 1) {
     const b = rest[i];
+    /**
+     * 插话留在本轮，位置按真实到达顺序，不参与「答案 / 过程」竞争。
+     * 它是用户补的话，不是模型的过程，也不能被收进折叠体。
+     */
+    if (b.kind === "user" && b.steerNote) {
+      supplements.push(b);
+      continue;
+    }
     if (i === answerIndex) continue;
     if (ALWAYS_VISIBLE_KINDS.has(b.kind)) {
       /**
@@ -223,6 +250,7 @@ function buildTurn(user: ChatBlock, rest: ChatBlock[]): TurnGroup {
     key: `turn-${user.id}`,
     turnId: user.id,
     user,
+    supplements,
     answer,
     body,
     trailing,

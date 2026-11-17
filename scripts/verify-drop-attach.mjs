@@ -70,6 +70,19 @@ const check = (label, ok, extra = "") => {
 
   const list = mod.formatAttachmentList([{ path: "/x/a.txt" }, { path: "/x/d", isDir: true }]);
   check("清单里目录行带说明", list.includes("/x/d") && list.includes("ls"), JSON.stringify(list.slice(0, 60)));
+
+  const stored = `你看看这个\n\n[附加文件]\n${mod.formatAttachmentList([
+    { path: "/Users/qz/Desktop/报价函.docx" },
+    { path: "/Users/qz/Downloads/资料夹", isDir: true },
+  ])}`;
+  const shown = mod.splitUserAttachments(stored);
+  check("展示层只留用户自己的话", shown.text === "你看看这个", JSON.stringify(shown.text));
+  check("展示层抽出文件卡片", shown.files.length === 2 && shown.files[0].path.endsWith("报价函.docx"));
+  check("目录卡片仍能认出目录", shown.files[1].isDir === true);
+  check("气泡不再露出读法说明", !shown.text.includes("pandoc") && !shown.text.includes("先 ls"));
+  check("正文里的普通路径不当成附件", mod.splitUserAttachments("看一下 /tmp/a.txt 这行").files.length === 0);
+  const goal = `目标正文\n\n相关文件：\n${mod.formatAttachmentList([{ path: "/tmp/计划.pdf" }])}`;
+  check("目标模式的相关文件也能拆成卡片", mod.splitUserAttachments(goal).files[0]?.path === "/tmp/计划.pdf");
 }
 
 /* ── ② 源码级接线：确认走的是 webUtils 而非已移除的 File.path ── */
@@ -90,6 +103,12 @@ const check = (label, ok, extra = "") => {
   check("onDrop 走 pathsFromFiles", /pathsFromFiles\s*\(/.test(page));
   /* 拖拽态要真的挂到页面根节点上，否则整页蒙版提示永远不出现 */
   check("拖拽态拼进页面根 class", /drag.*\?\s*" dragging"/.test(page));
+
+  const turn = stripComments(fs.readFileSync("src/TurnView.tsx", "utf8"));
+  const blocks = stripComments(fs.readFileSync("src/components.tsx", "utf8"));
+  check("对话气泡走附件拆分", /splitUserAttachments/.test(turn) && /splitUserAttachments/.test(blocks));
+  check("已发送附件画成卡片", /SentFileChips/.test(turn) && /className=\"sent-file\"/.test(blocks));
+  check("模型侧仍保留读法说明", /formatAttachmentList/.test(page));
 }
 
 /* ── ③ 真窗口：真实拖拽落盘路径进附件条 ── */

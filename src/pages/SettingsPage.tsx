@@ -911,7 +911,7 @@ export default function SettingsPage({
                   <div className="setting-row">
                     <div>
                       <b>执行中追加消息</b>
-                      <small>插话：本轮工具结束后送达；排队：本轮结束后自动发出，可逐条撤销</small>
+                      <small>插话：当前任务继续跑，这一批工具结束后再交给模型；排队：整段任务结束后再自动发出</small>
                     </div>
                     <button
                       className={`switch ${(rt.settings.ui.steerMode ?? "steer") === "queue" ? "on" : ""}`}

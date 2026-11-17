@@ -25,6 +25,7 @@
  * 用户的既有选择不被污染。
  */
 import type { ChatBlock } from "./usePiRuntime";
+import { splitUserAttachments } from "./attachment-note";
 import type { TurnOrBlock } from "./turn-group";
 
 /** 一个命中位置。 */
@@ -118,7 +119,7 @@ function collect(turns: TurnOrBlock[], opts: Required<Omit<SearchOptions, "limit
       blockId: t.user.id,
       turnId: t.turnId,
       where: "question",
-      text: t.user.text ?? "",
+      text: splitUserAttachments(t.user.text ?? "").text,
     });
     if (t.answer) {
       out.push({

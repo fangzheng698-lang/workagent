@@ -1278,7 +1278,7 @@ export default function ChatPage({
       saveDraft(activeConvId, "");
       rememberInput(clean);
       setHistoryCursor(resetCursor());
-      notify(r.disposition === "handled" ? "插话已由扩展处理" : "已插入本轮 · 当前工具结束后送达");
+      notify(r.disposition === "handled" ? "插话已由扩展处理" : "已记下补充 · 当前任务继续，这一批工具结束后再交给模型");
       return;
     }
     if (rt.streaming) {
@@ -1974,7 +1974,7 @@ export default function ChatPage({
           <div className="qp-head">
             <Clock3 size={12} />
             {pendingSteerCount > 0 ? (
-              <><b>{pendingSteerCount}</b> 条插话待送达 · 当前工具结束后注入</>
+              <><b>{pendingSteerCount}</b> 条补充待注入 · 当前任务继续，这一批工具结束后交给模型</>
             ) : null}
             {pendingSteerCount > 0 && laterQueueCount > 0 ? <span> · </span> : null}
             {laterQueueCount > 0 ? (
