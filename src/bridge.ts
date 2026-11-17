@@ -1047,6 +1047,13 @@ export interface CerebroBridge {
     } | null;
   }>;
   openPreviewWindow(p: string): Promise<{ ok: boolean; path?: string; error?: string }>;
+  /** 打开独立设置窗。tab / anchor 用来深链到某一分区、某一行。 */
+  openSettingsWindow(target?: { tab?: string; anchor?: string }): Promise<{ ok: boolean; error?: string }>;
+  /** 另一扇窗口改了设置并落盘。收到后重读，不要沿用打开前的镜像。 */
+  onSettingsSaved(fn: () => void): () => void;
+  onSettingsNavigate(fn: (target: { tab?: string; anchor?: string }) => void): () => void;
+  broadcastAppearance(detail: { kind: "theme" | "font"; mode?: string; level?: number }): void;
+  onAppearance(fn: (detail: { kind: "theme" | "font"; mode?: string; level?: number }) => void): () => void;
   panelTerminalStart(): Promise<{ ok: boolean; cwd?: string; reused?: boolean; error?: string }>;
   panelTerminalWrite(text: string): Promise<{ ok: boolean; error?: string }>;
   panelTerminalStop(): Promise<{ ok: boolean }>;

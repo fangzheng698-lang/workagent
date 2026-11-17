@@ -224,6 +224,14 @@ export function usePiRuntime(opts: {
    * （例如目标会话与当前会话同属一个专家，避免无谓的 runtime 重配）。
    */
   onAgentResolved?: (conversationId: string) => Promise<AgentPreset | null> | AgentPreset | null;
+  /**
+   * 只观察，不订阅会话事件、不回填历史。
+   *
+   * 设置窗用这个。它和主窗口共享同一个主进程，但不是第二条会话。
+   * 订了 pi:event 会把主窗口正在跑的字流也画进设置窗，而且 ready 会触发
+   * 历史回填。设置要的运行时状态走 snapshot / settings，不走事件流。
+   */
+  observe?: boolean;
 } = {}) {
   const onAgentChangedRef = useRef(opts.onAgentChanged);
   onAgentChangedRef.current = opts.onAgentChanged;
@@ -580,6 +588,31 @@ export function usePiRuntime(opts: {
       trustRef.current = s.trust;
     }).catch(() => setSettings(null));
     settingsLoaded.current = settingsPromise;
+
+    /*
+     * 设置窗落盘后，主窗口这份镜像不会自己变。
+     * 重读一次即可：权威值在主进程，这里不合并补丁，避免两窗各改一半对不上。
+     */
+    const offSaved = b.onSettingsSaved?.(() => {
+      void b.settings().then((s) => {
+        setSettings(s);
+        if (s?.trust) {
+          setTrustState(s.trust);
+          trustRef.current = s.trust;
+        }
+        if (s?.activeAgentId) setActivePresetId(s.activeAgentId);
+      }).catch(() => {});
+    });
+
+    if (opts.observe) {
+      void b.models?.().then(setModels).catch(() => setModels([]));
+      void refresh().then(async () => {
+        const snap = await b.snapshot().catch(() => null);
+        if (snap?.workspace) setWorkspace(snap.workspace);
+        setConn(snap ? "ready" : "idle");
+      }).catch(() => setConn("error"));
+      return () => offSaved?.();
+    }
 
     const off = b.onEvent((e: RuntimeEvent) => {
       /* 任何真实进展都算「有响应」；看门狗只管一个事件都没到的静默失败。 */
@@ -1127,7 +1160,10 @@ export function usePiRuntime(opts: {
       }
     });
 
-    return off;
+    return () => {
+      off();
+      offSaved?.();
+    };
     // refresh 是稳定引用；这里只在挂载时订阅一次
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
