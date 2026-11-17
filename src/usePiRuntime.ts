@@ -16,7 +16,13 @@ import type {
 } from "./bridge";
 import { DEFAULT_DENSITY, normalizeDensity, type TranscriptDensity } from "./density";
 import { DEFAULT_POLICY, type SessionPolicy } from "./permission";
-import { describeRuntimeError, NO_RESPONSE_MESSAGE, NO_RESPONSE_TIMEOUT_MS } from "./runtime-error";
+import {
+  describeRuntimeError,
+  NO_RESPONSE_MESSAGE,
+  NO_RESPONSE_TIMEOUT_MS,
+  RUNTIME_ERROR_DISMISS_MS,
+  retryClearDelayMs,
+} from "./runtime-error";
 import { approvalOutcomeBlocks } from "./approval-note";
 import { applyCompactionEvent } from "./compaction";
 import { settleRunningTools } from "./tool-settle";
@@ -397,6 +403,8 @@ export function usePiRuntime(opts: {
   const [skillDraftBusy, setSkillDraftBusy] = useState(false);
   /** 自动重试状态（null = 没在重试）。 */
   const [retry, setRetry] = useState<{ attempt: number; max: number; delayMs: number; message: string } | null>(null);
+  /** 重试条的自收口。end 事件丢了也不能让「Ns 后」永远停着。 */
+  const retryTimerRef = useRef<number | null>(null);
   /** 上下文压缩进行中。结束或失败就清掉，不拿来推断执行是否还在跑。 */
   const [compacting, setCompacting] = useState(false);
 
@@ -417,6 +425,14 @@ export function usePiRuntime(opts: {
   const [turnEndedAt, setTurnEndedAt] = useState<number | null>(null);
 
   const seq = useRef(0);
+  const scheduleRuntimeErrorDismiss = (prev: ChatBlock[], next: ChatBlock[]) => {
+    if (next.length !== prev.length + 1) return;
+    const added = next[next.length - 1];
+    if (!added || added.kind !== "error" || !added.ephemeral) return;
+    window.setTimeout(() => {
+      setBlocks((cur) => cur.filter((p) => p.id !== added.id));
+    }, RUNTIME_ERROR_DISMISS_MS);
+  };
   const nextId = () => `b${++seq.current}`;
 
   /** 事件里没有 callId 时按 tool 名回填（Pi 的 end 事件可能不带）。 */
@@ -842,21 +858,37 @@ export function usePiRuntime(opts: {
 
         /** 自动重试：让用户看到"在重试"而不是一直转圈。 */
         case "retry":
-          setRetry(
-            e.phase === "start"
-              ? { attempt: e.attempt, max: e.maxAttempts ?? 0, delayMs: e.delayMs ?? 0, message: e.message }
-              : null,
-          );
+          if (retryTimerRef.current) {
+            window.clearTimeout(retryTimerRef.current);
+            retryTimerRef.current = null;
+          }
+          if (e.phase === "start") {
+            const startedAt = Date.now();
+            const delayMs = e.delayMs ?? 0;
+            setRetry({
+              attempt: e.attempt,
+              max: e.maxAttempts ?? 0,
+              delayMs,
+              message: e.message,
+            });
+            /*
+             * end 事件可能被登记键闸门丢掉，也可能在 sleep 期间根本还没发。
+             * 宣告的等待过了再留余量，仍没收到 end，就把黄条和「等待重试」收掉。
+             */
+            retryTimerRef.current = window.setTimeout(() => {
+              retryTimerRef.current = null;
+              setRetry(null);
+            }, retryClearDelayMs(delayMs, Date.now(), startedAt));
+          } else {
+            setRetry(null);
+          }
           if (e.phase === "failed") {
-            setBlocks((prev) => [
-              ...prev,
-              {
-                id: nextId(),
-                kind: "error",
-                at: Date.now(),
-                text: `自动重试 ${e.attempt} 次后仍失败：${e.message || "未知错误"}\n可以检查网络或模型凭据后重试。`,
-              },
-            ]);
+            const text = `自动重试 ${e.attempt} 次后仍失败：${e.message || "未知错误"}\n可以检查网络或模型凭据后重试。`;
+            setBlocks((prev) => {
+              const next = appendRuntimeError(prev, text, nextId);
+              scheduleRuntimeErrorDismiss(prev, next);
+              return next;
+            });
           }
           return;
 
@@ -1076,9 +1108,11 @@ export function usePiRuntime(opts: {
 
         case "error":
           turnErrorReportedRef.current = true;
-          setBlocks((prev) => [...closeOpenThinking(prev), {
-            id: nextId(), kind: "error", at: Date.now(), text: describeRuntimeError(e.message),
-          }]);
+          setBlocks((prev) => {
+            const next = appendRuntimeError(closeOpenThinking(prev), describeRuntimeError(e.message), nextId);
+            scheduleRuntimeErrorDismiss(prev, next);
+            return next;
+          });
           setStreaming(false);
           return;
 
@@ -1284,16 +1318,23 @@ export function usePiRuntime(opts: {
     try {
       const r = await b.prompt(clean, activeConvIdRef.current || undefined);
       if (!r.ok && !turnErrorReportedRef.current) {
-        setBlocks((prev) => [...prev, {
-          id: nextId(), kind: "error", at: Date.now(), text: describeRuntimeError(r.error),
-        }]);
+        setBlocks((prev) => {
+          const next = appendRuntimeError(prev, describeRuntimeError(r.error), nextId);
+          scheduleRuntimeErrorDismiss(prev, next);
+          return next;
+        });
       }
     } catch (err) {
       if (!turnErrorReportedRef.current) {
-        setBlocks((prev) => [...prev, {
-          id: nextId(), kind: "error", at: Date.now(),
-          text: describeRuntimeError((err as Error)?.message ?? String(err)),
-        }]);
+        setBlocks((prev) => {
+          const next = appendRuntimeError(
+            prev,
+            describeRuntimeError((err as Error)?.message ?? String(err)),
+            nextId,
+          );
+          scheduleRuntimeErrorDismiss(prev, next);
+          return next;
+        });
       }
     } finally {
       if (noResponseTimerRef.current) {
@@ -2649,6 +2690,23 @@ export function deriveTasks(blocks: ChatBlock[], streaming: boolean, turnEndedAt
     }
   }
   return out.reverse();
+}
+
+/**
+ * 同一轮里同一句运行时错误只留一块。
+ *
+ * error 事件和 prompt 的 {ok:false} 会各走一趟。去重标记若没挡住，
+ * 对话里就会叠两块一模一样的红框，而且都没有消失条件。
+ */
+export function appendRuntimeError(
+  blocks: ChatBlock[],
+  text: string,
+  nextId: () => string,
+  now = Date.now(),
+): ChatBlock[] {
+  const last = blocks[blocks.length - 1];
+  if (last?.kind === "error" && last.text === text) return blocks;
+  return [...blocks, { id: nextId(), kind: "error", at: now, text, ephemeral: true }];
 }
 
 function findLastTool(blocks: ChatBlock[], tool: string): number {

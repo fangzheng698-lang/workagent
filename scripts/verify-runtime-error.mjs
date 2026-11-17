@@ -63,10 +63,15 @@ function assertWiring({ ui, main, runtime, errSrc }) {
   assert.match(send, /catch \(err\)/, "send 必须接住 IPC rejection");
   assert.match(send, /finally \{/, "send 必须有 finally 复位执行态");
   assert.match(send, /setStreaming\(false\)/, "无论事件有没有送到都要收执行态");
-  assert.match(main, /registeredKey && e\.type !== "error"/, "pushFrom 不能掐断 error 事件");
+  assert.match(main, /registeredKey && e\.type !== "error" && e\.type !== "retry"/, "pushFrom 不能掐断 error / retry 事件");
   assert.match(runtime, /lastTurnError/, "空回复原因要带回 prompt 的调用栈");
   assert.match(runtime, /emptyTurn/, "空回复轮次必须被判为失败");
+  assert.match(runtime, /!ended\.willRetry/, "即将重试的空回复不能钉成终态错误");
   assert.match(runtime, /模型没有回复：\$\{reason\}/, "prompt 要把空回复抛给 pi:prompt");
+  assert.match(ui, /retryClearDelayMs/, "重试条必须按宣告的等待自行收口");
+  assert.match(ui, /appendRuntimeError/, "同一轮重复错误不能叠两块");
+  assert.match(ui, /RUNTIME_ERROR_DISMISS_MS/, "终态错误必须有消失时间");
+  assert.match(errSrc, /NETWORK_RE/, "连接失败必须先于额度分类");
 }
 
 test("402 / 额度不足被认成 quota，并给出可操作提示", () => {
@@ -90,7 +95,7 @@ test("其它网关错误各自归到正确的一类", () => {
   assert.equal(mod.classifyRuntimeError("invalid_api_key"), "auth");
   assert.equal(mod.classifyRuntimeError("429 Too Many Requests"), "rate-limit");
   assert.equal(mod.classifyRuntimeError("model not found"), "config");
-  assert.equal(mod.classifyRuntimeError("fetch failed: ECONNRESET"), "unavailable");
+  assert.equal(mod.classifyRuntimeError("fetch failed: ECONNRESET"), "network");
   assert.equal(mod.classifyRuntimeError("网关 502"), "unavailable");
   assert.equal(mod.classifyRuntimeError("宿主进程已退出"), "unavailable");
   assert.equal(mod.classifyRuntimeError(""), "no-reply");
@@ -98,6 +103,27 @@ test("其它网关错误各自归到正确的一类", () => {
   assert.equal(mod.classifyRuntimeError("某个没见过的内部错误"), "unknown");
   assert.match(mod.describeRuntimeError("401 Unauthorized"), /API Key 无效/);
   assert.match(mod.describeRuntimeError(""), /测试连通/);
+});
+
+test("连接失败不能被空回复猜测句改写成额度不足", () => {
+  const raw = "Connection error: connect ENETUNREACH 43.179.238.22:443。本轮没有收到任何模型回复（可能是网关额度不足、Key 无效或网络异常）";
+  assert.equal(mod.classifyRuntimeError(raw), "network");
+  const text = mod.describeRuntimeError(raw);
+  const headline = text.split("原始信息：")[0];
+  assert.match(text, /网络不可达/);
+  assert.doesNotMatch(headline, /额度不足|网关 402/);
+  assert.match(text, /ENETUNREACH/);
+});
+
+test("重试条按宣告的等待自行收口，终态错误不会永久留下", () => {
+  assert.equal(mod.retryClearDelayMs(4000, 1_000, 1_000), 6_000);
+  assert.equal(mod.retryClearDelayMs(4000, 8_000, 1_000), 0);
+  assert.equal(mod.RUNTIME_ERROR_DISMISS_MS, 12_000);
+  assert.match(ui, /retryClearDelayMs/);
+  assert.match(ui, /RUNTIME_ERROR_DISMISS_MS/);
+  assert.match(ui, /appendRuntimeError/);
+  assert.match(runtime, /willRetry/);
+  assert.match(main, /e\.type !== "retry"/);
 });
 
 test("未知错误保留原文，不会被吞成空提示", () => {
@@ -127,6 +153,10 @@ test("变异验证：把任一层改回旧行为，守卫必须变红", () => {
     ["去掉 send 的 finally", { ui: ui.replace(/(const send = useCallback\([\s\S]*?)finally \{/, "$1/* mutated */ {") }],
     ["去掉 send 的看门狗", { ui: ui.replace(/NO_RESPONSE_TIMEOUT_MS/g, "NEVER_MATCH_THIS") }],
     ["去掉 402 识别", { errSrc: errSrc.replace("\\b402\\b", "NEVER402") }],
+    ["去掉网络优先识别", { errSrc: errSrc.replace(/NETWORK_RE/g, "NEVER_MATCH_THIS") }],
+    ["重试期间重新钉错误", { runtime: stripAll(runtime, "willRetry") }],
+    ["重试结束事件重新被闸门丢掉", { main: main.replace('&& e.type !== "retry"', "") }],
+    ["重试条不再自行收口", { ui: stripAll(ui, "retryClearDelayMs") }],
   ];
   for (const [label, patch] of mutations) {
     const src = { ui, main, runtime, errSrc, ...patch };
