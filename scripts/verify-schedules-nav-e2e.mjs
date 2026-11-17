@@ -18,10 +18,19 @@ try {
   check("点开是独立定时任务页", opened);
   const hasList = await page.evaluate(() => Boolean(document.querySelector('[data-page="schedules"] .sched-grid, [data-page="schedules"] .sched-empty')));
   check("页内有任务卡片区", hasList);
+  /*
+   * 设置是独立窗口。点侧栏不会在主窗口里换页，
+   * 所以主窗口不该出现设置页，定时任务页也不会被设置标签挤掉。
+   */
   await page.locator('[data-nav="settings"]').click();
-  await page.waitForSelector('[data-page="settings"]', { timeout: 6000 }).catch(() => null);
-  const tabs = await page.evaluate(() => [...document.querySelectorAll(".settings-menu button")].map((b) => b.textContent.trim()));
-  check("设置页不再有定时任务标签", !tabs.includes("定时任务"), tabs.join("/"));
+  await page.waitForTimeout(800);
+  const mainStillChat = await page.evaluate(() => !document.querySelector('[data-page="settings"]'));
+  check("点设置不换掉主窗口", mainStillChat);
+  const settingsPage = app.windows().find((w) => w !== page) ?? null;
+  const tabs = settingsPage
+    ? await settingsPage.evaluate(() => [...document.querySelectorAll(".settings-menu button")].map((b) => b.textContent.trim())).catch(() => [])
+    : [];
+  check("设置开在独立窗口且不再有定时任务标签", Boolean(settingsPage) && !tabs.includes("定时任务"), tabs.join("/"));
 } finally {
   await app.close();
 }

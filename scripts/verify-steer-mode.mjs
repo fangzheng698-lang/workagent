@@ -107,11 +107,14 @@ const app = await electron.launch({
   timeout: 120000,
 });
 
-/** 打开设置·外观，找到「执行中追加消息」那一行。 */
+/** 打开设置窗·外观，找到「执行中追加消息」那一行。设置不再占主窗口。 */
 const openModeRow = async (page) => {
   await page.locator('[data-nav="settings"]').click();
-  await page.locator(".settings-menu button").filter({ hasText: "外观" }).click();
-  const row = page.locator(".setting-row").filter({ hasText: "执行中追加消息" });
+  const settings = await app.waitForEvent("window", { timeout: 8000 }).catch(() => null)
+    ?? app.windows().find((w) => w !== page);
+  if (!settings) throw new Error("设置窗口没有打开");
+  await settings.locator(".settings-menu button").filter({ hasText: "外观" }).click();
+  const row = settings.locator(".setting-row").filter({ hasText: "执行中追加消息" });
   await row.locator(".switch").waitFor({ timeout: 12000 });
   return row.locator(".switch");
 };

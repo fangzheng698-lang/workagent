@@ -158,6 +158,7 @@ export function initFontSize(doc: Document = document): () => void {
     level = delta === 0 ? DEFAULT_FONT_SIZE_LEVEL : stepFontSizeLevel(level, delta);
     applyFontSize(level, root.style, storage);
     root.dispatchEvent(new CustomEvent("cortex:font-size", { detail: { level } }));
+    window.cerebro?.broadcastAppearance?.({ kind: "font", level });
   };
   if (!installed) {
     doc.addEventListener("keydown", onKey, true);
