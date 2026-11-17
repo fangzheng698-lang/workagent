@@ -23,7 +23,7 @@ import {
   RUNTIME_ERROR_DISMISS_MS,
   retryClearDelayMs,
 } from "./runtime-error";
-import { approvalOutcomeBlocks } from "./approval-note";
+import { approvalOutcomeBlocks, noteStaleApproval } from "./approval-note";
 import { applyCompactionEvent } from "./compaction";
 import { settleRunningTools } from "./tool-settle";
 import { interpretSkillDraftConfirm } from "../electron/core/skill-draft.ts";
@@ -119,16 +119,16 @@ export interface ChatBlock {
    * 相邻的拒绝由 `mergeDenyNotes` 合并成「×N」。
    */
   deny?: { tool: string; target: string; count: number };
+  /** 点了已失效的审批卡。全会话只留一条，连点只加次数。 */
+  staleApproval?: { count: number };
   /**
-   * 仅旁注：**限时展示**，超过 `EPHEMERAL_NOTICE_MS` 后从对话流移除。
+   * 限时展示：超过 `EPHEMERAL_NOTICE_MS` 后从对话流移除。
    *
-   * 会话级授权（"后续同类 bash 自动放行"）是即时反馈：点掉审批卡的一
-   * 瞬间它就传达完了，信息量为零却常驻对话（用户反馈：挤占对话空间）。
-   * 与拒绝旁注的区别：拒绝改变的是"模型没做的事"，答非所问时要回溯，
-   * 所以拒绝留痕、授权限时。
+   * 审批结束（允许 / 拒绝 / 超时点了没生效）和主动中止都是即时反馈：
+   * 卡片消失或工具行变成「已拦截」的瞬间，事情已经说完了。再留一张
+   * 蓝卡常驻，对用户没有新信息（用户反馈：有提示就行，过段时间消失）。
    *
-   * 只作用于**本次会话内存**里的块；历史回填本就不带这个标记，
-   * 重启后翻旧记录仍能看到授权行（可审计性不丢）。
+   * 只作用于本次会话内存。历史回填不带这个标记，重启后翻旧记录仍在。
    */
   ephemeral?: boolean;
 }
@@ -432,6 +432,21 @@ export function usePiRuntime(opts: {
     window.setTimeout(() => {
       setBlocks((cur) => cur.filter((p) => p.id !== added.id));
     }, RUNTIME_ERROR_DISMISS_MS);
+  };
+  /**
+   * 限时旁注到点按 id 收掉。
+   *
+   * 按 id 而不是按 ephemeral 标记：定时器排队期间可能又进来别的限时块，
+   * 这一只只收自己发出去的那条。合并进另一条（拒绝 ×N）后旧 id 已不在，
+   * 过滤是空操作，不会把合并后的新行提前收掉。
+   *
+   * `since` 是这次展示的开始时间。失效提示会被原地刷新（id 不变），
+   * 旧定时器到点时如果块已经被后一次点击续上，就不能提前收掉。
+   */
+  const dismissEphemeral = (id: string, since = Date.now()) => {
+    window.setTimeout(() => {
+      setBlocks((cur) => cur.filter((p) => !(p.id === id && p.at <= since)));
+    }, EPHEMERAL_NOTICE_MS);
   };
   const nextId = () => `b${++seq.current}`;
 
@@ -833,25 +848,16 @@ export function usePiRuntime(opts: {
              * 只对授权行去重 —— 拒绝行走 count 合并（见 `mergeDenyNotes`），
              * 在这里按文本去重会让累计次数永远停在 1。
              *
-             * 授权行是**即时反馈**（点掉审批卡的瞬间就传达完了），标成
-             * ephemeral 限时展示；拒绝行改了"模型做了什么"的记录，必须留痕。
+             * 允许和拒绝都已在块上标 ephemeral：点掉审批卡的瞬间就传达完了，
+             * 工具行上的「已拦截」才是拒绝的持久证据。
              */
             ...made.filter(
               (n) => !(n.quiet && !n.deny && prev.some((p) => p.kind === "notice" && p.text === n.text)),
-            ).map((n) => (n.quiet && !n.deny ? { ...n, ephemeral: true } : n)),
+            ),
           ]);
-          /**
-           * 到点移除限时旁注。
-           *
-           * 按 id 过滤而不是按 ephemeral 标记过滤：定时器排队期间用户可能
-           * 又授权了别的工具（产生新的 ephemeral 块），它们各有自己的定时器，
-           * 这一只只收自己发出去的那条。
-           */
           for (const n of made) {
-            if (!(n.quiet && !n.deny)) continue;
-            window.setTimeout(() => {
-              setBlocks((prev) => prev.filter((p) => p.id !== n.id));
-            }, EPHEMERAL_NOTICE_MS);
+            if (!n.ephemeral) continue;
+            dismissEphemeral(n.id);
           }
           return;
         }
@@ -1541,10 +1547,18 @@ export function usePiRuntime(opts: {
      * 没有这条记录，下一轮的模型看到的是半截上下文，容易重复已完成的
      * 步骤或答非所问。这条 notice 同时充当 UI 上的续跑提示。
      */
+    const abortNoteId = nextId();
     setBlocks((prev) => [
       ...prev,
-      { id: nextId(), kind: "notice", text: "已中止本轮执行。输入内容可继续 —— 会在中断处往下接。", at: Date.now() },
+      {
+        id: abortNoteId,
+        kind: "notice",
+        ephemeral: true,
+        text: "已中止本轮执行。输入内容可继续 —— 会在中断处往下接。",
+        at: Date.now(),
+      },
     ]);
+    dismissEphemeral(abortNoteId);
     void refresh();
     return restored;
   }, [refresh]);
@@ -2477,8 +2491,11 @@ export function usePiRuntime(opts: {
   /**
    * 回传审批决定。
    *
-   * 主进程返回 { ok:false } 表示该 id 已失效（超时了）——
-   * 这时必须把卡片撤掉并告知，否则用户会对着一个点不动的卡片反复点。
+   * 主进程返回 { ok:false } 表示该 id 已不在待审批表里（超时、重复点击、
+   * 或点到了另一份 runtime）。卡片必须撤掉，否则用户会对着它反复点。
+   *
+   * 提示全会话只留一行：连点四次不能堆四张蓝卡把窗口占满。
+   * 文案不写死「超时」—— 失效原因不止超时，写死会让人以为自己看错了时间。
    */
   const decideApproval = useCallback(async (id: string, decision: "allow" | "always" | "deny") => {
     const b = bridge();
@@ -2488,10 +2505,12 @@ export function usePiRuntime(opts: {
     setApprovalBusy(null);
     if (!r.ok) {
       setApprovals((prev) => prev.filter((a) => a.id !== id));
-      setBlocks((prev) => [
-        ...prev,
-        { id: nextId(), kind: "notice", at: Date.now(), text: "这张审批已经超时失效，点击没有生效。该次执行已按拒绝处理，需要等模型重新发起后再点「允许本次」。" },
-      ]);
+      const at = Date.now();
+      setBlocks((prev) => {
+        const noted = noteStaleApproval(prev, nextId, at);
+        dismissEphemeral(noted.id, at);
+        return noted.blocks;
+      });
     }
   }, []);
 

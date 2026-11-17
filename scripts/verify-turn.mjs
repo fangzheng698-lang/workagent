@@ -1832,6 +1832,7 @@ check("拒绝留痕：带被拒命令，且标记成 quiet（一行灰字，不�
   const made = outcome(false);
   assert.equal(made.length, 1);
   assert.equal(made[0].quiet, true);
+  assert.equal(made[0].ephemeral, true, "拒绝旁注必须限时，不能常驻");
   assert.equal(made[0].deny.count, 1);
   assert.match(made[0].text, /^已拒绝执行/);
   assert.match(made[0].text, /bash git status/);
@@ -1908,6 +1909,41 @@ check("★ 身份行不报时长、不报思考状态（那些归折叠体）", 
   const fn = turnViewSrc.slice(start, start + 400);
   assert.ok(!/turnElapsed|phaseLabel|已处理|正在思考/.test(fn),
     "身份行再报时长或思考状态，就会和折叠体 header 各说一套");
+});
+
+check("★ 失效审批连点只留一行，不堆蓝卡", () => {
+  let blocks = [{ id: "u1", kind: "user", text: "去看演示平台", at: 1 }];
+  let ids = 0;
+  for (let i = 0; i < 4; i += 1) {
+    const noted = approvalNote.noteStaleApproval(blocks, () => `s${ids += 1}`, 1000 + i);
+    blocks = noted.blocks;
+  }
+  const stale = blocks.filter((b) => b.staleApproval);
+  assert.equal(stale.length, 1, "四次点击只能有一条失效提示");
+  assert.equal(blocks.length, 2, "不能把对话撑出四张卡");
+  assert.equal(stale[0].quiet, true, "必须是一行灰字，不能走全宽蓝卡");
+  assert.equal(stale[0].ephemeral, true, "到点必须能收掉");
+  assert.equal(stale[0].staleApproval.count, 4);
+  assert.match(stale[0].text, /已点 4 次/);
+  assert.doesNotMatch(stale[0].text, /超时/, "失效原因不止超时，写死会让人以为自己看错了时间");
+});
+
+check("★ 第一次失效点击不带次数，文案说清下一步", () => {
+  const noted = approvalNote.noteStaleApproval([], () => "s1", 1);
+  assert.equal(noted.fresh, true);
+  assert.equal(noted.blocks[0].text, approvalNote.STALE_APPROVAL_TEXT);
+  assert.match(noted.blocks[0].text, /重新发起/);
+});
+
+check("decideApproval 走合并，不再每次追加蓝卡", () => {
+  const src = fs.readFileSync(path.resolve("src/usePiRuntime.ts"), "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/\/\/.*$/gm, " ");
+  const start = src.indexOf("const decideApproval");
+  assert.ok(start > 0, "找不到 decideApproval");
+  const body = src.slice(start, start + 900);
+  assert.ok(/noteStaleApproval\(/.test(body), "失效提示必须走合并");
+  assert.ok(!/这张审批已经超时失效/.test(body), "不能再每次追加那句蓝卡文案");
 });
 
 /* ── 收尾 ── */
