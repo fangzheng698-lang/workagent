@@ -18,7 +18,7 @@ const toneOf = async (page, id) => page.evaluate((cid) => {
   if (!row) return "missing";
   const dot = row.querySelector(".recent-run");
   if (!dot) return "none";
-  if (dot.classList.contains("confirm")) return "confirm";
+  if (dot.classList.contains("confirm") || row.querySelector(".recent-pending")) return "confirm";
   if (dot.classList.contains("done")) return "done";
   return "running";
 }, id);

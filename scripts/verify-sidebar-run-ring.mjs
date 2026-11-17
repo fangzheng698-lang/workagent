@@ -74,6 +74,13 @@ await check("CSS：.run-ring 挂 tp-rotate 旋转动画", () => {
   assert.ok(/infinite/.test(m[0]), ".run-ring 动画不是 infinite");
 });
 
+await check("等审批的会话行显示「待确认」，不是只靠转圈", () => {
+  assert.ok(/className="recent-pending"/.test(app), "侧栏确认态没有 recent-pending");
+  assert.ok(/>待确认</.test(app), "确认态文案不是「待确认」");
+  assert.ok(/\.recent-item \.recent-pending\s*\{[^}]*var\(--amber-deep\)/.test(css),
+    "待确认标签没有用琥珀字");
+});
+
 await check("CSS：running 用绿色（用户要求）、confirm 用琥珀", () => {
   const base = css.match(/\.recent-item \.recent-run\s*\{[^}]*\}/);
   assert.ok(base && /var\(--green\)/.test(base[0]), "基础态不是 var(--green)");

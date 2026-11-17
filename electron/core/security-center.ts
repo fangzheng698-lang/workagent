@@ -267,6 +267,11 @@ export interface CommandDecision {
   /** 命中说明（审计/审批卡展示）。 */
   reason: string;
   delete?: DeleteAnalysis;
+  /**
+   * 这条决策属于哪一类安全闸。
+   * 审批卡靠它定位「规则从哪来」，不能只靠 reason 里的中文去猜。
+   */
+  kind?: SecurityAuditKind;
 }
 
 /**
@@ -298,7 +303,10 @@ export function decideCommand(cmd: string, cfg: SecurityConfig, home?: string): 
     for (const rule of cfg.commandRules) {
       if (!commandPrefixMatch(seg, rule.pattern.trim())) continue;
       if (rule.action === "deny") {
-        return { action: "deny", rule: rule.id, reason: `命中拒绝规则「${rule.pattern.trim()}」${rule.note ? `：${rule.note}` : ""}` };
+        return {
+          action: "deny", rule: rule.id, kind: "命令安全",
+          reason: `命中拒绝规则「${rule.pattern.trim()}」${rule.note ? `：${rule.note}` : ""}`,
+        };
       }
       if (rule.action === "ask" && !askRule) askRule = rule;
       if (rule.action === "allow" && !allowRule) allowRule = rule;
@@ -310,10 +318,16 @@ export function decideCommand(cmd: string, cfg: SecurityConfig, home?: string): 
   if (deletePolicy.action !== "pass") return deletePolicy;
 
   if (askRule) {
-    return { action: "ask", rule: askRule.id, reason: `命中确认规则「${askRule.pattern.trim()}」${askRule.note ? `：${askRule.note}` : ""}` };
+    return {
+      action: "ask", rule: askRule.id, kind: "命令安全",
+      reason: `命中确认规则「${askRule.pattern.trim()}」${askRule.note ? `：${askRule.note}` : ""}`,
+    };
   }
   if (allowRule) {
-    return { action: "allow", rule: allowRule.id, reason: `命中放行规则「${allowRule.pattern.trim()}」` };
+    return {
+      action: "allow", rule: allowRule.id, kind: "命令安全",
+      reason: `命中放行规则「${allowRule.pattern.trim()}」`,
+    };
   }
   return { action: "pass", reason: "", delete: deleteInfo.isDelete ? deleteInfo : undefined };
 }
@@ -336,12 +350,18 @@ function decideDeletePolicy(d: DeleteAnalysis, cfg: SecurityConfig, home: string
   if (cfg.batchDeleteThreshold > 0 && n >= cfg.batchDeleteThreshold) {
     return {
       action: "ask",
+      kind: "批量删除审计",
       reason: `批量删除：一次删除 ${n} 个目标，达到审计阈值 ${cfg.batchDeleteThreshold}，需确认`,
       delete: d,
     };
   }
   if (cfg.deleteProtection) {
-    return { action: "ask", reason: `删除保护：删除操作优先确认（${n} 个目标${d.recursive ? "，含递归" : ""}）`, delete: d };
+    return {
+      action: "ask",
+      kind: "删除保护",
+      reason: `删除保护：删除操作优先确认（${n} 个目标${d.recursive ? "，含递归" : ""}）`,
+      delete: d,
+    };
   }
 
   // 未匹配文件规则的删除
@@ -354,12 +374,14 @@ function decideDeletePolicy(d: DeleteAnalysis, cfg: SecurityConfig, home: string
       if (cfg.unmatchedDelete === "deny") {
         return {
           action: "deny",
+          kind: "未匹配删除",
           reason: `未匹配文件规则的删除：${unmatched[0]} 不在任何文件规则覆盖范围内，按设置拒绝`,
           delete: d,
         };
       }
       return {
         action: "ask",
+        kind: "未匹配删除",
         reason: `未匹配文件规则的删除：${unmatched[0]} 未被任何文件规则覆盖，按设置需确认`,
         delete: d,
       };
@@ -574,11 +596,12 @@ export async function gateSecurityCall(
       }
 
       if (decision.action === "ask") {
-        const kind: SecurityAuditKind = decision.delete
-          ? (decision.reason.includes("批量")
-            ? "批量删除审计"
-            : decision.reason.includes("未匹配") ? "未匹配删除" : "删除保护")
-          : "命令安全";
+        const kind: SecurityAuditKind = decision.kind
+          ?? (decision.delete
+            ? (decision.reason.includes("批量")
+              ? "批量删除审计"
+              : decision.reason.includes("未匹配") ? "未匹配删除" : "删除保护")
+            : "命令安全");
         deps.audit({ ts: Date.now(), kind, action: "asked", tool, detail: cmd.slice(0, 200) });
         const reply = await deps.requestApproval({ tool, command: cmd.slice(0, 300), reason: decision.reason, kind });
         if (reply !== "allow" && reply !== "always") {
