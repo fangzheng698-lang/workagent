@@ -193,6 +193,31 @@ export function reconcileSteerQueue(
   return next;
 }
 
+/**
+ * 用户气泡预览长度。
+ *
+ * 插话、排队、已送达补充都可能是一整段背景说明。列表和气泡若按全文
+ * 撑开，一条就能把对话区或输入区顶出视口（用户截图：插话气泡铺满右栏）。
+ * 超出部分折叠，点开再看全文 —— 不截断原文，模型仍收到完整文本。
+ */
+export const USER_BUBBLE_PREVIEW_CHARS = 280;
+
+/** 折叠后保留的行数。和字数一起卡，避免一行超长或很多短行各绕过一边。 */
+export const USER_BUBBLE_PREVIEW_LINES = 6;
+
+export function userBubblePreview(text: string): { preview: string; folded: boolean } {
+  const raw = text ?? "";
+  const lines = raw.split("\n");
+  const overLines = lines.length > USER_BUBBLE_PREVIEW_LINES;
+  const overChars = raw.length > USER_BUBBLE_PREVIEW_CHARS;
+  if (!overLines && !overChars) return { preview: raw, folded: false };
+  const clipped = (overLines ? lines.slice(0, USER_BUBBLE_PREVIEW_LINES).join("\n") : raw);
+  const preview = clipped.length > USER_BUBBLE_PREVIEW_CHARS
+    ? clipped.slice(0, USER_BUBBLE_PREVIEW_CHARS).trimEnd()
+    : clipped.trimEnd();
+  return { preview, folded: true };
+}
+
 /** 插话等待时长的展示（与"排队"区分，避免用户以为没发出去）。 */
 export function steerAgeLabel(queuedAt: number, now: number): string {
   const sec = Math.max(0, Math.floor((now - queuedAt) / 1000));

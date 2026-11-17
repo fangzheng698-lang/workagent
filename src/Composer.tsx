@@ -544,7 +544,13 @@ export function dirFlagsFromItems(items: DataTransferItemList | undefined, expec
   return out;
 }
 
-/** 让 textarea 跟随内容自动长高（上限 8 行，再多就滚动）。 */
+/**
+ * 让 textarea 跟随内容自动长高。
+ *
+ * 上限 6 行（132px）。再高就在输入框里滚，不能把消息区顶出视口 ——
+ * 用户粘贴长补充时，输入框曾经能长到 320px，和上面的插话气泡叠在一起
+ * 就把整页占满了。
+ */
 export function useAutoGrow(ref: React.RefObject<HTMLTextAreaElement>, value: string) {
   const raf = useRef(0);
   useEffect(() => {
@@ -554,7 +560,7 @@ export function useAutoGrow(ref: React.RefObject<HTMLTextAreaElement>, value: st
     raf.current = requestAnimationFrame(() => {
       el.style.height = "auto";
       const line = 22;
-      el.style.height = `${Math.min(el.scrollHeight, line * 8)}px`;
+      el.style.height = `${Math.min(el.scrollHeight, line * 6)}px`;
     });
     return () => cancelAnimationFrame(raf.current);
   }, [value, ref]);

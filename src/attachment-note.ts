@@ -153,3 +153,51 @@ export function formatAttachmentList(items: Array<{ path: string; isDir?: boolea
     })
     .join("\n");
 }
+
+/** 历史里两种附件块头。新消息用「附加文件」，目标模式用「相关文件」。 */
+const ATTACHMENT_HEADS = ["[附加文件]", "相关文件："] as const;
+
+export interface VisibleAttachment {
+  path: string;
+  isDir: boolean;
+}
+
+/**
+ * 把一条已发出的用户消息拆成「人看的话」和「文件卡片」。
+ *
+ * 发送时路径和读法说明必须跟着进模型（它从文件名看不出该 read 还是先解压）。
+ * 那一段写在会话记录里，重开窗口后界面只能拿到这一整段。展示时拆回来：
+ * 气泡只留用户自己写的字，文件画成卡片。读法说明不进卡片。
+ *
+ * 只认固定块头后的路径行。正文里偶然出现的路径不当成附件。
+ */
+export function splitUserAttachments(text: string): { text: string; files: VisibleAttachment[] } {
+  const raw = text ?? "";
+  let cut = -1;
+  let headLen = 0;
+  for (const head of ATTACHMENT_HEADS) {
+    const marker = `\n\n${head}\n`;
+    const at = raw.lastIndexOf(marker);
+    if (at > cut) {
+      cut = at;
+      headLen = marker.length;
+    }
+  }
+  if (cut < 0) return { text: raw, files: [] };
+
+  const body = raw.slice(0, cut);
+  const tail = raw.slice(cut + headLen);
+  const files: VisibleAttachment[] = [];
+  for (const line of tail.split("\n")) {
+    const row = line.trim();
+    if (!row) continue;
+    if (!row.startsWith("- ")) return { text: raw, files: [] };
+    const item = row.slice(2).trim();
+    const noted = /^(.*)\s+（[^）]*）\s*$/.exec(item);
+    const path = (noted ? noted[1] : item).trim();
+    if (!path.startsWith("/")) return { text: raw, files: [] };
+    files.push({ path, isDir: path.endsWith("/") || /先 ls/.test(item) });
+  }
+  if (!files.length) return { text: raw, files: [] };
+  return { text: body.trimEnd(), files };
+}

@@ -104,6 +104,29 @@ check("一轮 = 1 个 turn 组", () => {
   assert.equal(g[0].turnId, "u1");
 });
 
+check("插话挂在当前轮，不另开一轮", () => {
+  const g = turnGroup.groupTurns([
+    user("u1", "读这份招标参数"),
+    tool("t1", "bash", "pandoc"),
+    { id: "s1", kind: "user", text: "补充：面向电网侧", at: 1900, steerNote: "补充说明" },
+    think("k2", "还在核对", false),
+  ]);
+  assert.equal(g.length, 1);
+  assert.equal(g[0].turnId, "u1");
+  assert.equal(g[0].supplements.length, 1);
+  assert.equal(g[0].supplements[0].id, "s1");
+  assert.ok(!g[0].body.some((b) => b.id === "s1"), "插话不是过程块");
+});
+
+check("没有 steerNote 的下一条用户消息仍开新轮", () => {
+  const g = turnGroup.groupTurns([
+    user("u1", "第一问"),
+    { id: "u2", kind: "user", text: "第二问", at: 3000 },
+  ]);
+  assert.equal(g.length, 2);
+  assert.equal(g[0].supplements.length, 0);
+});
+
 check("两轮 → 2 个 turn，边界由 user 块判定", () => {
   const g = turnGroup.groupTurns([
     user("u1", "第一个问题"), asst("a1", "回答一"),
@@ -1868,7 +1891,7 @@ const turnViewSrc = fs.readFileSync(path.resolve("src/TurnView.tsx"), "utf8")
   .replace(/\/\/.*$/gm, " ");
 
 check("★ 身份行在用户消息之后、过程折叠体之前（没答案的失败轮也要有）", () => {
-  const userIdx = turnViewSrc.indexOf('className="message user"');
+  const userIdx = turnViewSrc.indexOf("message user");
   const idIdx = turnViewSrc.indexOf("<AssistantIdentity");
   const processIdx = turnViewSrc.indexOf("turn-process");
   assert.ok(userIdx > 0 && idIdx > userIdx, "身份行必须在用户消息之后");

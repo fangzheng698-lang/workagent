@@ -31,7 +31,7 @@ const check = (label, fn) => {
 };
 
 const { enqueue, enqueueSteer, takeNext, sendableCount, reconcileSteerQueue,
-  planSteerEdit, shouldAutoSend, MAX_QUEUE } = mod;
+  planSteerEdit, shouldAutoSend, userBubblePreview, MAX_QUEUE } = mod;
 
 check("插话项带 delivery/status，普通排队项保持三字段", () => {
   const s = enqueueSteer([], "补一句", "s1", 1000);
@@ -93,6 +93,15 @@ check("编辑插话只拆点中的那一条，相同文本不连坐", () => {
   assert.equal(planSteerEdit(q, "s2", ["留下"]), null, "刚送达的那条不能把其余句子拆走");
 });
 
+check("长补充默认折叠，短句不折叠", () => {
+  assert.equal(userBubblePreview("一句短的").folded, false);
+  const long = "电网侧\n".repeat(12);
+  const folded = userBubblePreview(long);
+  assert.equal(folded.folded, true);
+  assert.ok(folded.preview.length < long.length);
+  assert.ok(!folded.preview.includes("电网侧\n".repeat(8)));
+});
+
 check("两句相同文本按多重集逐条收口", () => {
   let q = enqueueSteer([], "同一句", "s1", 0).queue;
   q = enqueueSteer(q, "同一句", "s2", 0).queue;
@@ -117,11 +126,14 @@ const wiring = [
   ["设置归一化保留 steerMode", "electron/core/settings-store.ts", /ui\.steerMode === "steer"/],
   ["渲染层消费 queue-update", "src/usePiRuntime.ts", /case "queue-update"/],
   ["渲染层只在确认送达后画用户气泡", "src/usePiRuntime.ts", /steerNote:/],
+  ["插话文案不再写成当前轮已送达", "src/usePiRuntime.ts", /补充说明 · 当前任务继续/],
+  ["工具未结束时插话先挂起", "electron/pi-runtime.ts", /heldSteers/],
+  ["插话挂在当前轮而不是新开一轮", "src/turn-group.ts", /supplements/],
   ["ChatPage 插话先入可见队列", "src/pages/ChatPage.tsx", /enqueueSteer\(/],
   ["ChatPage 用快照收口状态", "src/pages/ChatPage.tsx", /reconcileSteerQueue\(/],
   ["ChatPage 自动出队排除插话项", "src/pages/ChatPage.tsx", /sendableCount\(queue\)/],
   ["ChatPage 停止走回填路径", "src/pages/ChatPage.tsx", /const stop = async/],
-  ["队列面板显示插话待送达", "src/pages/ChatPage.tsx", /条插话待送达/],
+  ["队列面板显示插话待送达", "src/pages/ChatPage.tsx", /条补充待注入/],
   ["设置页可切插话方式", "src/pages/SettingsPage.tsx", /steerMode:/],
   ["BlockView 独立块路径也带送达标记", "src/components.tsx", /steerNote/],
   /**

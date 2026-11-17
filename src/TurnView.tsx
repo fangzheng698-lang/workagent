@@ -36,11 +36,13 @@
  * 失败优先于停止 —— 因为"没产出答案却显示正常"是最坏的误导。
  */
 import { useEffect, useRef, useState } from "react";
+import { userBubblePreview } from "./queue";
 import {
   AlertTriangle, Check, ChevronDown, ChevronUp, Copy, GitBranch, Pencil, RefreshCw, Share2, Square,
 } from "lucide-react";
 import type { ChatBlock } from "./usePiRuntime";
-import { BlockView, fmtDuration } from "./components";
+import { splitUserAttachments } from "./attachment-note";
+import { BlockView, fmtDuration, SentFileChips } from "./components";
 import bearUrl from "./assets/cortex-bear.png";
 import { MessageBody } from "./Markdown";
 import { shortFile } from "./edit-group";
@@ -428,6 +430,45 @@ function userMsgTime(at: number): string {
  * 默认不占位：只在鼠标停在这条用户消息上（或键盘聚焦到按钮）时出现。
  * 复制、编辑都不依赖会话树 —— 文本就在气泡里，不需要 entryId。
  */
+/**
+ * 用户气泡。长补充默认只露预览，点开再看全文。
+ *
+ * 插话经常是一整段背景。按全文撑开时，一条就能盖住过程折叠体和输入框
+ * （用户截图：右栏气泡铺到页面底部）。折叠只影响展示，原文仍在块里。
+ */
+function UserBubble({
+  text,
+  note,
+  onOpenFile,
+}: {
+  text: string;
+  note?: string;
+  onOpenFile?: (path: string) => void;
+}) {
+  const visible = splitUserAttachments(text);
+  const { preview, folded } = userBubblePreview(visible.text);
+  const [open, setOpen] = useState(false);
+  const shown = folded && !open ? preview : visible.text;
+  return (
+    <div className="message-content">
+      {visible.text ? (
+        <span className={folded && !open ? "user-bubble-clip" : undefined}>{shown}</span>
+      ) : null}
+      {folded ? (
+        <button
+          type="button"
+          className="user-bubble-more"
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? "收起" : "展开全文"}
+        </button>
+      ) : null}
+      <SentFileChips files={visible.files} onOpen={onOpenFile} />
+      {note ? <span className="steer-note">{note}</span> : null}
+    </div>
+  );
+}
+
 function UserMsgBar({
   text,
   at,
@@ -582,10 +623,10 @@ export function TurnView({
       <div className={`message user${userHidden ? " hidden-user" : ""}`} data-block-id={turn.user.id}>
         {actions && !userHidden ? (
           <UserMsgBar
-            text={turn.user.text ?? ""}
+            text={splitUserAttachments(turn.user.text ?? "").text}
             at={turn.user.at}
-            onCopy={() => actions.onCopy(turn.user.text ?? "")}
-            onEdit={() => actions.onEditUser(turn.user.text ?? "")}
+            onCopy={() => actions.onCopy(splitUserAttachments(turn.user.text ?? "").text)}
+            onEdit={() => actions.onEditUser(splitUserAttachments(turn.user.text ?? "").text)}
             onHide={() => setUserHidden(true)}
           />
         ) : null}
@@ -594,11 +635,7 @@ export function TurnView({
             这条消息已从本页隐藏 · 恢复
           </button>
         ) : (
-        <div className="message-content">
-          {turn.user.text}
-          {/* 插话送达标记：主消息流走 TurnView，不是 BlockView，别只改那边 */}
-          {turn.user.steerNote ? <span className="steer-note">{turn.user.steerNote}</span> : null}
-        </div>
+        <UserBubble text={turn.user.text ?? ""} note={turn.user.steerNote} onOpenFile={onOpenFile} />
         )}
       </div>
 
@@ -724,6 +761,16 @@ export function TurnView({
           </div>
         </section>
       ) : null}
+
+      {/*
+        插话挂在本轮末尾，不另开一轮。
+        上一轮因此不会被标成已完成；补充说明在任务还在跑时也能看见。
+      */}
+      {turn.supplements.map((b) => (
+        <div className="message user steer-supplement" key={b.id} data-block-id={b.id}>
+          <UserBubble text={b.text ?? ""} note={b.steerNote} onOpenFile={onOpenFile} />
+        </div>
+      ))}
 
       {/* 告警/旁注永不被折叠：藏起来等于让问题静默 */}
       {turn.attached.map((b) => (

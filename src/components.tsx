@@ -6,7 +6,9 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentRunState, ChatBlock, ToolInvocation } from "./usePiRuntime";
+import { attachmentKind, splitUserAttachments, type VisibleAttachment } from "./attachment-note";
 import { MessageBody } from "./Markdown";
+import { userBubblePreview } from "./queue";
 import { compactionStillRunning, compactionView } from "./compaction";
 import {
   countDiffLines, diffSummary, hasRealChanges, parseDiff,
@@ -532,6 +534,45 @@ export function AgentRunBlock({ run }: { run: AgentRunState }) {
   );
 }
 
+/**
+ * 已发出的附件。只显示文件名和类型，不显示路径，也不显示给模型的读法。
+ *
+ * 点卡片在右侧打开。打不开时（浏览器预览、目录）保持静默，不把技术说明写回气泡。
+ */
+export function SentFileChips({
+  files,
+  onOpen,
+}: {
+  files: VisibleAttachment[];
+  onOpen?: (path: string) => void;
+}) {
+  if (!files.length) return null;
+  return (
+    <div className="sent-files">
+      {files.map((f) => {
+        const name = f.path.split("/").filter(Boolean).pop() || f.path;
+        const kind = attachmentKind(f.path, f.isDir);
+        return (
+          <button
+            type="button"
+            className="sent-file"
+            key={f.path}
+            title={name}
+            disabled={!onOpen || f.isDir}
+            onClick={() => { if (!f.isDir) onOpen?.(f.path); }}
+          >
+            <span className={`attach-kind k-${kind.toLowerCase()}`}>
+              {f.isDir ? <FolderOpen size={13} /> : <FileText size={13} />}
+              <em>{kind}</em>
+            </span>
+            <span className="sent-file-name">{name}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function BlockView({
   b,
   showThinking = true,
@@ -547,16 +588,23 @@ export function BlockView({
   onOpenFile?: (path: string, changedLines?: Set<number>) => void;
 }) {
   switch (b.kind) {
-    case "user":
-      // 用户消息保持纯文本：他敲什么就该看到什么，不做格式解释
+    case "user": {
+      // 用户消息保持纯文本：他敲什么就该看到什么，不做格式解释。
+      // 附件块从原文拆出来画卡片。长补充默认折叠，避免一条气泡撑出视口。
+      const shown = splitUserAttachments(b.text ?? "");
+      const { preview, folded } = userBubblePreview(shown.text);
       return (
         <div className="message user">
           <div className="message-content">
-            {b.text}
+            {shown.text ? (
+              <span className={folded ? "user-bubble-clip" : undefined}>{folded ? preview : shown.text}</span>
+            ) : null}
+            <SentFileChips files={shown.files} onOpen={onOpenFile} />
             {b.steerNote ? <span className="steer-note">{b.steerNote}</span> : null}
           </div>
         </div>
       );
+    }
     case "assistant":
       /**
        * 助手消息走 markdown 渲染。

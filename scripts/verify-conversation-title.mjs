@@ -30,6 +30,11 @@ await test("标题只用用户首条消息，助手回复不进标题", () => {
     "不允许把助手回复并进标题");
 });
 
+await test("侧栏标题先剥附件块，再截用户自己的话", () => {
+  assert.match(rtSrc, /function visibleUserText/, "标题扫描必须有展示层剥离");
+  assert.match(rtSrc, /visibleUserText\(text\)/, "用户消息进标题前必须剥附件");
+});
+
 /* ── 审批卡按钮可见性 ── */
 const css = readFileSync("src/styles.css", "utf8");
 

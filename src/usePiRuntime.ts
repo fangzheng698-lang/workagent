@@ -1083,7 +1083,7 @@ export function usePiRuntime(opts: {
                 kind: "user" as const,
                 text: r.text,
                 at: Date.now(),
-                steerNote: r.outcome === "handled" ? "插话已由扩展处理" : "插话已在当前轮送达",
+                steerNote: r.outcome === "handled" ? "插话已由扩展处理" : "补充说明 · 当前任务继续，工具结束后再交给模型",
               })),
             ]);
           }

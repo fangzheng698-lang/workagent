@@ -1183,6 +1183,17 @@ export class PiRuntime {
   /** 同上，followUp 队列快照（Cortex 目前不主动用，但回推给 UI 不能丢）。 */
   private lastFollowUp: string[] = [];
   /**
+   * 当前任务还没结束时先扣下的插话。
+   *
+   * Pi 的 steer 会在「当前助手消息一结束」就注入。思考阶段没有工具调用时，
+   * 等于立刻另开一次模型请求，正在跑的任务被掐掉。所以只要这一轮还在跑，
+   * 就不调用 session.steer；等 agent_end 再放行，让当前这次请求走完。
+   * 中止 / 撤回必须把这份一起交还，否则原文会丢。
+   */
+  private heldSteers: string[] = [];
+  /** 已发出 tool-start、还没收到 tool-end 的调用。 */
+  private openToolCalls = 0;
+  /**
    * callId → 该次调用的参数摘要。
    *
    * 为什么需要：`tool_execution_end` 事件**不带 args**（只有 toolCallId 和
@@ -3092,10 +3103,51 @@ export class PiRuntime {
    * 用户气泡。渲染层只把返回的原文填回输入框，队列项直接消失。
    */
   private drainSteerQueue(): string[] {
+    const held = this.heldSteers;
+    this.heldSteers = [];
     this.lastSteering = [];
     this.lastFollowUp = [];
     const cleared = this.session?.clearQueue?.() ?? { steering: [], followUp: [] };
-    return [...(cleared.steering ?? []), ...(cleared.followUp ?? [])];
+    return [...held, ...(cleared.steering ?? []), ...(cleared.followUp ?? [])];
+  }
+
+  /**
+   * 当前这次模型请求已经结束，才把挂起的插话交给 SDK。
+   *
+   * 放行前再看一眼 openToolCalls：end 事件可能和下一轮 tool-start 交错，
+   * 不能在还有调用没回来时注入。
+   */
+  private async releaseHeldSteers(): Promise<void> {
+    if (this.openToolCalls > 0 || this.heldSteers.length === 0) return;
+    const batch = this.heldSteers;
+    this.heldSteers = [];
+    /**
+     * 挂起时 UI 快照含这些句子，但 lastSteering 不含。
+     * 不先对齐，session.steer 入队再被本轮消费时，diff 会把还没进模型的
+     * 句子画成已送达。对齐后只有 SDK 真的注入，才会从队列里消失。
+     */
+    const dropping = new Map<string, number>();
+    for (const t of batch) dropping.set(t, (dropping.get(t) ?? 0) + 1);
+    this.lastSteering = this.lastSteering.filter((t) => {
+      const n = dropping.get(t) ?? 0;
+      if (n <= 0) return true;
+      dropping.set(t, n - 1);
+      return false;
+    });
+    const session = this.session;
+    if (!session) {
+      this.heldSteers = batch;
+      return;
+    }
+    for (const text of batch) {
+      try {
+        await session.steer(text);
+      } catch (err) {
+        this.heldSteers.push(text);
+        this.emit({ type: "notice", text: `补充说明未能注入：${(err as Error).message}` });
+        break;
+      }
+    }
   }
 
   /** 撤回全部未送达插话（不停止当前轮），原文交给调用方回填输入框。 */
@@ -3202,6 +3254,7 @@ export class PiRuntime {
             this.promoteSkillOnHit(skillName);
           }
         }
+        this.openToolCalls += 1;
         this.emit({ type: "tool-start", callId, tool, arg });
         return;
       }
@@ -3324,6 +3377,7 @@ export class PiRuntime {
         }
         this.pushContext();
         this.pushSnapshot();
+        if (this.openToolCalls > 0) this.openToolCalls -= 1;
         return;
       }
 
@@ -3418,6 +3472,7 @@ export class PiRuntime {
          */
         void this.runMemoryExtract();
         this.emit({ type: "turn-end" });
+        void this.releaseHeldSteers();
         writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "idle");
         this.pushContext();
         this.pushStats();
@@ -13474,6 +13529,24 @@ export class PiRuntime {
     if (!this.session.isStreaming) {
       return { ok: false, error: "当前没有正在执行的轮次，请直接发送" };
     }
+    /**
+     * 当前任务还在跑：先挂起，不进 SDK 队列。
+     *
+     * 进了队列，SDK 会在当前这次模型回复结束时立刻注入并再开一次请求。
+     * 思考阶段没有工具调用，看起来就是「插话把正在跑的任务打断了」。
+     * 挂起期间用 queue-update 让界面显示待送达，但不画成已送达的新一轮。
+     * 这一次请求走到 agent_end 再放行。
+     */
+    if (this.session.isStreaming || this.openToolCalls > 0) {
+      this.heldSteers.push(body);
+      this.emit({
+        type: "queue-update",
+        steering: [...this.lastSteering, ...this.heldSteers],
+        followUp: [...this.lastFollowUp],
+        resolved: [],
+      });
+      return { ok: true, queued: true, disposition: "queued" };
+    }
     const disposition = await this.session.steer(body);
     if (disposition === "handled") {
       /**
@@ -14877,6 +14950,19 @@ export function readActivity(convDir: string, now = Date.now()): "running" | "co
   }
 }
 
+/**
+ * 侧栏标题和预览不能带上附件块。
+ *
+ * 会话记录里用户消息末尾是给模型的路径和读法说明。直接截前 80 字，
+ * 标题会变成绝对路径。这里只剥展示，不改落盘的原文。
+ */
+function visibleUserText(text: string): string {
+  const marker = /\s+(?:\[附加文件\]|相关文件：)\s+-\s+\//g;
+  let cut = -1;
+  for (let hit = marker.exec(text); hit; hit = marker.exec(text)) cut = hit.index;
+  return (cut >= 0 ? text.slice(0, cut) : text).replace(/\s+/g, " ").trim();
+}
+
 /** 用户改过的名称。不存在或空白都算没改过，列表继续用首条消息。 */
 function readCustomTitle(convDir: string): string {
   try {
@@ -14932,9 +15018,11 @@ function scanConversationTexts(convDir: string): { title: string; preview: strin
           : typeof content === "string" ? content : "")
           .replace(/\s+/g, " ").trim();
         if (!text) continue;
-        if (first && role === "user" && !title) title = text.slice(0, 80);
+        const shown = role === "user" ? visibleUserText(text) : text;
+        if (!shown) continue;
+        if (first && role === "user" && !title) title = shown.slice(0, 80);
         if (role === "assistant") lastAssistant = text.slice(0, 180);
-        if (!first) preview = `${role === "user" ? "你" : "Cortex"}：${text.slice(0, 90)}`;
+        if (!first) preview = `${role === "user" ? "你" : "Cortex"}：${shown.slice(0, 90)}`;
       } catch { /* 半行 JSON 跳过 */ }
     }
   };
