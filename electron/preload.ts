@@ -81,6 +81,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   steerClear: () => ipcRenderer.invoke("pi:steer:clear"),
   taskHold: (id: string, action: "pause" | "resume") => ipcRenderer.invoke("pi:task-hold", id, action),
   abort: () => ipcRenderer.invoke("pi:abort"),
+  abortBusy: () => ipcRenderer.invoke("pi:abortBusy"),
   setThinkingLevel: (level: string) => ipcRenderer.invoke("pi:thinking", level),
   thinkingLevel: () => ipcRenderer.invoke("pi:thinking:get"),
   compact: (instructions?: string) => ipcRenderer.invoke("pi:compact", instructions),

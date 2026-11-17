@@ -2695,6 +2695,14 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .field-row > .secondary-button { align-self: flex-start; }
 .check-label { display: flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--text-body); cursor: pointer; white-space: nowrap; }
 .field-row > label { font-size: 10.5px; color: var(--text-soft); }
+/* Key 输入：明文/遮罩切换。按钮叠在输入框右侧，不另占一行 */
+.secret-field { position: relative; }
+.secret-field > input { padding-right: 36px; }
+.secret-field > .icon-button {
+  position: absolute; right: 2px; top: 50%; transform: translateY(-50%);
+  width: 28px; height: 28px;
+}
+
 .field-row input, .field-row textarea, .inline-input {
   border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
   font-size: 12px; color: var(--text-strong); background: var(--surface-canvas); width: 100%;
