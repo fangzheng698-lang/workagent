@@ -43,6 +43,7 @@ import {
 import type { ChatBlock } from "./usePiRuntime";
 import { splitUserAttachments } from "./attachment-note";
 import { BlockView, fmtDuration, SentFileChips } from "./components";
+import { deliverablesFrom } from "./deliverables";
 import bearUrl from "./assets/cortex-bear.png";
 import { MessageBody } from "./Markdown";
 import { shortFile } from "./edit-group";
@@ -550,6 +551,7 @@ export function TurnView({
   actions,
   density,
   onOpenFile,
+  workspace = "",
 }: {
   turn: TurnGroup;
   live: boolean;
@@ -559,6 +561,8 @@ export function TurnView({
   onDisclosureChange: (updater: (prev: DisclosureState) => DisclosureState) => void;
   /** 点改过的文件，在右侧打开内容。 */
   onOpenFile?: (path: string, changedLines?: Set<number>) => void;
+  /** 相对路径拼到这里。没有时只认绝对路径。 */
+  workspace?: string;
   /**
    * 消息级操作。**可选** —— 挂载页（e2e）和只读场景不传。
    *
@@ -612,6 +616,23 @@ export function TurnView({
   );
   const laterPhase = trailingPhase(turn);
   const trailingTools = turn.trailing.filter((b) => b.kind === "tool").length;
+  /**
+   * 这一轮写出的文件。挂在答案下面，不塞进折叠体。
+   * 折叠过程之后用户仍能点开交付物，并在右侧预览、在访达里定位。
+   */
+  const made = deliverablesFrom(
+    process.flatMap((b) => {
+      if (b.kind !== "tool" || !b.call) return [];
+      return [{
+        tool: b.call.tool,
+        arg: b.call.arg,
+        result: b.call.result,
+        file: b.call.file,
+        phase: b.call.phase,
+      }];
+    }),
+    workspace,
+  );
 
   /** 主 header 报整轮工具总数（含后续段），不能只报答案前那批。 */
   const tools = process.filter((b) => b.kind === "tool").length;
@@ -699,6 +720,11 @@ export function TurnView({
         <div className="message assistant" data-block-id={turn.answer.id}>
           <div className="message-content plain">
             <MessageBody text={turn.answer.text ?? ""} rich />
+            <SentFileChips
+              files={made.map((f) => ({ path: f.path, isDir: false }))}
+              onOpen={onOpenFile}
+              reveal
+            />
           </div>
         </div>
       ) : null}

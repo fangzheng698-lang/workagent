@@ -176,6 +176,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   /* ── 定时任务 ── */
   fileRead: (p: string): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }> =>
     ipcRenderer.invoke("cerebro:file-read", p),
+  docPreview: (p: string) => ipcRenderer.invoke("cerebro:doc-preview", p),
   fileSave: (payload: { path: string; content: string; expectedText?: string }): Promise<{ ok: boolean; path?: string; bytes?: number; error?: string }> =>
     ipcRenderer.invoke("cerebro:file-save", payload),
   schedulesList: () => ipcRenderer.invoke("schedules:list"),

@@ -2685,6 +2685,7 @@ export default function ChatPage({
                     actions={turnActions(turnSeen, turnTotal)}
                     density={rt.density}
                     onOpenFile={onOpenFile}
+                    workspace={rt.workspace}
                   />
                 );
               })}

@@ -898,6 +898,16 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
 .sent-file-name {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.sent-file-row { display: inline-flex; align-items: center; gap: 2px; max-width: 100%; }
+.sent-file-reveal {
+  width: 28px; height: 28px; border: 0; border-radius: 7px;
+  background: transparent; color: var(--text-soft); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.sent-file-reveal:hover { background: var(--surface-subtle); color: var(--text-body); }
+.fv-pages { display: inline-flex; align-items: center; gap: 2px; margin-left: 4px; }
+.fv-pages em { font-style: normal; font-size: 11px; color: var(--text-muted); min-width: 42px; text-align: center; }
+.fv-page { display: block; width: 100%; height: auto; background: #fff; }
 .steer-supplement { margin-top: 8px; }
 .steer-supplement .message-content {
   background: transparent;
@@ -2305,7 +2315,6 @@ td b { color: var(--text-strong); font-weight: 600; }
 }
 .compaction-note.quiet svg { flex-shrink: 0; opacity: .85; }
 .compaction-note.quiet span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
 /**
  * 上下文压缩分隔行。
  *
@@ -5001,7 +5010,7 @@ body { min-width: 0; min-height: 560px; }
  * 宽度停在信息页的 400，避免把中间对话挤成一条。
  * 要看大图时用页头的放大，那是占满当前窗口，不是把侧栏再撑宽。
  */
-.inspector:has(.inspector-stage) { width: 400px; min-width: 360px; padding: 12px 12px 10px; overflow: hidden; }
+.inspector:has(.inspector-stage) { width: min(640px, 48vw); min-width: 400px; padding: 12px 12px 10px; overflow: hidden; }
 .inspector:has([data-testid="browser-panel"]) { width: 400px; min-width: 360px; }
 .inspector-stage { flex: 1; min-height: 0; display: flex; }
 .file-view { display: flex; flex-direction: column; height: 100%; min-height: 0; width: 100%; }
@@ -5042,9 +5051,11 @@ body { min-width: 0; min-height: 560px; }
 .fv-code tr.changed.add { background: #2e9e5b14; }
 .fv-code tr.changed.del { background: #d95c4a14; }
 .fv-code tr.changed.ctx { background: #3b82f60d; }
-.fv-frame, .fv-image { display: block; width: 100%; border: 0; background: var(--surface-canvas); }
+.fv-frame, .fv-image, .fv-media { display: block; width: 100%; border: 0; background: var(--surface-canvas); }
 .fv-frame { height: 100%; min-height: 420px; }
 .fv-image { height: auto; object-fit: contain; }
+.fv-media { max-height: 100%; background: #111; }
+.fv-markdown { padding: 12px 14px 20px; }
 .session-files { min-height: 0; display: flex; flex-direction: column; gap: 8px; }
 .sf-root, .sf-row {
   display: flex; align-items: center; gap: 6px; min-width: 0;

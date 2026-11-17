@@ -4,9 +4,12 @@
  * 借鉴的是「对话还在，文件在旁边打开」，以及打不开时说明原因，
  * 不是另一套编辑器：
  *   · 文本：行号 + 等宽，diff 行高亮
+ *   · Markdown：按正文渲染，不是一堆井号
  *   · HTML：iframe 渲染页面
  *   · 图片：直接显示
- *   · PDF / 表格文档 / 音视频：栏内不渲染，说明原因后交给系统打开
+ *   · 音视频：栏内播放
+ *   · PDF / 办公文档：转成分页图
+ *   · 压缩包和未知二进制：说明原因，只给系统打开和访达定位
  * 文本文件可以就地改（按行编辑，行号固定住），保存走 cerebro:file-save。
  * 编辑是用户的动作，不弹审批卡，但落点范围与只读预览完全一致：
  * 会话目录，或这次会话打开过的关联目录。二进制 / 超大文件不给编辑入口。
@@ -16,7 +19,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { AppWindow, ExternalLink, FolderOpen, Pencil, RefreshCw, Save, X } from "lucide-react";
-import { fileUrl, previewError, previewKind, rendersInline, unsupported, type PreviewKind } from "./file-preview";
+import { fileUrl, isAudio, previewError, previewKind, rendersInline, unsupported, type PreviewKind } from "./file-preview";
+import { MessageBody } from "./Markdown";
 
 export interface FileViewerData {
   path: string;
@@ -40,6 +44,9 @@ export function FileViewer({
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0);
   const [resolved, setResolved] = useState("");
+  /** PDF / Office 转出的分页图。空表示还没转完，或这个格式不走这条路。 */
+  const [pages, setPages] = useState<string[]>([]);
+  const [page, setPage] = useState(0);
   /** 只在纯文本时给编辑入口：HTML/图片/二进制在这里改没有意义。 */
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -54,10 +61,26 @@ export function FileViewer({
     setText(null);
     setError("");
     setResolved("");
+    setPages([]);
+    setPage(0);
     /* 换文件时退出编辑态，避免把 A 的草稿存进 B。 */
     setEditing(false);
     setDraft("");
     setSaveMsg("");
+    if (kind === "pdf" || kind === "office") {
+      setResolved(file.path.startsWith("/") ? file.path : "");
+      void window.cerebro?.docPreview?.(file.path).then((r) => {
+        if (stop) return;
+        if (r?.ok && r.pages && r.pages.length > 0) {
+          setPages(r.pages);
+          return;
+        }
+        setError(r?.error || unsupported(kind));
+      }).catch((e) => {
+        if (!stop) setError(previewError((e as Error).message, kind));
+      });
+      return () => { stop = true; };
+    }
     if (!inline) {
       setResolved(file.path.startsWith("/") ? file.path : "");
       setError(unsupported(kind));
@@ -131,15 +154,19 @@ export function FileViewer({
     if (dirty && !window.confirm("有未保存的改动，确定丢弃？")) return;
     action();
   };
-  const src = resolved && inline && !error ? `${fileUrl(resolved)}${tick ? `?t=${tick}` : ""}` : "";
-  const openExternal = () => { if (shown) void window.cerebro?.openPath(shown); };
+  const src = resolved && inline && kind !== "text" && kind !== "markdown" && !error
+    ? `${fileUrl(resolved)}${tick ? `?t=${tick}` : ""}`
+    : "";
+  const pageSrc = pages[page] ? fileUrl(pages[page]) : "";
+  const openExternal = () => { if (file.path) void window.cerebro?.openPath(file.path); };
   const reveal = () => {
-    if (!shown) return;
+    const target = file.path || shown;
+    if (!target) return;
     const api = window.cerebro;
-    if (api?.revealPath) void api.revealPath(shown);
+    if (api?.revealPath) void api.revealPath(target);
     else {
-      const slash = shown.lastIndexOf("/");
-      const dir = slash > 0 ? shown.slice(0, slash) : shown;
+      const slash = target.lastIndexOf("/");
+      const dir = slash > 0 ? target.slice(0, slash) : target;
       if (dir) void api?.openPath(dir);
     }
   };
@@ -177,6 +204,13 @@ export function FileViewer({
         <button className="icon-button" title="在访达中显示" onClick={reveal}>
           <FolderOpen size={14} />
         </button>
+        {pages.length > 1 && (
+          <span className="fv-pages">
+            <button type="button" className="icon-button" title="上一页" disabled={page <= 0} onClick={() => setPage((n) => Math.max(0, n - 1))}>‹</button>
+            <em>{page + 1} / {pages.length}</em>
+            <button type="button" className="icon-button" title="下一页" disabled={page >= pages.length - 1} onClick={() => setPage((n) => Math.min(pages.length - 1, n + 1))}>›</button>
+          </span>
+        )}
         {onPopout && (
           <button className="icon-button" title="在新窗口打开" onClick={onPopout}>
             <AppWindow size={14} />
@@ -190,13 +224,19 @@ export function FileViewer({
       {saveMsg && <div className="fv-save-msg">{saveMsg}</div>}
 
       <div className="fv-body">
-        {inline && src ? (
-          <Rendered kind={kind} src={src} name={name} />
+        {pageSrc ? (
+          <img className="fv-page" src={pageSrc} alt={`${name} 第 ${page + 1} 页`} />
+        ) : kind === "markdown" && text !== null && !error && !editing ? (
+          <div className="fv-markdown"><MessageBody text={text} rich /></div>
+        ) : inline && src ? (
+          <Rendered kind={kind} src={src} name={name} audio={isAudio(file.path)} />
         ) : error ? (
           <div className="fv-msg">
             <p className="muted-text">{error}</p>
             <button className="secondary-button" onClick={openExternal}>用系统应用打开</button>
           </div>
+        ) : (kind === "pdf" || kind === "office") && !error ? (
+          <p className="muted-text fv-msg">正在生成预览…</p>
         ) : text === null ? (
           <p className="muted-text fv-msg">加载中…</p>
         ) : editing ? (
@@ -313,8 +353,13 @@ function LineEditor({ value, onChange }: { value: string; onChange: (next: strin
   );
 }
 
-function Rendered({ kind, src, name }: { kind: PreviewKind; src: string; name: string }) {
+function Rendered({ kind, src, name, audio }: { kind: PreviewKind; src: string; name: string; audio?: boolean }) {
   if (kind === "image") return <img className="fv-image" src={src} alt={name} />;
+  if (kind === "media") {
+    return audio
+      ? <audio className="fv-media" src={src} controls preload="metadata" />
+      : <video className="fv-media" src={src} controls preload="metadata" />;
+  }
   return (
     <iframe
       className="fv-frame"

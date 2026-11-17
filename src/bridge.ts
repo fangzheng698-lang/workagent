@@ -1032,6 +1032,8 @@ export interface CerebroBridge {
   browserSecretInput(payload: { id: string; value: string | null }): Promise<{ ok: boolean }>;
 
   fileRead(p: string): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }>;
+  /** PDF / Office 转成分页 PNG。转换失败时 error 说明原因，不返回空页假装成功。 */
+  docPreview(p: string): Promise<{ ok: boolean; pages?: string[]; via?: string; error?: string }>;
   fileSave(payload: { path: string; content: string; expectedText?: string }): Promise<{ ok: boolean; path?: string; bytes?: number; error?: string }>;
   workspaceChanges(): Promise<{
     ok: boolean;

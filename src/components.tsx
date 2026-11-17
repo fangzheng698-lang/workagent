@@ -542,31 +542,54 @@ export function AgentRunBlock({ run }: { run: AgentRunState }) {
 export function SentFileChips({
   files,
   onOpen,
+  reveal,
 }: {
   files: VisibleAttachment[];
   onOpen?: (path: string) => void;
+  /** 生成文件才显示「在访达中显示」。用户自己发的附件不带这个按钮。 */
+  reveal?: boolean;
 }) {
   if (!files.length) return null;
+  const revealOne = (path: string) => {
+    const api = window.cerebro;
+    if (api?.revealPath) void api.revealPath(path);
+    else {
+      const slash = path.lastIndexOf("/");
+      const dir = slash > 0 ? path.slice(0, slash) : path;
+      if (dir) void api?.openPath(dir);
+    }
+  };
   return (
     <div className="sent-files">
       {files.map((f) => {
         const name = f.path.split("/").filter(Boolean).pop() || f.path;
         const kind = attachmentKind(f.path, f.isDir);
         return (
-          <button
-            type="button"
-            className="sent-file"
-            key={f.path}
-            title={name}
-            disabled={!onOpen || f.isDir}
-            onClick={() => { if (!f.isDir) onOpen?.(f.path); }}
-          >
-            <span className={`attach-kind k-${kind.toLowerCase()}`}>
-              {f.isDir ? <FolderOpen size={13} /> : <FileText size={13} />}
-              <em>{kind}</em>
-            </span>
-            <span className="sent-file-name">{name}</span>
-          </button>
+          <span className="sent-file-row" key={f.path}>
+            <button
+              type="button"
+              className="sent-file"
+              title={name}
+              disabled={!onOpen || f.isDir}
+              onClick={() => { if (!f.isDir) onOpen?.(f.path); }}
+            >
+              <span className={`attach-kind k-${kind.toLowerCase()}`}>
+                {f.isDir ? <FolderOpen size={13} /> : <FileText size={13} />}
+                <em>{kind}</em>
+              </span>
+              <span className="sent-file-name">{name}</span>
+            </button>
+            {reveal && !f.isDir ? (
+              <button
+                type="button"
+                className="sent-file-reveal"
+                title="在访达中显示"
+                onClick={() => revealOne(f.path)}
+              >
+                <FolderOpen size={13} />
+              </button>
+            ) : null}
+          </span>
         );
       })}
     </div>

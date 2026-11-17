@@ -5,15 +5,40 @@
  * 「能不能预览」和「读没读成功」缠在一起。
  *
  * 类型分开，不把打不开的格式硬塞成源码：
- *   · text / html / image：栏内渲染
- *   · pdf / office / media：栏内不渲染，说明原因后交给系统打开
+ *   · text / markdown / html / image / media：栏内直接看
+ *   · pdf / office：转成分页图再看
+ *   · archive / binary：说明原因，只给系统打开和访达定位
  */
-export type PreviewKind = "text" | "html" | "image" | "pdf" | "office" | "media";
+export type PreviewKind = "text" | "markdown" | "html" | "image" | "pdf" | "office" | "media" | "archive" | "binary";
 
-const IMAGE_EXT = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"]);
+const TEXT_EXT = new Set([
+  "md", "markdown", "txt", "text", "log", "csv", "tsv", "json", "jsonl", "ndjson",
+  "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "xml", "svg",
+  "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte",
+  "py", "pyi", "rb", "go", "rs", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp",
+  "cs", "php", "sh", "bash", "zsh", "fish", "ps1", "sql", "graphql", "gql",
+  "css", "scss", "less", "html", "htm", "mmd", "mermaid",
+  "gitignore", "dockerignore", "editorconfig", "lock",
+]);
+const MARKDOWN_EXT = new Set(["md", "markdown", "mdx"]);
+const IMAGE_EXT = new Set([
+  "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "ico", "avif", "tif", "tiff", "heic", "heif",
+]);
 const PDF_EXT = new Set(["pdf"]);
-const OFFICE_EXT = new Set(["doc", "docx", "xls", "xlsx", "ppt", "pptx", "csv"]);
-const MEDIA_EXT = new Set(["mp3", "wav", "m4a", "aac", "mp4", "mov", "webm", "mkv"]);
+/** LibreOffice 能转成 PDF 的常见办公格式。csv/tsv 是文本，不走这条。 */
+const OFFICE_EXT = new Set([
+  "doc", "docx", "dot", "dotx", "docm", "dotm", "wps", "wpt", "rtf", "odt",
+  "xls", "xlsx", "xlsm", "xlt", "xltx", "xltm", "ods", "et", "ett",
+  "ppt", "pptx", "pps", "ppsx", "pot", "potx", "odp", "dps", "dpt",
+]);
+const AUDIO_EXT = new Set(["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "oga"]);
+const VIDEO_EXT = new Set(["mp4", "mov", "webm", "mkv", "m4v", "avi", "ogv"]);
+const ARCHIVE_EXT = new Set(["zip", "tar", "gz", "tgz", "bz2", "xz", "rar", "7z"]);
+/** 常见二进制，既不能当文本读，也不能转成分页图。 */
+const BINARY_EXT = new Set([
+  "exe", "dll", "so", "dylib", "bin", "dmg", "iso", "pkg", "apk", "ipa",
+  "woff", "woff2", "ttf", "otf", "eot", "wasm", "class", "pyc", "pyo",
+]);
 
 export function fileExt(path: string): string {
   const base = path.split("/").pop() ?? "";
@@ -24,16 +49,25 @@ export function fileExt(path: string): string {
 export function previewKind(path: string): PreviewKind {
   const ext = fileExt(path);
   if (ext === "html" || ext === "htm") return "html";
+  if (MARKDOWN_EXT.has(ext)) return "markdown";
   if (IMAGE_EXT.has(ext)) return "image";
   if (PDF_EXT.has(ext)) return "pdf";
   if (OFFICE_EXT.has(ext)) return "office";
-  if (MEDIA_EXT.has(ext)) return "media";
-  return "text";
+  if (AUDIO_EXT.has(ext) || VIDEO_EXT.has(ext)) return "media";
+  if (ARCHIVE_EXT.has(ext)) return "archive";
+  if (BINARY_EXT.has(ext)) return "binary";
+  if (TEXT_EXT.has(ext) || ext === "") return "text";
+  /* 没见过的扩展名不猜成源码。点开后由主进程的 NUL 检测兜底。 */
+  return "binary";
 }
 
-/** 栏内能直接画出内容的类型。其余只说明原因，不假装打开成功。 */
+/** 栏内能直接画出内容的类型。分页预览和打不开的格式不走这条。 */
 export function rendersInline(kind: PreviewKind): boolean {
-  return kind === "text" || kind === "html" || kind === "image";
+  return kind === "text" || kind === "markdown" || kind === "html" || kind === "image" || kind === "media";
+}
+
+export function isAudio(path: string): boolean {
+  return AUDIO_EXT.has(fileExt(path));
 }
 
 /**
@@ -55,10 +89,12 @@ export function previewError(raw: string | undefined, kind: PreviewKind): string
 }
 
 export function unsupported(kind: PreviewKind): string {
-  if (kind === "pdf") return "PDF 不在栏内渲染。可以用系统应用打开。";
-  if (kind === "office") return "表格和文档不在栏内渲染。可以用系统应用打开。";
-  if (kind === "media") return "音视频不在栏内播放。可以用系统应用打开。";
-  if (kind === "image") return "这不是能预览的图片。可以用系统应用打开。";
+  if (kind === "pdf") return "PDF 预览没有生成。可以用系统应用打开。";
+  if (kind === "office") return "这份文档预览没有生成。可以用系统应用打开。";
+  if (kind === "media") return "这个音视频栏内播不了。可以用系统应用打开。";
+  if (kind === "image") return "这张图片栏内显示不了。可以用系统应用打开。";
+  if (kind === "archive") return "压缩包不在栏内展开。可以用系统应用打开，或在访达中显示。";
+  if (kind === "binary") return "这个文件格式栏内看不了。可以用系统应用打开。";
   return "该文件格式暂不支持预览。可以用系统应用打开。";
 }
 
