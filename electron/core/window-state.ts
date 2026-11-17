@@ -11,7 +11,9 @@
  *         isMaximized/isFullScreen。标记必须能被退出全屏清掉，不能粘住。
  *
  * 我们加的适配：
- *   - 默认高度 920（Cortex 内容区更高一点），其余对齐。
+ *   - 默认 1109×695，取自 2026-11-17 本机正在跑的那扇窗口（window-state.json）。
+ *     不再用 WorkBuddy 的 1440×920：那一档在这台屏上偏大，侧栏和对话被拉得很开。
+ *     这只是首次打开的尺寸。用户之后拉宽、拉高，v3 状态文件照样记住。
  *   - 纯几何函数（centerOnPrimary / clampBoundsToWorkArea / isVisibleOnAnyDisplay）
  *     不依赖 electron，可被门禁 esbuild 打包后真跑。
  *   - electron 依赖通过参数注入（display provider），主进程传 screen 进来。
@@ -34,9 +36,15 @@ export interface WindowState {
   isFullScreen: boolean;
 }
 
-export const WINDOW_STATE_VERSION = 2;
-export const DEFAULT_WINDOW_WIDTH = 1440;
-export const DEFAULT_WINDOW_HEIGHT = 920;
+/**
+ * v3：默认尺寸从 1440×920 改成当前桌面上正在用的 1109×695。
+ * 升版本是为了让已经落盘的旧尺寸失效一次 —— 否则 resolve 会原样恢复
+ * 上次记住的大小，新默认永远走不到。用户这次启动之后再拉的尺寸，
+ * 仍按 v3 记住，不会每次都被打回默认。
+ */
+export const WINDOW_STATE_VERSION = 3;
+export const DEFAULT_WINDOW_WIDTH = 1109;
+export const DEFAULT_WINDOW_HEIGHT = 695;
 
 export const DEFAULTS: WinBounds = {
   x: 0,

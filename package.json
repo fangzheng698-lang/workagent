@@ -156,6 +156,7 @@
     "verify:browsere2e": "node scripts/verify-browser-e2e.mjs",
     "verify:subagent": "node scripts/verify-subagent.mjs",
     "verify:workspacechanges": "node scripts/verify-workspace-changes.mjs",
+    "verify:diagnostic-note": "node scripts/verify-diagnostic-note.mjs",
     "verify:schedules": "node scripts/verify-schedules.mjs",
     "verify:memstrengthen": "node --experimental-strip-types --test scripts/verify-memory-strengthen.mjs",
     "verify:ctxbudget": "node scripts/verify-context-budget.mjs",
