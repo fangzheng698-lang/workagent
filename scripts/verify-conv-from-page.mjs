@@ -11,7 +11,6 @@
 import { launchApp, runE2E } from "./e2e-harness.mjs";
 
 const PAGES = [
-  { nav: "settings", name: "设置", root: '[data-page="settings"]' },
   { nav: "experts", name: "专家·工具·技能", root: '[data-page="experts"]' },
   { nav: "schedules", name: "定时任务", root: '[data-page="schedules"]' },
 ];

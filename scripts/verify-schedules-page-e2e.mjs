@@ -33,8 +33,8 @@ await runE2E("定时任务页对齐 WorkBuddy", async (c) => {
     });
     c.ok("真实 IPC 创建两条任务", made.a === true && made.b === true);
 
-    /* 切走再切回，强制重新拉列表（真实用户也是这样看到新任务的） */
-    await page.locator('[data-nav="settings"]').click();
+    /* 切走再切回，强制重新拉列表。设置已是独立窗口，用专家页做这次离开。 */
+    await page.locator('[data-nav="experts"]').click();
     await page.locator('[data-nav="schedules"]').click();
     await page.waitForSelector('[data-page="schedules"]', { timeout: 8000 });
     await page.waitForFunction(() => document.querySelectorAll(".sched-card").length >= 2, { timeout: 20000 }).catch(() => null);

@@ -2048,6 +2048,23 @@ td b { color: var(--text-strong); font-weight: 600; }
 .file-row span.changed { color: var(--green-deep); font-weight: 600; }
 .dot-changed { width: 6px; height: 6px; border-radius: 50%; background: var(--green-deep); }
 
+/* 独立设置窗。不带主侧栏，对话留在主窗口。 */
+.settings-window {
+  height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+  background: var(--surface-canvas); color: var(--text-body);
+}
+.settings-window-bar {
+  height: 42px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+  padding: 0 12px 0 78px; -webkit-app-region: drag;
+  border-bottom: 1px solid var(--border-line); background: var(--surface-canvas);
+}
+.settings-window-bar b { font-size: 13px; font-weight: 650; color: var(--text-strong); }
+.settings-window-bar button { -webkit-app-region: no-drag; }
+.settings-window .content-page { padding: 16px 22px 24px; }
+.settings-window .content-title { display: none; }
+.settings-window .settings-menu { max-height: calc(100vh - 74px); }
+
+
 /* 设置：左导航固定，右面板按企业后台的密度排，不把每项撑成卡片。 */
 .settings-layout { display: grid; grid-template-columns: 188px minmax(0, 1fr); gap: 22px; align-items: start; }
 .settings-menu {

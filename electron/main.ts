@@ -648,6 +648,11 @@ function takeParked(conversationId: string, projectId?: string): RuntimeHost | u
 let win: BrowserWindow | null = null;
 /** 从右侧栏「在新窗口打开」拉起的文件预览窗。关掉主窗时一起关，不留孤儿。 */
 const previewWindows = new Set<BrowserWindow>();
+/**
+ * 设置是独立窗口，不是主界面里的一页。
+ * 单例：再点设置只把已有窗口拉到前台并切分区，不叠第二个。
+ */
+let settingsWindow: BrowserWindow | null = null;
 let settings: Settings = DEFAULT_SETTINGS;
 
 /**
@@ -1106,6 +1111,8 @@ function createWindow() {
       if (!extra.isDestroyed()) extra.close();
     }
     previewWindows.clear();
+    if (settingsWindow && !settingsWindow.isDestroyed()) settingsWindow.close();
+    settingsWindow = null;
   });
 
   /**
@@ -1683,6 +1690,74 @@ app.whenReady().then(async () => {
     return { ok: true as const, path: abs };
   });
 
+  /**
+   * 设置是独立窗口，对齐 WorkBuddy：点设置不换掉当前对话。
+   *
+   * 单例。再点只聚焦并切分区。主窗口关掉时这个窗一起关。
+   * 设置窗不跑 pi:start —— 它只读主进程里已经活着的设置和快照。
+   */
+  const SETTINGS_TABS = new Set([
+    "个人主页", "通用", "外观", "快捷键", "记忆与进化", "模型", "数据管理", "安全中心", "插件", "应用管理",
+  ]);
+  const openSettingsWindow = async (raw?: { tab?: string; anchor?: string }) => {
+    const tab = SETTINGS_TABS.has(String(raw?.tab ?? "")) ? String(raw?.tab) : "个人主页";
+    const anchor = String(raw?.anchor ?? "").slice(0, 80);
+    if (settingsWindow && !settingsWindow.isDestroyed()) {
+      settingsWindow.webContents.send("cerebro:settings-navigate", { tab, anchor });
+      if (settingsWindow.isMinimized()) settingsWindow.restore();
+      settingsWindow.show();
+      settingsWindow.focus();
+      return { ok: true as const, reused: true };
+    }
+    const extra = new BrowserWindow({
+      width: 900,
+      height: 680,
+      minWidth: 800,
+      minHeight: 640,
+      title: "设置",
+      backgroundColor: "#ffffff",
+      titleBarStyle: process.platform === "darwin" ? "hiddenInset" : "default",
+      webPreferences: {
+        preload: path.join(__dirname, "preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    });
+    settingsWindow = extra;
+    extra.on("closed", () => {
+      if (settingsWindow === extra) settingsWindow = null;
+    });
+    const q = new URLSearchParams({ settings: "1", tab });
+    if (anchor) q.set("anchor", anchor);
+    await extra.loadURL(previewWindowUrl(q.toString()));
+    extra.show();
+    return { ok: true as const, reused: false };
+  };
+  ipcMain.handle("cerebro:open-settings-window", async (_e, raw?: { tab?: string; anchor?: string }) => {
+    try {
+      return await openSettingsWindow(raw);
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message || "设置窗口打不开" };
+    }
+  });
+
+  /**
+   * 主题和字号写在各自窗口的 localStorage，但同一 origin 的窗口共享这份存储。
+   * 设置窗改完后通知主窗口重读，不必等下次启动。
+   */
+  ipcMain.on("cerebro:appearance", (e, detail: { kind?: string; mode?: string; level?: number }) => {
+    const payload = {
+      kind: detail?.kind === "font" ? "font" as const : "theme" as const,
+      mode: typeof detail?.mode === "string" ? detail.mode : undefined,
+      level: typeof detail?.level === "number" ? detail.level : undefined,
+    };
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (w.isDestroyed() || w.webContents === e.sender) continue;
+      w.webContents.send("cerebro:appearance", payload);
+    }
+  });
+
   ipcMain.handle("cerebro:file-read", async (_e, target: string) => {
     try {
       const workspace = runtime?.workspace;
@@ -1955,6 +2030,13 @@ app.whenReady().then(async () => {
     }
     if (Array.isArray(patch.fallbackChain) && runtime) {
       await runtime.call("setFallbackChain", settings.fallbackChain ?? []);
+    }
+    /*
+     * 设置窗和主窗口各有一份渲染层镜像。写盘之后通知所有窗口重读，
+     * 否则主窗口侧栏开关、模型徽标会停在打开设置之前的值。
+     */
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) w.webContents.send("cerebro:settings-saved");
     }
     if (patch.gateway !== undefined) {
       const effective = settings.gateway ?? null;

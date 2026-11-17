@@ -19,15 +19,18 @@ await runE2E("ADR-0013 P0：审计报告与脱敏代理", async (c) => {
   try {
     if (!ready) { c.skip("应用就绪", "运行时未就绪"); return; }
 
-    /* ── 设置页：两个开关存在且默认关 ── */
+    /* ── 设置窗：两个开关存在且默认关。设置不再占主窗口。 ── */
     await page.locator('[data-nav="settings"]').click();
-    await page.waitForSelector('[data-page="settings"]', { timeout: 8000 });
-    await page.evaluate(() => {
+    const settings = await app.waitForEvent("window", { timeout: 8000 }).catch(() => null)
+      ?? app.windows().find((w) => w !== page);
+    if (!settings) { c.ok("设置开在独立窗口", false, "没有第二扇窗口"); return; }
+    await settings.waitForSelector('[data-page="settings"]', { timeout: 8000 });
+    await settings.evaluate(() => {
       const btns = [...document.querySelectorAll(".settings-menu button")];
       btns.find((b) => b.textContent === "安全中心")?.click();
     });
-    await page.waitForTimeout(400);
-    const ui = await page.evaluate(() => {
+    await settings.waitForTimeout(400);
+    const ui = await settings.evaluate(() => {
       const rows = [...document.querySelectorAll(".setting-row")];
       const proof = rows.find((r) => r.querySelector("b")?.textContent?.includes("审计报告"));
       const redact = rows.find((r) => r.querySelector("b")?.textContent?.includes("本地脱敏代理"));

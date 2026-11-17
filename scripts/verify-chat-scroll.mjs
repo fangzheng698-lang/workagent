@@ -145,9 +145,13 @@ check(
 );
 
 /** 依次切到每一个功能页再切回对话 —— 这是用户实际操作路径 */
+/*
+ * 设置不再占主区，点它不会把对话页卸掉。
+ * 滚动回归只测仍会换页的功能页。
+ */
 const NAVS = [
   ["experts", "专家·工具·技能"],
-  ["settings", "设置"],
+  ["schedules", "定时任务"],
 ];
 
 for (const [id, label] of NAVS) {
@@ -167,7 +171,7 @@ for (const [id, label] of NAVS) {
 /** 用户手动上翻后再切页：重新进入应当回到最新（符合"重新打开会话"预期） */
 await page.evaluate(() => { document.querySelector(".conversation").scrollTop = 0; });
 await page.waitForTimeout(500);
-await page.locator('[data-nav="settings"]').click();
+await page.locator('[data-nav="experts"]').click();
 await page.waitForTimeout(800);
 await page.locator('[data-nav="chat"]').click();
 await page.waitForTimeout(2500);

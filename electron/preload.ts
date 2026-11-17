@@ -21,6 +21,27 @@ contextBridge.exposeInMainWorld("cerebro", {
   revealPath: (p: string): Promise<void> => ipcRenderer.invoke("shell:reveal-path", p),
   workspaceChanges: () => ipcRenderer.invoke("cerebro:workspace-changes"),
   openPreviewWindow: (p: string) => ipcRenderer.invoke("cerebro:open-preview-window", p),
+  /** 独立设置窗。已开着就聚焦并切到指定分区，不叠第二个。 */
+  openSettingsWindow: (target?: { tab?: string; anchor?: string }) =>
+    ipcRenderer.invoke("cerebro:open-settings-window", target),
+  onSettingsSaved: (fn: () => void) => {
+    const handler = () => fn();
+    ipcRenderer.on("cerebro:settings-saved", handler);
+    return () => ipcRenderer.removeListener("cerebro:settings-saved", handler);
+  },
+  onSettingsNavigate: (fn: (target: { tab?: string; anchor?: string }) => void) => {
+    const handler = (_e: unknown, target: { tab?: string; anchor?: string }) => fn(target);
+    ipcRenderer.on("cerebro:settings-navigate", handler);
+    return () => ipcRenderer.removeListener("cerebro:settings-navigate", handler);
+  },
+  /** 设置窗改了主题 / 字号后，让主窗口跟着变。localStorage 跨窗共享，这里只传事件。 */
+  broadcastAppearance: (detail: { kind: "theme" | "font"; mode?: string; level?: number }) =>
+    ipcRenderer.send("cerebro:appearance", detail),
+  onAppearance: (fn: (detail: { kind: "theme" | "font"; mode?: string; level?: number }) => void) => {
+    const handler = (_e: unknown, detail: { kind: "theme" | "font"; mode?: string; level?: number }) => fn(detail);
+    ipcRenderer.on("cerebro:appearance", handler);
+    return () => ipcRenderer.removeListener("cerebro:appearance", handler);
+  },
   panelTerminalStart: () => ipcRenderer.invoke("cerebro:panel-terminal:start"),
   panelTerminalWrite: (text: string) => ipcRenderer.invoke("cerebro:panel-terminal:write", text),
   panelTerminalStop: () => ipcRenderer.invoke("cerebro:panel-terminal:stop"),
