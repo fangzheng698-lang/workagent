@@ -23,6 +23,7 @@ import * as path from "node:path";
 import { DEFAULT_SECURITY_CONFIG, type SecurityConfig, type SecurityRule, type UnmatchedDelete } from "./security-center.js";
 import { DEFAULT_POLICY, sanitizePolicy, type SessionPolicy } from "../plugins/enterprise/permission-hook.js";
 import { sanitizeFallbackChain, type ModelRouteRef } from "./model-route.js";
+import type { GatewayConfig } from "./gateway.js";
 import {
   DEFAULT_EGRESS_POLICY, DEFAULT_PROCESS_POLICY,
   type EgressPolicy, type MountRule, type ProcessPolicy,
@@ -138,6 +139,14 @@ export interface Settings {
    * 任意一项切换时，把它写成 gateway 并重启 Runtime。
    */
   models?: CustomModel[];
+  /**
+   * 会话级模型覆盖（会话 id → 网关配置）。
+   *
+   * 与 gateway 的关系：gateway 是全局默认；这里命中的会话**只用自己那份**，
+   * 不随全局 gateway 切换，也不共享凭据环境变量。null = 显式清除该会话的
+   * 覆盖（normalize 会丢掉对应键，回落全局 gateway）。
+   */
+  conversationModels?: Record<string, GatewayConfig>;
   /** 用户写明的备用链。空 / 缺省 = 失败不换路。 */
   fallbackChain?: ModelRouteRef[];
   /**
@@ -442,6 +451,13 @@ export function loadSettings(userData: string, cipher?: SettingsCipher): Setting
       const g = raw.gateway as Record<string, unknown>;
       if (typeof g.apiKey === "string") g.apiKey = unsealKey(g.apiKey, cipher);
     }
+    if (raw.conversationModels && typeof raw.conversationModels === "object") {
+      for (const g of Object.values(raw.conversationModels)) {
+        if (g && typeof g === "object" && typeof (g as GatewayConfig).apiKey === "string") {
+          (g as GatewayConfig).apiKey = unsealKey((g as GatewayConfig).apiKey, cipher);
+        }
+      }
+    }
     return normalize(raw);
   } catch (e) {
     console.warn(`[cerebro] 设置文件损坏，已回默认：${p}（${(e as Error).message}）`);
@@ -457,6 +473,11 @@ export function saveSettings(userData: string, next: Settings, cipher?: Settings
   const forDisk = structuredClone(normalized);
   if (forDisk.gateway?.apiKey) {
     forDisk.gateway.apiKey = sealKey(forDisk.gateway.apiKey, cipher);
+  }
+  if (forDisk.conversationModels) {
+    for (const g of Object.values(forDisk.conversationModels)) {
+      if (g?.apiKey) g.apiKey = sealKey(g.apiKey, cipher);
+    }
   }
   try {
     fs.mkdirSync(userData, { recursive: true });
@@ -616,6 +637,25 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
     if (candidate.baseUrl && candidate.apiKey && candidate.model && candidate.providerId) {
       base.gateway = candidate;
     }
+  }
+
+  if (raw.conversationModels && typeof raw.conversationModels === "object") {
+    const cleaned: Record<string, GatewayConfig> = {};
+    for (const [conv, value] of Object.entries(raw.conversationModels as Record<string, unknown>)) {
+      const id = conv?.trim();
+      /* null = 用户显式清除这条会话的覆盖；旧数据里的半截配置一并丢弃 */
+      if (!id || !value || typeof value !== "object") continue;
+      const g = value as Record<string, unknown>;
+      const s = (k: string) => (typeof g[k] === "string" ? (g[k] as string).trim() : "");
+      const candidate: GatewayConfig = {
+        baseUrl: s("baseUrl"), apiKey: s("apiKey"), model: s("model"), providerId: s("providerId"),
+        api: g.api === "anthropic-messages" ? "anthropic-messages" : "openai-completions",
+      };
+      if (candidate.baseUrl && candidate.apiKey && candidate.model && candidate.providerId) {
+        cleaned[id] = candidate;
+      }
+    }
+    base.conversationModels = cleaned;
   }
 
   if (typeof raw.memoryEnabled === "boolean") base.memoryEnabled = raw.memoryEnabled;

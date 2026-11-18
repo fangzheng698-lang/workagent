@@ -6,14 +6,15 @@
  *
  * ## 数据来源
  *
- *   · 当前在用：snapshot.gateway（真实生效的 provider/model）
+ *   · 当前在用：settings 里的「会话覆盖优先、全局默认兜底」
  *   · 可选清单：settings.models（用户存过的端点）+ snapshot 里的模型列表
- *   · 切换就是写 settings.gateway 再重启 Runtime —— 与设置页同一条链路
+ *   · 切换 = 选作用范围后写 settings.conversationModels 或 gateway，再重启 Runtime
+ *     仅此会话只影响当前会话；全部会话改全局默认，并解除当前会话的覆盖
  *
  * ⚠️ 不伪造"可选模型"：Pi 引擎换不了 provider 人格，能换的只有
  * 网关端点与模型 id。所以这里列的是"你配过的端点"，不是厂商全家桶。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Plus, Settings2, Trash2, X } from "lucide-react";
 import type { Runtime } from "./usePiRuntime";
 import type { CustomModel, ProviderApi } from "./bridge";
@@ -46,9 +47,57 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
   const [localChain, setLocalChain] = useState<Array<{ providerId: string; model: string }>>([]);
   useEffect(() => { setLocalChain(rt.settings?.fallbackChain ?? []); }, [rt.settings?.fallbackChain]);
 
+  /**
+   * 当前会话 id。snapshot 是运行时真值：start() 直调不会改 settings.conversationId，
+   * 只看 settings 会把覆盖写到上一条会话上（实测门禁踩到）。
+   */
+  const [identityConv, setIdentityConv] = useState("");
+  /**
+   * 菜单打开时向主进程取一次权威会话 id。
+   * 渲染层的 snapshot/settings 镜像可能落后（例如门禁或外部脚本直接调 start()），
+   * 只靠镜像会把会话级模型写到上一条会话上 —— 实测踩到。
+   */
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    void window.cerebro?.identity?.()
+      .then((i) => { if (alive) setIdentityConv(i?.conversationId ?? ""); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [open]);
+  const convId = identityConv || rt.snapshot?.conversationId || rt.settings?.conversationId
+    || rt.conversations.find((c) => c.active)?.id || "";
+  const pinnedGateway = convId ? rt.settings?.conversationModels?.[convId] : undefined;
+  const pinned = Boolean(pinnedGateway);
+  const [scope, setScope] = useState<"session" | "global">(pinned ? "session" : "global");
+  /** 切到另一条会话时按那条会话自身的状态重置作用域，不继承上一条的选择。 */
+  useEffect(() => { setScope(pinned ? "session" : "global"); }, [convId, pinned]);
+
+  /**
+   * 弹层从底部锚点向上展开，内容一多顶部就会越出视口（顶部被截断）。
+   * 打开时量一下锚点上方还剩多少空间，按实际可用高度限高，内部各区自行滚动。
+   */
+  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [maxH, setMaxH] = useState<number | null>(null);
+  useEffect(() => {
+    if (!open) { setMaxH(null); return; }
+    const measure = () => {
+      const anchor = menuRef.current?.parentElement?.getBoundingClientRect();
+      if (!anchor) return;
+      /* 弹层底边在锚点底部上方 34px（见 .model-menu 的 bottom），留 8px 视口边距 */
+      const menuBottomY = anchor.bottom - 34;
+      const space = menuBottomY - 8;
+      setMaxH(Math.max(240, Math.min(480, space)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [open]);
+
   const models = localModels;
-  const gw = rt.snapshot?.gateway;
-  const current = gw ? `${gw.providerId}/${gw.model}` : (rt.snapshot?.model ? `${rt.snapshot.model.provider}/${rt.snapshot.model.id}` : "未选定");
+  /* settings 是 SSR 镜像，snapshot.gateway 只在真正重建后才更新；先按配置显示 */
+  const gw = pinnedGateway ?? rt.settings?.gateway ?? rt.snapshot?.gateway;
+  const current = gw ? `${gw.providerId}/${gw.model}` : "未选定";
 
   // 关掉弹层时顺手收起表单，避免下次打开还挂着半截输入
   useEffect(() => {
@@ -57,13 +106,38 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
 
   const switchTo = async (m: CustomModel) => {
     setBusy(true);
-    await rt.saveSettings({ gateway: { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, providerId: m.providerId, api: m.api ?? "openai-completions" } });
+    const gateway = { baseUrl: m.baseUrl, apiKey: m.apiKey, model: m.model, providerId: m.providerId, api: m.api ?? "openai-completions" };
+    if (scope === "session") {
+      if (!convId) {
+        setBusy(false);
+        notify("还没有会话 id，先新建或切到一条会话");
+        return;
+      }
+      await rt.saveSettings({ conversationModels: { ...(rt.settings?.conversationModels ?? {}), [convId]: gateway } });
+    } else {
+      /* 全局默认：同时解除本会话的覆盖，否则点了「全部会话」这条仍用旧模型 */
+      const next = { ...(rt.settings?.conversationModels ?? {}) };
+      delete next[convId];
+      await rt.saveSettings({ gateway, conversationModels: next });
+    }
     const res = await rt.start();
     setBusy(false);
     setOpen(false);
     /* "view" 是只读视图，不是切换成功 —— 不能当成 truthy 报假绿 */
-    notify(res === true ? `已切换到 ${m.name || m.model}`
+    notify(res === true ? `已${scope === "session" ? "在此会话" : "全局"}切换到 ${m.name || m.model}`
       : res === "view" ? "另一条会话还在执行，新 Key 已生效，模型稍后重建" : `切换失败：${rt.error}`);
+  };
+
+  const restoreGlobal = async () => {
+    if (!pinned || !convId) return;
+    setBusy(true);
+    const next = { ...(rt.settings?.conversationModels ?? {}) };
+    delete next[convId];
+    await rt.saveSettings({ conversationModels: next });
+    const res = await rt.start();
+    setBusy(false);
+    setOpen(false);
+    notify(res === true ? "此会话已恢复全局默认模型" : `恢复失败：${rt.error}`);
   };
 
   const saveChain = async (next: Array<{ providerId: string; model: string }>) => {
@@ -125,11 +199,29 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
       {open && (
         <>
           <div className="model-backdrop" onClick={() => setOpen(false)} />
-          <div className="model-menu" onClick={(e) => e.stopPropagation()}>
+          <div className="model-menu" ref={menuRef} style={maxH ? { maxHeight: maxH } : undefined} onClick={(e) => e.stopPropagation()}>
             <div className="model-menu-head">
               <b>模型</b>
               <button className="icon-button" onClick={() => setOpen(false)}><X size={13} /></button>
             </div>
+
+            <div className="model-menu-scroll">
+            <div className="mf-row model-scope" style={{ padding: "0 4px 6px" }}>
+              <label>作用范围</label>
+              <div className="mf-api">
+                <button type="button" className={scope === "session" ? "on" : ""}
+                  title="只改当前会话，其他会话不受影响"
+                  onClick={() => setScope("session")}>仅此会话</button>
+                <button type="button" className={scope === "global" ? "on" : ""}
+                  title="改全局默认，并解除当前会话的单独设置"
+                  onClick={() => setScope("global")}>全部会话</button>
+              </div>
+            </div>
+            {pinned && (
+              <p className="model-fallback-hint" style={{ padding: "0 4px 6px" }}>
+                本会话已单独指定模型；点「恢复全局默认」可让它跟随全局设置。
+              </p>
+            )}
 
             <div className="model-list">
               {models.length === 0 && (
@@ -206,6 +298,8 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
               </div>
             )}
 
+            </div>
+
             {addOpen ? (
               <div className="model-form">
                 <div className="mf-row">
@@ -251,6 +345,7 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
               </div>
             ) : (
               <div className="model-menu-foot">
+                {pinned && <button onClick={() => void restoreGlobal()} disabled={busy}>恢复全局默认</button>}
                 <button onClick={() => setAddOpen(true)}><Plus size={13} /> 自定义配置</button>
                 <button onClick={() => { setOpen(false); onOpenSettings(); }}>
                   <Settings2 size={13} /> 更多设置
