@@ -188,8 +188,43 @@ process.on("uncaughtException", (err) => {
   }
 });
 
+/**
+ * 桌面「聆析 App」启动时对齐源码目录的产物。
+ *
+ * 这个 .app 的 Resources/app 是仓库产物的拷贝，不是链接。
+ * 只在仓库里 build，双击打开的仍是上次拷进去的旧代码。
+ * 这里在加载主进程之前，把仓库的 dist2 / dist-electron 换进来。
+ *
+ * 只对桌面这份开发包生效：正式包的代码在 app.asar 里，
+ * __dirname 含 app.asar，写不进去，直接跳过。
+ * 仓库不在、或产物还没编出来，也跳过，继续用包里现有的。
+ */
+function syncFromRepo() {
+  if (__dirname.includes("app.asar")) return;
+  const repo = process.env.CORTEX_REPO || path.join(require("os").homedir(), "Desktop", "cortex");
+  const appRoot = path.join(__dirname, "..");
+  for (const name of ["dist2", "dist-electron"]) {
+    const src = path.join(repo, name);
+    const dst = path.join(appRoot, name);
+    if (!fs.existsSync(path.join(src, name === "dist2" ? "index.html" : "main.js"))) continue;
+    if (path.resolve(src) === path.resolve(dst)) continue;
+    const staging = `${dst}.incoming`;
+    fs.rmSync(staging, { recursive: true, force: true });
+    fs.cpSync(src, staging, { recursive: true });
+    fs.rmSync(dst, { recursive: true, force: true });
+    fs.renameSync(staging, dst);
+    console.log(`[cerebro] 已从源码目录换入 ${name}`);
+  }
+}
+
 app.whenReady().then(async () => {
   try {
+    try {
+      syncFromRepo();
+    } catch (e) {
+      /* 对齐失败不该让窗口打不开。包里还有上一份能跑的产物。 */
+      console.error(`[cerebro] 对齐源码目录失败，继续用包里的产物：${e?.message || e}`);
+    }
     /**
      * 编译产物在 dist-electron/，bootstrap.cjs 在 electron/。
      *
