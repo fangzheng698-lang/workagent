@@ -65,8 +65,18 @@ function inline(text: string, key: string): React.ReactNode {
     } else {
       const mm = /\[([^\]]+)\]\(([^)]+)\)/.exec(tok);
       if (mm) {
+        /**
+         * 安全修复（首次安全审计 M2）：轻量渲染是富渲染加载完成前的首帧、
+         * 以及 react-markdown 加载失败时的降级路径，同样渲染模型输出。
+         * 这里曾把 mm[2] 原样塞进 href，模型输出的 `[x](javascript:...)` 首帧可点 ——
+         * 而门禁只断言了富渲染器的 urlTransform，这条路径是盲区。
+         * 走同一份白名单：危险协议返回空串时降级成不可点文字，信息保留。
+         */
+        const href = safeUrlTransform(mm[2]);
         out.push(
-          <a key={k} href={mm[2]} target="_blank" rel="noreferrer noopener">{mm[1]}</a>,
+          href
+            ? <a key={k} href={href} target="_blank" rel="noreferrer noopener">{mm[1]}</a>
+            : <span key={k}>{mm[1]}</span>,
         );
       }
     }

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell, screen, session, utilityProcess, WebContentsView, type UtilityProcess } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, shell, screen, session, utilityProcess, WebContentsView, safeStorage, type UtilityProcess } from "electron";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import * as path from "node:path";
 import * as fs from "node:fs";
@@ -656,6 +656,20 @@ let settingsWindow: BrowserWindow | null = null;
 let settings: Settings = DEFAULT_SETTINGS;
 
 /**
+ * 安全加固（首次安全审计 M1）：IPC 调用必须来自本应用自己的窗口。
+ *
+ * `BrowserWindow.fromWebContents(e.sender)` 为 null 的调用方不是 BrowserWindow ——
+ * 典型是内嵌浏览器的 WebContentsView（加载任意网页）、或 utilityProcess 代理。
+ * 这些进程绝不能调用审批 / shell / 凭据写入这类高危 handler。
+ * 注意：这一层挡的是"跨进程越权"，挡不住已被 XSS 攻陷的本应用窗口 ——
+ * 后者由审批 nonce 那层负责抬高门槛，二者叠加。
+ */
+function isAppWindowSender(e: Electron.IpcMainInvokeEvent): boolean {
+  const w = BrowserWindow.fromWebContents(e.sender);
+  return Boolean(w && !w.isDestroyed());
+}
+
+/**
  * 会话身份。profile 语义（electron/core/profile.ts）：
  *
  *   · personal（默认）—— 无 CEREBRO_TENANT_ID 时 tenantId 为空串，
@@ -701,14 +715,31 @@ function settingsDir(): string {
   return dir || base;
 }
 
+/**
+ * 安全修复（首次安全审计 M5）：网关 apiKey 用系统钥匙串加密后落盘。
+ * safeStorage 不可用时返回 null —— 此时 settings-store 落明文，UI 的
+ * credentialStoreSecure 会如实显示"未接入系统钥匙串"，不假装有保护。
+ */
+function settingsCipher(): import("./core/settings-store.js").SettingsCipher | undefined {
+  try {
+    if (!safeStorage.isEncryptionAvailable()) return undefined;
+    return {
+      encrypt: (plain) => safeStorage.encryptString(plain).toString("base64"),
+      decrypt: (blob) => safeStorage.decryptString(Buffer.from(blob, "base64")),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 /** 读设置（每账户）。 */
 function readSettings(): Settings {
-  return loadSettings(settingsDir());
+  return loadSettings(settingsDir(), settingsCipher());
 }
 
 /** 写设置（每账户）。所有落盘调用都应该走这里，不要再直接 saveSettings(getPath)。 */
 function writeSettings(next: Settings): Settings {
-  return saveSettings(settingsDir(), next);
+  return saveSettings(settingsDir(), next, settingsCipher());
 }
 
 /**
@@ -1166,7 +1197,7 @@ function createWindow() {
    * 渲染层诊断（2026-11-12 白屏排查）：窗口 show 了但用户看是白的，
    * 上一版诊断只到窗口生命周期就断了 —— 是「页面没加载」「加载了但
    * JS 崩了」还是「渲染进程死过」完全分不出来。三件事都落到同一份
-   * /tmp/cortex-window.log：
+   * 诊断日志（按 userData 派生的私有路径，见 appendFile）：
    *   · console-message —— renderer 的 console.error / 未捕获异常
    *   · did-fail-load   —— 页面/资源加载失败（含 file:// 缺文件）
    *   · render-process-gone —— 渲染进程死亡（已有，这里补齐 reason 细节）
@@ -1198,10 +1229,18 @@ function createWindow() {
   });
 }
 
-/** 追加写诊断日志（失败也不能影响启动）。 */
+/**
+ * 追加写诊断日志（失败也不能影响启动）。
+ *
+ * 安全加固 L2：从固定的 `/tmp/cortex-window.log` 改为按 userData 派生的
+ * 私有文件 —— 固定路径在多用户/多实例机器上会串写，且任何本地进程都能
+ * 预判并注入伪造行。哈希让每个账户/实例有自己的日志，权限收紧到 0600。
+ */
 function appendFile(line: string): void {
   try {
-    fs.appendFileSync("/tmp/cortex-window.log", `${new Date().toISOString()} ${line}`);
+    const key = crypto.createHash("sha256").update(app.getPath("userData")).digest("hex").slice(0, 12);
+    const p = path.join(os.tmpdir(), `cortex-window-${key}.log`);
+    fs.appendFileSync(p, `${new Date().toISOString()} ${line}`, { mode: 0o600 });
   } catch {
     /* 诊断不能反过来搞坏启动 */
   }
@@ -1615,8 +1654,38 @@ app.whenReady().then(async () => {
     return r.canceled ? null : r.filePaths[0] ?? null;
   });
 
+  /**
+   * 用系统默认程序打开路径。
+   *
+   * 安全修复（首次安全审计 M4）：此前把渲染层传入的任意字符串直接交给
+   * shell.openPath —— 一个被 XSS 攻陷的 Renderer 可以打开 `file://` 页面、
+   * `.app` / `.command` 等可执行项，或任意系统路径。
+   *
+   * 现在限制到可信范围：会话工作区内、userData 内、或本会话已登记过的外部文件
+   * （与 readFile/preview-bytes 同口径）。URL 只允许 http(s)，且交给 shell.openExternal
+   * 走系统浏览器，绝不 openPath 一个任意 scheme。
+   */
   ipcMain.handle("shell:open-path", async (_e, target: string) => {
-    await shell.openPath(target);
+    const raw = String(target ?? "").trim();
+    if (!raw) return;
+    /* http(s) 链接走系统浏览器；其它 scheme（file:/javascript:/data: 等）一律拒绝 */
+    if (/^https?:\/\//i.test(raw)) {
+      await shell.openExternal(raw);
+      return;
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return; // 任何其它带 scheme 的输入都拒绝
+    const abs = path.resolve(raw);
+    const workspace = runtime?.workspace ? path.resolve(runtime.workspace) : "";
+    const userData = path.resolve(app.getPath("userData"));
+    const inside = (root: string) => Boolean(root) && (abs === root || abs.startsWith(root + path.sep));
+    let allowed = inside(workspace) || inside(userData);
+    if (!allowed && runtime) {
+      /* 本会话打开过/项目关联的外部文件：与预览同一判据 */
+      const gate = await runtime.call<{ ok: boolean; error?: string }>("readFile", abs);
+      allowed = gate.ok || (gate.error ?? "").includes("二进制");
+    }
+    if (!allowed) return; // 静默拒绝，与旧版 void 行为一致，不给 Renderer 额外探测面
+    await shell.openPath(abs);
   });
 
   /** 在访达中选中这个文件。目录则直接打开。 */
@@ -1938,11 +2007,24 @@ app.whenReady().then(async () => {
     const workspace = runtime?.workspace ? path.resolve(runtime.workspace) : "";
     const inWorkspace = Boolean(workspace) && (abs === workspace || abs.startsWith(workspace + path.sep));
     /**
-     * 用户从对话产物、桌面、访达点开的文件经常在工作区外。
-     * 只读预览放行本机已存在的普通文件；写入仍走原来的路径守卫。
+     * 安全修复（首次安全审计 M3）：工作区外的文件**不能**凭"本机存在"就放行。
+     *
+     * 此前 `userOpened = 存在 && 是普通文件`，等于把整个磁盘都交给渲染层读 ——
+     * 只要 Renderer 被 XSS 攻陷，就能读 `~/.ssh/id_rsa`、`~/.aws/credentials`
+     * 再经 IPC 回传。但这些文件并没有"本会话打开过"，不是合法预览目标。
+     *
+     * 现在改成与 `file-read` / `doc-preview` 同一口径：外部文件必须先经
+     * runtime.readFile 的路径守卫（previewLinkedFile = 本会话打开过或项目关联的目录）
+     * 放行。readFile 读的是文本，二进制会被拒 —— 沿用 doc-preview 的判据：
+     * 错误里出现"二进制"说明路径守卫已放行，只是正文读不了，分页/字节预览正要这类文件。
      */
-    const userOpened = !inCache && !inWorkspace && fs.existsSync(abs) && fs.statSync(abs).isFile();
-    if (!inCache && !inWorkspace && !userOpened) return { ok: false as const, error: "path outside preview scope" };
+    let linkedOutside = false;
+    if (!inCache && !inWorkspace) {
+      if (!runtime) return { ok: false as const, error: "path outside preview scope" };
+      const gate = await runtime.call<{ ok: boolean; error?: string }>("readFile", abs);
+      linkedOutside = gate.ok || (gate.error ?? "").includes("二进制");
+      if (!linkedOutside) return { ok: false as const, error: "path outside preview scope" };
+    }
     try {
       const stat = await fs.promises.stat(abs);
       if (!stat.isFile()) return { ok: false as const, error: "not a file" };
@@ -2145,7 +2227,8 @@ app.whenReady().then(async () => {
   ipcMain.handle("cerebro:settings", () => settings);
 
   /** 保存设置。UI 开关（侧栏/面板/紧凑）与智能体预设都落这里。 */
-  ipcMain.handle("cerebro:settings:save", async (_e, patch: Partial<Settings>) => {
+  ipcMain.handle("cerebro:settings:save", async (e, patch: Partial<Settings>) => {
+    if (!isAppWindowSender(e)) return DEFAULT_SETTINGS;
     settings = writeSettings({ ...settings, ...patch });
     /* 账户在场时租户落点由账户决定，settings.tenantId 不得反写（ADR-0016 §2.1） */
     if (!activeAccount && patch.tenantId) identity.tenantId = patch.tenantId;
@@ -3654,7 +3737,8 @@ app.whenReady().then(async () => {
     return { ok: true as const };
   });
 
-  ipcMain.handle("cerebro:shell", async (_e, command: string, opts?: { noEscalate?: boolean }) => {
+  ipcMain.handle("cerebro:shell", async (e, command: string, opts?: { noEscalate?: boolean }) => {
+    if (!isAppWindowSender(e)) return { ok: false as const, error: "调用来源不被信任" };
     try {
       /**
        * `opts` 只透传 `noEscalate`，不透传整个对象。
@@ -3677,7 +3761,8 @@ app.whenReady().then(async () => {
    * 与 `cerebro:shell` 的区别只有一个：**不等待**。`!` 前缀默认仍走同步
    * （用户敲 `!ls` 期待立刻看到结果），只有明确的"后台"意图才走这里。
    */
-  ipcMain.handle("cerebro:bg-start", async (_e, command: string) => {
+  ipcMain.handle("cerebro:bg-start", async (e, command: string) => {
+    if (!isAppWindowSender(e)) return { ok: false as const, error: "调用来源不被信任" };
     try {
       const r = await runtime?.call<{ ok: boolean; error?: string; task?: unknown }>("startBackgroundTask", command);
       if (!r) return { ok: false as const, error: "Pi Runtime 未启动" };
@@ -3823,7 +3908,9 @@ app.whenReady().then(async () => {
    * 返回 false 表示该 id 已失效（超时、或用户重复点击）——
    * 让 UI 能区分"决定了"和"点晚了"，而不是静默吞掉。
    */
-  ipcMain.handle("cerebro:approve", async (_e, id: string, decision: "allow" | "always" | "deny", conversationId?: string) => {
+  ipcMain.handle("cerebro:approve", async (e, id: string, decision: "allow" | "always" | "deny", conversationId?: string) => {
+    /* 安全加固 M1：审批决定只能来自本应用窗口，内嵌网页/utilityProcess 不得调用 */
+    if (!isAppWindowSender(e)) return { ok: false, error: "调用来源不被信任" };
     /*
      * 点审批卡的瞬间可能正处在新建会话的 init 窗口期（runtime 为 null）。
      * 不等就直接回 false，界面表现为「点了允许没反应」，卡还挂着。
@@ -3998,7 +4085,7 @@ app.whenReady().then(async () => {
   });
 
   /** 安装 MCP 服务器（含 npx 预热、真实握手探活、写 mcp.json）。 */
-  ipcMain.handle("cerebro:mcp:install", async (_e, req: {
+  ipcMain.handle("cerebro:mcp:install", async (e, req: {
     name: string;
     source: "npx" | "script";
     packageSpec?: string;
@@ -4010,6 +4097,7 @@ app.whenReady().then(async () => {
     skipDryRun?: boolean;
     trust?: "partial" | "full";
   }) => {
+    if (!isAppWindowSender(e)) return { ok: false, error: "调用来源不被信任" };
     try {
       return await runtime?.call("installMcpServer", req) ?? { ok: false, error: "运行时未启动" };
     } catch (e) {
@@ -4054,7 +4142,8 @@ app.whenReady().then(async () => {
   ipcMain.handle("cerebro:secrets", async (_e, owner?: string) => await runtime?.call("listToolSecrets",owner) ?? []);
 
   /** 写/删一个工具凭据。 */
-  ipcMain.handle("cerebro:secrets:set", async (_e, p: { owner: string; key: string; value: string }) => {
+  ipcMain.handle("cerebro:secrets:set", async (e, p: { owner: string; key: string; value: string }) => {
+    if (!isAppWindowSender(e)) return { ok: false, error: "调用来源不被信任" };
     try {
       return await runtime?.call("setToolSecret",p) ?? { ok: false, error: "运行时未启动" };
     } catch (e) {
@@ -4066,11 +4155,12 @@ app.whenReady().then(async () => {
   ipcMain.handle("cerebro:secrets:secure", async () => await runtime?.call("credentialStoreSecure") ?? false);
 
   /** 安装技能（三种来源同一套审查）。 */
-  ipcMain.handle("cerebro:skill:install", async (_e, req: {
+  ipcMain.handle("cerebro:skill:install", async (e, req: {
     source: "generated" | "directory" | "git"; name: string;
     markdown?: string; directory?: string; repoUrl?: string; relPath?: string;
     confirmed?: boolean; trust?: "partial" | "full";
   }) => {
+    if (!isAppWindowSender(e)) return { ok: false, error: "调用来源不被信任" };
     try {
       return await runtime?.call("installSkillFrom", req) ?? { ok: false, error: "运行时未启动" };
     } catch (e) {

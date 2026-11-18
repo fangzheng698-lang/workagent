@@ -1,6 +1,14 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 /**
+ * 安全加固 L1：e2e 后门方法只在测试环境挂载。
+ * 生产环境不暴露这些能伪造审批/注入消息/崩溃宿主的入口 —— 主进程虽有
+ * CEREBRO_E2E 二次校验，但 preload 层也收紧，减少攻击面枚举。
+ * （preload 编译成 CJS，可安全读 process.env；见 AGENTS.md §2）
+ */
+const IS_E2E = process.env.CEREBRO_E2E === "1";
+
+/**
  * Renderer 能看到的**全部**能力。
  *
  * 这里刻意只有窄接口：发 prompt、中止、压缩、读事件、查快照。
@@ -354,26 +362,28 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   /** 当前待审批列表。 */
   pendingApprovals: (conversationId?: string) => ipcRenderer.invoke("cerebro:pending-approvals", conversationId),
-  /** 测试环境才可用：弹出审批卡但不执行。带会话 id 时打到那条，不要求正在看。 */
-  e2eHoldApproval: (command: string, conversationId?: string) => ipcRenderer.invoke("cerebro:e2e-hold-approval", command, conversationId),
-  /** 测试环境才可用：先审批，允许后才写标记文件。带会话 id 时打到那条。 */
-  e2eHoldExec: (command: string, conversationId?: string) => ipcRenderer.invoke("cerebro:e2e-hold-exec", command, conversationId),
-  /** 测试环境才可用：走真实审批卡，等点击后再回判定与授权计数。 */
-  e2eGateAwait: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate-await", req),
-  /** 测试环境才可用：把当前 runtime 标成真在跑（验证 Script aborted 保护）。 */
-  e2eHoldExecution: (on: boolean) => ipcRenderer.invoke("cerebro:e2e-hold-execution", on),
-  /** 测试环境才可用：追加用户消息，不发给模型。给压缩门禁补估算体量。 */
-  e2eAppendUser: (text: string) => ipcRenderer.invoke("cerebro:e2e-append-user", text),
-  e2eHostCount: () => ipcRenderer.invoke("cerebro:e2e-host-count"),
-  e2eCrashHost: () => ipcRenderer.invoke("cerebro:e2e-crash-host"),
-  /** 测试环境才可用：把技能挂到当前专家，并通知专家页。 */
-  e2eBindSkill: (name: string) => ipcRenderer.invoke("cerebro:e2e-bind-skill", name),
-  e2eSeedSkillDraft: (input: {
-    task: string;
-    steps: string[];
-    priorSuccesses: number;
-    corrected: boolean;
-  }) => ipcRenderer.invoke("cerebro:e2e-seed-skill-draft", input),
+  ...(IS_E2E ? {
+    /** 测试环境才可用：弹出审批卡但不执行。带会话 id 时打到那条，不要求正在看。 */
+    e2eHoldApproval: (command: string, conversationId?: string) => ipcRenderer.invoke("cerebro:e2e-hold-approval", command, conversationId),
+    /** 测试环境才可用：先审批，允许后才写标记文件。带会话 id 时打到那条。 */
+    e2eHoldExec: (command: string, conversationId?: string) => ipcRenderer.invoke("cerebro:e2e-hold-exec", command, conversationId),
+    /** 测试环境才可用：走真实审批卡，等点击后再回判定与授权计数。 */
+    e2eGateAwait: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate-await", req),
+    /** 测试环境才可用：把当前 runtime 标成真在跑（验证 Script aborted 保护）。 */
+    e2eHoldExecution: (on: boolean) => ipcRenderer.invoke("cerebro:e2e-hold-execution", on),
+    /** 测试环境才可用：追加用户消息，不发给模型。给压缩门禁补估算体量。 */
+    e2eAppendUser: (text: string) => ipcRenderer.invoke("cerebro:e2e-append-user", text),
+    e2eHostCount: () => ipcRenderer.invoke("cerebro:e2e-host-count"),
+    e2eCrashHost: () => ipcRenderer.invoke("cerebro:e2e-crash-host"),
+    /** 测试环境才可用：把技能挂到当前专家，并通知专家页。 */
+    e2eBindSkill: (name: string) => ipcRenderer.invoke("cerebro:e2e-bind-skill", name),
+    e2eSeedSkillDraft: (input: {
+      task: string;
+      steps: string[];
+      priorSuccesses: number;
+      corrected: boolean;
+    }) => ipcRenderer.invoke("cerebro:e2e-seed-skill-draft", input),
+  } : {}),
 
   /* 后台任务：长命令不阻塞对话，左下角胶囊显示运行中数量。 */
   bgStart: (command: string) => ipcRenderer.invoke("cerebro:bg-start", command),
@@ -393,9 +403,11 @@ contextBridge.exposeInMainWorld("cerebro", {
   checkpoints: () => ipcRenderer.invoke("cerebro:checkpoints"),
   rewind: (req: { entryId: string; scope: "both" | "code" | "conversation"; codeId?: string }) =>
     ipcRenderer.invoke("cerebro:rewind", req),
-  /** 门禁专用入口（非 CEREBRO_E2E 环境下主进程会直接拒绝）。 */
-  e2eCheckpoint: (req: { prompt: string; writes: Array<{ tool: string; path: string; content?: string }> }) =>
-    ipcRenderer.invoke("cerebro:e2e-checkpoint", req),
+  ...(IS_E2E ? {
+    /** 门禁专用入口（非 CEREBRO_E2E 环境下主进程会直接拒绝）。 */
+    e2eCheckpoint: (req: { prompt: string; writes: Array<{ tool: string; path: string; content?: string }> }) =>
+      ipcRenderer.invoke("cerebro:e2e-checkpoint", req),
+  } : {}),
 
   /** 规则级审批：重载规则文件（用户改完规则后热更）。 */
   reloadRules: () => ipcRenderer.invoke("cerebro:reload-rules"),
@@ -407,10 +419,12 @@ contextBridge.exposeInMainWorld("cerebro", {
   hooksInfo: () => ipcRenderer.invoke("cerebro:hooks-info"),
   pluginsList: () => ipcRenderer.invoke("cerebro:plugins:list"),
   setPluginHooks: (id: string, enabled: boolean) => ipcRenderer.invoke("cerebro:plugins:set-hooks", id, enabled),
-  /** 门禁专用：用真实判定链路问一次"会不会被拦"。 */
-  e2eGate: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate", req),
-  /** 门禁专用：跑 task 工具的参数校验与形态判定（不真的派子代理）。 */
-  e2eTaskShape: (req: { goal: string }) => ipcRenderer.invoke("cerebro:e2e-task-shape", req),
+  ...(IS_E2E ? {
+    /** 门禁专用：用真实判定链路问一次"会不会被拦"。 */
+    e2eGate: (req: { tool: string; args: unknown }) => ipcRenderer.invoke("cerebro:e2e-gate", req),
+    /** 门禁专用：跑 task 工具的参数校验与形态判定（不真的派子代理）。 */
+    e2eTaskShape: (req: { goal: string }) => ipcRenderer.invoke("cerebro:e2e-task-shape", req),
+  } : {}),
 
   /** MCP 服务器清单。 */
   mcpServers: () => ipcRenderer.invoke("cerebro:mcp"),
