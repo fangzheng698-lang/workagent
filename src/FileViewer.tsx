@@ -17,9 +17,9 @@
  * 超过 512KB / 工作区外的文件由主进程拒绝，这里把拒绝翻成人话。
  */
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AppWindow, ExternalLink, FolderOpen, Pencil, RefreshCw, Save, X } from "lucide-react";
-import { fileUrl, isAudio, previewError, previewKind, rendersInline, unsupported, type PreviewKind } from "./file-preview";
+import { isAudio, previewError, previewKind, previewMime, rendersInline, unsupported, type PreviewKind } from "./file-preview";
 import { MessageBody } from "./Markdown";
 
 export interface FileViewerData {
@@ -51,6 +51,11 @@ export function FileViewer({
   const [page, setPage] = useState(0);
   /** 分页图默认按栏宽，点「整页」后按原始宽度横滚。 */
   const [fit, setFit] = useState<"width" | "page">("width");
+  /**
+   * 沙箱窗口读不了应用目录外的 file://。分页图、图片、音视频、HTML
+   * 都经主进程读字节，再变成 blob URL 交给栏内标签。
+   */
+  const [mediaUrl, setMediaUrl] = useState("");
   /** 只在纯文本时给编辑入口：HTML/图片/二进制在这里改没有意义。 */
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -67,6 +72,7 @@ export function FileViewer({
     setResolved("");
     setPages([]);
     setPage(0);
+    setMediaUrl("");
     /* 换文件时退出编辑态，避免把 A 的草稿存进 B。 */
     setEditing(false);
     setDraft("");
@@ -158,10 +164,36 @@ export function FileViewer({
     if (dirty && !window.confirm("有未保存的改动，确定丢弃？")) return;
     action();
   };
-  const src = resolved && inline && kind !== "text" && kind !== "markdown" && !error
-    ? `${fileUrl(resolved)}${tick ? `?t=${tick}` : ""}`
-    : "";
-  const pageSrc = pages[page] ? fileUrl(pages[page]) : "";
+  const needsBytes = Boolean(resolved) && !error && inline && kind !== "text" && kind !== "markdown";
+  const byteTarget = resolved;
+  useEffect(() => {
+    if (!needsBytes || !byteTarget) {
+      setMediaUrl("");
+      return;
+    }
+    let stop = false;
+    let url = "";
+    setMediaUrl("");
+    void window.cerebro?.readPreviewBytes?.(byteTarget).then((r) => {
+      if (stop) return;
+      if (!r?.ok || !r.data) {
+        setError(r?.error || unsupported(kind));
+        return;
+      }
+      const bytes = r.data instanceof Uint8Array ? r.data : new Uint8Array(r.data);
+      const mime = r.mime || previewMime(byteTarget);
+      const typed = mime.startsWith("text/") && !/charset=/i.test(mime) ? `${mime};charset=utf-8` : mime;
+      url = URL.createObjectURL(new Blob([bytes], { type: typed }));
+      setMediaUrl(url);
+    }).catch((e) => {
+      if (!stop) setError(previewError((e as Error).message, kind));
+    });
+    return () => {
+      stop = true;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [needsBytes, byteTarget, kind, tick]);
+  const src = mediaUrl;
   const openExternal = () => { if (file.path) void window.cerebro?.openPath(file.path); };
   const reveal = () => {
     const target = file.path || shown;
@@ -184,8 +216,6 @@ export function FileViewer({
               <button type="button" title="上一页" disabled={page <= 0} onClick={() => setPage((n) => Math.max(0, n - 1))}>‹</button>
               <em>{page + 1} / {pages.length}</em>
               <button type="button" title="下一页" disabled={page >= pages.length - 1} onClick={() => setPage((n) => Math.min(pages.length - 1, n + 1))}>›</button>
-              <button type="button" className={fit === "width" ? "on" : ""} onClick={() => setFit("width")}>宽度</button>
-              <button type="button" className={fit === "page" ? "on" : ""} onClick={() => setFit("page")}>整页</button>
             </span>
           </span>
         )}
@@ -220,13 +250,9 @@ export function FileViewer({
           <FolderOpen size={14} />
         </button>
         {pages.length > 0 && (
-          <span className="fv-pages">
-            <button type="button" className="icon-button" title="上一页" disabled={page <= 0} onClick={() => setPage((n) => Math.max(0, n - 1))}>‹</button>
-            <em>{page + 1} / {pages.length}</em>
-            <button type="button" className="icon-button" title="下一页" disabled={page >= pages.length - 1} onClick={() => setPage((n) => Math.min(pages.length - 1, n + 1))}>›</button>
-            <button type="button" className="fv-fit" onClick={() => setFit((v) => v === "width" ? "page" : "width")}>
-              {fit === "width" ? "宽度" : "整页"}
-            </button>
+          <span className="fv-pages fv-fit-group">
+            <button type="button" className={fit === "width" ? "on" : ""} onClick={() => setFit("width")}>宽度</button>
+            <button type="button" className={fit === "page" ? "on" : ""} onClick={() => setFit("page")}>整页</button>
           </span>
         )}
         {onPopout && (
@@ -247,8 +273,12 @@ export function FileViewer({
       {saveMsg && <div className="fv-save-msg">{saveMsg}</div>}
 
       <div className="fv-body">
-        {pageSrc ? (
-          <img className={`fv-page${fit === "page" ? " page" : ""}`} src={pageSrc} alt={`${name} 第 ${page + 1} 页`} />
+        {pages.length > 0 ? (
+          <div className="fv-deck">
+            {pages.map((p, i) => (
+              <PageSlide key={p} path={p} name={name} index={i} active={i === page} fit={fit} />
+            ))}
+          </div>
         ) : kind === "markdown" && text !== null && !error && !editing ? (
           <div className="fv-markdown"><MessageBody text={text} rich /></div>
         ) : inline && src ? (
@@ -376,6 +406,56 @@ function LineEditor({ value, onChange }: { value: string; onChange: (next: strin
   );
 }
 
+/**
+ * 一页幻灯片。自己读字节：父组件只负责翻页和滚动定位，
+ * 不把 file:// 塞进 img —— 沙箱窗口读不了缓存目录。
+ */
+function PageSlide({
+  path, name, index, active, fit,
+}: {
+  path: string;
+  name: string;
+  index: number;
+  active: boolean;
+  fit: "width" | "page";
+}) {
+  const ref = useRef<HTMLElement | null>(null);
+  const [src, setSrc] = useState("");
+  useEffect(() => {
+    let stop = false;
+    let url = "";
+    void window.cerebro?.readPreviewBytes?.(path).then((r) => {
+      if (stop || !r?.ok || !r.data) return;
+      const bytes = r.data instanceof Uint8Array ? r.data : new Uint8Array(r.data);
+      url = URL.createObjectURL(new Blob([bytes], { type: r.mime || previewMime(path) }));
+      if (!stop) setSrc(url);
+    });
+    return () => {
+      stop = true;
+      if (url) URL.revokeObjectURL(url);
+    };
+  }, [path]);
+  useEffect(() => {
+    const el = ref.current;
+    const scroller = el?.closest(".fv-body");
+    if (!active || !el || !scroller) return;
+    const top = el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+    scroller.scrollTo({ top: Math.max(0, top - 12), behavior: "smooth" });
+  }, [active, src]);
+  return (
+    <figure
+      className={`fv-slide${active ? " on" : ""}`}
+      ref={(el) => { ref.current = el; }}
+    >
+      {src ? (
+        <img className={`fv-page${fit === "page" ? " page" : ""}`} src={src} alt={`${name} 第 ${index + 1} 页`} />
+      ) : (
+        <p className="muted-text fv-msg">正在载入第 {index + 1} 页…</p>
+      )}
+    </figure>
+  );
+}
+
 function Rendered({ kind, src, name, audio }: { kind: PreviewKind; src: string; name: string; audio?: boolean }) {
   if (kind === "image") return <img className="fv-image" src={src} alt={name} />;
   if (kind === "media") {
@@ -388,7 +468,11 @@ function Rendered({ kind, src, name, audio }: { kind: PreviewKind; src: string; 
       className="fv-frame"
       src={src}
       title={name}
-      sandbox="allow-forms allow-scripts allow-same-origin"
+      /*
+       * blob: 页面和栏不是同源。allow-same-origin 会让它变成独立源，
+       * 父页面读不到正文，验收只能看到一个空框。预览不需要脚本。
+       */
+      sandbox=""
     />
   );
 }

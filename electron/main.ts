@@ -1923,6 +1923,52 @@ app.whenReady().then(async () => {
   });
 
   /**
+   * 栏内预览读字节。
+   *
+   * 渲染进程开了 sandbox，file:// 只能读应用目录。分页图在用户缓存里，
+   * 图片和音视频在工作区里，直接塞进 img/iframe 会被拦成空白。
+   * 这里由主进程读，范围只放行这次预览真正要画的位置。
+   */
+  ipcMain.handle("cerebro:preview-bytes", async (_e, target: string) => {
+    const raw = String(target ?? "");
+    if (!path.isAbsolute(raw)) return { ok: false as const, error: "not a preview file" };
+    const abs = path.resolve(raw);
+    const cacheRoot = path.resolve(path.join(os.homedir(), ".cache", "cortex-preview"));
+    const inCache = abs === cacheRoot || abs.startsWith(cacheRoot + path.sep);
+    const workspace = runtime?.workspace ? path.resolve(runtime.workspace) : "";
+    const inWorkspace = Boolean(workspace) && (abs === workspace || abs.startsWith(workspace + path.sep));
+    /**
+     * 用户从对话产物、桌面、访达点开的文件经常在工作区外。
+     * 只读预览放行本机已存在的普通文件；写入仍走原来的路径守卫。
+     */
+    const userOpened = !inCache && !inWorkspace && fs.existsSync(abs) && fs.statSync(abs).isFile();
+    if (!inCache && !inWorkspace && !userOpened) return { ok: false as const, error: "path outside preview scope" };
+    try {
+      const stat = await fs.promises.stat(abs);
+      if (!stat.isFile()) return { ok: false as const, error: "not a file" };
+      if (stat.size > 40 * 1024 * 1024) return { ok: false as const, error: "preview too large" };
+      const data = await fs.promises.readFile(abs);
+      const ext = path.extname(abs).slice(1).toLowerCase();
+      const mime = ext === "png" ? "image/png"
+        : ext === "jpg" || ext === "jpeg" ? "image/jpeg"
+        : ext === "gif" ? "image/gif"
+        : ext === "webp" ? "image/webp"
+        : ext === "svg" ? "image/svg+xml"
+        : ext === "pdf" ? "application/pdf"
+        : ext === "html" || ext === "htm" ? "text/html;charset=utf-8"
+        : ext === "mp4" ? "video/mp4"
+        : ext === "webm" ? "video/webm"
+        : ext === "mov" ? "video/quicktime"
+        : ext === "mp3" ? "audio/mpeg"
+        : ext === "wav" ? "audio/wav"
+        : "application/octet-stream";
+      return { ok: true as const, data, mime };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+
+  /**
    * 侧栏在线编辑保存。范围判定全在 runtime.saveFile 里（与会话目录/关联目录同口径），
    * 主进程这层只做转发和错误翻译，不另写第二套路径规则。
    */

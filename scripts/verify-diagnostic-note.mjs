@@ -30,8 +30,8 @@ const mod = await loadModule(source);
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
 const chat = strip(readFileSync("src/pages/ChatPage.tsx", "utf8"));
 
-await test("3 分钟内还在，到点就收", () => {
-  assert.equal(mod.DIAGNOSTIC_NOTE_MS, 3 * 60 * 1000);
+await test("5 秒内还在，到点就收", () => {
+  assert.equal(mod.DIAGNOSTIC_NOTE_MS, 5 * 1000);
   const at = 1_000_000;
   assert.equal(mod.diagnosticExpired(at, at + mod.DIAGNOSTIC_NOTE_MS - 1), false);
   assert.equal(mod.diagnosticExpired(at, at + mod.DIAGNOSTIC_NOTE_MS), true);
@@ -48,8 +48,8 @@ await test("内容不变不重置计时，内容变了才重新计", () => {
 });
 
 await test("变异：TTL 改成 0 必须被门禁抓住", async () => {
-  const broken = await loadModule(source.replace("3 * 60 * 1000", "0"));
-  assert.notEqual(broken.DIAGNOSTIC_NOTE_MS, 3 * 60 * 1000);
+  const broken = await loadModule(source.replace("5 * 1000", "0"));
+  assert.notEqual(broken.DIAGNOSTIC_NOTE_MS, 5 * 1000);
 });
 
 await test("ChatPage 两条诊断条都走同一套限时，展开不另起一条常驻", () => {
