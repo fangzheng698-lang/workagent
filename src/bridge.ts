@@ -443,7 +443,8 @@ export interface Settings {
     density?: "flat" | "command-first" | "fully-folded";
     /**
      * 执行中追加消息的方式：
-     * · `steer`（缺省）= 挂在当前轮，不另开一轮；这一批工具结束后再交给模型；
+     * · `steer`（缺省）= 挂在当前轮，不另开一轮；这一批工具结束后注入，
+     *   若那一轮已经收尾，主进程会接着开新一轮把它读进去；
      * · `queue` = 排队等本轮结束再自动发出，可逐条撤销。
      */
     steerMode?: "steer" | "queue";

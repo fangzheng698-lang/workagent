@@ -126,14 +126,28 @@ const wiring = [
   ["设置归一化保留 steerMode", "electron/core/settings-store.ts", /ui\.steerMode === "steer"/],
   ["渲染层消费 queue-update", "src/usePiRuntime.ts", /case "queue-update"/],
   ["渲染层只在确认送达后画用户气泡", "src/usePiRuntime.ts", /steerNote:/],
-  ["插话文案不再写成当前轮已送达", "src/usePiRuntime.ts", /补充说明 · 当前任务继续/],
+  ["插话气泡写明已续跑", "src/usePiRuntime.ts", /补充说明 · 已续跑/],
   ["工具未结束时插话先挂起", "electron/pi-runtime.ts", /heldSteers/],
+  /**
+   * 2026-11-18（task-1794961590385）：补充说明只在 agent_end 放行，
+   * 而 agent_end 之后可能还有重试 / 压缩续跑，那时这一轮已经空闲。
+   * 空闲调用 session.steer() 只进队列、不开新一轮 —— 补充交出去了却没人读，
+   * 界面还写着「工具结束后再交给模型」。放行必须走 prompt()，且挂在 settled。
+   */
+  /**
+   * 断言只看代码、不看注释：门禁会先剥注释，写在注释里的标记永远匹配不到。
+   * settled 分支里必须是「清 taskLive → 释放挂起补充」，agent_end 分支里
+   * 不能再有 releaseHeldSteers。
+   */
+  ["补充说明在 settled 才放行", "electron/pi-runtime.ts", /this\.taskLive = false;[\s\S]{0,400}releaseHeldSteers\(\)/],
+  ["放行走 prompt 而不是空闲 steer", "electron/pi-runtime.ts", /await this\.prompt\(text\)/],
+  ["agent_end 不再提前放行", "electron/pi-runtime.ts", /this\.emit\(\{ type: "turn-end" \}\);[\s\S]{0,200}writeActivity/],
   ["插话挂在当前轮而不是新开一轮", "src/turn-group.ts", /supplements/],
   ["ChatPage 插话先入可见队列", "src/pages/ChatPage.tsx", /enqueueSteer\(/],
   ["ChatPage 用快照收口状态", "src/pages/ChatPage.tsx", /reconcileSteerQueue\(/],
   ["ChatPage 自动出队排除插话项", "src/pages/ChatPage.tsx", /sendableCount\(queue\)/],
   ["ChatPage 停止走回填路径", "src/pages/ChatPage.tsx", /const stop = async/],
-  ["队列面板显示插话待送达", "src/pages/ChatPage.tsx", /条补充待注入/],
+  ["队列面板显示插话待送达", "src/pages/ChatPage.tsx", /条补充待送达/],
   ["设置页可切插话方式", "src/pages/SettingsPage.tsx", /steerMode:/],
   ["BlockView 独立块路径也带送达标记", "src/components.tsx", /steerNote/],
   /**
@@ -161,6 +175,15 @@ for (const [label, file, re] of wiring) {
 
 check("旧的一次性 toast 文案已下线", () => {
   assert.ok(!src("src/pages/ChatPage.tsx").includes('notify("已插入当前这一轮")'));
+});
+
+/**
+ * 这条是 2026-11-18 那次静默丢补充的镜像断言：主进程里不能再出现
+ * 「放行时调用 session.steer」—— 那是空闲 steer，不会开新一轮。
+ */
+check("放行路径不再调用空闲 session.steer", () => {
+  const rt = src("electron/pi-runtime.ts");
+  assert.ok(!/await session\.steer\(/.test(rt), "releaseHeldSteers 里又出现了空闲 steer");
 });
 
 check("撤回不再往消息流塞未送达红条", () => {

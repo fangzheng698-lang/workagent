@@ -1116,6 +1116,14 @@ export function usePiRuntime(opts: {
             resolved: e.resolved,
           });
           if (e.resolved.length > 0) {
+            /**
+             * 送达 = 已经交给模型。主进程在 settled 之后用 prompt() 开新一轮，
+             * 所以这里要把状态拉回执行中，否则界面停在"已结束"，
+             * 用户看着补充发出去了，却连中止按钮都没有。
+             */
+            setStreaming(true);
+            setAborted(false);
+            turnSawEventRef.current = true;
             setBlocks((prev) => [
               ...closeOpenThinking(prev),
               ...e.resolved.map((r) => ({
@@ -1123,7 +1131,7 @@ export function usePiRuntime(opts: {
                 kind: "user" as const,
                 text: r.text,
                 at: Date.now(),
-                steerNote: r.outcome === "handled" ? "插话已由扩展处理" : "补充说明 · 当前任务继续，工具结束后再交给模型",
+                steerNote: r.outcome === "handled" ? "插话已由扩展处理" : "补充说明 · 已续跑，接着这一轮继续",
               })),
             ]);
           }
