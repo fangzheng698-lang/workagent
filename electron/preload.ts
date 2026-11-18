@@ -208,6 +208,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   fileRead: (p: string, opts?: { userPick?: boolean }): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }> =>
     ipcRenderer.invoke("cerebro:file-read", p, opts),
   docPreview: (p: string, opts?: { userPick?: boolean }) => ipcRenderer.invoke("cerebro:doc-preview", p, opts),
+  readPreviewBytes: (p: string) => ipcRenderer.invoke("cerebro:preview-bytes", p),
   fileSave: (payload: { path: string; content: string; expectedText?: string }): Promise<{ ok: boolean; path?: string; bytes?: number; error?: string }> =>
     ipcRenderer.invoke("cerebro:file-save", payload),
   schedulesList: () => ipcRenderer.invoke("schedules:list"),

@@ -15,9 +15,13 @@ const TEXT_EXT = new Set([
   "md", "markdown", "txt", "text", "log", "csv", "tsv", "json", "jsonl", "ndjson",
   "yaml", "yml", "toml", "ini", "cfg", "conf", "env", "xml", "svg",
   "js", "jsx", "mjs", "cjs", "ts", "tsx", "mts", "cts", "vue", "svelte",
-  "py", "pyi", "rb", "go", "rs", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp",
-  "cs", "php", "sh", "bash", "zsh", "fish", "ps1", "sql", "graphql", "gql",
+  "py", "pyi", "pyw", "rb", "go", "rs", "java", "kt", "kts", "swift", "c", "h", "cc", "cpp", "hpp",
+  "m", "mm", "cs", "php", "sh", "bash", "zsh", "fish", "ps1", "sql", "graphql", "gql",
   "css", "scss", "less", "html", "htm", "mmd", "mermaid",
+  "lua", "pl", "pm", "r", "scala", "sc", "clj", "cljs", "ex", "exs", "erl", "hrl",
+  "hs", "ml", "mli", "dart", "nim", "zig", "v", "fs", "fsx", "vb", "pas", "d",
+  "groovy", "gradle", "cmake", "makefile", "mk", "dockerfile", "tf", "hcl",
+  "proto", "thrift", "sol", "move", "hx", "elm", "rkt", "jl", "coffee", "litcoffee",
   "gitignore", "dockerignore", "editorconfig", "lock",
 ]);
 const MARKDOWN_EXT = new Set(["md", "markdown", "mdx"]);
@@ -106,7 +110,46 @@ export function unsupported(kind: PreviewKind): string {
  */
 export function fileUrl(absPath: string): string {
   if (/^https?:\/\//i.test(absPath)) return absPath;
+  if (absPath.startsWith("data:") || absPath.startsWith("blob:")) return absPath;
   const normalized = absPath.replace(/\\/g, "/");
   const prefixed = normalized.startsWith("/") ? normalized : `/${normalized}`;
   return `file://${encodeURI(prefixed).replace(/#/g, "%23").replace(/\?/g, "%3F")}`;
+}
+
+const PREVIEW_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  svg: "image/svg+xml",
+  ico: "image/x-icon",
+  avif: "image/avif",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  heic: "image/heic",
+  heif: "image/heif",
+  pdf: "application/pdf",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  flac: "audio/flac",
+  ogg: "audio/ogg",
+  opus: "audio/ogg",
+  oga: "audio/ogg",
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  mkv: "video/x-matroska",
+  m4v: "video/mp4",
+  avi: "video/x-msvideo",
+  ogv: "video/ogg",
+  html: "text/html;charset=utf-8",
+  htm: "text/html;charset=utf-8",
+};
+
+export function previewMime(path: string): string {
+  return PREVIEW_MIME[fileExt(path)] ?? "application/octet-stream";
 }

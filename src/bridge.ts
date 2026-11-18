@@ -1034,6 +1034,8 @@ export interface CerebroBridge {
   fileRead(p: string, opts?: { userPick?: boolean }): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }>;
   /** PDF / Office 转成分页 PNG。转换失败时 error 说明原因，不返回空页假装成功。 */
   docPreview(p: string, opts?: { userPick?: boolean }): Promise<{ ok: boolean; pages?: string[]; via?: string; error?: string }>;
+  /** 把栏内要画的本地文件读成字节。渲染进程沙箱读不了应用目录外的 file://。 */
+  readPreviewBytes(p: string): Promise<{ ok: boolean; data?: Uint8Array; mime?: string; error?: string }>;
   fileSave(payload: { path: string; content: string; expectedText?: string }): Promise<{ ok: boolean; path?: string; bytes?: number; error?: string }>;
   workspaceChanges(): Promise<{
     ok: boolean;
