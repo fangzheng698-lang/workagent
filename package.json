@@ -277,10 +277,6 @@
     ],
     "extraResources": [
       {
-        "from": ".env.local",
-        "to": ".env.local"
-      },
-      {
         "from": "resources/skills",
         "to": "skills"
       }

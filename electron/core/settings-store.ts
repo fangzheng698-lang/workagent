@@ -404,14 +404,44 @@ export const DEFAULT_SETTINGS: Settings = {
 const FILE = "cerebro-settings.json";
 
 /**
+ * 安全修复（首次安全审计 M5）：网关 apiKey 的落盘加密后端。
+ *
+ * 依赖注入而非直接 import electron —— settings-store 是纯逻辑模块，
+ * 要能脱离 Electron 单测。主进程传入基于 safeStorage 的实现，
+ * 测试不传则保持明文（测试环境无钥匙串）。
+ */
+export interface SettingsCipher {
+  encrypt(plain: string): string;
+  decrypt(blob: string): string;
+}
+
+const ENC_PREFIX = "enc:v1:";
+/** 密文标记：有 cipher 加密，无 cipher 或解密失败时保留原文不误伤。 */
+function sealKey(key: string, cipher?: SettingsCipher): string {
+  if (!key || !cipher || key.startsWith(ENC_PREFIX)) return key;
+  try { return ENC_PREFIX + cipher.encrypt(key); }
+  catch { return key; } // 加密不可用时不阻断保存，落盘仍是明文（UI 有降级提示）
+}
+function unsealKey(key: string, cipher?: SettingsCipher): string {
+  if (!key.startsWith(ENC_PREFIX) || !cipher) return key;
+  try { return cipher.decrypt(key.slice(ENC_PREFIX.length)); }
+  catch { return key; } // 解密失败保留标记值，不误清空用户配置
+}
+
+/**
  * 读设置。读不到/损坏就用默认值 —— 但**损坏要说出来**（stderr），
  * 不然用户改了半天发现没生效，却没有任何痕迹。
  */
-export function loadSettings(userData: string): Settings {
+export function loadSettings(userData: string, cipher?: SettingsCipher): Settings {
   const p = path.join(userData, FILE);
   if (!fs.existsSync(p)) return structuredClone(DEFAULT_SETTINGS);
   try {
     const raw = JSON.parse(fs.readFileSync(p, "utf-8")) as Partial<Settings>;
+    /* 解密后再 normalize：normalize 要求 apiKey 非空串，密文同样满足 */
+    if (raw.gateway && typeof raw.gateway === "object") {
+      const g = raw.gateway as Record<string, unknown>;
+      if (typeof g.apiKey === "string") g.apiKey = unsealKey(g.apiKey, cipher);
+    }
     return normalize(raw);
   } catch (e) {
     console.warn(`[cerebro] 设置文件损坏，已回默认：${p}（${(e as Error).message}）`);
@@ -420,12 +450,17 @@ export function loadSettings(userData: string): Settings {
 }
 
 /** 写设置。返回写回后的完整对象（调用方以返回值准，不靠自己拼）。 */
-export function saveSettings(userData: string, next: Settings): Settings {
+export function saveSettings(userData: string, next: Settings, cipher?: SettingsCipher): Settings {
   const normalized = normalize(next);
   const p = path.join(userData, FILE);
+  /** 落盘副本才加密，返回值保持明文给内存里的运行时用（runtime 要拿它注入 env） */
+  const forDisk = structuredClone(normalized);
+  if (forDisk.gateway?.apiKey) {
+    forDisk.gateway.apiKey = sealKey(forDisk.gateway.apiKey, cipher);
+  }
   try {
     fs.mkdirSync(userData, { recursive: true });
-    fs.writeFileSync(p, `${JSON.stringify(normalized, null, 2)}\n`);
+    fs.writeFileSync(p, `${JSON.stringify(forDisk, null, 2)}\n`, { mode: 0o600 });
   } catch (e) {
     // 设置写不进去要让 UI 有机会报错，不能静默
     throw new Error(`设置写入失败：${p}（${(e as Error).message}）`);

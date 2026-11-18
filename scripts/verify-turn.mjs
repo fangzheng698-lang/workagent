@@ -1691,6 +1691,30 @@ check("★ Markdown 一定挂了 urlTransform（否则 javascript: 链接可点�
   );
 });
 
+check("★ 轻量渲染 inline() 的链接也必须过白名单（首帧/降级路径的 XSS 入口）", () => {
+  /**
+   * 安全审计 M2 补的门禁。此前只有富渲染器挂了 urlTransform，
+   * 轻量渲染器 inline() 里的 `<a href={mm[2]}>` 直接采用模型输出 ——
+   * 而首帧（富渲染 import 未完成）与 import 失败时走的就是它。
+   *
+   * 判据先剥注释：注释里提到了 mm[2] 和 unsafe 字样，直接匹配会恒真。
+   */
+  const code = mdSrc
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+  const start = code.indexOf("function inline(");
+  assert.ok(start > 0, "找不到轻量渲染器 inline()");
+  const body = code.slice(start, start + 1600);
+  assert.ok(
+    /safeUrlTransform\(mm\[2\]\)/.test(body),
+    "inline() 的链接必须经 safeUrlTransform 白名单，否则首帧 [x](javascript:) 可点",
+  );
+  assert.ok(
+    !/href=\{mm\[2\]\}/.test(body),
+    "inline() 不得把模型输出的 URL 原样写进 href",
+  );
+});
+
 check("★ 引入 rehype-raw 必须同时有 sanitize（这条守住注入面）", () => {
   /**
    * 这是本项目最重要的一条安全不变量。
