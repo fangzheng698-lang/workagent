@@ -688,15 +688,16 @@ export function BlockView({
        * 画成卡片会在轮次尾部堆成一片，把答案顶走。拒绝带 ShieldX 图标，
        * 让"这条是被拦下来的"在一个像素级差异上就能认出来。
        */
+      const fade = b.ephemeral ? " ephemeral" : "";
       if (b.quiet) {
         return (
-          <div className="compaction-note quiet">
+          <div className={`compaction-note quiet${fade}`}>
             {b.deny ? <ShieldX size={12} /> : <CircleDot size={12} />} <span>{b.text}</span>
           </div>
         );
       }
       return (
-        <div className={`compaction-note ${(b.text ?? "").includes("\n") ? "multiline" : ""}`}>
+        <div className={`compaction-note${(b.text ?? "").includes("\n") ? " multiline" : ""}${fade}`}>
           <CircleDot size={13} /> <span>{b.text}</span>
         </div>
       );

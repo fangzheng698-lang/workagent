@@ -135,6 +135,23 @@ await check("拒绝旁注在产出时就标 ephemeral（不常驻）", () => {
   assert.ok(/ephemeral:\s*true/.test(deny), "拒绝块没有 ephemeral: true");
 });
 
+/**
+ * 渲染接线：字段、常量、定时器都齐了，但组件没把类名画出来，
+ * CSS 就是一张废纸 —— 旁注会常驻，10 秒淡出完全不发生。
+ *
+ * 这条漏过一次：styles.css 的 `.compaction-note.ephemeral` 和
+ * usePiRuntime 的移除逻辑都已提交，components.tsx 却一直没接线，
+ * 上面四条断言全绿也发现不了。守的是**真正渲染的那条路径**。
+ */
+await check("组件把 ephemeral 画成类名（否则 CSS 不生效）", () => {
+  const comp = fs.readFileSync(path.resolve("src/components.tsx"), "utf8");
+  const branch = comp.match(/case "notice":[\s\S]*?default:/)?.[0] ?? "";
+  assert.ok(branch, "找不到 notice 渲染分支");
+  assert.ok(/b\.ephemeral\s*\?/.test(branch), "notice 分支没有读 b.ephemeral");
+  assert.ok(/\$\{fade\}/.test(branch), "类名没有拼上 ephemeral 变量");
+  assert.ok(/compaction-note quiet\$\{fade\}/.test(branch), "quiet 分支没带上 ephemeral");
+});
+
 console.log("");
 console.log(fail === 0 ? "全部通过" : `${fail} 项失败`);
 process.exit(fail === 0 ? 0 : 1);
