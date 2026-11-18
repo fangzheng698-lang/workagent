@@ -3116,19 +3116,45 @@ export class PiRuntime {
   }
 
   /**
-   * 当前这次模型请求已经结束，才把挂起的插话交给 SDK。
+   * 当前这次模型请求已经结束，才把挂起的插话交出去。
    *
    * 放行前再看一眼 openToolCalls：end 事件可能和下一轮 tool-start 交错，
    * 不能在还有调用没回来时注入。
+   *
+   * ## 为什么这里必须 prompt，不能 steer
+   *
+   * 挂起就是为了不打断正在跑的任务。等 agent_end 再调用 session.steer()
+   * 时，这一轮已经空闲。Pi 的契约是：steer 只注入「还在跑的这一轮」；
+   * 空闲时调用只会进队列，不会自己开一轮。task-1794961590385 就是这样：
+   * 补充进了会话，界面也写了「工具结束后再交给模型」，但没有任何下一次
+   * 请求去读它，用户不提醒就停在交稿那一句。
+   *
+   * 正常结束走 prompt()：那是空闲时唯一会自己开一轮的入口。
+   * 用户中止不续跑 —— 停止的意思是别再自己往下跑；原文交还，由 abort
+   * 填回输入框。中止标记在这里清掉，避免下一条普通消息被当成中止轮。
    */
   private async releaseHeldSteers(): Promise<void> {
     if (this.openToolCalls > 0 || this.heldSteers.length === 0) return;
     const batch = this.heldSteers;
     this.heldSteers = [];
+    const session = this.session;
+    if (!session) {
+      this.heldSteers = batch;
+      return;
+    }
+    if (this.turnAborted) {
+      /**
+       * 停止已经把原文从 drainSteerQueue 交还。这里只清标记，
+       * 不发 cancelled：RuntimeEvent 的结局只有 delivered / handled，
+       * 多一个值三处镜像会对不上，渲染层也会误画成已送达气泡。
+       */
+      this.turnAborted = false;
+      return;
+    }
     /**
      * 挂起时 UI 快照含这些句子，但 lastSteering 不含。
-     * 不先对齐，session.steer 入队再被本轮消费时，diff 会把还没进模型的
-     * 句子画成已送达。对齐后只有 SDK 真的注入，才会从队列里消失。
+     * 不先对齐，diff 会把还没进模型的句子画成已送达。
+     * 对齐后只有这次 prompt 真的开了下一轮，才标成已送达。
      */
     const dropping = new Map<string, number>();
     for (const t of batch) dropping.set(t, (dropping.get(t) ?? 0) + 1);
@@ -3138,19 +3164,18 @@ export class PiRuntime {
       dropping.set(t, n - 1);
       return false;
     });
-    const session = this.session;
-    if (!session) {
-      this.heldSteers = batch;
-      return;
-    }
-    for (const text of batch) {
-      try {
-        await session.steer(text);
-      } catch (err) {
-        this.heldSteers.push(text);
-        this.emit({ type: "notice", text: `补充说明未能注入：${(err as Error).message}` });
-        break;
-      }
+    const text = batch.join("\n\n");
+    try {
+      this.emit({
+        type: "queue-update",
+        steering: [...this.lastSteering],
+        followUp: [...this.lastFollowUp],
+        resolved: batch.map((item) => ({ text: item, outcome: "delivered" as const })),
+      });
+      await this.prompt(text);
+    } catch (err) {
+      this.heldSteers.push(...batch);
+      this.emit({ type: "notice", text: `补充说明未能注入：${(err as Error).message}` });
     }
   }
 
@@ -3476,7 +3501,13 @@ export class PiRuntime {
          */
         void this.runMemoryExtract();
         this.emit({ type: "turn-end" });
-        void this.releaseHeldSteers();
+        /**
+         * 补充说明不在这里放行。
+         *
+         * `agent_end` 之后 SDK 还可能自动重试 / 压缩续跑 / 排队续跑，
+         * 这时再 prompt() 会撞上去。放行点挪到 `agent_settled`
+         * （「彻底不动了」），那时才是唯一安全的开新一轮时机。
+         */
         writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "idle");
         this.pushContext();
         this.pushStats();
@@ -4218,6 +4249,11 @@ export class PiRuntime {
          */
         this.taskLive = false;
         writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "idle");
+        /**
+         * 唯一安全的放行点：SDK 真的不动了，才把挂起的补充说明
+         * 以 prompt() 开新一轮。中止时只清标记、原文已由 abort 交还。
+         */
+        void this.releaseHeldSteers();
       });
 
       /**
@@ -13537,7 +13573,7 @@ export class PiRuntime {
     const body = text.trim();
     if (!body) return { ok: false, error: "插话不能为空" };
     if (!this.session) return { ok: false, error: "Pi Runtime 未启动" };
-    if (!this.session.isStreaming) {
+    if (!this.session.isStreaming && this.openToolCalls === 0) {
       return { ok: false, error: "当前没有正在执行的轮次，请直接发送" };
     }
     /**
@@ -13546,33 +13582,17 @@ export class PiRuntime {
      * 进了队列，SDK 会在当前这次模型回复结束时立刻注入并再开一次请求。
      * 思考阶段没有工具调用，看起来就是「插话把正在跑的任务打断了」。
      * 挂起期间用 queue-update 让界面显示待送达，但不画成已送达的新一轮。
-     * 这一次请求走到 agent_end 再放行。
+     * 这一次请求走到 agent_end 再放行；放行走 prompt()，不走空闲 steer()。
+     * 空闲 steer 只会进队列，不会自己开一轮（task-1794961590385）。
      */
-    if (this.session.isStreaming || this.openToolCalls > 0) {
-      this.heldSteers.push(body);
-      this.emit({
-        type: "queue-update",
-        steering: [...this.lastSteering, ...this.heldSteers],
-        followUp: [...this.lastFollowUp],
-        resolved: [],
-      });
-      return { ok: true, queued: true, disposition: "queued" };
-    }
-    const disposition = await this.session.steer(body);
-    if (disposition === "handled") {
-      /**
-       * 被 input handler 消费的消息不会进 steering 队列，也就不会有后续的
-       * "从队列消失"事件。这里必须主动给一个终态，否则界面上的待送达项
-       * 会永远挂着（WorkBuddy 的 sendNow 同样对 handled/steered 分别收口）。
-       */
-      this.emit({
-        type: "queue-update",
-        steering: [...this.lastSteering],
-        followUp: [...this.lastFollowUp],
-        resolved: [{ text: body, outcome: "handled" }],
-      });
-    }
-    return { ok: true, queued: disposition === "queued", disposition };
+    this.heldSteers.push(body);
+    this.emit({
+      type: "queue-update",
+      steering: [...this.lastSteering, ...this.heldSteers],
+      followUp: [...this.lastFollowUp],
+      resolved: [],
+    });
+    return { ok: true, queued: true, disposition: "queued" };
   }
 
   /** 返回被清掉的未送达插话原文：调用方必须回填，否则用户内容凭空消失。 */
