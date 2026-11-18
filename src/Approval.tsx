@@ -86,6 +86,29 @@ export function ApprovalCard({
   const expired = remain === 0;
   const urgent = remain != null && remain > 0 && remain <= 20_000;
 
+  /*
+   * M6（安全审计）：放行命令的这一刻，必须让用户看到这条命令到底在
+   * 沙箱里跑还是在宿主裸跑。默认 mode=off，用户常以为"我有沙箱保护"，
+   * 实际命令直接落在宿主上——认知落差本身就是风险。沙箱状态是审批
+   * 决策的一部分，和"命令原文""会话外路径"同等重要。
+   *
+   * 只探测命令类工具（bash/shell/powershell/exec）：沙箱管的是命令执行，
+   * 文件审批显示隔离状态只会制造噪音。探测失败就静默不显示——审批卡
+   * 的可用性优先于这条提示，绝不能因为 probe 挂了挡住用户在回路。
+   */
+  const isCommand = /^(bash|shell|powershell|exec)$/i.test(req.tool);
+  const [isolation, setIsolation] = useState<{ mode: string; text: string } | null>(null);
+  useEffect(() => {
+    if (!isCommand) return;
+    let alive = true;
+    void window.cerebro?.sandboxProbe?.()
+      .then((p) => {
+        if (alive && p) setIsolation({ mode: p.mode, text: p.isolation });
+      })
+      .catch(() => { /* probe 失败不影响审批 */ });
+    return () => { alive = false; };
+  }, [isCommand]);
+
   /**
    * 标题：命中询问规则时写明是哪条规则在问（对齐 WorkBuddy
    * 「删除文件命中询问规则，需要确认。」），让用户知道这是自己
@@ -148,6 +171,19 @@ export function ApprovalCard({
           <div className="approval-cmd-meta">
             {req.matchedRule ? <><span>命中规则</span><code className="approval-rule">{req.matchedRule}</code></> : null}
             {req.parentToolCallId ? <span>父调用 {req.parentToolCallId}</span> : null}
+          </div>
+        ) : null}
+        {isCommand && isolation ? (
+          <div className={`approval-isolation ${isolation.mode === "off" ? "bare" : "sandboxed"}`}
+            title="这条命令的执行隔离级别（来自主进程实时配置）">
+            {isolation.mode === "off"
+              ? <AlertTriangle size={12} />
+              : <ShieldCheck size={12} />}
+            <span>
+              {isolation.mode === "off"
+                ? "宿主裸跑：无沙箱隔离，命令直接执行在本机（路径守卫/规则/审批仍生效）"
+                : `沙箱隔离：${isolation.text}`}
+            </span>
           </div>
         ) : null}
       </div>

@@ -90,6 +90,24 @@ check("★ .env.local 不得作为 extraResources 打进产物", () => {
   );
 });
 
+/* ── M6 审批卡执行时明示隔离状态（本轮补修） ── */
+check("★ 命令审批卡必须明示当前沙箱隔离状态（裸跑/沙箱）", () => {
+  const app = strip(fs.readFileSync(path.resolve("src/Approval.tsx"), "utf8"));
+  // 只对命令类工具探测（文件审批不显示，避免噪音）
+  assert.ok(
+    /isCommand\s*=\s*\/\^\(bash\|shell\|powershell\|exec\)\$/i.test(app) || app.includes('"bash|shell|powershell|exec"'),
+    "必须有命令类工具判定，避免文件审批也显示隔离状态",
+  );
+  // 探测来自主进程实时配置
+  assert.ok(app.includes("sandboxProbe"), "审批卡必须调 sandboxProbe 拿实时隔离配置");
+  // 裸跑与沙箱两种状态都要区分显示
+  assert.ok(
+    app.includes('mode === "off"') && app.includes("approval-isolation"),
+    "必须区分显示宿主裸跑与沙箱隔离，不能只显示一种",
+  );
+  assert.ok(app.includes("宿主裸跑"), "裸跑态必须有明确警示文案");
+});
+
 /* ── S1 项目级扩展 RCE（第二次专项审计） ── */
 check("★ 所有 DefaultResourceLoader 必须 noExtensions 根治磁盘扩展 RCE", () => {
   const rt = strip(fs.readFileSync(path.resolve("electron/pi-runtime.ts"), "utf8"));

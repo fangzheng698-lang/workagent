@@ -3539,6 +3539,16 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line);
   font-size: 10.5px; color: var(--text-muted);
 }
+/* M6：审批卡上明示命令的隔离级别。裸跑用警告色，沙箱用安全色——
+   这是放行决策的一部分，不能埋在灰字里。 */
+.approval-isolation {
+  display: flex; align-items: center; gap: 6px;
+  margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line);
+  font-size: 10.5px; line-height: 1.5;
+}
+.approval-isolation svg { flex-shrink: 0; margin-top: 0; }
+.approval-isolation.bare { color: var(--red); font-weight: 500; }
+.approval-isolation.sandboxed { color: var(--green); }
 .approval-cmd code {
   display: block;
   font-family: var(--mono); font-size: 11.5px; line-height: 1.6;
