@@ -90,6 +90,22 @@ check("★ .env.local 不得作为 extraResources 打进产物", () => {
   );
 });
 
+/* ── S1 项目级扩展 RCE（第二次专项审计） ── */
+check("★ 所有 DefaultResourceLoader 必须过滤掉磁盘项目扩展（jiti.import RCE）", () => {
+  const rt = strip(fs.readFileSync(path.resolve("electron/pi-runtime.ts"), "utf8"));
+  const loaders = (rt.match(/new DefaultResourceLoader\(/g) ?? []).length;
+  const overrides = (rt.match(/extensionsOverride:/g) ?? []).length;
+  assert.ok(loaders >= 2, `应有主会话与 worker 两处 loader，实际 ${loaders}`);
+  assert.ok(
+    overrides >= loaders,
+    `每处 loader 都要有 extensionsOverride，实际 loader=${loaders} override=${overrides}`,
+  );
+  assert.ok(
+    rt.includes('startsWith("<inline:")') && rt.includes('startsWith("builtin:")'),
+    "过滤必须 fail-closed：只放行 synthetic path（inline/builtin），丢弃磁盘扩展",
+  );
+});
+
 /* ── L1 preload e2e 后门按环境挂载 ── */
 check("★ preload 的 e2e 方法必须按 CEREBRO_E2E 条件挂载", () => {
   const pre = strip(fs.readFileSync(path.resolve("electron/preload.ts"), "utf8"));

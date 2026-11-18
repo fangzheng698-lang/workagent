@@ -2604,6 +2604,24 @@ export class PiRuntime {
         createMcpExtension(),
       ],
       /**
+       * 安全修复（第二次专项审计 S1）：禁掉从磁盘加载项目级扩展。
+       *
+       * SDK 默认会加载 `{cwd}/.pi/extensions/*.ts`，用 jiti 在主进程 import ——
+       * 即任意代码执行。Cortex 的 cwd 是会话工作区，而模型有 write 工具能写
+       * 工作区任意文件：于是「模型写 .pi/extensions/evil.ts → 下次建 session
+       * 时 SDK 加载它」构成一条绕沙箱/绕审批的持久化 RCE 链（path-guard 只
+       * 护系统目录与 .ssh，不管工作区里的 .pi/）。
+       *
+       * Cortex 的全部能力都由上面的 inline extensionFactories 提供，磁盘扩展
+       * 没有正当用途。这里 fail-closed：只放行 SDK 的 synthetic path
+       * （`<inline:*>` / `builtin:*`），其余磁盘来源一律丢弃。
+       */
+      extensionsOverride: (base) => ({
+        ...base,
+        extensions: base.extensions.filter((ext) =>
+          ext.path.startsWith("<inline:") || ext.path.startsWith("builtin:")),
+      }),
+      /**
        * 技能按域过滤 —— 唯一能真正改变 `<available_skills>` 的入口。
        *
        * ## 为什么必须用这个钩子，不能在别处过滤
@@ -12980,6 +12998,12 @@ export class PiRuntime {
             }),
           },
         ],
+        /* 安全修复 S1：worker 的 cwd 也是工作区，同样禁掉磁盘项目扩展的 jiti.import RCE */
+        extensionsOverride: (base) => ({
+          ...base,
+          extensions: base.extensions.filter((ext) =>
+            ext.path.startsWith("<inline:") || ext.path.startsWith("builtin:")),
+        }),
       });
       await loader.reload();
       const { session } = await createAgentSession({
