@@ -2612,10 +2612,16 @@ export class PiRuntime {
        * 时 SDK 加载它」构成一条绕沙箱/绕审批的持久化 RCE 链（path-guard 只
        * 护系统目录与 .ssh，不管工作区里的 .pi/）。
        *
-       * Cortex 的全部能力都由上面的 inline extensionFactories 提供，磁盘扩展
-       * 没有正当用途。这里 fail-closed：只放行 SDK 的 synthetic path
-       * （`<inline:*>` / `builtin:*`），其余磁盘来源一律丢弃。
+       * ★ noExtensions:true 是根治：它让 SDK 的磁盘扩展发现路径得到空列表，
+       *   顶层恶意代码在 import 阶段就不会执行。实测（tmp 目录放 evil.ts，
+       *   顶层写标记文件）：默认配置会执行、noExtensions:true 不执行，
+       *   而 inline extensionFactories 仍照常加载 —— Cortex 能力不受影响。
+       *
+       * ★ 仅 extensionsOverride 不够：它在 loadFinalExtensionSet 之后调用，
+       *   那时 jiti.import 的顶层副作用已经发生。override 只作为纵深防御保留
+       *   （挡住扩展被注册进会话），不能替代 noExtensions 的根治。
        */
+      noExtensions: true,
       extensionsOverride: (base) => ({
         ...base,
         extensions: base.extensions.filter((ext) =>
@@ -12998,7 +13004,8 @@ export class PiRuntime {
             }),
           },
         ],
-        /* 安全修复 S1：worker 的 cwd 也是工作区，同样禁掉磁盘项目扩展的 jiti.import RCE */
+        /* 安全修复 S1：worker 的 cwd 也是工作区，noExtensions 从源头禁掉磁盘扩展的 jiti.import RCE */
+        noExtensions: true,
         extensionsOverride: (base) => ({
           ...base,
           extensions: base.extensions.filter((ext) =>
