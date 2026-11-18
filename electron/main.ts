@@ -193,6 +193,11 @@ import {
   type GatewayConfig,
 } from "./core/gateway.js";
 import { isLocalEndpoint, judgeConfigured, judgeProbe } from "./core/credential-status.js";
+import {
+  isSessionModelPinned,
+  resolveSessionGateway,
+  sessionGatewaySignature,
+} from "./core/session-model.js";
 import { probeGateway } from "./core/gateway-probe.js";
 
 /**
@@ -264,6 +269,23 @@ const sessionHosts = new Map<string, RuntimeLike>();
  * AgentSession，不是各占一个 Node。切走不新建进程。
  */
 let sharedSessionProc: UtilityProcess | null = null;
+/**
+ * 钉了会话级模型的 runtime（parkKey 短 id）。
+ *
+ * 这些会话有自己的 key / baseUrl，既不能被全局 gateway 热更覆盖，也不能在
+ * 全局 gateway 变更时跟普通会话一起拆掉。判断只认短 id，和 parked / sessionHosts
+ * 的两套键都能对上。
+ */
+const pinnedSessionKeys = new Set<string>();
+/**
+ * 会话级模型独占的宿主进程。
+ *
+ * Pi 的 provider 目录用 `$CEREBRO_LLM_API_KEY` 从 process.env 取 key，而 env 是
+ * **进程级**的。两条不同 key 的会话若共享宿主，后启动的那条会把前一条的 key
+ * 冲掉——界面显示各用各的，请求却都带最后一把 key。所以钉了模型的会话一律
+ * 独立进程；普通会话继续共享宿主，不牺牲原来的启动速度。
+ */
+const dedicatedHostProcs = new WeakSet<UtilityProcess>();
 /**
  * 同时留在宿主里的会话上限。
  *
@@ -338,11 +360,17 @@ async function createRuntime(hostOpts: {
   trust: TrustLevel;
   cwd?: string;
   projectId?: string;
+  /** 这条会话真正生效的网关（会话覆盖优先，没配才是全局 gateway）。 */
+  gateway: GatewayConfig | null;
+  /** 是否钉了会话级模型。钉住的会话独占进程，避免不同 key 共享 process.env。 */
+  pinned: boolean;
 }): Promise<RuntimeHost> {
   const key = hostOpts.projectId
     ? `${hostOpts.projectId}::${hostOpts.conversationId}`
     : hostOpts.conversationId;
-  const reuse = sharedSessionProc;
+  /* 普通会话继续共享宿主；会话级模型各自独占进程，凭据才不会互相冲掉。 */
+  const reuse = hostOpts.pinned ? undefined : sharedSessionProc;
+  let spawnedProc: UtilityProcess | null = null;
   const proxy = spawnSessionHost({
     conversationId: key,
     shared: reuse ? { proc: reuse } : undefined,
@@ -353,27 +381,36 @@ async function createRuntime(hostOpts: {
        * 不在这里只报一句「已终止」就停下。
        */
       sessionHosts.delete(key);
+      forgetPinnedRuntime(proxy as unknown as RuntimeHost);
       const wasViewing = runtime != null && (runtime as unknown as RuntimeLike).conversationKey?.() === key;
-      if (wasViewing) runtime = null;
+      if (wasViewing && !isPinnedRuntime(runtime)) runtime = null;
       else parked.delete(key);
       /*
        * 每条代理都会收到同一次进程退出。只有还握着宿主句柄的那条负责恢复，
        * 其余只清自己的登记，避免同一场崩溃排进好几条恢复链。
+       * 共享宿主里没有钉模型的会话：它 own 进程，这里只清它自己那一条。
        */
-      if (sharedSessionProc != null && sharedSessionProc === (proxy as unknown as { __proc?: UtilityProcess }).__proc) {
+      const intentional = (proxy as unknown as { __cortexIntentionalKill?: boolean }).__cortexIntentionalKill === true;
+      if (sharedSessionProc != null && sharedSessionProc === spawnedProc) {
         forgetSharedHost();
-        const lost = [...sessionHosts.keys()].filter((id) => id !== key);
-        sessionHosts.clear();
-        parked.clear();
-        runtime = null;
-        scheduleHostRecovery(key, lost, code);
+        for (const [stored, pr] of [...parked.entries()]) {
+          if (pinnedSessionKeys.has(stored)) continue;
+          parked.delete(stored);
+          sessionHosts.delete(stored);
+        }
+        if (runtime && !isPinnedRuntime(runtime)) runtime = null;
+        const lost = [...sessionHosts.keys()]
+          .filter((id) => id !== key && !pinnedSessionKeys.has((id.split("::").pop() || id)));
+        if (!intentional) scheduleHostRecovery(key, lost, code);
+      } else if (hostOpts.pinned && spawnedProc && dedicatedHostProcs.has(spawnedProc) && !intentional) {
+        scheduleHostRecovery(key, [], code);
       }
       linkPeers();
     },
   });
-  if (!reuse) {
-    sharedSessionProc = (proxy as unknown as { __proc?: UtilityProcess }).__proc ?? null;
-  }
+  spawnedProc = (proxy as unknown as { __proc?: UtilityProcess }).__proc ?? null;
+  if (hostOpts.pinned && spawnedProc) dedicatedHostProcs.add(spawnedProc);
+  if (!reuse && !hostOpts.pinned) sharedSessionProc = spawnedProc;
 
   const rt = proxy as unknown as RuntimeHost;
   sessionHosts.set(key, proxy);
@@ -392,7 +429,7 @@ async function createRuntime(hostOpts: {
     trust: hostOpts.trust,
     cwd: hostOpts.cwd,
     projectId: hostOpts.projectId,
-    gateway: settings.gateway ?? undefined,
+    gateway: hostOpts.gateway ?? undefined,
     fallbackChain: settings.fallbackChain ?? [],
     savedModels: settings.models ?? [],
     memoryEnabled: settings.memoryEnabled !== false,
@@ -458,12 +495,16 @@ async function drainHostRecovery(): Promise<void> {
         const conversationId = parts.pop() || key;
         const projectId = parts.length > 0 ? parts.join("::") : undefined;
         try {
+          const pinned = isSessionModelPinned(settings, conversationId);
           const rt = await createRuntime({
             tenantId: identity.tenantId,
             conversationId,
             trust: settings.trust,
             ...(projectId ? { projectId } : {}),
+            gateway: resolveSessionGateway(settings, conversationId),
+            pinned,
           });
+          if (pinned) pinnedSessionKeys.add(parkKey(rt));
           if (watch) runtime = rt;
           else parkRuntime(rt);
         } catch (e) {
@@ -492,6 +533,25 @@ function attachProxyEventSinkTo(proxy: RuntimeLike, fn: (e: RuntimeEvent) => voi
  */
 function parkKey(rt: RuntimeHost): string {
   return rt.conversationKey().split("::").pop() || rt.conversationKey();
+}
+
+/** 这条 runtime 是否钉了会话级模型（全局 gateway 操作必须跳过它）。 */
+function isPinnedRuntime(rt: RuntimeHost | null | undefined): boolean {
+  return Boolean(rt && pinnedSessionKeys.has(parkKey(rt)));
+}
+
+function forgetPinnedRuntime(rt: RuntimeHost | null | undefined): void {
+  if (rt) pinnedSessionKeys.delete(parkKey(rt));
+}
+
+/**
+ * 主动拆 runtime 时打标：宿主 onClose 收到 code 0，和"崩溃退出"要分开。
+ * 不分开的话，改一次会话模型就会触发一次「宿主异常退出，正在恢复」，
+ * 恢复链和紧随其后的 start() 抢着建同一条会话。
+ */
+function killRuntimeIntentionally(rt: RuntimeHost): void {
+  (rt as unknown as { __cortexIntentionalKill?: boolean }).__cortexIntentionalKill = true;
+  rt.kill();
 }
 
 /** 登记键和侧栏 id 是同一条会话。登记键在 spawn 时写死，不跟 ready 回包走。 */
@@ -609,6 +669,7 @@ async function reapIdleHostsOnce(): Promise<void> {
     if (over <= 0) break;
     if (rt === runtime || killed.has(rt) || ![...parked.values()].includes(rt)) continue;
     killed.add(rt);
+    forgetPinnedRuntime(rt);
     for (const [stored, item] of [...parked.entries()]) {
       if (item === rt) parked.delete(stored);
     }
@@ -616,7 +677,7 @@ async function reapIdleHostsOnce(): Promise<void> {
       if (host === (rt as unknown as RuntimeLike)) sessionHosts.delete(key);
     }
     /* 共享宿主：这里拆的是这条会话，不是整个 Node。 */
-    rt.kill();
+    killRuntimeIntentionally(rt);
     over--;
   }
   if (killed.size > 0) linkPeers();
@@ -788,8 +849,9 @@ function projectRootFor(projectId: string, tenantId: string): string | undefined
  * （pi:start 网关重建、pi:prompt 拦截）都已是 async，不引入新竞态。
  * 宿主崩溃 / 未 init 的代理按空闲处理（不拦真实用户操作）。
  */
-async function anyRuntimeBusy(): Promise<boolean> {
-  const all = [...(runtime ? [runtime] : []), ...parked.values()];
+async function anyRuntimeBusy(opts?: { skipPinned?: boolean }): Promise<boolean> {
+  const all = [...(runtime ? [runtime] : []), ...parked.values()]
+    .filter((rt) => !(opts?.skipPinned && isPinnedRuntime(rt)));
   for (const rt of all) {
     try {
       if (await rt.call<boolean>("sessionBusy")) return true;
@@ -807,8 +869,9 @@ async function anyRuntimeBusy(): Promise<boolean> {
  * 看不见停止按钮，只能关掉整个窗口。名字从会话目录的标题来，
  * 没有标题就用 id 后几位。
  */
-async function busySessionLabels(): Promise<string[]> {
-  const all = [...(runtime ? [runtime] : []), ...parked.values()];
+async function busySessionLabels(opts?: { skipPinned?: boolean }): Promise<string[]> {
+  const all = [...(runtime ? [runtime] : []), ...parked.values()]
+    .filter((rt) => !(opts?.skipPinned && isPinnedRuntime(rt)));
   const labels: string[] = [];
   for (const rt of all) {
     try {
@@ -2110,6 +2173,7 @@ app.whenReady().then(async () => {
     if (opts?.resetRuntime !== false) {
       /* ADR-0018：换账户要换工作区，旧宿主里的会话不能留。 */
       parked.clear();
+      pinnedSessionKeys.clear();
       sessionHosts.clear();
       runtime = null;
       killSharedHost();
@@ -2229,6 +2293,7 @@ app.whenReady().then(async () => {
   /** 保存设置。UI 开关（侧栏/面板/紧凑）与智能体预设都落这里。 */
   ipcMain.handle("cerebro:settings:save", async (e, patch: Partial<Settings>) => {
     if (!isAppWindowSender(e)) return DEFAULT_SETTINGS;
+    const prevSessionModels = settings.conversationModels ?? {};
     settings = writeSettings({ ...settings, ...patch });
     /* 账户在场时租户落点由账户决定，settings.tenantId 不得反写（ADR-0016 §2.1） */
     if (!activeAccount && patch.tenantId) identity.tenantId = patch.tenantId;
@@ -2250,14 +2315,33 @@ app.whenReady().then(async () => {
     for (const w of BrowserWindow.getAllWindows()) {
       if (!w.isDestroyed()) w.webContents.send("cerebro:settings-saved");
     }
+    if (patch.conversationModels !== undefined) {
+      /*
+       * 会话级模型变了：钉住的 provider / pinnedModel 换不了，旧 runtime 必须拆。
+       * 当前会话由 UI 紧接着调 start() 重建；停放的会话直接拆，切回来再按新配置建。
+       * 没变化的会话一律不动，避免改 A 把 B 正在跑的任务打断。
+       */
+      const ids = new Set([...Object.keys(prevSessionModels), ...Object.keys(settings.conversationModels ?? {})]);
+      for (const id of ids) {
+        if (gatewaySignature(prevSessionModels[id] ?? null) === gatewaySignature(settings.conversationModels?.[id] ?? null)) continue;
+        const old = runtimeForConversation(id);
+        if (!old) continue;
+        killRuntimeIntentionally(old);
+        if (runtime === old) runtime = null;
+        for (const [stored, rt] of [...parked.entries()]) if (rt === old) parked.delete(stored);
+        for (const [k, host] of [...sessionHosts.entries()]) if (host === old) sessionHosts.delete(k);
+        forgetPinnedRuntime(old);
+      }
+      linkPeers();
+    }
     if (patch.gateway !== undefined) {
       const effective = settings.gateway ?? null;
       /*
-       * 所有活着的 runtime 都要换：parked 里的会话也在自己发请求，
-       * 只换当前这一条，切回另一条就又是旧 key。
+       * 全局 gateway 只作用于没有钉模型的会话。钉住的会话有自己的 key/baseUrl，
+       * setGateway() 会写进程级 env，打过去就会把另一条会话的凭据冲掉。
        */
       for (const rt of [runtime, ...parked.values()]) {
-        if (rt) await rt.call("setGateway", effective);
+        if (rt && !isPinnedRuntime(rt)) await rt.call("setGateway", effective);
       }
       if (!effective) {
         /* 清空自定义网关：撤掉灌进环境的覆盖，下一次启动重新读 .env.local */
@@ -2397,21 +2481,37 @@ app.whenReady().then(async () => {
       try {
         const tenantId = opts.tenantId || identity.tenantId;
         const conversationId = opts.conversationId || identity.conversationId;
+        /**
+         * 显式 start(id) 也要把 identity 跟过去。否则 UI 里不带 id 的 start()
+         * （例如切完模型后的重建）会回到旧会话，界面显示 A、runtime 却建在 B。
+         */
+        if (opts.conversationId) identity.conversationId = conversationId;
+        const sessionGateway = resolveSessionGateway(settings, conversationId);
+        const pinned = isSessionModelPinned(settings, conversationId);
+        /** 这条会话自己的指纹；普通会话等于全局 gateway，钉住的会话各算各的。 */
+        const targetSig = sessionGatewaySignature(settings, conversationId);
+        const globalSig = gatewaySignature(settings.gateway ?? null);
+        /** 指纹不同的 parked runtime 绝不能接回：provider / pinnedModel 是建时钉死的。 */
+        const matchesTargetGateway = async (rt: RuntimeHost): Promise<boolean> => {
+          try {
+            return (await rt.call<string>("gatewaySignature")) === targetSig;
+          } catch {
+            return false;
+          }
+        };
 
         /**
-         * ★ 网关配置变了就必须整段重建，不能复用任何旧 runtime。
+         * ★ 全局网关配置变了，普通会话必须整段重建。
+         *
+         * 钉了会话级模型的 runtime 不在这里动：它有自己的 key/baseUrl，既不该
+         * 被全局热更冲掉，也不该因为别人换模型而被拆掉正在跑的任务。
          *
          * 实测故障：设置页换 key → saveSettings 落盘 → rt.start() → 命中
          * takeParked 直接把旧实例接回来（或 anyRuntimeBusy 只换视图），
          * 界面提示「已用新配置重启」，但旧实例里 provider / pinnedModel
          * 仍是启动时固化的旧 key，下一轮请求继续 402 成员余额不足。
-         *
-         * 指纹含 key 与协议，只换 key 也会触发重建。settings:save 里的
-         * setGateway() 已经把 process.env 同步好（$ENV 引用每轮解析），
-         * 所以即使这里有任务在跑、暂时不能重建，新 key 也已即时生效。
          */
-        const nextSig = gatewaySignature(settings.gateway ?? null);
-        const gatewayChanged = nextSig !== appliedGatewaySignature;
+        const gatewayChanged = globalSig !== appliedGatewaySignature;
         if (gatewayChanged) {
           /**
            * 僵死兜底（2026-11-10 实测故障）：
@@ -2430,21 +2530,23 @@ app.whenReady().then(async () => {
            * 先把这种空转停掉，再看还有没有真在干活的。
            */
           for (const [key, rt] of [...parked.entries()]) {
+            if (isPinnedRuntime(rt)) continue;
             if (await rt.call<boolean>("abortIfStale") || await rt.call<boolean>("abortIfUnusable")) {
-              rt.kill();
+              killRuntimeIntentionally(rt);
               parked.delete(key);
               sessionHosts.delete(key);
             }
           }
-          if (runtime && (await runtime.call<boolean>("abortIfStale") || await runtime.call<boolean>("abortIfUnusable"))) {
+          if (runtime && !isPinnedRuntime(runtime)
+            && (await runtime.call<boolean>("abortIfStale") || await runtime.call<boolean>("abortIfUnusable"))) {
             const rk = runtime.conversationKey();
-            runtime.kill();
+            killRuntimeIntentionally(runtime);
             sessionHosts.delete(rk);
             runtime = null;
             linkPeers();
           }
-          if (await anyRuntimeBusy()) {
-            const names = await busySessionLabels();
+          if (await anyRuntimeBusy({ skipPinned: true })) {
+            const names = await busySessionLabels({ skipPinned: true });
             const where = names.length > 0 ? `（${names.join("、")}）` : "";
             return {
               ok: false as const,
@@ -2452,9 +2554,19 @@ app.whenReady().then(async () => {
               busySessions: names,
             };
           }
-          parked.clear();
-          sessionHosts.clear();
-          runtime = null;
+          for (const [key, rt] of [...parked.entries()]) {
+            if (isPinnedRuntime(rt)) continue;
+            killRuntimeIntentionally(rt);
+            parked.delete(key);
+            sessionHosts.delete(key);
+          }
+          if (runtime && !isPinnedRuntime(runtime)) {
+            const rk = registeredKeyFor(runtime) ?? runtime.conversationKey();
+            killRuntimeIntentionally(runtime);
+            sessionHosts.delete(rk);
+            runtime = null;
+          }
+          /* killSharedHost 只拆普通会话共用的宿主；钉模型的会话各自独占进程，留着。 */
           killSharedHost();
           linkPeers();
         }
@@ -2478,7 +2590,7 @@ app.whenReady().then(async () => {
         const viewingKey = registeredKeyFor(current);
         if (
           current
-          && !gatewayChanged
+          && (await matchesTargetGateway(current))
           && viewingKey != null
           && registeredKeyMatches(viewingKey, conversationId)
           && (!opts.projectId || viewingKey.startsWith(`${opts.projectId}::`))
@@ -2507,8 +2619,16 @@ app.whenReady().then(async () => {
          * 这条会话如果还停在审批或执行里，直接把它接回来。
          * 不能新建一份：两份运行时写同一个会话目录会抢文件。
          */
-        /* 网关换了配置时 parked 已全部拆掉，显式跳过复用，避免将来加回停放逻辑时又踩坑 */
-        const parkedHit = gatewayChanged ? undefined : takeParked(conversationId, opts.projectId);
+        /* 指纹不同的会话（含切到/切回会话级模型）一律不接，否则模型静默不换。 */
+        let parkedHit = takeParked(conversationId, opts.projectId);
+        if (parkedHit && !(await matchesTargetGateway(parkedHit))) {
+          const staleKey = registeredKeyFor(parkedHit) ?? parkedHit.conversationKey();
+          killRuntimeIntentionally(parkedHit);
+          for (const [stored, rt] of [...parked.entries()]) if (rt === parkedHit) parked.delete(stored);
+          sessionHosts.delete(staleKey);
+          forgetPinnedRuntime(parkedHit);
+          parkedHit = undefined;
+        }
         if (parkedHit) {
           if (current && current !== parkedHit) {
             /*
@@ -2573,6 +2693,8 @@ app.whenReady().then(async () => {
             trust: opts.trust ?? settings.trust,
             cwd: opts.cwd,
             projectId: opts.projectId,
+            gateway: sessionGateway,
+            pinned,
           });
         } catch (e) {
           pendingStartKey = null;
@@ -2580,9 +2702,11 @@ app.whenReady().then(async () => {
         }
         pendingStartKey = null;
         runtime = created;
+        if (pinned) pinnedSessionKeys.add(parkKey(created));
+        else pinnedSessionKeys.delete(parkKey(created));
         linkPeers();
         /* 只有真的用这份配置建起来了，才把它记成「已应用」 */
-        appliedGatewaySignature = nextSig;
+        appliedGatewaySignature = globalSig;
         /**
          * 把 runtime 挂到 globalThis，**仅供门禁**（`verify:rewind`）。
          *

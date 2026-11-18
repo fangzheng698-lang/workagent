@@ -423,6 +423,14 @@ export interface Settings {
   skillWriteApproval?: boolean;
   /** 用户自定义模型库（可多端点，一键切换）。 */
   models?: CustomModel[];
+  /** 会话级模型覆盖（会话 id → 网关配置）。命中后该会话不随全局 gateway 切换。 */
+  conversationModels?: Record<string, {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    providerId: string;
+    api?: ProviderApi;
+  }>;
   /**
    * 用户写明的备用模型链（不含当前选中项）。
    * 空 / 缺省 = 失败不换路。界面整份保存时必须带上，否则会把主进程里的链洗掉。
