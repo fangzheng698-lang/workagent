@@ -4,7 +4,7 @@
  * ## 为什么要单独一层
  *
  * `tool-start` 来自 SDK 的 `tool_execution_start`，**必然早于** `tool_call`
- * 里挂的人工审批 hook。审批被拒绝或 180s 超时自动拒绝时，
+ * 里挂的人工审批 hook。用户点了「拒绝」时，
  * `approval-resolved` + `shell-blocked` 是在 hook **内部**发出的；而 SDK 的
  * `tool_execution_end`（block 路径同样会发，isError:true，callId 与 start
  * 一致）要等 hook 返回之后才到。原实现让 `shell-blocked` 另建一张 error
@@ -30,7 +30,7 @@
  *
  * ## 什么时候可以收敛
  *
- * 只在确定不会再有结果时：审批**已决**（拒绝 / 超时）或 agent **彻底停下**
+ * 只在确定不会再有结果时：审批**已决**（拒绝）或 agent **彻底停下**
  * （`settled`）。审批卡还挂着等人点时保持 running 才是正确的，那时收敛
  * 会把「等你确认」误画成「已拦截」。
  *

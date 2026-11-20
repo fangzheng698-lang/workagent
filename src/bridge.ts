@@ -60,7 +60,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin; timeoutMs: number; issuedAt: number }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin }
   | { type: "browser-secret-input"; id: string; origin: string; method: string; timeoutMs: number; issuedAt: number }
   | { type: "browser-show"; url: string; threadId: string }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }

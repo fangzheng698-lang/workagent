@@ -124,7 +124,7 @@ export interface ChatBlock {
   /**
    * 限时展示：超过 `EPHEMERAL_NOTICE_MS` 后从对话流移除。
    *
-   * 审批结束（允许 / 拒绝 / 超时点了没生效）和主动中止都是即时反馈：
+   * 审批结束（允许 / 拒绝 / 点了已失效的卡）和主动中止都是即时反馈：
    * 卡片消失或工具行变成「已拦截」的瞬间，事情已经说完了。再留一张
    * 蓝卡常驻，对用户没有新信息（用户反馈：有提示就行，过段时间消失）。
    *
@@ -863,8 +863,6 @@ export function usePiRuntime(opts: {
               parentToolCallId: e.parentToolCallId,
               matchedRule: e.matchedRule,
               ruleOrigin: e.ruleOrigin,
-              timeoutMs: e.timeoutMs,
-              issuedAt: e.issuedAt,
             },
           ]);
           return;

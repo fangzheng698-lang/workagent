@@ -258,7 +258,7 @@ export interface Settings {
    *
    * 为什么存这里而不是渲染层 localStorage：策略必须在**主进程准入路径**
    * 上生效（见 cerebro/permission-hook.ts）。存渲染层等于让 UI 的
-   * 生命周期决定安全策略的存活，窗口一关就只剩 60s 超时全拒。
+   * 生命周期决定安全策略的存活，窗口一关就回到默认 ask、卡一直挂着。
    */
   policy?: SessionPolicy;
   ui: {

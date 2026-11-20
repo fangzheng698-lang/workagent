@@ -548,7 +548,7 @@ export interface SecurityGateDeps {
     command: string;
     reason: string;
     kind: SecurityAuditKind;
-  }) => Promise<"allow" | "always" | "deny" | "timeout">;
+  }) => Promise<"allow" | "always" | "deny">;
   audit: (entry: SecurityAuditEntry) => void;
   /** 自动备份（仅 write/edit 且文件已存在时调用）。 */
   backup: (filePath: string) => void;
@@ -573,7 +573,7 @@ const NETWORK_SECURITY_TOOLS = new Set(["fetch"]);
  *   4. write/edit → 自动备份（放行后才备份，避免为被拦操作留副本）
  *   5. fetch → 网络规则
  *
- * ask 的语义：**超时也拒绝**（与 gateShell 一致 —— 没人确认就不动）。
+ * ask 的语义：**没人确认就不动**（与 gateShell 一致 —— 卡一直挂着，没有超时）。
  */
 export async function gateSecurityCall(
   call: SecurityGateCall,
@@ -605,9 +605,7 @@ export async function gateSecurityCall(
         deps.audit({ ts: Date.now(), kind, action: "asked", tool, detail: cmd.slice(0, 200) });
         const reply = await deps.requestApproval({ tool, command: cmd.slice(0, 300), reason: decision.reason, kind });
         if (reply !== "allow" && reply !== "always") {
-          const why = reply === "timeout"
-            ? `审批超时，安全中心拒绝执行（${decision.reason}）`
-            : `用户拒绝（${decision.reason}）`;
+          const why = `用户拒绝（${decision.reason}）`;
           deps.audit({ ts: Date.now(), kind, action: "blocked", tool, detail: cmd.slice(0, 200) });
           return { block: true, reason: `安全中心：${why}。如确需执行，请重新发起并在审批卡上确认。` };
         }

@@ -981,8 +981,8 @@ function pushFrom(source: RuntimeHost, e: RuntimeEvent, registeredKey?: string) 
   /**
    * 审批卡发出时把窗口拽回前台。
    *
-   * 卡钉在输入框上方也救不了"人在另一个应用里"的情况：60s/3min 到了
-   * 照样按无人确认拒绝，用户回来只看到失败痕迹。flashFrame 在失焦时
+   * 卡钉在输入框上方也救不了"人在另一个应用里"的情况：卡会一直挂着，
+   * 但没人看得见就等于没人能决定。flashFrame 在失焦时
    * 闪 Dock / 任务栏，已聚焦时是空操作，不会打扰正在看这张卡的人。
    */
   if (e.type === "approval-request" && win && !win.isDestroyed() && !win.isFocused()) {
@@ -4029,7 +4029,7 @@ app.whenReady().then(async () => {
   /**
    * 回传审批决定。
    *
-   * 返回 false 表示该 id 已失效（超时、或用户重复点击）——
+   * 返回 false 表示该 id 已失效（已决定、或用户重复点击）——
    * 让 UI 能区分"决定了"和"点晚了"，而不是静默吞掉。
    */
   ipcMain.handle("cerebro:approve", async (e, id: string, decision: "allow" | "always" | "deny", conversationId?: string) => {

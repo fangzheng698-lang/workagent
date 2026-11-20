@@ -55,7 +55,7 @@ export function taskFloatVisible(items: TaskFloatItem[]): boolean {
 
 /**
  * 审批卡和任务卡都钉在输入框上方。
- * 审批是阻断操作（不点就超时拒绝），任务卡只是进度。两者同时出现时任务卡让位。
+ * 审批是阻断操作（不点就一直挂着），任务卡只是进度。两者同时出现时任务卡让位。
  */
 export function taskFloatYieldsToApproval(approvalVisible: boolean): boolean {
   return approvalVisible;

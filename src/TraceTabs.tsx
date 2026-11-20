@@ -13,7 +13,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Check, RefreshCw, ShieldX } from "lucide-react";
 import type { Runtime } from "./usePiRuntime";
-import { approvalRemainingMs, type ApprovalRequest } from "./Approval";
+import type { ApprovalRequest } from "./Approval";
 import { TraceFullscreen } from "./InspectorPanels";
 import type { ContextBreakdown } from "./bridge";
 import { aggregateUsage, pct, type UsageItem } from "./usage-metrics";
@@ -559,19 +559,12 @@ export function SquadPanel({ rt }: { rt: Runtime }) {
 
 /* ══════════════ 审批 ══════════════ */
 
-/** 单张待审批卡：面板内直接处理（三键 + 倒计时 + 命中规则），不必切回对话区。 */
+/** 单张待审批卡：面板内直接处理（三键 + 命中规则），不必切回对话区。 */
 function ApprovalCardRow({ req, onDecide, busyId }: {
   req: ApprovalRequest;
   onDecide: (id: string, d: "allow" | "always" | "deny") => void;
   busyId: string | null;
 }) {
-  /** 1s tick 驱动倒计时重渲染（与 ApprovalCard 同策略）。 */
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => setTick((n) => n + 1), 1000);
-    return () => clearInterval(t);
-  }, []);
-  const remain = approvalRemainingMs(req);
   const busy = busyId === req.id;
   const external = Boolean(req.external);
 
@@ -580,11 +573,6 @@ function ApprovalCardRow({ req, onDecide, busyId }: {
       <div className="tj-approval-head">
         <code>{req.tool}</code>
         <span className="tj-approval-target">{req.target}</span>
-        {remain !== null && (
-          <span className={`tj-approval-timer ${remain < 30_000 ? "tj-approval-timer-low" : ""}`}>
-            {remain < 60_000 ? `${Math.ceil(remain / 1000)}s` : `${Math.floor(remain / 60000)}:${String(Math.ceil(remain / 1000) % 60).padStart(2, "0")}`}
-          </span>
-        )}
       </div>
       {req.matchedRule && (
         <div className="tj-approval-rule">命中规则 {req.matchedRule}</div>

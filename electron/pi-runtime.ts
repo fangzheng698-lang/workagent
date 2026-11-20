@@ -500,21 +500,20 @@ export interface TraceRecord {
 }
 
 /** 二级页面的唯一真实数据源。 */
-/** 审批结果。timeout 单独一档：语义是"没人确认"，必须按拒绝处理。 */
-type ApprovalDecision = "allow" | "always" | "deny" | "timeout";
+/** 审批结果。只有用户亲手点的三种决定，没有"时间到了自动拒绝"。 */
+type ApprovalDecision = "allow" | "always" | "deny";
 
 /**
- * 审批等待上限。
+ * 审批等待**没有时间上限**。
  *
- * 3 分钟而不是 60 秒：审批卡以前插在对话流里，用户往上翻看命令时
- * 卡已经滚出视野，60 秒一到就按"无人确认"拒绝。用户回来点「允许」
- * 时 id 已失效，于是出现"我明明点了允许，界面却说审批失败"。
+ * 旧实现 3 分钟一到就 `resolve("timeout")` 按拒绝收尾：用户翻看命令、
+ * 切到别的窗口、或只是思考久一点，回来就只看到"审批超时已拒绝"，
+ * 点「允许」永远失败。拉长到 3 分钟只是把一个坏体验变慢，不是解决。
  *
- * 窗口拉长只是兜底。真正让点击来得及的是：卡钉在输入框上方、
- * 倒计时可见、超时前闪一下窗口。超时仍然按**拒绝**处理（fail-closed）
- * —— 审批的意义是"没人确认就不动"，不是"等够了就放行"。
+ * 现在审批卡一直挂着，直到用户在卡上点「允许本次」「总是允许」或「拒绝」。
+ * 没确认就不动 —— 这是 fail-closed 的本意，不需要定时器替用户做决定。
+ * 切会话/重开窗口由 replayPendingApprovals 重画同一张卡，决定仍用原 id。
  */
-const APPROVAL_TIMEOUT_MS = 180_000;
 
 /**
  * 历史消息（从 session 文件回读，用于切换会话后重建界面）。
@@ -658,7 +657,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: RuleOrigin; timeoutMs: number; issuedAt: number }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: RuleOrigin }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   /**
    * agent 打开了内置浏览器标签。渲染层据此展开右侧「浏览器」。
@@ -3381,12 +3380,12 @@ export class PiRuntime {
         /**
          * 证据链：一次 `tool_execution_end` 最多落一行，且只在工具**真的
          * 执行过**时落。判据是 SDK 的 `durationMs` —— 详见
-         * `core/tool-end-trace.ts` 的说明：审批拒绝 / 超时 / 守卫 / 截断
+         * `core/tool-end-trace.ts` 的说明：审批拒绝 / 守卫 / 截断
          * 这些未执行路径 SDK 仍会补发 end 事件（UI 靠它收敛状态），但
          * 不会带 durationMs。
          *
-         * 以前这里用 `Date.now() - callStartedAt` 自算耗时，把 180s 的
-         * 审批等待记成"工具跑了 180 秒"，还让没执行的调用在
+         * 以前这里用 `Date.now() - callStartedAt` 自算耗时，把漫长的
+         * 审批等待记成"工具跑了 N 秒"，还让没执行的调用在
          * `traceCountsByTool` 里算成一次；再叠加下面那个诊断监听，
          * 一次被拦会写出 3 行 trace。现在未执行时只剩各阻断分支自己的
          * `type: "blocked"` 一行。
@@ -4679,12 +4678,10 @@ export class PiRuntime {
             return undefined;
           }
 
-          /* 与 shell 审批同理：拒绝/超时必须撤卡并留痕，否则卡片永远停在界面上。 */
+          /* 与 shell 审批同理：拒绝必须撤卡并留痕，否则卡片永远停在界面上。 */
           this.emit({ type: "approval-resolved", id, allowed: false, scope: "once" });
 
-          const reason = reply === "timeout"
-            ? `审批超时，未确认访问会话外路径 ${target}。`
-            : `用户拒绝访问会话外路径 ${target}。请改用会话目录内的路径完成该步骤。`;
+          const reason = `用户拒绝访问会话外路径 ${target}。请改用会话目录内的路径完成该步骤。`;
           this.turnAudit.pathBlocked++;
           this.emit({ type: "path-blocked", tool: event.toolName, requested, reason });
           this.appendTrace({
@@ -4845,11 +4842,11 @@ export class PiRuntime {
    * ## 现在的三级策略
    *
    *   full         → 直接放行（用户已明确接受风险）
-   *   partial      → 挂起，等 UI 审批；超时/无人应答则拒绝（fail-closed）
+   *   partial      → 挂起，等用户在审批卡上决定；不设时限（fail-closed）
    *   partial+免打扰 → 用户此前选了「本会话总是允许」，按记录放行
    *
-   * 关键点：**超时必须拒绝而不是放行**。审批的意义在于"没人确认就不动"，
-   * 如果超时放行，那审批只是延迟，不是控制。
+   * 关键点：**没人确认就不动，也没有定时器替用户拒绝**。审批的意义是
+   * "没确认就不执行"，而不是"等够了就自动拒绝"。
    */
   private async gateShell(
     tool: string,
@@ -5141,26 +5138,22 @@ export class PiRuntime {
     }
 
     /**
-     * 拒绝 / 超时也必须发 `approval-resolved`（allowed: false）。
+     * 拒绝也必须发 `approval-resolved`（allowed: false）。
      *
      * ## 为什么这不是可有可无的一条事件
      *
      * 渲染层靠这条事件做两件事：**撤掉审批卡**、落一条"拒了什么"的痕迹。
      * 原来只有 allow / always 发，于是：
      *   · 点了「拒绝」的卡永远留在界面上 —— 点不动、又撤不掉（死卡）
-     *   · 60s 超时的卡同样留着，用户以为还在等他点
      *   · "这次被拒了哪条命令"没有任何记录，后面答非所问时无从回溯
      * 一次会话里拒几次，对话下面就堆几张死卡。
      */
     this.emit({ type: "approval-resolved", id, allowed: false, scope: "once" });
 
     const reason =
-      reply === "timeout"
-        ? `审批超时（${Math.round(APPROVAL_TIMEOUT_MS / 1000)}s 无人确认），为保证安全已拒绝执行 ${tool}。\n` +
-          `如果这确实是你要做的操作，请重新发起，并在弹出的审批卡上点「允许本次」。`
-        : `用户拒绝执行该 ${tool} 调用（${decision.reason}）。\n` +
-          `请改用只读工具（read / ls / grep / find）或文件编辑工具完成同样的工作 —— ` +
-          `它们会被限制在当前会话目录内。`;
+      `用户拒绝执行该 ${tool} 调用（${decision.reason}）。\n` +
+      `请改用只读工具（read / ls / grep / find）或文件编辑工具完成同样的工作 —— ` +
+      `它们会被限制在当前会话目录内。`;
 
     this.turnAudit.shellBlocked++;
     this.emit({ type: "shell-blocked", tool, command: cmd, reason });
@@ -5232,16 +5225,11 @@ export class PiRuntime {
     interceptReason?: string;
   }): Promise<ApprovalDecision> {
     return new Promise<ApprovalDecision>((resolve) => {
-      const timer = setTimeout(() => {
-        if (this.pendingApprovals.delete(req.id)) {
-          this.approvalMeta.delete(req.id);
-          this.noteLiveActivity();
-          resolve("timeout");
-        }
-      }, APPROVAL_TIMEOUT_MS);
-
+      /*
+       * 没有定时器：这张卡会一直挂到用户在卡上做决定。
+       * Map<id, resolve> 保证多张并发卡各回各的，不会串号。
+       */
       this.pendingApprovals.set(req.id, (d) => {
-        clearTimeout(timer);
         this.pendingApprovals.delete(req.id);
         this.approvalMeta.delete(req.id);
         resolve(d);
@@ -5262,17 +5250,11 @@ export class PiRuntime {
         parentToolCallId: req.parentToolCallId,
         matchedRule: req.matchedRule,
         ruleOrigin,
-        /**
-         * 倒计时的唯一时钟在主进程。渲染层用 issuedAt + timeoutMs 自己算剩余，
-         * 不另起一个会和这里的 setTimeout 漂移的计时器。
-         */
-        timeoutMs: APPROVAL_TIMEOUT_MS,
-        issuedAt: Date.now(),
       });
     });
   }
 
-  /** Renderer 回传审批结果。返回 false 表示 id 已失效（超时或重复点击）。 */
+  /** Renderer 回传审批结果。返回 false 表示 id 已失效（已决定或重复点击）。 */
   resolveApproval(id: string, decision: "allow" | "always" | "deny"): boolean {
     const fn = this.pendingApprovals.get(id);
     if (!fn) return false;
@@ -5408,7 +5390,6 @@ export class PiRuntime {
 
   /** 切回这条会话时，把还没处理的审批卡再画一次。卡还是原来那张，不会新开一轮。 */
   replayPendingApprovals(): void {
-    const now = Date.now();
     for (const id of this.pendingApprovals.keys()) {
       const meta = this.approvalMeta.get(id);
       if (!meta) continue;
@@ -5419,8 +5400,6 @@ export class PiRuntime {
         target: meta.command,
         matchedRule: meta.matchedRule,
         ruleOrigin: meta.ruleOrigin,
-        timeoutMs: APPROVAL_TIMEOUT_MS,
-        issuedAt: now,
       });
     }
   }
@@ -11557,7 +11536,7 @@ export class PiRuntime {
        *
        * ## 四条边界（都是硬约束，不是风格问题）
        *
-       * 1. **只在 allow / always 时重跑**。deny / timeout 绝不重跑 ——
+       * 1. **只在 allow / always 时重跑**。deny 绝不重跑 ——
        *    否则"拒绝"会变成"再执行一次"，比不弹卡更危险。
        * 2. **一条命令只提一次**。提权后仍失败说明不是权限问题，
        *    继续弹卡只是骚扰。
@@ -11569,7 +11548,7 @@ export class PiRuntime {
       if (r.denial?.denied && r.sandboxed && opts?.noEscalate !== true) {
         const justification = this.denialJustification(r.denial.kind);
         const leased = autonomous || this.sandboxLeases.has(justification);
-        let elevated: "allow" | "always" | "deny" | "timeout" | "skipped" = "skipped";
+        let elevated: "allow" | "always" | "deny" | "skipped" = "skipped";
 
         if (leased) {
           elevated = "allow";
@@ -11598,14 +11577,14 @@ export class PiRuntime {
           };
         }
 
-        if (elevated === "deny" || elevated === "timeout") {
+        if (elevated === "deny") {
           this.securityAudit({
             ts: Date.now(), kind: "沙箱提权", action: "blocked", tool: "bash",
-            detail: `${command.slice(0, 140)}｜${elevated === "deny" ? "用户拒绝" : "审批超时"}提权`,
+            detail: `${command.slice(0, 140)}｜用户拒绝提权`,
           });
           r = {
             ...r,
-            output: `${r.output}\n\n[提权未获批准（${elevated === "deny" ? "用户拒绝" : "审批超时"}），命令只在沙箱内尝试过]`,
+            output: `${r.output}\n\n[提权未获批准（用户拒绝），命令只在沙箱内尝试过]`,
           };
         }
       }
@@ -13697,7 +13676,7 @@ export class PiRuntime {
 
   /**
    * 测试用：先走真实审批，允许之后才把标记写进会话目录。
-   * 拒绝、超时、或还没点，文件都不得出现。
+   * 拒绝、或还没点，文件都不得出现。
    */
   async holdApprovalExec(command: string): Promise<{ id: string; allowed: boolean; written: boolean; path: string }> {
     const id = `exec-${Date.now()}-${++this.toolSeq}`;
