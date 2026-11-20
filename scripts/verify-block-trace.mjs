@@ -4,10 +4,10 @@
  *
  * ## 修的是什么
  *
- * 审批拒绝 / 180s 超时 / 路径守卫 / 输出截断 / 中止这些路径下，SDK 按
+ * 审批拒绝 / 路径守卫 / 输出截断 / 中止这些路径下，SDK 按
  * 契约仍会补发 `tool_execution_end`（渲染层靠它把「正在执行」收敛成终态），
  * 但工具根本没跑。旧实现拿 `Date.now() - tool_execution_start` 自算耗时，
- * 于是 180s 的审批等待被记成「工具跑了 180 秒」，未执行的调用还在
+ * 于是漫长的审批等待被记成「工具跑了 N 秒」，未执行的调用还在
  * `traceCountsByTool` 里算成一次；叠加 `onEvent` 与 `pi.on` 两处各写一行，
  * 一次被拦最多 3 行 trace。
  *
@@ -65,7 +65,7 @@ const sdkSrc = fs.readFileSync(
 
 /* ══════════ ① 纯逻辑：执行过 / 没执行过 ══════════ */
 
-check("★ 未执行（无 durationMs）→ 不落 tool trace（审批拒绝/超时的核心）", () => {
+check("★ 未执行（无 durationMs）→ 不落 tool trace（审批拒绝的核心）", () => {
   for (const durationMs of [undefined, null]) {
     assert.equal(toolEndTrace({
       durationMs, isError: true, toolName: "bash", requested: "python check.py",

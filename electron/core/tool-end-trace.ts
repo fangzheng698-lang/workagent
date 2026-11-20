@@ -13,13 +13,13 @@
  * `pi-agent-core/dist/agent-loop.js` 的 `emitToolExecutionEnd` 只在
  * `finalized.durationMs !== undefined` 时才带该字段；而 `durationMs` 由
  * `executePreparedToolCall` 用 monotonic clock 测出，**只有真的执行过工具
- * 才有**。审批拒绝 / 180s 超时 / 路径守卫 / 输出截断 / 用户中止这几条
+ * 才有**。审批拒绝 / 路径守卫 / 输出截断 / 用户中止这几条
  * 未执行路径构造的 finalized 都没有它，但 SDK 按契约仍会补发
  * `tool_execution_end`（渲染层靠这条把「正在执行」收敛成终态）。
  *
  * 旧实现拿 `Date.now() - tool_execution_start` 自算耗时，于是：
  *
- *   · 180s 审批等待被记成「工具跑了 180 秒」—— 工具根本没跑
+ *   · 漫长的审批等待被记成「工具跑了 N 秒」—— 工具根本没跑
  *   · 未执行的调用在 `traceCountsByTool` 里算成一次调用
  *   · 加上独立 `pi.on("tool_execution_end")` 诊断监听各写一行，
  *     一次被拦最多落 3 行（1 条 blocked + 2 条 tool）

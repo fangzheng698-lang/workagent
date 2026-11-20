@@ -3,7 +3,7 @@
  *
  * ## 守的规则
  *
- * 1. `tool-start` 留下的 running 块，在审批已决（拒绝 / 180s 超时）后
+ * 1. `tool-start` 留下的 running 块，在审批已决（用户拒绝）后
  *    必须收敛成终态，且**复用同一张卡片**，不新建第二张。
  * 2. `settled`（agent 彻底停下）作为断流兜底，收敛所有残留 running。
  * 3. 待决审批期间不做收敛 —— 那时「正在执行」是真实的。
@@ -49,7 +49,7 @@ const tool = (id, phase, t = "bash", arg = `cmd-${id}`) => ({
   call: { callId: id, tool: t, arg, phase },
 });
 const assistant = (id) => ({ id, kind: "assistant", at: 2, text: "这一步被卡住了，必须点允许本次" });
-const DENY = "审批超时（180s 无人确认），为保证安全已拒绝执行 bash";
+const DENY = "用户拒绝，已拒绝执行 bash";
 
 check("单个 running 块收敛成 error + blocked，原因可读", () => {
   const out = settleRunningTools([tool("t1", "running")], { reason: DENY });

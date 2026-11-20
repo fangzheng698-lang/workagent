@@ -3472,12 +3472,6 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   background: var(--amber-soft); color: var(--amber-deep);
 }
 .approval-head-main { flex: 1; min-width: 0; }
-.approval-clock {
-  flex-shrink: 0; font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums;
-  color: var(--text-muted); background: var(--surface-subtle);
-  border-radius: 6px; padding: 2px 7px;
-}
-.approval-clock.urgent { color: var(--red); background: var(--red-soft); }
 /*
  * 块级只留给标题。说明里的 <b>（工具名、"会话目录之外"）必须保持行内，
  * 否则一句话会被切成 "read / 访问 / 会话目录之外 / 的路径" 四段，
@@ -3599,10 +3593,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .approval-note { font-size: 10.5px; color: var(--ink-4); margin: 9px 0 0; line-height: 1.55; }
 .approval-note b { color: var(--ink-2); }
 .approval-note.urgent { color: var(--red); font-weight: 500; }
-/* 紧急态：只剩左条与倒计时变色，卡本体保持安静 */
-.approval-card.urgent { border-color: var(--border-strong); }
-.approval-card.urgent .approval-ic { background: var(--red-soft); color: var(--red); }
-.approval-card.expired { opacity: .68; }
+/* 审批卡一直挂着直到用户决定，没有紧急/过期态 */
 /* 钉在输入框上方：对话怎么滚，这张卡都还在视野里。
  * 卡内长命令已自带滚动（.approval-cmd code），这里 340px 只是
  * 多张卡叠放的兜底上限；正常单卡不应触顶，动作按钮永远可见。 */
@@ -6524,12 +6515,6 @@ body { min-width: 0; min-height: 560px; }
 
 
 /* ── 审批面板卡（面板内直接处理） ── */
-.tj-approval-timer {
-  margin-left: auto; flex: none;
-  font-family: var(--mono); font-size: 12px; font-weight: 600;
-  color: var(--amber-deep);
-}
-.tj-approval-timer-low { color: var(--red-deep); }
 .tj-approval-rule {
   font-size: 10.5px; color: var(--text-muted);
   font-family: var(--mono); margin: 2px 0 4px;

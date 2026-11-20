@@ -3,7 +3,7 @@
  *
  * 复现截图那条链路，分两阶段守住一对相反的不变量：
  *   A 审批卡还挂着等人点 → 工具行**应该**显示「正在执行」（不能提前收敛）
- *   B 拒绝 / 超时落地、答案写完 → 工具行必须变成「已拦截」，
+ *   B 用户点「拒绝」、答案写完 → 工具行必须变成「已拦截」，
  *     不转圈、不新增第二张卡片、整轮不再是「正在处理」
  *
  * 用真实 Electron 窗口 + `pi:event` 注入，和 quiet-transcript 门禁同款。
@@ -61,7 +61,7 @@ const send = async (payload) => {
 };
 
 const CMD = "pip install pymupdf";
-const REASON = "审批超时（180s 无人确认），为保证安全已拒绝执行 bash。";
+const REASON = "用户拒绝，已拒绝执行 bash。";
 
 const snapshot = () => page.evaluate(() => {
   const lines = [...document.querySelectorAll(".tool-line")].map((el) => ({
@@ -85,14 +85,12 @@ await send({
   id: "ap-1",
   tool: "bash",
   target: CMD,
-  timeoutMs: 180000,
-  issuedAt: Date.now(),
 });
 await page.waitForSelector(".tool-line.running", { timeout: 8000 }).catch(() => null);
 const pending = await snapshot();
 check("审批未决时工具行确实是「正在执行」", pending.running === 1 && pending.lines.some((l) => l.text.includes("正在执行")), JSON.stringify(pending.lines));
 
-/* ---- B：拒绝 / 超时落地，答案写完，agent 彻底停下 ---- */
+/* ---- B：拒绝落地，答案写完，agent 彻底停下 ---- */
 await send({ type: "approval-resolved", id: "ap-1", allowed: false, scope: "once" });
 await send({ type: "shell-blocked", tool: "bash", command: CMD, reason: REASON });
 await send({ type: "text", delta: "这一步被卡住了：装包必须你点「允许本次」。" });
@@ -107,7 +105,7 @@ await page.waitForFunction(
 const done = await snapshot();
 
 check("拒绝落地后不再有「正在执行」", done.running === 0 && !done.lines.some((l) => l.text.includes("正在执行")), JSON.stringify(done.lines));
-check("工具行收敛成「已拦截」且原因可读", done.blocked === 1 && done.lines[0]?.text.includes("已拦截") && done.body.includes("审批超时"), done.lines[0]?.text ?? "无工具行");
+check("工具行收敛成「已拦截」且原因可读", done.blocked === 1 && done.lines[0]?.text.includes("已拦截") && done.body.includes("用户拒绝"), done.lines[0]?.text ?? "无工具行");
 check("一次调用只留一张工具卡片（不新增第二张）", done.lines.length === 1, `count=${done.lines.length}`);
 check("工具行不再转圈", done.spinners === 0, `spinners=${done.spinners}`);
 check("整轮不再标成「正在处理 / 正在思考」", !done.tpLabels.some((t) => t.includes("正在处理") || t.includes("正在思考")), done.tpLabels.join(",") || "无轮次标题");
