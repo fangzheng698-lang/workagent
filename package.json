@@ -80,6 +80,7 @@
     "verify:approval": "node scripts/verify-approval.mjs",
     "verify:approval-no-timeout": "node scripts/verify-approval-no-timeout.mjs",
     "verify:file-preview": "node scripts/verify-file-preview.mjs",
+    "verify:doc-preview-concurrency": "node scripts/verify-doc-preview-concurrency.mjs",
     "verify:deliverables": "node scripts/verify-deliverables.mjs",
     "verify:preview-e2e": "node scripts/verify-preview-e2e.mjs",
     "verify:browser-relay": "node scripts/verify-browser-relay.mjs",

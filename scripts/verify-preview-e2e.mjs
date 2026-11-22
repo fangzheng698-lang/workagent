@@ -134,7 +134,8 @@ try {
   const pdf = await openPreview(files.pdf);
   await pdf.waitForSelector("img.fv-page", { timeout: 30000 });
   const pdfSrc = await pdf.locator("img.fv-page").getAttribute("src");
-  check("PDF 转出分页图", Boolean(pdfSrc) && pdfSrc.includes("page-1.png"), pdfSrc || "");
+  const pdfPages = await pdf.locator("img.fv-page").count();
+  check("PDF 转出分页图", pdfPages > 0 && Boolean(pdfSrc) && pdfSrc.startsWith("blob:"), `pages=${pdfPages} src=${pdfSrc || ""}`);
   const pdfBox = await pdf.locator("img.fv-page").boundingBox();
   check("PDF 预览页有尺寸", Boolean(pdfBox) && pdfBox.width > 40 && pdfBox.height > 40);
   await pdf.close();

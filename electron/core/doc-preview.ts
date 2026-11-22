@@ -4,6 +4,10 @@
  * 渲染进程不能直接画 pptx。主进程先转成 PDF（Office 走 LibreOffice），
  * 再用 pdftoppm 逐页出 PNG。转换失败只返回原因，不假装预览成功。
  *
+ * 同一文件重复请求必须合并成一次转换：LibreOffice 共用 profile 时，
+ * 第二个 soffice 会立刻退出（stdout/stderr 都为空），旧逻辑会把这个
+ * 空退出误判成「转换失败」。这里按缓存 stamp 做进程内去重。
+ *
  * 产物落在用户缓存目录，按源文件路径和修改时间命名。文件没改过就复用，
  * 避免每次点开都等一轮转换。
  */
@@ -12,6 +16,11 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+
+const SOFFICE_TIMEOUT_MS = 60_000;
+/** LibreOffice 偶发卡在冷启动（stdout/stderr 全空，直到硬超时才被杀），换一个 profile 重试即可。 */
+const SOFFICE_RETRIES = 1;
+const PDFTOPPM_TIMEOUT_MS = 30_000;
 
 export interface PagePreview {
   ok: true;
@@ -37,21 +46,60 @@ export function canPagePreview(file: string): boolean {
   return ext === "pdf" || OFFICE.has(ext);
 }
 
-function run(cmd: string, args: string[], timeoutMs: number): Promise<{ code: number; stderr: string }> {
+interface RunResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+  timedOut: boolean;
+  ms: number;
+}
+
+/**
+ * soffice 把转换进度写在 stdout，旧实现只收集 stderr，失败时日志里什么都看不到。
+ * 两边都收（截断到 500 字），并记录退出码、耗时和是否超时。
+ */
+function run(cmd: string, args: string[], timeoutMs: number): Promise<RunResult> {
   return new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
     let stderr = "";
-    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    let timedOut = false;
+    const start = Date.now();
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, timeoutMs);
+    child.stdout.on("data", (buf) => { stdout += String(buf); });
     child.stderr.on("data", (buf) => { stderr += String(buf); });
     child.on("error", (err) => {
       clearTimeout(timer);
-      resolve({ code: 127, stderr: err.message });
+      resolve({
+        code: 127,
+        stdout: stdout.slice(0, 500),
+        stderr: `${stderr}${err.message}`.slice(0, 500),
+        timedOut,
+        ms: Date.now() - start,
+      });
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      resolve({ code: code ?? 1, stderr: stderr.slice(0, 500) });
+      resolve({
+        code: code ?? 1,
+        stdout: stdout.slice(0, 500),
+        stderr: stderr.slice(0, 500),
+        timedOut,
+        ms: Date.now() - start,
+      });
     });
   });
+}
+
+function logRun(stage: string, file: string, result: RunResult): void {
+  console.warn(
+    `[cortex:doc-preview] stage=${stage} file=${file} code=${result.code} ` +
+    `ms=${result.ms} timeout=${result.timedOut} ` +
+    `stdout=${JSON.stringify(result.stdout)} stderr=${JSON.stringify(result.stderr)}`,
+  );
 }
 
 function firstExisting(candidates: string[]): string {
@@ -92,15 +140,32 @@ function listPng(dir: string): string[] {
     .map((name) => path.join(dir, name));
 }
 
+/** 转换结束后清掉 LibreOffice 的临时 profile 和残留锁/临时文件，只留 PDF 与 PNG。 */
+function cleanArtifacts(outDir: string, profile?: string): void {
+  if (profile) fs.rmSync(profile, { recursive: true, force: true });
+  for (const name of fs.readdirSync(outDir)) {
+    if (name.startsWith(".~lock.") || name.endsWith(".tmp")) {
+      fs.rmSync(path.join(outDir, name), { force: true });
+    }
+  }
+}
+
 async function pdfToPng(pdf: string, outDir: string): Promise<PagePreviewFail | null> {
   const bin = pdftoppmBin();
   if (!bin) return { ok: false, error: "本机没有 pdftoppm，栏内无法分页预览" };
-  const shot = await run(bin, ["-png", "-r", "110", pdf, path.join(outDir, "page")], 30_000);
+  const shot = await run(bin, ["-png", "-r", "110", pdf, path.join(outDir, "page")], PDFTOPPM_TIMEOUT_MS);
   if (listPng(outDir).length === 0) {
-    return { ok: false, error: shot.stderr || "没有生成预览页" };
+    logRun("pdftoppm", pdf, shot);
+    return {
+      ok: false,
+      error: shot.timedOut ? "预览出图超时，栏内无法预览" : shot.stderr || "没有生成预览页",
+    };
   }
   return null;
 }
+
+/** 进程内去重：同一 stamp 的请求共享一次转换，避免多个 soffice 抢占同一 profile。 */
+const inflight = new Map<string, Promise<PagePreview | PagePreviewFail>>();
 
 /**
  * 转出分页 PNG。同一文件没改过就复用上次的图。
@@ -112,30 +177,61 @@ export async function renderPagePreview(file: string): Promise<PagePreview | Pag
   const outDir = path.join(os.homedir(), ".cache", "cortex-preview", stamp(abs));
   const cached = listPng(outDir);
   if (cached.length > 0) return { ok: true, pages: cached, via: "cache" };
+
+  const pending = inflight.get(outDir);
+  if (pending) return pending;
+  const task = renderUncached(abs, outDir).finally(() => { inflight.delete(outDir); });
+  inflight.set(outDir, task);
+  return task;
+}
+
+async function renderUncached(abs: string, outDir: string): Promise<PagePreview | PagePreviewFail> {
   fs.mkdirSync(outDir, { recursive: true });
+  // 每次转换独立 profile：即使被别的进程绕过去重，soffice 也不会互相接管。
+  const profileBase = path.join(outDir, `profile-${process.pid}-${crypto.randomBytes(4).toString("hex")}`);
+  let profile = profileBase;
+  try {
+    let pdf = abs;
+    let via = "pdftoppm";
+    if (path.extname(abs).toLowerCase() !== ".pdf") {
+      const soffice = sofficeBin();
+      if (!soffice) return { ok: false, error: "本机没有 LibreOffice，栏内无法预览这个格式" };
+      let made = "";
+      for (let attempt = 0; attempt <= SOFFICE_RETRIES; attempt++) {
+        const converted = await run(soffice, [
+          "--headless",
+          "--norestore",
+          "--nolockcheck",
+          `-env:UserInstallation=${profile.startsWith("/") ? `file://${profile}` : profile}`,
+          "--convert-to", "pdf",
+          "--outdir", outDir,
+          abs,
+        ], SOFFICE_TIMEOUT_MS);
+        made = fs.readdirSync(outDir).find((name) => name.toLowerCase().endsWith(".pdf")) || "";
+        if (made) break;
+        logRun("soffice", abs, converted);
+        if (!converted.timedOut || attempt === SOFFICE_RETRIES) {
+          return {
+            ok: false,
+            error: converted.timedOut
+              ? "文档转换超时，栏内无法预览"
+              : converted.stderr || (converted.code === 0
+                ? "文档转换没有产出 PDF，栏内无法预览"
+                : `文档转换失败（退出码 ${converted.code}），栏内无法预览`),
+          };
+        }
+        console.warn(`[cortex:doc-preview] soffice 冷启动超时，换 profile 重试 (${attempt + 1}/${SOFFICE_RETRIES})`);
+        cleanArtifacts(outDir, profile);
+        profile = `${profileBase}-r${attempt + 1}`;
+      }
+      pdf = path.join(outDir, made);
+      via = "libreoffice";
+    }
 
-  let pdf = abs;
-  let via = "pdftoppm";
-  if (path.extname(abs).toLowerCase() !== ".pdf") {
-    const soffice = sofficeBin();
-    if (!soffice) return { ok: false, error: "本机没有 LibreOffice，栏内无法预览这个格式" };
-    const profile = path.join(outDir, "profile");
-    const converted = await run(soffice, [
-      "--headless",
-      "--norestore",
-      "--nolockcheck",
-      `-env:UserInstallation=${profile.startsWith("/") ? `file://${profile}` : profile}`,
-      "--convert-to", "pdf",
-      "--outdir", outDir,
-      abs,
-    ], 60_000);
-    const made = fs.readdirSync(outDir).find((name) => name.toLowerCase().endsWith(".pdf"));
-    if (!made) return { ok: false, error: converted.stderr || "文档转换失败，栏内无法预览" };
-    pdf = path.join(outDir, made);
-    via = "libreoffice";
+    const failed = await pdfToPng(pdf, outDir);
+    if (failed) return failed;
+    return { ok: true, pages: listPng(outDir), via };
+  } finally {
+    cleanArtifacts(outDir, profile);
   }
-
-  const failed = await pdfToPng(pdf, outDir);
-  if (failed) return failed;
-  return { ok: true, pages: listPng(outDir), via };
 }
