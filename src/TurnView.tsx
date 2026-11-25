@@ -632,6 +632,7 @@ export function TurnView({
       }];
     }),
     workspace,
+    turn.answer?.text ?? "",
   );
 
   /** 主 header 报整轮工具总数（含后续段），不能只报答案前那批。 */

@@ -33,6 +33,13 @@ const NOISE_DIRS = [
   "/.pytest_cache/", "/.ruff_cache/", "/.pi/", "/Library/",
 ];
 
+/** 用户拿走的成品格式。拆解产物、源码、数据中间文件都不在其中。 */
+const FINAL_EXT = /\.(?:docx?|docm|odt|rtf|xlsx?|xlsm|ods|pptx?|ppsx|odp|pdf|html?|md|txt|csv|png|jpe?g|gif|webp)$/i;
+/** 有这些格式时，md/txt/csv 多半是研究者笔记，不再单独挂到答案下。 */
+const PRIMARY_EXT = /\.(?:docx?|docm|odt|rtf|xlsx?|xlsm|ods|pptx?|ppsx|odp|pdf|html?|png|jpe?g|gif|webp)$/i;
+/** 工具日志、模板、按序号切出来的切片，都是过程文件。 */
+const PROCESS_NAME = /^(?:pi-(?:bash|edit|write|read|tool)[_-]|tpl[_-]|(?:image|img|slide|page|theme|layout|master|media|chart|fig)[\s_-]?\d+)/i;
+
 /** 工具缓存、依赖目录、以及命令碎片，都不是这次任务的产出。 */
 export function isDeliverableNoise(abs: string): boolean {
   const value = abs.replace(/\\/g, "/");
@@ -43,15 +50,24 @@ export function isDeliverableNoise(abs: string): boolean {
   return false;
 }
 
+/** 这个文件能不能当交付卡展示。只按名字判断，不改变右侧文件夹里的真实文件。 */
+export function isFinalDeliverable(name: string): boolean {
+  return FINAL_EXT.test(name) && !PROCESS_NAME.test(name);
+}
+
 /**
  * 从一轮工具记录里抽出可打开的文件。
  *
  * 还在跑、或已经失败的调用不算：文件可能没落盘，点开只会是空预览。
  * 同一路径只留一次，后出现的覆盖先出现的名字（路径相同名字也相同）。
+ *
+ * 答案区只放最终交付：正文点过名的文件优先（仍然要有工具证据），
+ * 否则只留成品格式；拆解 XML、模板、日志之类仍留在工作目录里可见。
  */
 export function deliverablesFrom(
   sources: DeliverableSource[],
   workspace: string,
+  answerText = "",
 ): Deliverable[] {
   const named = new Map<string, string>();
   const root = workspace.replace(/\/+$/, "");
@@ -71,5 +87,23 @@ export function deliverablesFrom(
     for (const rel of touchedPaths([touch], root)) add(absoluteOutputPath(rel, root, cwd));
     for (const abs of externalTouchedPaths([touch], root)) add(absoluteOutputPath(abs, root, cwd));
   }
-  return [...named.entries()].map(([path, name]) => ({ path, name }));
+  const candidates = [...named.entries()]
+    .map(([path, name]) => ({ path, name }))
+    .filter((f) => isFinalDeliverable(f.name));
+
+  // 正文明确点名的文件，才是这次真正交到用户手里的东西。
+  const answer = answerText.toLowerCase();
+  const declared = answer
+    ? candidates.filter((f) => answer.includes(f.name.toLowerCase()))
+    : [];
+  if (declared.length > 0) {
+    const declaredPrimary = declared.filter((f) => PRIMARY_EXT.test(f.name));
+    if (declaredPrimary.length > 0) return declaredPrimary;
+    // 有成品却只点名了说明文档时，说明文档不算交付，继续走下面的收敛。
+    if (!candidates.some((f) => PRIMARY_EXT.test(f.name))) return declared;
+  }
+
+  // 没点名时按格式收敛：有成品就别再把说明性 md/txt 挂成一排。
+  const primary = candidates.filter((f) => PRIMARY_EXT.test(f.name));
+  return primary.length > 0 ? primary : candidates;
 }

@@ -16,6 +16,14 @@ await build({
 const mod = await import(`file://${tmp}?t=${Date.now()}`);
 rmSync(tmp, { force: true });
 
+const tmpFiles = `/tmp/verify-session-files-${Date.now()}.mjs`;
+await build({
+  entryPoints: ["src/session-files.ts"], bundle: true, format: "esm",
+  outfile: tmpFiles, logLevel: "silent",
+});
+const filesMod = await import(`file://${tmpFiles}?t=${Date.now()}`);
+rmSync(tmpFiles, { force: true });
+
 const ws = "/Users/qz/CerebroWorkspace/local/_projects/demo/_conversations/task-1";
 
 const made = mod.deliverablesFrom([
@@ -30,9 +38,48 @@ assert.deepEqual(made.map((f) => f.name).sort(), ["全套技术图.pptx", "方�
 assert.equal(made.some((f) => f.path.endsWith("README.md")), false);
 assert.equal(made.some((f) => f.name === "还没写完.docx"), false);
 
+// 一轮 PPT 任务：拆解切片、模板、工具日志和研究者笔记都不该挂在答案下。
+const pptWs = `${ws}/ppt`;
+const pptNames = [
+  "2.2026数字中国创新大赛 信通院.pptx", "mini.pptx", "mini.pdf",
+  "tpl_nosvg.pptx", "pi-bash-664f3977c0abce0.md", "theme1.xml",
+  "slide12.xml.rels", "image48.svg", "corpora.json", "business.tsx",
+  "architecture.md", "defense-validation-loop.md",
+];
+const pptSources = pptNames.map((name) => ({
+  tool: "bash", phase: "ok", file: `${pptWs}/${name}`,
+  arg: JSON.stringify({ path: `${pptWs}/${name}` }),
+}));
+const plain = mod.deliverablesFrom(pptSources, pptWs);
+assert.deepEqual(plain.map((f) => f.name).sort(),
+  ["2.2026数字中国创新大赛 信通院.pptx", "mini.pdf", "mini.pptx"]);
+
+// 正文点名过的文件才算交付；点名的过程文件也不放进卡片。
+const declared = mod.deliverablesFrom(pptSources, pptWs,
+  "已完成：2.2026数字中国创新大赛 信通院.pptx；需要 PDF 我再导一版。");
+assert.deepEqual(declared.map((f) => f.name), ["2.2026数字中国创新大赛 信通院.pptx"]);
+const declaredNoise = mod.deliverablesFrom(pptSources, pptWs, "过程见 architecture.md / theme1.xml");
+assert.deepEqual(declaredNoise.map((f) => f.name).sort(),
+  ["2.2026数字中国创新大赛 信通院.pptx", "mini.pdf", "mini.pptx"]);
+
+// 没出成品时，md/txt 本身就是交付。
+const notes = mod.deliverablesFrom([
+  { tool: "write", phase: "ok", file: `${pptWs}/architecture.md` },
+  { tool: "write", phase: "ok", file: `${pptWs}/notes.txt` },
+  { tool: "bash", phase: "ok", file: `${pptWs}/theme1.xml` },
+], pptWs);
+assert.deepEqual(notes.map((f) => f.name).sort(), ["architecture.md", "notes.txt"]);
+
+// 过程文件仍然出现在右侧文件树用的路径清单里。
+const touched = filesMod.touchedPaths([
+  { tool: "bash", arg: JSON.stringify({ path: "theme1.xml" }) },
+], ws);
+assert.equal(touched.includes("theme1.xml"), true);
+
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
 const turn = strip(readFileSync("src/TurnView.tsx", "utf8"));
 assert.match(turn, /deliverablesFrom/);
+assert.match(turn, /turn\.answer\?\.text/);
 assert.match(turn, /SentFileChips/);
 assert.match(turn, /reveal/);
 const chips = strip(readFileSync("src/components.tsx", "utf8"));
