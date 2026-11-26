@@ -9,7 +9,7 @@ import { loadLoginShellEnv } from "./core/shell-env.js";
 import { CEREBRO_WORKSPACE } from "./core/workspace.js";
 import { applyContextReferences } from "./core/context-reference.js";
 import { captureWorkspaceChanges } from "./core/workspace-changes.js";
-import { canPagePreview, renderPagePreview } from "./core/doc-preview.js";
+import { canPagePreview, renderPagePreview, type DocPreviewProgress, type DocPreviewProgressFn } from "./core/doc-preview.js";
 import { sanitizeStore } from "./core/project-model.js";
 
 /**
@@ -2015,7 +2015,14 @@ app.whenReady().then(async () => {
    * 先复用 file-read 的范围：会话目录，或这次对话打开过的关联目录。
    * 范围不对就不转换。转换本身可能要几十秒，失败只回原因。
    */
-  ipcMain.handle("cerebro:doc-preview", async (_e, target: string, opts?: { userPick?: boolean }) => {
+  ipcMain.handle("cerebro:doc-preview", async (event, target: string, opts?: { userPick?: boolean; requestId?: string }) => {
+    /** 每 1 秒把转换阶段/耗时推回发起请求的渲染窗口；请求号避免切文件后串台。 */
+    const requestId = opts?.requestId ?? "";
+    const pushProgress: DocPreviewProgressFn = (p: DocPreviewProgress) => {
+      if (!event.sender.isDestroyed()) {
+        event.sender.send("cerebro:doc-preview-progress", { ...p, requestId });
+      }
+    };
     const read = await (async () => {
       const workspace = runtime?.workspace;
       const raw = String(target ?? "");
@@ -2048,7 +2055,7 @@ app.whenReady().then(async () => {
     })();
     if (!read.ok) return read;
     try {
-      return await renderPagePreview(read.path);
+      return await renderPagePreview(read.path, pushProgress);
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
     }

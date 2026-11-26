@@ -8,6 +8,18 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
  */
 const IS_E2E = process.env.CEREBRO_E2E === "1";
 
+interface DocPreviewProgressPayload {
+  file: string;
+  stage: string;
+  label: string;
+  elapsedMs: number;
+  timeoutMs?: number;
+  attempt?: number;
+  /** 首页 PNG 缓存路径；面板先画它，完整分页图到了再替换。 */
+  preview?: string;
+  requestId?: string;
+}
+
 /**
  * Renderer 能看到的**全部**能力。
  *
@@ -215,7 +227,13 @@ contextBridge.exposeInMainWorld("cerebro", {
   /* ── 定时任务 ── */
   fileRead: (p: string, opts?: { userPick?: boolean }): Promise<{ ok: boolean; text?: string; lines?: number; path?: string; error?: string }> =>
     ipcRenderer.invoke("cerebro:file-read", p, opts),
-  docPreview: (p: string, opts?: { userPick?: boolean }) => ipcRenderer.invoke("cerebro:doc-preview", p, opts),
+  docPreview: (p: string, opts?: { userPick?: boolean; requestId?: string }) => ipcRenderer.invoke("cerebro:doc-preview", p, opts),
+  /** 大文件转换的阶段进度。返回取消订阅函数，换文件时由渲染层解绑。 */
+  onDocPreviewProgress: (fn: (p: DocPreviewProgressPayload) => void) => {
+    const handler = (_e: unknown, p: DocPreviewProgressPayload) => fn(p);
+    ipcRenderer.on("cerebro:doc-preview-progress", handler);
+    return () => ipcRenderer.removeListener("cerebro:doc-preview-progress", handler);
+  },
   readPreviewBytes: (p: string) => ipcRenderer.invoke("cerebro:preview-bytes", p),
   fileSave: (payload: { path: string; content: string; expectedText?: string }): Promise<{ ok: boolean; path?: string; bytes?: number; error?: string }> =>
     ipcRenderer.invoke("cerebro:file-save", payload),

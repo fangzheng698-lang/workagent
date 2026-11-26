@@ -19,8 +19,25 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AppWindow, ExternalLink, FolderOpen, Pencil, RefreshCw, Save, X } from "lucide-react";
+import type { DocPreviewProgress } from "./bridge";
 import { isAudio, previewError, previewKind, previewMime, rendersInline, unsupported, type PreviewKind } from "./file-preview";
 import { MessageBody } from "./Markdown";
+
+/** 转换进度按阶段推进；这是体感进度，不冒充精确百分比。 */
+function previewProgress(p: DocPreviewProgress | null): number {
+  if (!p) return 6;
+  if (p.stage === "cache") return 90;
+  if (p.stage === "failed") return 100;
+  if (p.stage === "rasterize") return 86;
+  if (p.stage === "retry") return 70;
+  const limit = p.timeoutMs || 180_000;
+  return Math.min(68, 10 + Math.round((p.elapsedMs / limit) * 58));
+}
+
+function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  return seconds < 60 ? `${seconds} 秒` : `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`;
+}
 
 export interface FileViewerData {
   path: string;
@@ -48,6 +65,10 @@ export function FileViewer({
   const [resolved, setResolved] = useState("");
   /** PDF / Office 转出的分页图。空表示还没转完，或这个格式不走这条路。 */
   const [pages, setPages] = useState<string[]>([]);
+  /** 主进程推送的转换阶段；大文件常常要等 2 分钟以上，不能只剩一句静态文案。 */
+  const [progress, setProgress] = useState<DocPreviewProgress | null>(null);
+  /** 并行导出的首页 PNG，完整分页图就绪前先给用户看。 */
+  const [coverUrl, setCoverUrl] = useState("");
   const [page, setPage] = useState(0);
   /** 分页图默认按栏宽，点「整页」后按原始宽度横滚。 */
   const [fit, setFit] = useState<"width" | "page">("width");
@@ -71,6 +92,8 @@ export function FileViewer({
     setError("");
     setResolved("");
     setPages([]);
+    setProgress(null);
+    setCoverUrl("");
     setPage(0);
     setMediaUrl("");
     /* 换文件时退出编辑态，避免把 A 的草稿存进 B。 */
@@ -79,7 +102,25 @@ export function FileViewer({
     setSaveMsg("");
     if (kind === "pdf" || kind === "office") {
       setResolved(file.path.startsWith("/") ? file.path : "");
-      void window.cerebro?.docPreview?.(file.path, { userPick: file.userPick }).then((r) => {
+      const requestId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      setProgress({ file: file.path, stage: "convert", label: "正在准备转换…", elapsedMs: 0, requestId });
+      let coverBlobUrl = "";
+      const loadCover = (thumbPath: string) => {
+        void window.cerebro?.readPreviewBytes?.(thumbPath).then((r) => {
+          if (stop || !r?.ok || !r.data) return;
+          const bytes = r.data instanceof Uint8Array ? r.data : new Uint8Array(r.data);
+          const url = URL.createObjectURL(new Blob([bytes], { type: r.mime || "image/png" }));
+          if (coverBlobUrl) URL.revokeObjectURL(coverBlobUrl);
+          coverBlobUrl = url;
+          setCoverUrl(url);
+        });
+      };
+      const off = window.cerebro?.onDocPreviewProgress?.((p) => {
+        if (stop || p.requestId !== requestId) return;
+        setProgress(p);
+        if (p.preview) loadCover(p.preview);
+      });
+      void window.cerebro?.docPreview?.(file.path, { userPick: file.userPick, requestId }).then((r) => {
         if (stop) return;
         if (r?.ok && r.pages && r.pages.length > 0) {
           setPages(r.pages);
@@ -89,7 +130,11 @@ export function FileViewer({
       }).catch((e) => {
         if (!stop) setError(previewError((e as Error).message, kind));
       });
-      return () => { stop = true; };
+      return () => {
+        stop = true;
+        off?.();
+        if (coverBlobUrl) URL.revokeObjectURL(coverBlobUrl);
+      };
     }
     if (!inline) {
       setResolved(file.path.startsWith("/") ? file.path : "");
@@ -266,6 +311,31 @@ export function FileViewer({
       </div>
   );
 
+  const progressBlock = (kind === "pdf" || kind === "office") ? (
+    <div className="fv-progress" role="status" aria-live="polite">
+      <div className="fv-progress-head">
+        <span>{progress?.label || "正在准备转换…"}</span>
+        <span>{formatElapsed(progress?.elapsedMs ?? 0)}</span>
+      </div>
+      <div
+        className="fv-progress-track"
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={previewProgress(progress)}
+      >
+        <div className="fv-progress-fill" style={{ width: `${previewProgress(progress)}%` }} />
+      </div>
+      <p className="muted-text">
+        {coverUrl
+          ? "首页已显示；完整预览仍在转换，完成后会自动替换。"
+          : progress?.timeoutMs && progress.timeoutMs > 120_000
+            ? "首页生成中；大文件完整转换较慢，请保持这个面板打开。"
+            : "完成后会自动显示在这里。"}
+      </p>
+    </div>
+  ) : null;
+
   return (
     <div className="file-view">
       {bar}
@@ -279,6 +349,18 @@ export function FileViewer({
               <PageSlide key={p} path={p} name={name} index={i} active={i === page} fit={fit} />
             ))}
           </div>
+        ) : (kind === "pdf" || kind === "office") && coverUrl ? (
+          <div className="fv-cover">
+            <img src={coverUrl} alt={`${name} 首页`} />
+            <div className="fv-cover-note">
+              {error ? (
+                <>
+                  <p className="muted-text">{error}</p>
+                  <button className="secondary-button" onClick={openExternal}>用系统应用打开</button>
+                </>
+              ) : progressBlock}
+            </div>
+          </div>
         ) : kind === "markdown" && text !== null && !error && !editing ? (
           <div className="fv-markdown"><MessageBody text={text} rich /></div>
         ) : inline && src ? (
@@ -288,8 +370,8 @@ export function FileViewer({
             <p className="muted-text">{error}</p>
             <button className="secondary-button" onClick={openExternal}>用系统应用打开</button>
           </div>
-        ) : (kind === "pdf" || kind === "office") && !error ? (
-          <p className="muted-text fv-msg">正在生成预览…</p>
+        ) : progressBlock ? (
+          progressBlock
         ) : text === null ? (
           <p className="muted-text fv-msg">加载中…</p>
         ) : editing ? (
