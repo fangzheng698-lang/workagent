@@ -32,10 +32,11 @@ await build({
 const mod = await import(pathToFileURL(bundle).href);
 
 let pages = [];
+const progressEvents = [];
 
 await test("并发两次转换都成功且复用同一结果", async () => {
   const [a, b] = await Promise.all([
-    mod.renderPagePreview(docx),
+    mod.renderPagePreview(docx, (p) => progressEvents.push(p)),
     mod.renderPagePreview(docx),
   ]);
   assert.equal(a.ok, true, `第一次失败: ${a.error || ""}`);
@@ -46,6 +47,51 @@ await test("并发两次转换都成功且复用同一结果", async () => {
   assert.deepEqual(b.pages, a.pages, "两次请求应拿到同一组预览页");
   pages = a.pages;
   assert.ok(fs.statSync(pages[0]).size > 500, "预览页不应是空图");
+});
+
+await test("转换阶段会实时推送给预览面板", () => {
+  assert.ok(progressEvents.some((p) => p.stage === "convert"), "缺转换阶段进度");
+  assert.ok(progressEvents.some((p) => p.stage === "rasterize"), "缺出图阶段进度");
+  assert.ok(progressEvents.some((p) => p.stage === "first" && p.preview), "缺首页快览事件");
+  for (const p of progressEvents) {
+    assert.equal(p.file, docx, "进度事件应带上目标文件");
+    assert.ok(p.label.length > 0, "进度事件应带人话说明");
+    assert.ok(p.elapsedMs >= 0, "进度事件应带耗时");
+  }
+});
+
+await test("大文件转换超时按体积放宽", () => {
+  const small = path.join(tmp, "small.pptx");
+  const big = path.join(tmp, "big.pptx");
+  const huge = path.join(tmp, "huge.pptx");
+  for (const file of [small, big, huge]) fs.writeFileSync(file, "");
+  fs.truncateSync(big, 16 * 1024 * 1024);
+  fs.truncateSync(huge, 69 * 1024 * 1024);
+  const smallMs = mod.sofficeTimeoutMs(small);
+  const bigMs = mod.sofficeTimeoutMs(big);
+  const hugeMs = mod.sofficeTimeoutMs(huge);
+  assert.ok(smallMs >= 90_000 && smallMs <= 120_000, `小文件超时不合理: ${smallMs}`);
+  assert.ok(bigMs >= 180_000, `16MB 文件超时不应仍是 60s: ${bigMs}`);
+  assert.equal(hugeMs, 600_000, `69MB 文件应拿到 10 分钟上限: ${hugeMs}`);
+});
+
+await test("超时上限可用环境变量覆盖，且有硬顶", () => {
+  const file = path.join(tmp, "huge.pptx");
+  process.env.CORTEX_SOFFICE_TIMEOUT_CAP_MS = "420000";
+  try {
+    assert.equal(mod.sofficeTimeoutMs(file), 420_000, "环境变量未生效");
+  } finally {
+    delete process.env.CORTEX_SOFFICE_TIMEOUT_CAP_MS;
+  }
+  const extreme = path.join(tmp, "extreme.pptx");
+  fs.writeFileSync(extreme, "");
+  fs.truncateSync(extreme, 200 * 1024 * 1024);
+  process.env.CORTEX_SOFFICE_TIMEOUT_CAP_MS = "99999999";
+  try {
+    assert.equal(mod.sofficeTimeoutMs(extreme), 900_000, "硬顶失效");
+  } finally {
+    delete process.env.CORTEX_SOFFICE_TIMEOUT_CAP_MS;
+  }
 });
 
 await test("转换后不残留 profile、锁文件和临时文件", () => {
@@ -74,6 +120,30 @@ await test("源码接线：去重、独立 profile、诊断日志、清理", () 
   assert.match(src, /logRun\("soffice"/, "soffice 失败未写诊断");
   assert.match(src, /SOFFICE_RETRIES/, "缺冷启动超时重试");
   assert.match(src, /cleanArtifacts\(outDir, profile\)/, "转换结束未清理临时文件");
+  assert.match(src, /sofficeTimeoutMs\(abs\)/, "缺按体积放宽的转换超时");
+  assert.match(src, /CORTEX_SOFFICE_TIMEOUT_CAP_MS/, "缺可配置的转换超时上限");
+  assert.match(src, /pdftoppmTimeoutMs\(\)/, "出图阶段仍用固定 30s");
+  assert.match(src, /CORTEX_PREVIEW_DPI/, "出图 DPI 不可配置");
+  assert.match(src, /firstPagePreview\(abs, outDir, emit\)/, "缺并行首页快览");
+  assert.match(src, /preview\?: string/, "进度事件未带首页预览路径");
+  assert.match(src, /setInterval\(/, "缺每秒一次的心跳进度");
+});
+
+await test("源码接线：主进程推送进度，面板画出进度条", () => {
+  const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
+  const main = strip(fs.readFileSync("electron/main.ts", "utf8"));
+  const preload = strip(fs.readFileSync("electron/preload.ts", "utf8"));
+  const bridge = strip(fs.readFileSync("src/bridge.ts", "utf8"));
+  const viewer = strip(fs.readFileSync("src/FileViewer.tsx", "utf8"));
+  assert.match(main, /send\("cerebro:doc-preview-progress"/, "主进程未推送进度事件");
+  assert.match(main, /renderPagePreview\(read\.path, pushProgress\)/, "转换调用未接进度回调");
+  assert.match(preload, /onDocPreviewProgress/, "preload 未暴露进度订阅");
+  assert.match(bridge, /onDocPreviewProgress\(fn:/, "渲染桥缺少进度订阅类型");
+  assert.match(viewer, /onDocPreviewProgress\?\.\(/, "预览面板未订阅进度");
+  assert.match(viewer, /fv-progress-track/, "预览面板未画进度条");
+  assert.match(viewer, /p\.preview\) loadCover\(p\.preview\)/, "首页快览未接线");
+  assert.match(viewer, /fv-cover/, "预览面板未画首页快览");
+  assert.match(viewer, /p\.requestId !== requestId/, "切文件后旧进度事件可能串台");
 });
 
 function writeMinimalDocx(file) {

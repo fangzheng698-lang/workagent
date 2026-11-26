@@ -5196,6 +5196,21 @@ body { min-width: 0; min-height: 560px; }
 .fv-body { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-canvas); }
 .fv-msg { padding: 16px; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
 .fv-msg .secondary-button { font-size: 12px; }
+.fv-progress { padding: 18px 16px; display: flex; flex-direction: column; gap: 10px; }
+.fv-progress-head { display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-body); }
+.fv-progress-head span:last-child { color: var(--text-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fv-progress-track { height: 6px; border-radius: 999px; background: var(--surface-subtle); overflow: hidden; }
+.fv-progress-fill { height: 100%; border-radius: inherit; background: var(--brand); transition: width 0.8s ease; }
+.fv-progress p { margin: 0; font-size: 11px; line-height: 1.5; }
+.fv-cover { position: relative; min-height: 100%; background: var(--surface-canvas); }
+.fv-cover > img { display: block; width: 100%; height: auto; }
+.fv-cover-note {
+  position: sticky; bottom: 0; padding: 10px 12px;
+  background: var(--surface-canvas);
+  border-top: 1px solid var(--line);
+}
+.fv-cover-note .fv-progress { padding: 0; gap: 7px; }
+.fv-cover-note .secondary-button { font-size: 12px; }
 .panel-home { display: flex; flex-direction: column; gap: 8px; min-height: 0; overflow: auto; }
 .panel-entry, .panel-file {
   border: 1px solid var(--line); background: var(--surface-canvas); color: var(--text-body);
