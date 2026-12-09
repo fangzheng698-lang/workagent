@@ -132,7 +132,7 @@ export function buildExtractPrompt(opts: {
     "## 什么值得记",
     "",
     "- semantic：项目长期事实 —— 架构决策与理由、关键文件/目录的精确路径、构建部署命令、环境约定、踩过的坑与根因。",
-    "- user：用户的稳定偏好与硬性要求 —— 沟通语言、格式要求（如结论先行）、工作习惯、明确说过的\"必须/不要\"。",
+    "- user：**只记稳定偏好与硬性要求** —— 沟通语言、格式要求（如结论先行）、工作习惯、明确说过的\"必须/不要\"。身份、职业、公司、行业、客户关系等会随场景变化的标签一律不写 user。",
     "",
     "## 什么不值得记（出现一律忽略）",
     "",
@@ -140,11 +140,13 @@ export function buildExtractPrompt(opts: {
     "- 代码里直接读得到的内容（函数签名、目录树、配置默认值）—— 需要时再读，不占记忆。",
     "- 通用工程常识与教程内容 —— 模型本来就会。",
     "- 寒暄、情绪表达、一次性结论。",
+    "- **身份/职业/公司/行业标签**（如\"用户是 X 公司销售\"\"主攻 Y 行业\"）：会随工作变动失效，且每轮注入会把一次性场景固化成人设。确需留痕时写 semantic 并带日期和\"当时\"字样（如\"2026-11-17 曾以…身份讨论…\"），绝不写 user。",
     "",
     "## 冲突与合并",
     "",
     "- 新事实与旧记忆矛盾 → UPDATE 旧条目（不要 ADD 一条新的让两条并存互相打架）。",
     "- 新事实是旧记忆的细化 → UPDATE 旧条目，把细节并进去。",
+    "- USER.md 里的身份类断言若被本轮证明只是场景或已过期 → 必须 DELETE user: <序号>，不要留着并存，也不要换一个新身份继续写进 user。",
     "- 同一主题的多条内容 → 合并成一条 ADD。",
     "- 与已有事实等价 → 不输出（系统本来就会去重）。",
     ...pressure,
@@ -154,6 +156,7 @@ export function buildExtractPrompt(opts: {
     "  ADD semantic: <事实>",
     "  UPDATE user: <序号>=<新事实>",
     "  DELETE semantic: <序号>",
+    "  DELETE user: <序号>",
     "",
     "<序号> 是 CURRENT MEMORY 里每条前的 [n]（0 基）。",
     "没有值得沉淀的内容时，只输出一行：NONE",
@@ -510,7 +513,7 @@ export function composeMemoryContext(opts: {
   const parts: string[] = [];
   const u = String(opts.user ?? "").trim();
   const s = String(opts.semantic ?? "").trim();
-  if (u) parts.push(`## 用户画像\n${u}`);
+  if (u) parts.push(`## 用户偏好与硬性要求（稳定项，非身份标签）\n${u}`);
   if (s) parts.push(`## 项目记忆\n${s}`);
   const joined = parts.join("\n\n");
   return joined.length > maxChars ? joined.slice(0, maxChars) : joined;

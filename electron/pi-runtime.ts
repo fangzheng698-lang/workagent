@@ -4062,7 +4062,14 @@ export class PiRuntime {
          * 观察出来的事实。两者冲突时（记忆说"用 A 方案"、规约说"禁用 A"），
          * 必须让规约赢 —— 否则用户手写的规则会被一轮萃取悄悄推翻。
          */
-        if (userProfile) blocks.push(`<cerebro-user-profile>\n${userProfile}\n</cerebro-user-profile>`);
+        if (userProfile) {
+          blocks.push(
+            `<cerebro-user-profile>\n` +
+              `以下为用户明确表达的稳定偏好与硬性要求，不是身份标签；一次性的职业/公司/场景描述不作为固定画像。\n` +
+              `${userProfile}\n` +
+              `</cerebro-user-profile>`,
+          );
+        }
         const instructions = this.readInstructions();
         if (instructions.text) {
           blocks.push(`<cerebro-project-instructions>\n${instructions.text}\n</cerebro-project-instructions>`);
