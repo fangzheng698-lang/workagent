@@ -59,6 +59,7 @@ import {
 
 import { decidePath, applyDecision, isProtectedPath, PATH_TOOLS } from "./plugins/enterprise/path-guard.js";
 import { shouldSpill, spillToSession } from "./core/result-spill.js";
+import { sdkStartupNotices } from "./core/sdk-diagnostics.js";
 import { appendInjectionEntry, JOURNAL_BLOCK_NAMES } from "./core/context-journal.js";
 import { extractDiffStat } from "./core/diff-stat.js";
 import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./core/edit-feedback.js";
@@ -2769,7 +2770,7 @@ export class PiRuntime {
       },
     });
 
-    const { session } = await createAgentSession({
+    const { session, extensionsResult, modelFallbackMessage } = await createAgentSession({
       cwd: ws,
       agentDir,
       sessionManager,
@@ -2908,6 +2909,21 @@ export class PiRuntime {
       }
     }
     this.unsubscribe = session.subscribe((e) => this.onEvent(e));
+
+    /**
+     * Pi SDK 建会话时收集的非致命诊断（扩展/MCP 加载失败、模型回退）此前只进
+     * console.warn，界面上完全看不到。转成旁注发出来，让用户知道工具为何少了。
+     * fail-open：诊断转换出任何异常都不挡启动。
+     */
+    try {
+      for (const text of sdkStartupNotices({
+        errors: extensionsResult?.errors,
+        warnings: extensionsResult?.warnings,
+        modelFallbackMessage,
+      })) {
+        this.emit({ type: "notice", text });
+      }
+    } catch { /* 诊断外显只做提示，不影响会话可用 */ }
 
     /**
      * 模型凭据自检 —— 必须显式报出来。
@@ -3050,7 +3066,7 @@ export class PiRuntime {
       },
     });
 
-    const { session } = await createAgentSession({
+    const { session, extensionsResult, modelFallbackMessage } = await createAgentSession({
       cwd: ws,
       agentDir: this.agentDirRef,
       sessionManager,
@@ -3076,6 +3092,14 @@ export class PiRuntime {
       console.warn(`[cerebro] 切换后激活工具失败：${(e as Error).message}`);
     }
     this.unsubscribe = session.subscribe((e) => this.onEvent(e));
+    // 切会话同样会把 SDK 诊断丢掉；转旁注发出来（fail-open）。
+    for (const text of sdkStartupNotices({
+      errors: extensionsResult?.errors,
+      warnings: extensionsResult?.warnings,
+      modelFallbackMessage,
+    })) {
+      this.emit({ type: "notice", text });
+    }
     this.outcomes = new OutcomeStore(ws);
     this.skillUsage = new SkillUsageStore(ws, this.opts.userDataDir);
     this.turnUserText = "";
