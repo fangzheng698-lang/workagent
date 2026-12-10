@@ -352,11 +352,15 @@ import {
   newProjectId,
   normalizeProjectId,
   orderProjects,
+  projectIdentityOf,
+  projectIdentityPrompt,
   projectMemoryRelPath,
+  projectMemoryTemplate,
   projectRootOf,
   sanitizeProject,
   sanitizeStore,
   type Project,
+  type ProjectIdentity,
   type ProjectStore,
 } from "./core/project-model.js";
 
@@ -4052,11 +4056,15 @@ export class PiRuntime {
         const blocks: string[] = [];
         if (persona) blocks.push(`<cerebro-agent-profile>\n${persona}\n</cerebro-agent-profile>`);
         /**
-         * 注入顺序：**用户画像 → 项目规约 → 项目记忆**。
+         * 注入顺序：**用户画像 → 项目身份 → 项目规约 → 项目记忆**。
          *
          * 模型对"系统提示越靠前的内容"权重越高，而"这个人是谁"比
          * "这个项目是什么"更稳定、也更该优先被遵守（它约束的是语气、
          * 硬性要求这类跨项目不变的东西）。
+         *
+         * 项目身份排在项目记忆之前：2026-12-10 事故里侧栏是 AI蜜罐，
+         * 但系统提示只有不透明的 cwd，模型靠全局 BAS 记忆把「这个项目」
+         * 猜成了 AI BAS Platform。项目名 / 关联目录必须先于任何记忆出现。
          *
          * 规约排在记忆**之前**：规矩是用户主动写下的强约束，记忆是系统
          * 观察出来的事实。两者冲突时（记忆说"用 A 方案"、规约说"禁用 A"），
@@ -4070,6 +4078,8 @@ export class PiRuntime {
               `</cerebro-user-profile>`,
           );
         }
+        const projectIdentity = this.projectIdentityContext();
+        if (projectIdentity) blocks.push(projectIdentityPrompt(projectIdentity));
         const instructions = this.readInstructions();
         if (instructions.text) {
           blocks.push(`<cerebro-project-instructions>\n${instructions.text}\n</cerebro-project-instructions>`);
@@ -4115,6 +4125,10 @@ export class PiRuntime {
           [
             { name: JOURNAL_BLOCK_NAMES.agentProfile, content: persona },
             { name: JOURNAL_BLOCK_NAMES.userProfile, content: userProfile },
+            {
+              name: JOURNAL_BLOCK_NAMES.project,
+              content: projectIdentity ? projectIdentityPrompt(projectIdentity) : "",
+            },
             { name: JOURNAL_BLOCK_NAMES.instructions, content: instructions.text },
             { name: JOURNAL_BLOCK_NAMES.invariants, content: instructions.invariants },
             { name: JOURNAL_BLOCK_NAMES.memory, content: memory },
@@ -6207,6 +6221,8 @@ export class PiRuntime {
    * 截断/过滤过，用它数会得到"项目显示 3 个会话、展开只有 1 个"。
    */
   listProjects(): Array<Project & { conversationCount: number }> {
+    /* 旧项目补迁移：侧栏一打开就给缺 MEMORY.md 的项目补身份骨架 */
+    this.ensureProjectMemoryFiles();
     const store = this.loadStore();
     const convs = this.listConversations();
     return orderProjects(store.projects).map((p) => {
@@ -6259,6 +6275,9 @@ export class PiRuntime {
     } catch (e) {
       return { ok: false, error: `创建项目目录失败：${(e as Error).message}` };
     }
+
+    /* 项目记忆骨架随项目一起建：否则「当前项目是什么」只有侧栏知道，模型不知道 */
+    this.writeProjectMemoryIfMissing(project);
 
     store.projects.push(project);
     const w = this.saveStore(store);
@@ -6345,6 +6364,46 @@ export class PiRuntime {
     if (!project) return "";
     const rel = projectMemoryRelPath(user, projectId);
     return rel ? path.join(CEREBRO_WORKSPACE, rel) : "";
+  }
+
+  /**
+   * 当前会话的项目身份。系统提示注入与 memory_search 来源标注共用这一份，
+   * 避免两处各写一套规则后漂移（2026-12-10 AI蜜罐 → AI BAS 串项目的根因之一）。
+   */
+  projectIdentityContext(): ProjectIdentity | null {
+    const pid = this.currentProjectId;
+    if (!pid) return null;
+    const project = this.loadStore().projects.find((p) => p.id === pid);
+    return project ? projectIdentityOf(project, CEREBRO_WORKSPACE) : null;
+  }
+
+  /**
+   * 只补写**缺失**的项目 MEMORY.md；文件已存在绝不动用户内容。
+   * 用 `wx` 而不是 `existsSync` 判断，避免多会话并发时互相覆盖。
+   */
+  private writeProjectMemoryIfMissing(project: Project): boolean {
+    const identity = projectIdentityOf(project, CEREBRO_WORKSPACE);
+    if (!identity) return false;
+    const p = path.join(CEREBRO_WORKSPACE, projectMemoryRelPath(this.userKey(), identity.id));
+    try {
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, projectMemoryTemplate(identity), { encoding: "utf-8", flag: "wx" });
+      return true;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") {
+        console.warn(`[project] 项目记忆骨架写入失败（${identity.id}）：${(e as Error).message}`);
+      }
+      return false;
+    }
+  }
+
+  /** 旧项目迁移：清单里有、但还没有 MEMORY.md 的项目补一份身份骨架。 */
+  ensureProjectMemoryFiles(): number {
+    let created = 0;
+    for (const project of this.loadStore().projects) {
+      if (this.writeProjectMemoryIfMissing(project)) created++;
+    }
+    return created;
   }
 
   /** 读项目记忆（不存在返回空串）。 */
@@ -7928,6 +7987,8 @@ export class PiRuntime {
    * 通用层的剔除逻辑见下方注释（这是"分域真正生效"的关键）。
    */
   private collectMemoryFacts(): MemoryFact[] {
+    /* 项目身份骨架必须早于读取：旧项目没 MEMORY.md 时先补，再进注入链 */
+    this.ensureProjectMemoryFiles();
     const facts: MemoryFact[] = [];
     const ownBullets: string[] = [];
     /**
@@ -14642,6 +14703,7 @@ function memorySearchToolFor(rt: PiRuntime): ToolDefinition {
     searchDiary: (query, limit) => rt.recallSearchDiary(query, limit),
     searchSessions: (query, limit) => rt.recallSearchSessions(query, limit),
     recordHits: (texts, query) => rt.recallRecordHits(texts, query),
+    projectContext: () => rt.projectIdentityContext(),
   });
 }
 
