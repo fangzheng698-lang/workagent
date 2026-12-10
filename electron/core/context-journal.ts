@@ -108,6 +108,8 @@ export function readJournal(sessionDir: string): JournalEntry[] {
 export const JOURNAL_BLOCK_NAMES = {
   agentProfile: "agent-profile",
   userProfile: "user-profile",
+  /** 当前项目名/根目录/关联目录与指代规则。 */
+  project: "project-identity",
   memory: "long-term-memory",
   /** 项目根/工作区根的 AGENTS.md 规约。记进 journal 是为了审计「当时注入了哪份规约」。 */
   instructions: "project-instructions",

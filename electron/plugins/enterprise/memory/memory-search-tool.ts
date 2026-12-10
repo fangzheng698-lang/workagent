@@ -20,6 +20,14 @@
 
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 
+/** 当前项目身份，只用来给检索结果标来源，不参与全文检索。 */
+export type MemoryProjectContext = {
+  id: string;
+  name: string;
+  root: string;
+  linkedDirs: string[];
+};
+
 export type MemorySearchHooks = {
   /**
    * 检索记忆事实（MEMORY.md / USER.md / domains）。
@@ -38,10 +46,80 @@ export type MemorySearchHooks = {
   }>;
   /** 命中回写（衰减引用计分的数据源）。失败不抛 —— 回写是增益。 */
   recordHits: (texts: string[], query: string) => void;
+  /** 当前项目身份。缺省时全部标为全局，不猜项目。 */
+  projectContext?: () => MemoryProjectContext | null;
 };
 
 const MEMORY_SEARCH_GUIDE =
-  "适用：用户引用过去的对话/决定（'上周说的''之前怎么解决的'）、需要确认自己沉淀过的约定或踩坑记录。不适用：代码里能直接读到的内容（直接 read 文件）。";
+  "适用：用户引用过去的对话/决定（'上周说的''之前怎么解决的'）、需要确认自己沉淀过的约定或踩坑记录。不适用：代码里能直接读到的内容（直接 read 文件）。每条结果带来源标签；只有 [本项目] 才是当前项目事实，[全局] / [其他项目] / [用户画像] 只作历史背景。";
+
+export type FactScope = "current-project" | "user-profile" | "global" | "other-project" | "provider";
+
+export type ScopedFact<T extends { text: string; domain: string; source: string }> = T & {
+  scope: FactScope;
+  label: string;
+};
+
+const MEMORY_SOURCE_NOTE =
+  "来源说明：只有 [本项目] 属于当前项目；[全局] / [其他项目] / [用户画像] / [语义补充] 只是历史背景，不能当成当前项目的代码路径或结论。";
+
+const SCOPE_RANK: Record<FactScope, number> = {
+  "current-project": 0,
+  "user-profile": 1,
+  global: 2,
+  provider: 3,
+  "other-project": 4,
+};
+
+/**
+ * 由事实来源路径判定它属于哪个项目层。
+ *
+ * 2026-12-10 事故：AI蜜罐会话里的 memory_search 命中 4 条 coding 域 BAS 事实，
+ * 输出只有 `(coding)`，模型当成当前项目背景，跑去了 AI BAS Platform。
+ * 所以「来源」必须显式成标签，且当前项目的事实排在最前。
+ */
+export function classifyMemoryFact<T extends { text: string; domain: string; source: string }>(
+  hit: T,
+  ctx: MemoryProjectContext | null,
+): ScopedFact<T> {
+  const source = String(hit.source ?? "").replace(/\\/g, "/");
+  let scope: FactScope;
+  let label: string;
+  if (hit.domain === "provider" || source === "provider") {
+    scope = "provider";
+    label = "语义补充";
+  } else if (source.includes("/_projects/")) {
+    /* 路径优先：domain=project 只说明它来自某个项目文件，未必是**当前**项目 */
+    const pid = source.split("/_projects/")[1]?.split("/")[0] ?? "";
+    if (ctx && pid === ctx.id) {
+      scope = "current-project";
+      label = "本项目";
+    } else {
+      scope = "other-project";
+      label = `其他项目(${pid || "未知"})`;
+    }
+  } else if (hit.domain === "project") {
+    /* 没有路径信息时按运行时约定：recallFactFiles 只收当前项目 MEMORY.md */
+    scope = "current-project";
+    label = "本项目";
+  } else if (/\/USER\.md$/i.test(source)) {
+    scope = "user-profile";
+    label = "用户画像";
+  } else {
+    const m = source.match(/\/domains\/([^/]+)\.md$/i);
+    scope = "global";
+    label = m ? `全局·${m[1]}域` : "全局";
+  }
+  return { ...hit, scope, label };
+}
+
+/** 当前项目优先，其他项目垫底；同档保持原检索顺序。 */
+export function rankScopedFacts<T extends { scope: FactScope }>(hits: T[]): T[] {
+  return hits
+    .map((h, i) => ({ h, i }))
+    .sort((a, b) => SCOPE_RANK[a.h.scope] - SCOPE_RANK[b.h.scope] || a.i - b.i)
+    .map(({ h }) => h);
+}
 
 export function buildMemorySearchTool(hooks: MemorySearchHooks): ToolDefinition {
   return {
@@ -55,6 +133,7 @@ export function buildMemorySearchTool(hooks: MemorySearchHooks): ToolDefinition 
     promptGuidelines: [
       "用户提到'上次/之前/上周'做过什么而上下文里没有时，先用 memory_search 查，不要凭记忆编。",
       "查询写关键词即可（支持中文）；时间词（上周/昨天/N 天前）会自动转成日期过滤。",
+      "结果里的 [全局] / [其他项目] / [用户画像] 只作历史背景，不要当成当前项目的代码路径或结论。",
     ],
     parameters: {
       type: "object",
@@ -92,8 +171,12 @@ export function buildMemorySearchTool(hooks: MemorySearchHooks): ToolDefinition 
           factHits = [];
         }
         if (factHits.length) {
+          const ctx = hooks.projectContext?.() ?? null;
+          const scoped = rankScopedFacts(factHits.map((h) => classifyMemoryFact(h, ctx)));
           sections.push(
-            `【长期记忆】\n${factHits.map((h) => `- (${h.domain}) ${h.text}`).join("\n")}`,
+            `【长期记忆 · 已标来源】\n${MEMORY_SOURCE_NOTE}\n${scoped
+              .map((h) => `- [${h.label}] ${h.text}`)
+              .join("\n")}`,
           );
         }
       }
@@ -105,7 +188,7 @@ export function buildMemorySearchTool(hooks: MemorySearchHooks): ToolDefinition 
         }
         if (diaryHits.length) {
           sections.push(
-            `【历史日记】\n${diaryHits
+            `【历史日记 · 跨会话记录，非当前项目事实】\n${diaryHits
               .map((h) => `- [${h.day}] ${h.text}`)
               .join("\n")}`,
           );

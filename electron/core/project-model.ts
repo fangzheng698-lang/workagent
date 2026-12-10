@@ -312,3 +312,68 @@ export function newConversationIdInProject(
   const pid = normalizeProjectId(projectId);
   return pid ? `${pid}-task-${now}` : `task-${now}`;
 }
+
+/**
+ * 当前项目的身份信息（纯数据，主进程与门禁共用）。
+ *
+ * 2026-12-10 的真实事故：侧栏归属是 AI蜜罐，但模型把「这个项目」理解成
+ * AI BAS Platform，因为**项目名和 linkedDirs 从来没进过系统提示**，而全局
+ * coding 记忆里全是 BAS 事实。项目身份必须是一份可复用的显式数据：
+ * 既注入 system prompt，也写进项目 MEMORY.md，还供 memory_search 标来源。
+ */
+export interface ProjectIdentity {
+  id: string;
+  name: string;
+  /** 工作卷内的项目根（绝对路径）。不是用户代码目录。 */
+  root: string;
+  /** 用户代码目录，只读参考，读取前走会话外路径审批。 */
+  linkedDirs: string[];
+}
+
+export function projectIdentityOf(project: Project, workspaceRoot: string): ProjectIdentity | null {
+  if (!project?.id || !project.root) return null;
+  const base = String(workspaceRoot ?? "").replace(/\/+$/, "");
+  if (!base) return null;
+  return {
+    id: project.id,
+    name: project.name || project.id,
+    root: `${base}/${project.root.replace(/^\/+/, "")}`,
+    linkedDirs: [...(project.linkedDirs ?? [])],
+  };
+}
+
+/** 系统提示里的项目身份块。指代规则是防串项目的核心，不能省。 */
+export function projectIdentityPrompt(id: ProjectIdentity): string {
+  const linked = id.linkedDirs.length
+    ? id.linkedDirs.map((d) => `- 关联目录（只读参考；读取前走会话外路径审批）：${d}`).join("\n")
+    : "- 关联目录：无";
+  /* 项目名来自用户输入，进 XML 属性必须先转义，避免引号破坏提示结构 */
+  const safeName = String(id.name).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return [
+    `<cerebro-project name="${safeName}" id="${id.id}">`,
+    `当前项目：${id.name}（id: ${id.id}）`,
+    `- 项目根目录（工作卷内）：${id.root}`,
+    linked,
+    "指代规则：用户说「这个项目 / 当前项目 / 这里」时，优先指上面这个项目及其关联目录；关联目录为空或需要去关联目录之外时，先向用户确认，不要用全局记忆猜成别的项目。",
+    "来源规则：长期记忆与历史日记是跨会话历史背景，标注为「全局 / 其他项目」的条目不代表当前项目，不能直接当作当前项目的代码路径或结论。",
+    "</cerebro-project>",
+  ].join("\n");
+}
+
+/** 新建 / 迁移项目 MEMORY.md 的骨架。只补身份，不碰用户已有内容。 */
+export function projectMemoryTemplate(id: ProjectIdentity): string {
+  const linked = id.linkedDirs.length
+    ? id.linkedDirs.map((d) => `- 关联目录（只读参考，读取前走会话外路径审批）：${d}`).join("\n")
+    : "- 关联目录：无（可在项目设置里补充）";
+  return [
+    `# 项目记忆 · ${id.name}`,
+    "",
+    "- 当前项目：" + id.name + `（id: ${id.id}）`,
+    `- 项目根目录（工作卷内）：${id.root}`,
+    linked,
+    "- 用户说「这个项目 / 当前项目」时，优先指本项目及其关联目录；全局记忆里的其他项目只作历史背景。",
+    "",
+    "<!-- 以上由 Cortex 自动生成，用于项目身份锚定；下面写本项目专属事实。 -->",
+    "",
+  ].join("\n");
+}
