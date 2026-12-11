@@ -11,6 +11,7 @@
 
 import { app, utilityProcess, type UtilityProcess, type MessagePortMain } from "electron";
 import * as os from "node:os";
+import { codemodeWorkerSlotsFromEnv } from "./core/codemode-slots.js";
 import * as path from "node:path";
 import * as fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -68,8 +69,8 @@ export function spawnSessionHost(opts: SpawnOptions): RuntimeLike {
        */
       env: {
         ...process.env,
-        PI_CODEMODE_MAX_WORKERS: process.env.PI_CODEMODE_MAX_WORKERS
-          || String(Math.max(8, Math.min(32, (os.cpus()?.length ?? 8)))),
+        /* 槽位计算单一真相见 core/codemode-slots.ts（门禁与系统提示共用）。 */
+        PI_CODEMODE_MAX_WORKERS: codemodeWorkerSlotsFromEnv(os.cpus()?.length).toString(),
         CEREBRO_SESSION_HOST: "1",
       },
       /**
