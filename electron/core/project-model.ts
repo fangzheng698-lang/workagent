@@ -360,6 +360,56 @@ export function projectIdentityPrompt(id: ProjectIdentity): string {
   ].join("\n");
 }
 
+/**
+ * 无项目会话（自由任务）的身份说明块。
+ *
+ * ## 为什么必须有（2026-12-11 事故回归）
+ *
+ * 用户在「新建任务」（不属于任何项目）里说"对 10.2.38.124 发起渗透测试"，
+ * 模型开局第一条命令就 `ls /Users/qz/Desktop/AI蜜罐`，随后钻进
+ * AI BAS Platform 的文档与任务 API —— 因为全局 coding 记忆里有目标情报
+ * 和"当前项目根目录"锚点，而这个会话**没有项目身份块**，模型没有任何
+ * 提示告诉它"你不属于任何项目，记忆里的项目不是你的任务书"。
+ *
+ * 有项目的会话靠 `projectIdentityPrompt` 锚定；无项目的会话此前是空档。
+ * 本块补上这个空档：它不禁止用记忆（记忆仍然可见），只禁止把记忆里
+ * 的其他项目**当作本任务的默认执行面**。
+ */
+export function noProjectPrompt(): string {
+  return [
+    "<cerebro-project-state none>",
+    "本会话不属于任何项目（自由任务模式）。",
+    "- 长期记忆里提到的项目目录、部署地址、目标情报等多是**其他项目的专属事实**，只作历史背景，不代表本任务的执行环境。",
+    "- 不要把记忆里出现的其他项目（目录/文档/平台 API）当作本任务的默认执行面；任务应在当前会话环境内直接执行。",
+    "- 确需借用其他项目的目录、文档或平台时，先向用户说明并征得同意再动手。",
+    "</cerebro-project-state>",
+  ].join("\n");
+}
+
+/**
+ * 检测一条全局记忆事实里是否带"项目锚点"。
+ *
+ * ## 为什么靠正则而不是靠来源文件
+ *
+ * 理想状态是项目专属事实只存在于项目 MEMORY.md（2026-12-11 数据迁移
+ * 已把 AI蜜罐 的 9 条迁走）。但记忆萃取是模型行为，无法保证以后不再把
+ * 项目事实写进全局域 —— 所以渲染层需要一道兜底：内容里锚定了具体项目
+ * 的条目，不管它躺在哪个域文件里，都不能以「xx 域」的中立口吻注入。
+ *
+ * 锚点特征（按真实事故条目归纳）：
+ *   - "当前项目根目录 / 本项目根目录"：直接声明项目归属；
+ *   - "勿与 X 混淆"：作者自己都意识到会串项目；
+ *   - "（xx项目）"：括号内显式标注项目名。
+ */
+export function hasProjectAnchor(text: string): boolean {
+  const t = String(text ?? "");
+  if (!t) return false;
+  if (/(当前项目|本项目)的?根目录/.test(t)) return true;
+  if (/勿与.{1,24}混淆/.test(t)) return true;
+  if (/（[^（）]{1,16}项目）/.test(t)) return true;
+  return false;
+}
+
 /** 新建 / 迁移项目 MEMORY.md 的骨架。只补身份，不碰用户已有内容。 */
 export function projectMemoryTemplate(id: ProjectIdentity): string {
   const linked = id.linkedDirs.length
