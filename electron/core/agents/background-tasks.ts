@@ -25,7 +25,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export type TaskStatus = "running" | "done" | "failed" | "cancelled";
+export type TaskStatus = "running" | "done" | "failed" | "cancelled" | "interrupted";
 
 export interface BackgroundTask {
   id: string;
@@ -71,6 +71,71 @@ export class BackgroundTaskManager {
     private readonly maxDurationMs = 30 * 60_000,
   ) {
     fs.mkdirSync(logDir, { recursive: true });
+    this.restore();
+  }
+
+  /**
+   * 持久化任务索引：`<logDir>/tasks.json`。
+   *
+   * 为什么必须落盘：日志文件本来就写在磁盘（设计约束 1），但任务**列表**
+   * 以前只在内存 —— 重启后日志还在，用户却看不到"之前跑了什么、跑没跑完"，
+   * 等于静默丢失。这是 2026-12-11 长时任务评估里最大的洞。
+   *
+   * 原子写（tmp + rename）：写一半崩溃不能留下损坏索引，那会让重启恢复
+   * 把所有历史任务一起弄丢 —— 比不持久化更糟。
+   */
+  private persist(): void {
+    try {
+      const idx = path.join(this.logDir, "tasks.json");
+      const tmp = `${idx}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(this.all(), null, 2), "utf-8");
+      fs.renameSync(tmp, idx);
+    } catch {
+      /* 持久化失败不阻断任务运行；内存态仍然可用 */
+    }
+  }
+
+  /**
+   * 启动恢复：读上一轮的任务索引。
+   *
+   * 上一轮 `running` 的任务此刻不可能还活着（dispose/进程退出已终止它们），
+   * 标记为 `interrupted` 让用户**看得见**"重启打断了这个任务"——绝不静默
+   * 消失，也绝不擅自重跑（重跑什么命令必须由用户决定）。
+   */
+  private restore(): void {
+    try {
+      const idx = path.join(this.logDir, "tasks.json");
+      if (!fs.existsSync(idx)) return;
+      const arr: BackgroundTask[] = JSON.parse(fs.readFileSync(idx, "utf-8"));
+      if (!Array.isArray(arr)) return;
+      const now = Date.now();
+      for (const t of arr) {
+        if (!t || typeof t.id !== "string" || typeof t.logFile !== "string") continue;
+        if (t.status === "running") {
+          t.status = "interrupted";
+          t.endedAt = now;
+          t.error = "应用重启，任务中断（输出日志已保留）";
+        }
+        /* tail 回填：从日志尾部重读 8KB，UI 预览不因重启而空 */
+        try {
+          const st = fs.statSync(t.logFile);
+          const fd = fs.openSync(t.logFile, "r");
+          try {
+            const len = Math.min(TAIL_LIMIT, st.size);
+            const buf = Buffer.alloc(len);
+            fs.readSync(fd, buf, 0, len, st.size - len);
+            t.tail = buf.toString("utf8");
+          } finally {
+            fs.closeSync(fd);
+          }
+        } catch {
+          /* 日志文件缺失则 tail 保持原样/为空 */
+        }
+        this.tasks.set(t.id, t);
+      }
+    } catch {
+      /* 索引损坏就当作没有历史 —— 不阻断本次会话 */
+    }
   }
 
   /** 当前运行中的任务（UI 胶囊数据源）。 */
@@ -131,6 +196,7 @@ export class BackgroundTaskManager {
       bytes: 0,
     };
     this.tasks.set(id, task);
+    this.persist();
 
     let child: ChildProcess;
     try {
@@ -182,6 +248,7 @@ export class BackgroundTaskManager {
       if (error) task.error = error;
       try { fs.closeSync(fd); } catch { /* 已关闭 */ }
       this.children.delete(id);
+      this.persist();
     };
 
     child.on("error", (e) => finish("failed", null, `进程错误：${e.message}`));
@@ -254,5 +321,6 @@ export class BackgroundTaskManager {
         t.error = "应用退出，任务被终止";
       }
     }
+    this.persist();
   }
 }

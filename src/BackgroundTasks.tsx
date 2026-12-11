@@ -19,7 +19,7 @@ import { Ban, ChevronDown, CircleDot, Loader2, SquareTerminal, X } from "lucide-
 interface BgTask {
   id: string;
   command: string;
-  status: "running" | "done" | "failed" | "cancelled";
+  status: "running" | "done" | "failed" | "cancelled" | "interrupted";
   startedAt: number;
   endedAt: number | null;
   exitCode: number | null;
@@ -81,7 +81,7 @@ export function BackgroundTasks({ notify, onRunning }: { notify: (m: string) => 
 
   const running = tasks.filter((t) => t.status === "running");
   const recent = tasks.filter((t) => t.status !== "running").slice(0, 5);
-  const bad = tasks.filter((t) => t.status === "failed").length;
+  const bad = tasks.filter((t) => t.status === "failed" || t.status === "interrupted").length;
 
   /**
    * 没有任务且没有历史 → 完全不渲染。
@@ -140,6 +140,7 @@ export function BackgroundTasks({ notify, onRunning }: { notify: (m: string) => 
                     {t.status === "done" && `已完成 · 退出 ${t.exitCode ?? 0}`}
                     {t.status === "failed" && `失败${t.exitCode != null ? ` · 退出 ${t.exitCode}` : ""}`}
                     {t.status === "cancelled" && "已取消"}
+                    {t.status === "interrupted" && "重启时中断"}
                   </span>
                   <em>{fmtAgo((t.endedAt ?? Date.now()) - t.startedAt)}</em>
                   {t.bytes > 0 && <em>{(t.bytes / 1024).toFixed(1)}KB</em>}
