@@ -407,6 +407,7 @@ contextBridge.exposeInMainWorld("cerebro", {
   bgStart: (command: string) => ipcRenderer.invoke("cerebro:bg-start", command),
   bgList: (onlyRunning?: boolean) => ipcRenderer.invoke("cerebro:bg-list", onlyRunning),
   bgCancel: (id: string) => ipcRenderer.invoke("cerebro:bg-cancel", id),
+  bgRetry: (id: string) => ipcRenderer.invoke("cerebro:bg-retry", id),
   bgLog: (id: string) => ipcRenderer.invoke("cerebro:bg-log", id),
 
   /* 多 Agent 协作（模式：agents）。 */

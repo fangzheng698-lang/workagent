@@ -175,6 +175,132 @@ check(
   after?.text ?? "胶囊消失",
 );
 
+/* ── ⑥ 续跑链路（真重启）：SIGKILL 模拟崩溃 → 重启恢复 interrupted → 续跑按钮 → 串链新任务 ── */
+{
+  const seeded = await page.evaluate(async () => {
+    const r = await window.cerebro.bgStart("echo seed-output; sleep 90");
+    return r?.ok ? { id: r.task.id, logFile: r.task.logFile } : null;
+  });
+  check("预置：起一个将被强杀打断的任务", Boolean(seeded), seeded?.id ?? "");
+
+  if (seeded) {
+    await new Promise((r) => setTimeout(r, 800));
+    /* 不走 app.close()（那会触发 dispose → cancelled）；强杀 = 真崩溃，
+       tasks.json 里该任务保持 running，重启后必须恢复成 interrupted。 */
+    app.process().kill("SIGKILL");
+    await new Promise((r) => setTimeout(r, 1500));
+
+    const app2 = await electron.launch({
+      executablePath: BIN,
+      args: [path.resolve("."), "--enable-logging", "--disable-gpu",
+        "--disable-software-rasterizer", "--disable-dev-shm-usage", "--no-sandbox"],
+      env: {
+        ...env, CEREBRO_DISABLE_CHROMIUM_SANDBOX: "1", CEREBRO_ALLOW_MULTI_INSTANCE: "1",
+        CEREBRO_TENANT_ID: "tenant-east-gov",
+        CEREBRO_CONVERSATION_ID: `bgtask-${run.replace("bgui-", "")}`,
+        CEREBRO_USER_DATA: path.join(os.tmpdir(), `cortex-${run}-ud`),
+        CEREBRO_WORKSPACE_HOST: path.join(os.homedir(), "CerebroWorkspace"),
+        CEREBRO_LLM_BASE_URL: "http://127.0.0.1:9/v1",
+        CEREBRO_LLM_API_KEY: "e2e-invalid-key",
+        CEREBRO_LLM_MODEL: "e2e-no-model",
+        CEREBRO_LLM_PROVIDER_ID: "e2e",
+      },
+      timeout: 120000,
+    });
+    const page2 = await app2.firstWindow();
+    await page2.waitForLoadState("domcontentloaded");
+
+    /* 等 runtime 就绪（恢复逻辑跑在 bgManager 惰性初始化里） */
+    let ready2 = false;
+    for (let i = 0; i < 30 && !ready2; i++) {
+      ready2 = await page2.evaluate(async () => {
+        const snap = await window.cerebro?.snapshot?.().catch(() => null);
+        return Boolean(snap?.workspace);
+      }).catch(() => false);
+      if (!ready2) {
+        if (i === 1) await page2.evaluate(() => void window.cerebro?.start?.({})).catch(() => {});
+        await page2.waitForTimeout(2000);
+      }
+    }
+    check("重启后 runtime 就绪", ready2);
+    /* bgList 本身触发 bgManager 惰性初始化 + restore */
+    await page2.waitForTimeout(2500);
+
+    /* 第二次启动窗口停在会话列表页（会话已存在，不再直接进对话页）；
+       胶囊挂在 ChatPage，必须先点进那个会话。 */
+    const convId = `bgtask-${run.replace("bgui-", "")}`;
+    const opened = await page2.evaluate((cid) => {
+      const hits = [...document.querySelectorAll("div,button,li,a,span")]
+        .filter((e) => {
+          const t = e.textContent ?? "";
+          const own = [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent?.includes(cid));
+          const r = e.getBoundingClientRect();
+          return own && r.height > 8 && r.height < 90 && r.width > 20;
+        });
+      const el = hits[0];
+      if (!el) return false;
+      (el.closest("button,[role=button],div[onclick],li") ?? el).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      return true;
+    }, convId);
+    await page2.waitForTimeout(1500);
+    const hasCapsule2 = await page2.evaluate(() => Boolean(document.querySelector(".bg-capsule")));
+    check("进入会话页后胶囊挂载", opened && hasCapsule2, opened ? `capsule=${hasCapsule2}` : "没找到会话项");
+
+    const list2 = await page2.evaluate(async () => await window.cerebro.bgList());
+    const recovered = (list2 ?? []).find((t) => t.id === seeded.id);
+    check(
+      "重启后任务恢复为 interrupted（不静默消失）",
+      recovered?.status === "interrupted",
+      `实际 ${recovered?.status ?? "未找到"}`,
+    );
+
+    /* 打开胶囊详情（ChatPage 刚挂载时事件可能未就绪，轮询重试点击） */
+    let pop2 = null;
+    {
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline && !pop2) {
+        await page2.click(".bg-capsule").catch(() => {});
+        await page2.waitForTimeout(600);
+        pop2 = await page2.evaluate(() => {
+          const el = document.querySelector(".bg-pop");
+          if (!el) return null;
+          const rows = [...el.querySelectorAll(".bg-row")];
+          const row = rows.find((r) => (r.querySelector(".bg-cmd")?.innerText || "").includes("seed-output"));
+          return {
+            status: (row?.querySelector(".bg-status")?.innerText || "").trim(),
+            hasRetry: Boolean(row?.querySelector(".bg-cancel")),
+          };
+        }).catch(() => null);
+        if (pop2 && !pop2.status) pop2 = null; /* 面板开了但行未渲染完，再等 */
+      }
+    }
+    check("详情显示「重启时中断」", /重启时中断/.test(pop2?.status ?? ""), pop2?.status ?? "面板未打开");
+    check("interrupted 行提供续跑按钮", pop2?.hasRetry === true);
+
+    /* 点续跑（重试式） → 出现 retriedOf 串链的新任务 */
+    let chained = null;
+    {
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline && !chained) {
+        await page2.evaluate(() => {
+          const rows = [...document.querySelectorAll(".bg-pop .bg-row")];
+          const row = rows.find((r) => (r.querySelector(".bg-cmd")?.innerText || "").includes("seed-output"));
+          row?.querySelector(".bg-cancel")?.click();
+        }).catch(() => {});
+        await page2.waitForTimeout(900);
+        chained = await page2.evaluate(async (oldId) => {
+          const list = await window.cerebro.bgList();
+          return list.find((t) => t.retriedOf === oldId) ?? null;
+        }, seeded.id).catch(() => null);
+      }
+    }
+    check("点击续跑产生 retriedOf 串链的新任务", Boolean(chained), chained ? `新 id ${chained.id}` : "未出现");
+    check("续跑新任务真的在运行", chained?.status === "running", chained?.status ?? "");
+
+    await app2.close();
+  }
+}
+
 await app.close();
 console.log("");
 console.log(fails === 0 ? "后台任务 UI 门禁通过" : `${fails} 项失败`);

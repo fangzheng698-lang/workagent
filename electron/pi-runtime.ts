@@ -14231,6 +14231,12 @@ export class PiRuntime {
     return this.bgManager()?.cancel(id) ?? false;
   }
 
+  retryBackgroundTask(id: string): { ok: true; task: BackgroundTask } | { ok: false; error: string } {
+    const mgr = this.bgManager();
+    if (!mgr) return { ok: false, error: "会话工作区未就绪" };
+    return mgr.retry(id);
+  }
+
   readBackgroundLog(id: string): { ok: boolean; content: string; truncated: boolean } {
     return this.bgManager()?.readLog(id) ?? { ok: false, content: "", truncated: false };
   }
