@@ -29,6 +29,11 @@ export const SUBAGENT_LIMITS = {
   maxResultChars: 64_000,
   defaultTimeoutMs: 10 * 60_000,
   maxTimeoutMs: 30 * 60_000,
+  /** 并行编排：同时跑的子代理上限。外部 CLI 各自起整套进程树，
+   *  4 个并发已经会抢 CPU/磁盘/API 配额，更多只会让每个都变慢。 */
+  maxParallel: 4,
+  /** 单次编排的子任务数上限。超过这个数模型应该拆多轮委派。 */
+  maxBatch: 8,
 } as const;
 
 export type SubagentProvider = "claude-code" | "codex";
@@ -159,6 +164,58 @@ export async function startSubagent(
     };
   }
   return { ok: result.code === 0, provider, answer: truncate(answer, SUBAGENT_LIMITS.maxResultChars), durationMs, exitCode: result.code, timedOut: false, tracePath };
+}
+
+/** 并行编排的单条结果（带序号与标签，供汇总渲染）。 */
+export interface ParallelEntryResult extends SubagentResult {
+  index: number;
+  label: string;
+}
+
+/**
+ * 并行编排：一次起 N 个子代理，最多 maxParallel 个同时跑，其余排队。
+ *
+ * 为什么不"全部同时起"：外部 CLI 是完整进程树（Node + API 长连接），
+ * 无上限并行 = N 份 CPU/磁盘/API 配额同时抢，每个都变慢，超时误判
+ * 随之而来。池化排队让吞吐可控。
+ *
+ * 为什么允许并行而不是让模型串行调 delegate_task：分析类任务
+ * （读不同模块、写不同报告）互不依赖，串行的 wall time 是浪费。
+ * allowEdits 的写任务各自进独立 worktree（isolateEditCwd 每次调用
+ * 建独立树），并行写不互踩。
+ */
+export async function startSubagentsParallel(
+  userDataDir: string,
+  entries: Array<{ provider: SubagentProvider; req: SubagentStartRequest }>,
+  opts?: { maxParallel?: number },
+): Promise<{ results: ParallelEntryResult[]; totalMs: number }> {
+  if (entries.length > SUBAGENT_LIMITS.maxBatch) {
+    throw new Error(`一次最多编排 ${SUBAGENT_LIMITS.maxBatch} 个子任务（收到 ${entries.length}），请拆成多轮委派`);
+  }
+  const maxParallel = Math.min(Math.max(opts?.maxParallel ?? SUBAGENT_LIMITS.maxParallel, 1), SUBAGENT_LIMITS.maxParallel);
+  const startedAt = Date.now();
+  const results: ParallelEntryResult[] = new Array(entries.length);
+  let next = 0;
+
+  const worker = async () => {
+    while (next < entries.length) {
+      const i = next++;
+      const { provider, req } = entries[i];
+      try {
+        const r = await startSubagent(userDataDir, req, provider);
+        results[i] = { ...r, index: i, label: req.label };
+      } catch (e) {
+        results[i] = {
+          ok: false, provider,
+          answer: `委派异常：${(e as Error).message}`,
+          durationMs: 0, exitCode: null, timedOut: false, tracePath: "",
+          error: "exception", index: i, label: req.label,
+        };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(maxParallel, entries.length) }, worker));
+  return { results, totalMs: Date.now() - startedAt };
 }
 
 /** provider → 具体命令行。深拷贝 env 不透传 CORTEX 内部变量。 */

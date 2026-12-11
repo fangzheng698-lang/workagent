@@ -94,5 +94,75 @@ test("校验：空 task / 超长 task / 坏 cwd", async () => {
   await assert.rejects(() => seam.startSubagent(tmp, { label: "x", task: "ok", cwd: "/nonexistent-xyz" }, "claude-code"), /cwd does not exist/);
 });
 
+test("并行编排：池化并发、逐条结果、上限拒绝", async () => {
+  const stubDir = path.join(tmp, "bin");
+  const userDir = path.join(tmp, "ud-parallel");
+  const cwd = path.join(tmp, "ws-parallel");
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(cwd, { recursive: true });
+
+  /* fake claude：按任务文本回显答案；开始/结束时间戳写独立文件（无竞态探测） */
+  const probeDir = path.join(tmp, "probe");
+  const fakeClaude = path.join(stubDir, "claude");
+  writeFileSync(fakeClaude, `#!/bin/sh
+mkdir -p "${probeDir}"
+ts=$(date +%s%3N 2>/dev/null || python3 -c 'import time;print(int(time.time()*1000))')
+echo "$ts" >> "${probeDir}/start.$$.txt"
+sleep 0.5
+echo "$ts" >> "${probeDir}/end.$$.txt"
+label=$(echo "$2" | grep -o 'ID-[0-9]*')
+echo "{\\"type\\":\\"result\\",\\"result\\":\\"answer $label\\",\\"is_error\\":false}"
+`, "utf8");
+  chmodSync(fakeClaude, 0o755);
+
+  /* 6 个任务 > maxParallel(4)：应并行完成（串行下界 3s，并发应明显更快） */
+  const entries = Array.from({ length: 6 }, (_, i) => ({
+    provider: "claude-code",
+    req: { label: `p${i}`, task: `task ID-${i} do things`, cwd },
+  }));
+  const { results, totalMs } = await seam.startSubagentsParallel(userDir, entries);
+  assert.equal(results.length, 6);
+  assert.ok(results.every((r) => r.ok), `全部应成功：${results.filter((r) => !r.ok).map((r) => r.answer).join(";")}`);
+  assert.ok(results.every((r) => /answer ID-\d/.test(r.answer)), "每条应有对应答案");
+  assert.ok(results.every((r) => typeof r.index === "number" && r.label === `p${r.index}`), "序号与标签应对齐");
+  assert.ok(totalMs > 0);
+
+  /* 并行度验证（时间戳无竞态）：
+     - 串行下界 = 6 × 0.5s = 3000ms；并发 4 ≈ 两波 ≈ 1300ms
+     - 开始时间跨度 < 1500ms 证明多任务同时起跑 */
+  const starts = [];
+  const { readdirSync } = await import("node:fs");
+  try {
+    for (const f of readdirSync(probeDir)) {
+      if (f.startsWith("start.")) starts.push(parseInt(readFileSync(path.join(probeDir, f), "utf8").trim(), 10));
+    }
+  } catch { /* probeDir 缺失在下面断言爆 */ }
+  assert.ok(starts.length === 6, `应收集 6 个开始时间戳，实际 ${starts.length}`);
+  const spread = Math.max(...starts) - Math.min(...starts);
+  assert.ok(spread < 1500, `开始时间跨度 ${spread}ms，应在 1500ms 内（真并行）`);
+  assert.ok(totalMs < 2800, `总耗时 ${totalMs}ms，应显著小于串行下界 3000ms`);
+
+  /* 单条失败不影响其它 */
+  const mixed = [
+    { provider: "claude-code", req: { label: "good", task: "task ID-90 fine", cwd } },
+    { provider: "claude-code", req: { label: "bad", task: "task ID-91 boom", cwd: "/nonexistent-xyz" } },
+    { provider: "claude-code", req: { label: "good2", task: "task ID-92 fine too", cwd } },
+  ];
+  const mres = await seam.startSubagentsParallel(userDir, mixed).catch((e) => ({ results: [], totalMs: 0, error: e }));
+  /* bad 的 cwd 不存在会让 startSubagent 抛错——编排应兜成单条失败结果，而不是整批炸 */
+  if (Array.isArray(mres.results)) {
+    assert.equal(mres.results.length, 3);
+    assert.equal(mres.results[1].ok, false, "坏 cwd 任务应失败");
+    assert.equal(mres.results[0].ok, true, "好任务不受影响");
+    assert.equal(mres.results[2].ok, true, "好任务不受影响");
+  } else {
+    assert.fail(`编排不应整批炸：${mres.error}`);
+  }
+
+  /* 超上限直接拒绝 */
+  const tooMany = Array.from({ length: 9 }, () => ({ provider: "claude-code", req: { label: "x", task: "t", cwd } }));
+  await assert.rejects(() => seam.startSubagentsParallel(userDir, tooMany), /最多编排/);
+});
+
 rmSync(tmp, { recursive: true, force: true });
 console.log("\n全部通过");
