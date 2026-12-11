@@ -162,6 +162,16 @@ export const RESIDENT_TOOLS = [
    * 成本约束不靠藏起来，靠描述里的明确警告 + decideShape 的实际拦截。
    */
   "task",
+  /**
+   * delegate_task / delegate_parallel：把自包含子任务委派给外部 agent CLI。
+   *
+   * 与 task 同一个坑：sessionToolsFor 注册了、不在常驻名单就会被
+   * setActiveToolsByName 踢成未激活，模型看不见（2026-12-11 端到端基准
+   * 实测：tool_search 搜不到、prompt 明说也调不了）。委派是外部进程，
+   * 有 CEREBRO_DELEGATE_TOOLS=0 一键总闸与独立审批面，常驻不放大风险。
+   */
+  "delegate_task",
+  "delegate_parallel",
 ] as const;
 
 /**
