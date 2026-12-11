@@ -262,6 +262,7 @@ import { hostBrowserAvailable, requestHostBrowser } from "./host-seatbelt.js";
 import { ExternalBrowser } from "./core/browser/external-browser.js";
 import { buildExternalBrowserTools } from "./core/browser/external-browser-tools.js";
 import { buildDelegateParallelTool, buildDelegateTaskTool } from "./core/subagent/delegate-tool.js";
+import { codemodeWorkerSlotsFromEnv } from "./core/codemode-slots.js";
 import { captureWorkspaceChanges } from "./core/workspace-changes.js";
 import {
   mergeProviderFacts,
@@ -12197,6 +12198,18 @@ export class PiRuntime {
      */
     lines.push(skillStandardCompact());
     lines.push(this.skillSedimentReminder());
+    /**
+     * codemode 并发池大小（只在 codemode 激活时注入）。
+     *
+     * 为什么模型需要这个数：并行脚本超过池容量时按到达顺序排队，等 60s
+     * （SDK 常量）后失败。模型不知道池大小就会盲目开 10 个并发然后集体
+     * 超时，还以为是脚本本身慢。一行说明让模型按容量编排。
+     */
+    if (active.includes("codemode")) {
+      lines.push(
+        `codemode 并发池共 ${codemodeWorkerSlotsFromEnv()} 个槽位：并行脚本超过池容量会排队（60s 超时），大批脚本请分批或串行发起。`,
+      );
+    }
     if (stale) {
       lines.push(
         "注意：本会话此前提到的任何「没有某工具」「不能写文件」等结论，如与上方当前状态冲突，一律以上方为准 —— 不得引用旧结论拒绝执行。",
