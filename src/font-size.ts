@@ -1,7 +1,7 @@
 /**
  * 聊天字号档 + 阅读列宽。对照 WorkBuddy app-core / contexts，不是窗口 zoom。
  *
- * 字号：Cmd/Ctrl +/-/0 在 6 档间切换，默认第 2 档。
+ * 字号：Cmd/Ctrl +/-/0 在 6 档间切换，默认第 1 档。
  *   根字号表 et = {1:16, 2:17.143, 3:18.286, 4:20.571, 5:22.857, 6:26.286}
  *   偏移表 j  = {1:-1, 2:0, 3:1, 4:2, 5:3, 6:4}
  *   正文是根的 0.933em（第 2 档 = 16px，对齐豆包 samantha 正文）。
@@ -13,7 +13,8 @@
  */
 
 export const FONT_SIZE_STORAGE_KEY = "cortex:font-size-level";
-export const DEFAULT_FONT_SIZE_LEVEL = 2;
+/** 2026-12-11 用户反馈默认第 2 档偏大，降到第 1 档（正文 15px）。Cmd+0 重置到这一档。 */
+export const DEFAULT_FONT_SIZE_LEVEL = 1;
 export const FONT_SIZE_LEVELS = [1, 2, 3, 4, 5, 6] as const;
 export type FontSizeLevel = (typeof FONT_SIZE_LEVELS)[number];
 

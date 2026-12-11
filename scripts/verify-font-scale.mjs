@@ -47,12 +47,12 @@ const build = (entry, name) => {
 const font = await import(pathToFileURL(build("src/font-size.ts", "font.mjs")).href);
 const col = await import(pathToFileURL(build("src/chat-column.ts", "col.mjs")).href);
 
-check("默认第 2 档，根 17.143，正文 16（豆包 samantha）", () => {
-  assert.equal(font.DEFAULT_FONT_SIZE_LEVEL, 2);
-  assert.equal(font.FONT_SIZE_ROOT_PX[2], 17.143);
+check("默认第 1 档，根 16，正文 15（2026-12-11 用户反馈第 2 档偏大）", () => {
+  assert.equal(font.DEFAULT_FONT_SIZE_LEVEL, 1);
+  assert.equal(font.FONT_SIZE_ROOT_PX[1], 16);
   assert.equal(font.BODY_EM, 0.933);
-  assert.equal(font.bodyPx(2), 17.143 * 0.933);
-  assert.ok(Math.abs(font.bodyPx(2) - 16) < 0.02);
+  assert.equal(font.bodyPx(1), 16 * 0.933);
+  assert.ok(Math.abs(font.bodyPx(1) - 14.93) < 0.02);
 });
 
 check("六档根字号表与 WorkBuddy et 一致", () => {
@@ -69,7 +69,7 @@ check("偏移 clamp 到 [-1, 2]，第 6 档不再加到 4", () => {
 });
 
 check("脏档位归一，不崩", () => {
-  assert.equal(font.normalizeFontSizeLevel("nope"), 2);
+  assert.equal(font.normalizeFontSizeLevel("nope"), 1);
   assert.equal(font.normalizeFontSizeLevel(0), 1);
   assert.equal(font.normalizeFontSizeLevel(9), 6);
   assert.equal(font.normalizeFontSizeLevel(3.2), 3);

@@ -99,9 +99,9 @@
   --mono: "SF Mono", Menlo, Consolas, monospace;
   /* 豆包 md-box 正文栈。本机没装 Inter，中文落到苹方，英文落到系统无衬线。 */
   --font-reading: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
-  /* WorkBuddy 第 2 档。initFontSize 会按本地档覆盖。 */
-  --cb-md-root: 17.143px;
-  --cb-font-size-offset: 0;
+  /* 默认第 1 档（2026-12-11 用户反馈偏大，从第 2 档降）。initFontSize 会按本地档覆盖。 */
+  --cb-md-root: 16px;
+  --cb-font-size-offset: -1;
   /* 阅读列默认 832。对话页按容器宽度改写；拖拽 --conv-max 时不覆盖。 */
   --cb-chat-max-content-width: 832px;
 }
