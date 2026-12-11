@@ -14,7 +14,7 @@
  * 数量 + 耗时 + 状态点，诚实。
  */
 import { useEffect, useRef, useState } from "react";
-import { Ban, ChevronDown, CircleDot, Loader2, SquareTerminal, X } from "lucide-react";
+import { Ban, ChevronDown, CircleDot, Loader2, RefreshCw, SquareTerminal, X } from "lucide-react";
 
 interface BgTask {
   id: string;
@@ -94,6 +94,13 @@ export function BackgroundTasks({ notify, onRunning }: { notify: (m: string) => 
     notify(r?.ok ? `已取消 ${id}` : `取消失败：任务可能已结束`);
   };
 
+  /** 续跑被重启中断的任务：原命令 + 原目录，新任务 retriedOf 串链。 */
+  const retry = async (id: string) => {
+    const r = await window.cerebro?.bgRetry?.(id);
+    if (r?.ok) notify(`已续跑 ${r.task?.id ?? ""}（原 ${id}）`);
+    else notify(`续跑失败：${r?.error ?? "运行时未就绪"}`);
+  };
+
   return (
     <div className="bg-tasks" ref={boxRef}>
       <button
@@ -154,6 +161,11 @@ export function BackgroundTasks({ notify, onRunning }: { notify: (m: string) => 
               {t.status === "running" && (
                 <button className="bg-cancel" onClick={() => void cancel(t.id)} title="终止">
                   <Ban size={12} />
+                </button>
+              )}
+              {t.status === "interrupted" && (
+                <button className="bg-cancel" onClick={() => void retry(t.id)} title="续跑（原命令 + 原目录）">
+                  <RefreshCw size={12} />
                 </button>
               )}
             </div>

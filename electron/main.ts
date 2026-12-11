@@ -3914,6 +3914,19 @@ app.whenReady().then(async () => {
     ok: (await runtime?.call("cancelBackgroundTask", id)) ?? false,
   }));
 
+  /** 续跑被重启中断的任务（原命令 + 原目录，retriedOf 串链）。 */
+  ipcMain.handle("cerebro:bg-retry", async (e, id: string) => {
+    if (!isAppWindowSender(e)) return { ok: false as const, error: "调用来源不被信任" };
+    try {
+      const r = await runtime?.call<{ ok: boolean; error?: string; task?: unknown }>("retryBackgroundTask", id);
+      if (!r) return { ok: false as const, error: "Pi Runtime 未启动" };
+      if (!r.ok) return { ok: false as const, error: r.error };
+      return { ok: true as const, task: r.task };
+    } catch (err) {
+      return { ok: false as const, error: (err as Error).message };
+    }
+  });
+
   ipcMain.handle("cerebro:bg-log", async (_e, id: string) =>
     (await runtime?.call("readBackgroundLog", id)) ?? { ok: false, content: "", truncated: false },
   );

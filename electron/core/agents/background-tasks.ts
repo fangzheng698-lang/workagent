@@ -46,6 +46,10 @@ export interface BackgroundTask {
   bytes: number;
   /** 失败原因（启动失败/超时被杀等）。 */
   error?: string;
+  /** 工作目录（重跑必须回到原目录，否则"续跑"就是换个地方重头跑）。 */
+  cwd: string;
+  /** 若本任务是对另一任务的续跑，指向被续跑任务的 id。 */
+  retriedOf?: string;
 }
 
 /** 单任务输出保留在内存里的上限（尾部）。 */
@@ -161,6 +165,7 @@ export class BackgroundTaskManager {
   start(
     command: string,
     cwd: string,
+    retriedOf?: string,
   ): { ok: true; task: BackgroundTask } | { ok: false; error: string } {
     const running = this.running();
     if (running.length >= this.maxConcurrent) {
@@ -194,6 +199,8 @@ export class BackgroundTaskManager {
       logFile,
       tail: "",
       bytes: 0,
+      cwd,
+      ...(retriedOf ? { retriedOf } : {}),
     };
     this.tasks.set(id, task);
     this.persist();
@@ -259,6 +266,23 @@ export class BackgroundTaskManager {
     });
 
     return { ok: true, task };
+  }
+
+  /**
+   * 续跑一个被中断的任务：用**原命令 + 原目录**再起一个新任务。
+   *
+   * 只对 `interrupted` 开放：`failed` 的重跑是"再试一次"（用户重新发命令
+   * 就行，语义不同），`done`/`cancelled` 不该跑。旧任务保持 interrupted
+   * 不改状态 —— 它是历史事实，重跑是一条**新的**记录（retriedOf 串起来），
+   * 不是原地复活：原地改状态会让"上次中断了"这件事从 UI 上消失。
+   */
+  retry(id: string): { ok: true; task: BackgroundTask } | { ok: false; error: string } {
+    const old = this.tasks.get(id);
+    if (!old) return { ok: false, error: `找不到任务 ${id}` };
+    if (old.status !== "interrupted") {
+      return { ok: false, error: `只有「重启时中断」的任务能续跑，${id} 当前是 ${old.status}` };
+    }
+    return this.start(old.command, old.cwd, id);
   }
 
   /**

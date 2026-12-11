@@ -260,6 +260,47 @@ await check("持久化：索引落盘 + 重启恢复 interrupted + tail 回填",
   }
 });
 
+await check("续跑：interrupted 任务用原命令+原目录重起，retriedOf 串链", async () => {
+  const dir3 = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-bgretry-"));
+  const logDir3 = path.join(dir3, "logs");
+  try {
+    /* 造一个"崩溃"现场：running 任务，不 dispose，进程直接被替换 */
+    const mgrA = new BackgroundTaskManager(logDir3, 5);
+    const r1 = mgrA.start("echo step-one && sleep 5", dir3);
+    await new Promise((res) => setTimeout(res, 300));
+    mgrA.children.clear(); /* 模拟父进程死亡后子进程失联 */
+
+    const mgrB = new BackgroundTaskManager(logDir3, 5); /* 模拟重启 */
+    const old = mgrB.get(r1.task.id);
+    assert.equal(old?.status, "interrupted", `恢复应为 interrupted，实际 ${old?.status}`);
+
+    /* 续跑 */
+    const rr = mgrB.retry(r1.task.id);
+    assert.ok(rr.ok, `续跑应成功：${rr.ok ? "" : rr.error}`);
+    assert.equal(rr.task.retriedOf, r1.task.id, "新任务应串回被续跑任务");
+    assert.equal(rr.task.cwd, old.cwd, "必须回到原目录");
+    assert.equal(rr.task.command, old.command, "必须用原命令");
+    assert.equal(rr.task.status, "running", "续跑任务应是 running");
+    await waitStatus(mgrB, rr.task.id, ["done"], 15000);
+
+    /* 索引同时包含新旧两条，旧任务状态不被篡改 */
+    const idx = JSON.parse(fs.readFileSync(path.join(logDir3, "tasks.json"), "utf-8"));
+    assert.ok(idx.some((t) => t.id === r1.task.id && t.status === "interrupted"), "旧任务应保持 interrupted");
+    assert.ok(idx.some((t) => t.retriedOf === r1.task.id && t.status === "done"), "新任务应为 done 且串链");
+
+    /* 非 interrupted 状态拒绝续跑，并说明原因 */
+    const denied = mgrB.retry(rr.task.id);
+    assert.equal(denied.ok, false, "done 任务不能续跑");
+    assert.ok(!denied.ok && /只有/.test(denied.error), "拒绝时说明原因");
+    const missing = mgrB.retry("bg-nonexistent");
+    assert.equal(missing.ok, false, "不存在的 id 应拒绝");
+    mgrB.dispose();
+    return true;
+  } finally {
+    fs.rmSync(dir3, { recursive: true, force: true });
+  }
+});
+
 console.log("");
 console.log(fails === 0 ? "后台任务门禁通过" : `${fails} 项失败`);
 fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -242,7 +242,7 @@ export interface SkillInfo {
 export interface BackgroundTaskSnapshot {
   id: string;
   command: string;
-  status: "running" | "done" | "failed" | "cancelled";
+  status: "running" | "done" | "failed" | "cancelled" | "interrupted";
   startedAt: number;
   endedAt: number | null;
   exitCode: number | null;
@@ -251,6 +251,10 @@ export interface BackgroundTaskSnapshot {
   tail: string;
   bytes: number;
   error?: string;
+  /** 工作目录（续跑回到原目录）。 */
+  cwd?: string;
+  /** 若本任务是对另一任务的续跑，指向被续跑任务的 id。 */
+  retriedOf?: string;
 }
 
 /** `!` 命令的执行结果。output 已同时包含 stdout 与 stderr（按到达顺序）。 */
@@ -1457,6 +1461,10 @@ export interface CerebroBridge {
   >;
   bgList(onlyRunning?: boolean): Promise<BackgroundTaskSnapshot[]>;
   bgCancel(id: string): Promise<{ ok: boolean }>;
+  bgRetry(id: string): Promise<
+    | { ok: true; task: BackgroundTaskSnapshot }
+    | { ok: false; error: string }
+  >;
   bgLog(id: string): Promise<{ ok: boolean; content: string; truncated: boolean }>;
 
   /** 多 Agent 协作（模式 = agents）。 */
