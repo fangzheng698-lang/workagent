@@ -261,7 +261,7 @@ import { buildBrowserTools } from "./core/browser/browser-tool-bridge.js";
 import { hostBrowserAvailable, requestHostBrowser } from "./host-seatbelt.js";
 import { ExternalBrowser } from "./core/browser/external-browser.js";
 import { buildExternalBrowserTools } from "./core/browser/external-browser-tools.js";
-import { buildDelegateTaskTool } from "./core/subagent/delegate-tool.js";
+import { buildDelegateParallelTool, buildDelegateTaskTool } from "./core/subagent/delegate-tool.js";
 import { captureWorkspaceChanges } from "./core/workspace-changes.js";
 import {
   mergeProviderFacts,
@@ -14410,6 +14410,10 @@ function delegateToolsFor(rt: PiRuntime): ToolDefinition[] {
   if (process.env.CEREBRO_DELEGATE_TOOLS === "0") return [];
   return [
     buildDelegateTaskTool({
+      userDataDir: () => rt.delegateUserDataDir(),
+      cwd: () => rt.workspace,
+    }),
+    buildDelegateParallelTool({
       userDataDir: () => rt.delegateUserDataDir(),
       cwd: () => rt.workspace,
     }),
