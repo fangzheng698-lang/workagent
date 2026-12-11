@@ -351,6 +351,8 @@ import {
   groupConversationsByProject,
   newConversationIdInProject,
   newProjectId,
+  hasProjectAnchor,
+  noProjectPrompt,
   normalizeProjectId,
   orderProjects,
   projectIdentityOf,
@@ -4080,7 +4082,19 @@ export class PiRuntime {
           );
         }
         const projectIdentity = this.projectIdentityContext();
-        if (projectIdentity) blocks.push(projectIdentityPrompt(projectIdentity));
+        if (projectIdentity) {
+          blocks.push(projectIdentityPrompt(projectIdentity));
+        } else {
+          /**
+           * 无项目会话也要有身份块（2026-12-11 事故回归）。
+           *
+           * 「新建任务」不属于任何项目，此前这里什么都不注入 —— 模型
+           * 拿着全局记忆里的其他项目情报（目标 IP、"当前项目根目录"）
+           * 没有任何提示告诉它那些不是本任务的任务书，开局就跑去别的
+           * 项目目录找执行面。空档本身就是缺陷。
+           */
+          blocks.push(noProjectPrompt());
+        }
         const instructions = this.readInstructions();
         if (instructions.text) {
           blocks.push(`<cerebro-project-instructions>\n${instructions.text}\n</cerebro-project-instructions>`);
@@ -4128,7 +4142,7 @@ export class PiRuntime {
             { name: JOURNAL_BLOCK_NAMES.userProfile, content: userProfile },
             {
               name: JOURNAL_BLOCK_NAMES.project,
-              content: projectIdentity ? projectIdentityPrompt(projectIdentity) : "",
+              content: projectIdentity ? projectIdentityPrompt(projectIdentity) : noProjectPrompt(),
             },
             { name: JOURNAL_BLOCK_NAMES.instructions, content: instructions.text },
             { name: JOURNAL_BLOCK_NAMES.invariants, content: instructions.invariants },
@@ -8207,12 +8221,27 @@ export class PiRuntime {
     if (budget.kept.length === 0) return budget.notice ?? "";
 
     const byDomain = new Map<string, string[]>();
+    /**
+     * 项目锚点兜底（2026-12-11 事故回归）。
+     *
+     * 数据迁移保证了"项目事实住项目 MEMORY.md"，但萃取是模型行为，
+     * 无法保证以后不再把项目事实写进全局域。所以渲染层再兜一道：
+     * 全域事实里凡带项目锚点的（"当前项目根目录"/"勿与 X 混淆"/
+     * "（xx项目）"），一律从原域段摘出，改挂在【其他项目背景】段
+     * 并加警示 —— 不给模型"这是本域中立事实"的错觉。
+     * 项目层（domain=project）天然带项目语境，不参与此判定。
+     */
+    const anchored: string[] = [];
     for (const f of budget.kept) {
       /**
        * 渲染时才拼时间标注：预算按纯事实算（见 MemoryFact.freshness 注释），
        * 标注只是给模型看的元信息，不占预算、不参与去重。
        */
       const line = f.freshness ? `${f.text}${f.freshness}` : f.text;
+      if (f.domain !== "project" && hasProjectAnchor(f.text)) {
+        anchored.push(line);
+        continue;
+      }
       const arr = byDomain.get(f.domain);
       if (arr) arr.push(line);
       else byDomain.set(f.domain, [line]);
@@ -8246,6 +8275,11 @@ export class PiRuntime {
     if (generalKept && generalKept.length > 0) {
       const header = sections.length > 0 ? "【通用】\n" : "";
       sections.push(`${header}${generalKept.map((b) => `- ${b}`).join("\n")}`);
+    }
+    if (anchored.length > 0) {
+      sections.push(
+        `【其他项目背景】\n以下条目来自全局记忆，但内容锚定了具体项目；它们不是当前项目的事实，未经用户要求不要据此进入其他项目目录或把其他项目的平台当作执行面：\n${anchored.map((b) => `- ${b}`).join("\n")}`,
+      );
     }
     // 兜底：预算保留的域不在 memoryDomains 里（理论上不会），也要渲染出来
     if (sections.length === 0) {

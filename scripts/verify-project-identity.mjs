@@ -141,9 +141,45 @@ await check("★ 系统提示注入项目身份块，并记进 journal", () => {
   assert.ok(i > 0, "找不到 before_agent_start");
   const seg = runtime.slice(i, i + 6000);
   assert.match(seg, /const projectIdentity = this\.projectIdentityContext\(\)/);
-  assert.match(seg, /if \(projectIdentity\) blocks\.push\(projectIdentityPrompt\(projectIdentity\)\)/);
+  assert.match(seg, /if \(projectIdentity\) \{\s*blocks\.push\(projectIdentityPrompt\(projectIdentity\)\);\s*\}\s*else \{\s*blocks\.push\(noProjectPrompt\(\)\);/);
   assert.match(seg, /JOURNAL_BLOCK_NAMES\.project/);
   assert.match(journalSrc, /project:\s*"project-identity"/);
+});
+
+console.log("\n== 纯逻辑：无项目会话身份块 + 项目锚点兜底（2026-12-11 事故回归）==");
+
+await check("★ noProjectPrompt：自由任务模式声明 + 三条约束", () => {
+  const p = M.noProjectPrompt();
+  assert.match(p, /<cerebro-project-state none>/);
+  assert.match(p, /本会话不属于任何项目/);
+  assert.match(p, /其他项目的专属事实/);
+  assert.match(p, /不要把记忆里出现的其他项目/);
+  assert.match(p, /先向用户说明并征得同意/);
+});
+
+await check("★ hasProjectAnchor：命中事故真实条目，放过普通事实", () => {
+  // 三类锚点各来一条（取自 2026-12-11 迁移前的全局 coding.md）
+  assert.ok(M.hasProjectAnchor("当前项目根目录 /Users/qz/Desktop/AI蜜罐（AI蜜罐项目），勿与 AI BAS Platform 混淆。"));
+  assert.ok(M.hasProjectAnchor("勿与 AI BAS Platform 混淆"), "「勿与X混淆」必须命中");
+  assert.ok(M.hasProjectAnchor("validation_paths（验证路径）属韧性验证层（xx项目）"));
+  // 普通事实不能误伤
+  assert.ok(!M.hasProjectAnchor("10.2.38.124 仅 22/tcp 开放（OpenSSH 9.6p1 Ubuntu 24.04）"), "端口情报无锚点，不应命中");
+  assert.ok(!M.hasProjectAnchor("用户偏好简洁、结构化交付"));
+  assert.ok(!M.hasProjectAnchor(""));
+});
+
+await check("★ readMemory 渲染层接线：锚点事实挪【其他项目背景】", () => {
+  const im = runtime.indexOf("private readMemory()");
+  assert.ok(im > 0, "找不到 readMemory");
+  const seg = runtime.slice(im, runtime.indexOf("collectMemoryFacts()", im) > 0 ? im + 9000 : im + 9000);
+  assert.match(seg, /hasProjectAnchor\(f\.text\)/, "readMemory 没调 hasProjectAnchor");
+  assert.match(seg, /【其他项目背景】/, "锚点段没渲染");
+  assert.match(seg, /不是当前项目的事实/, "锚点段缺警示语");
+});
+
+await check("★ journal 记录无项目块（空档必须可审计）", () => {
+  const i = runtime.indexOf("appendInjectionEntry(");
+  assert.match(runtime.slice(i, i + 1600), /noProjectPrompt\(\)/, "journal 里无项目会话应记 noProjectPrompt 而不是空串");
 });
 
 await check("★ 建项目写 MEMORY.md；旧项目在列表与注入前补迁移", () => {
