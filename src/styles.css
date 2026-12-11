@@ -3039,7 +3039,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .bg-dot { width: 14px; display: grid; place-items: center; flex-shrink: 0; padding-top: 2px; color: var(--text-soft); }
 .bg-row.running .bg-dot { color: var(--blue); }
 .bg-row.done .bg-dot { color: var(--green-deep); }
-.bg-row.failed .bg-dot, .bg-row.cancelled .bg-dot { color: var(--red); }
+.bg-row.failed .bg-dot, .bg-row.cancelled .bg-dot, .bg-row.interrupted .bg-dot { color: var(--red); }
 .bg-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .bg-cmd {
   font-family: var(--mono); font-size: 10.5px; color: var(--text-strong);
@@ -3048,7 +3048,7 @@ body.col-resizing { cursor: col-resize; user-select: none; }
 .bg-meta { display: flex; gap: 7px; align-items: center; font-size: 9.5px; color: var(--text-soft); }
 .bg-meta em { font-style: normal; font-variant-numeric: tabular-nums; }
 .bg-status.done { color: var(--green-deep); }
-.bg-status.failed, .bg-status.cancelled { color: var(--red); }
+.bg-status.failed, .bg-status.cancelled, .bg-status.interrupted { color: var(--red); }
 .bg-status.running { color: var(--blue); }
 .bg-err { font-size: 9.5px; color: var(--red); line-height: 1.5; }
 .bg-tail {

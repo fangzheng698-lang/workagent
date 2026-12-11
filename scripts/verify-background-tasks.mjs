@@ -220,6 +220,46 @@ await check("running() 只返回运行中的（UI 胶囊数据源）", async () 
   return true;
 });
 
+await check("持久化：索引落盘 + 重启恢复 interrupted + tail 回填", async () => {
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-bgpersist-"));
+  const logDir2 = path.join(dir2, "logs");
+  try {
+    /* 第一轮生命周期：一个跑完，一个还在跑（模拟崩溃：不 dispose） */
+    const mgr1 = new BackgroundTaskManager(logDir2, 5);
+    const done1 = mgr1.start("echo persisted-ok", dir2);
+    await waitStatus(mgr1, done1.task.id, ["done"]);
+    const sleep1 = mgr1.start("sleep 8", dir2);
+    await new Promise((res) => setTimeout(res, 300));
+
+    const idxFile = path.join(logDir2, "tasks.json");
+    assert.ok(fs.existsSync(idxFile), "tasks.json 应落盘");
+    const idx1 = JSON.parse(fs.readFileSync(idxFile, "utf-8"));
+    assert.equal(idx1.length, 2, `索引应有 2 条，实际 ${idx1.length}`);
+    assert.equal(
+      idx1.find((t) => t.id === sleep1.task.id)?.status,
+      "running",
+      "崩溃模拟下 sleep 任务在索引里应为 running",
+    );
+    assert.ok(!fs.existsSync(`${idxFile}.tmp`), "原子写不应残留 tmp 文件");
+
+    /* 模拟重启：同目录新建 manager */
+    const mgr2 = new BackgroundTaskManager(logDir2, 5);
+    const recovered = mgr2.get(sleep1.task.id);
+    assert.ok(recovered, "重启后应恢复历史任务");
+    assert.equal(recovered.status, "interrupted", `running 应转 interrupted，实际 ${recovered.status}`);
+    assert.ok(/重启/.test(recovered.error ?? ""), "应说明是重启导致中断");
+    assert.equal(typeof recovered.endedAt, "number", "interrupted 任务应有结束时间");
+    const kept = mgr2.get(done1.task.id);
+    assert.equal(kept.status, "done", "已完成状态应原样保留");
+    assert.ok(kept.tail.includes("persisted-ok"), "tail 应从日志回填");
+    assert.ok(mgr2.running().length === 0, "恢复后不应有 running 任务");
+    mgr2.dispose();
+    return true;
+  } finally {
+    fs.rmSync(dir2, { recursive: true, force: true });
+  }
+});
+
 console.log("");
 console.log(fails === 0 ? "后台任务门禁通过" : `${fails} 项失败`);
 fs.rmSync(tmpDir, { recursive: true, force: true });

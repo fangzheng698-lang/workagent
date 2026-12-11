@@ -36,6 +36,15 @@ const app = await electron.launch({
     CEREBRO_CONVERSATION_ID: `bgtask-${Date.now()}`,
     CEREBRO_USER_DATA: path.join(os.tmpdir(), `cortex-${run}-ud`),
     CEREBRO_WORKSPACE_HOST: path.join(os.homedir(), "CerebroWorkspace"),
+    /**
+     * 隔离 userData 里没有模型凭据，窗口会卡在「连接模型」引导页，
+     * ChatPage（胶囊的挂载点）根本不渲染 —— 2026-12-11 假红 11 项的根因。
+     * 哪怕是无效凭据也能让主界面挂载起来（本门禁不依赖模型真实回复）。
+     */
+    CEREBRO_LLM_BASE_URL: "http://127.0.0.1:9/v1",
+    CEREBRO_LLM_API_KEY: "e2e-invalid-key",
+    CEREBRO_LLM_MODEL: "e2e-no-model",
+    CEREBRO_LLM_PROVIDER_ID: "e2e",
   },
   timeout: 120000,
 });
