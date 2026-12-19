@@ -117,4 +117,6 @@ export const JOURNAL_BLOCK_NAMES = {
   capability: "capability-notice",
   catalog: "capability-catalog",
   outcome: "outcome-notice",
+  /** 本轮注入的授权范围快照（审计要证明"当时注入的是这份授权"）。 */
+  scope: "engagement-scope",
 } as const;

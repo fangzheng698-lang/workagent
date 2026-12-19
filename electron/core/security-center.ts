@@ -28,6 +28,7 @@
 
 import * as os from "node:os";
 import { DEFAULT_SANDBOX_CONFIG, type SandboxConfig } from "./sandbox-policy.js";
+import { decideScope, type Scope, type ScopeContext } from "./scope-gate.js";
 
 /* ─────────────────────────── 配置类型 ─────────────────────────── */
 
@@ -145,6 +146,14 @@ export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
 /** 安全闸的审计事件类型（对应 WorkBuddy「[命令安全]/[文件安全]/…」前缀）。 */
 export type SecurityAuditKind =
   | "命令安全"
+  /**
+   * 范围闸（渗透测试授权边界，见 scope-gate.ts）。
+   *
+   * 与「命令安全」分开记：后者是**用户安全规则**命中（如 cmd-sudo deny），
+   * 前者是**授权范围**命中（目标/方法/预算超出 scope）。两者正交——
+   * 审计里混在一起会分不清"这操作是被安全规则拦了，还是没授权"。
+   */
+  | "范围闸"
   | "文件安全"
   | "网络安全"
   | "自动备份"
@@ -552,6 +561,13 @@ export interface SecurityGateDeps {
   audit: (entry: SecurityAuditEntry) => void;
   /** 自动备份（仅 write/edit 且文件已存在时调用）。 */
   backup: (filePath: string) => void;
+  /**
+   * 当前会话绑定的授权范围（可选）。不传 = 无范围闸，现有行为完全不变。
+   * 返回 null 表示该会话未绑定 scope。
+   */
+  scope?: () => Scope | null;
+  /** 范围闸的会话预算上下文（可选）。不传时预算不生效。 */
+  scopeCtx?: () => ScopeContext;
 }
 
 export interface SecurityGateResult {
@@ -581,6 +597,30 @@ export async function gateSecurityCall(
 ): Promise<SecurityGateResult> {
   const cfg = deps.cfg();
   const { tool, input } = call;
+
+  /* ── 0. 范围闸（授权边界，前置） ──
+   * 只判"能不能打这个目标/方法/预算"，不判命令安全性（那是下面的 decideCommand）。
+   * 范围闸只有 deny 权、没有 allow 权：超范围直接 block；在范围内 pass 继续走
+   * 下面所有规则——所以硬底线（cmd-sudo deny）仍能拦住范围内的 sudo（T8）。
+   * 两个依赖都可选：老调用方不传时整段跳过，行为零变化。 */
+  if (deps.scope) {
+    const scope = deps.scope();
+    if (scope) {
+      const ctx = deps.scopeCtx?.() ?? { turnCount: 0, usedHosts: new Set<string>(), usedRequests: 0 };
+      const decision = decideScope(call, scope, ctx);
+      if (decision.action === "deny") {
+        deps.audit({
+          ts: Date.now(), kind: "范围闸", action: "blocked", tool,
+          detail: String(input.command ?? input.url ?? input.path ?? "").slice(0, 200),
+          rule: decision.rule,
+        });
+        return {
+          block: true,
+          reason: `范围闸：${decision.reason}。请补充授权范围或修改测试目标。`,
+        };
+      }
+    }
+  }
 
   /* ── 1+2. 命令安全 / 删除保护 / 行为审查 ── */
   if (SHELL_SECURITY_TOOLS.has(tool)) {

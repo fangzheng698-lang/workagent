@@ -863,6 +863,7 @@ export function usePiRuntime(opts: {
               parentToolCallId: e.parentToolCallId,
               matchedRule: e.matchedRule,
               ruleOrigin: e.ruleOrigin,
+              scopeName: e.scopeName,
             },
           ]);
           return;
@@ -1260,6 +1261,7 @@ export function usePiRuntime(opts: {
           target: a.command,
           matchedRule: a.matchedRule,
           ruleOrigin: a.ruleOrigin,
+          scopeName: a.scopeName,
           timeoutMs: 180_000,
           issuedAt: Date.now(),
         })));

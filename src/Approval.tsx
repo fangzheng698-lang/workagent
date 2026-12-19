@@ -43,6 +43,12 @@ export interface ApprovalRequest {
   matchedRule?: string;
   /** 主进程定位的规则来源。缺省时渲染层按卡上已有字段补一份，不能空白。 */
   ruleOrigin?: RuleOrigin;
+  /**
+   * 本次操作落在的授权范围名（范围闸）。
+   * 有值时卡上写明"在授权范围内"，让确认者一眼看到授权上下文——
+   * 授权不等于免审批，但确认时应该知道这次授权是谁批的、范围叫什么。
+   */
+  scopeName?: string;
 }
 
 /** 审批没有时间上限：卡一直挂到用户在上面做决定，不显示倒计时。 */
@@ -136,10 +142,11 @@ export function ApprovalCard({
           {req.external || filePath ? <FolderOpen size={13} /> : <Terminal size={13} />}
           <code>{req.target}</code>
         </div>
-        {req.matchedRule || req.parentToolCallId ? (
+        {req.matchedRule || req.parentToolCallId || req.scopeName ? (
           <div className="approval-cmd-meta">
             {req.matchedRule ? <><span>命中规则</span><code className="approval-rule">{req.matchedRule}</code></> : null}
             {req.parentToolCallId ? <span>父调用 {req.parentToolCallId}</span> : null}
+            {req.scopeName ? <><ShieldCheck size={12} /><span>本次操作在授权范围「{req.scopeName}」内，仍需你确认</span></> : null}
           </div>
         ) : null}
         {isCommand && isolation ? (

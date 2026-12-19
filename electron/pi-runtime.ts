@@ -285,6 +285,13 @@ import {
   type SecurityAuditEntry,
   type SecurityAuditKind,
 } from "./core/security-center.js";
+import {
+  buildScopePromptBlock,
+  extractScopeTargets,
+  parseEngagementScope,
+  type EngagementScope,
+  type Scope,
+} from "./core/scope-gate.js";
 import { explainApprovalOrigin, type RuleOrigin } from "./core/rule-origin.js";
 import { appendSecurityAudit } from "./plugins/enterprise/security-audit.js";
 import { decideCommandSemantics } from "./core/command-semantics.js";
@@ -665,7 +672,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: RuleOrigin }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: RuleOrigin; scopeName?: string }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   /**
    * agent 打开了内置浏览器标签。渲染层据此展开右侧「浏览器」。
@@ -817,6 +824,12 @@ export interface RuntimeOptions {
    * 安全闸在 tool_call 里消费；setSecurityConfig 运行期热更。
    */
   security?: SecurityConfig;
+  /**
+   * 会话级授权范围（设置页"授权范围"面板写入，settings-store 持久化）。
+   * 缺省 = 无范围闸：系统提示不注入 scope 块、安全闸不前置裁决，
+   * 现有行为完全不变（不变量 3）。
+   */
+  engagement?: EngagementScope;
   /**
    * 所属项目 id。
    *
@@ -1472,6 +1485,13 @@ export class PiRuntime {
   private checkpoints: CheckpointIndex | null = null;
   /** 与索引绑定的会话键（换会话要重建索引，否则会串到上一个会话）。 */
   private checkpointsKey = "";
+  /**
+   * 授权范围预算计数（会话级）。
+   * 命中过的主目标 + 已发起的请求数；decideScope 用它们裁决 maxHosts/maxRequests。
+   * 换 scope / 换会话时清零，避免上一份授权消耗本份预算。
+   */
+  private scopeUsedHosts = new Set<string>();
+  private scopeUsedRequests = 0;
   /**
    * 运行时的创建时间戳。
    *
@@ -2286,6 +2306,18 @@ export class PiRuntime {
     this.pushSnapshot();
   }
 
+  /**
+   * 运行期热更授权范围（设置页保存即生效，不用重启 Runtime）。
+   *
+   * 换授权即重置预算计数：新授权有新的额度，不能继承上一份的消耗。
+   */
+  setEngagement(engagement: EngagementScope | undefined): void {
+    this.opts.engagement = engagement;
+    this.scopeUsedHosts.clear();
+    this.scopeUsedRequests = 0;
+    this.pushSnapshot();
+  }
+
   /** 备份根目录（打开备份目录按钮用）。 */
   backupDir(): string {
     return backupRoot(this.opts.userDataDir ?? "", this.opts.tenantId);
@@ -2298,10 +2330,29 @@ export class PiRuntime {
     appendSecurityAudit(dir, entry);
   }
 
+  /**
+   * 当前会话绑定的授权范围。
+   *
+   * 不在这里读盘：主进程是 settings 的唯一持有者，runtime 只消费启动时
+   * 传入的快照（和 security / policy 同一口径）。无绑定返回 null ——
+   * 安全闸与系统提示都按"无范围闸"走，行为与升级前完全一致。
+   */
+  private currentScope(): Scope | null {
+    const engagement = parseEngagementScope(this.opts.engagement);
+    const scopeId = engagement.bindings[this.currentConversationId()];
+    return scopeId ? (engagement.scopes[scopeId] ?? null) : null;
+  }
+
   /** 安全闸的副作用依赖（真实实现：审批卡 + 审计 + 备份）。 */
   private securityGateDeps() {
     return {
       cfg: () => this.securityCfg,
+      scope: () => this.currentScope(),
+      scopeCtx: () => ({
+        turnCount: this.turnCount,
+        usedHosts: this.scopeUsedHosts,
+        usedRequests: this.scopeUsedRequests,
+      }),
       requestApproval: async (info: { tool: string; command: string; reason: string; kind: SecurityAuditKind }) => {
         const id = `sec-${Date.now()}-${++this.toolSeq}`;
         const reply = await this.requestApproval({
@@ -4059,6 +4110,21 @@ export class PiRuntime {
         const blocks: string[] = [];
         if (persona) blocks.push(`<cerebro-agent-profile>\n${persona}\n</cerebro-agent-profile>`);
         /**
+         * 授权范围块（范围闸的"模型侧"）。
+         *
+         * 紧跟画像之后：模型要先知道"这次能打什么"，再读身份/记忆里的
+         * 项目背景，避免拿旧项目情报里的目标当本次授权目标。
+         *
+         * 内容由 buildScopePromptBlock 生成——只陈述边界，不教绕过方法
+         * （不变量 4）。没有绑定 scope 时是空串，一个字节都不注入，
+         * 普通对话的系统提示与升级前逐字一致。
+         */
+        const scope = this.currentScope();
+        const scopeBlock = buildScopePromptBlock(scope);
+        if (scopeBlock) {
+          blocks.push(`<cerebro-engagement-scope>\n${scopeBlock}\n</cerebro-engagement-scope>`);
+        }
+        /**
          * 注入顺序：**用户画像 → 项目身份 → 项目规约 → 项目记忆**。
          *
          * 模型对"系统提示越靠前的内容"权重越高，而"这个人是谁"比
@@ -4150,6 +4216,8 @@ export class PiRuntime {
             { name: JOURNAL_BLOCK_NAMES.capability, content: capability },
             { name: JOURNAL_BLOCK_NAMES.catalog, content: catalog },
             { name: JOURNAL_BLOCK_NAMES.outcome, content: outcome },
+            /* 授权快照：审计要能证明"当时注入的就是这份授权"。 */
+            { name: JOURNAL_BLOCK_NAMES.scope, content: scopeBlock },
           ],
         );
         return {
@@ -4815,6 +4883,18 @@ export class PiRuntime {
         if (skillGate) return skillGate;
 
         /**
+         * 范围预算计数：所有闸都放行、工具真的要执行时才记一次。
+         * 被拦下的不计数（没发起就没消耗额度）；用与 decideScope 同一套
+         * 提取逻辑，避免"裁决时看成两台、计数时看成三台"的口径漂移。
+         */
+        if (this.currentScope()) {
+          for (const t of extractScopeTargets({ tool: event.toolName, input, finalPath, trust: this.opts.trust })) {
+            this.scopeUsedHosts.add(t);
+          }
+          this.scopeUsedRequests += 1;
+        }
+
+        /**
          * 检查点快照 —— **必须放在这里**。
          *
          * 位置上的一切：
@@ -5310,6 +5390,8 @@ export class PiRuntime {
         parentToolCallId: req.parentToolCallId,
         matchedRule: req.matchedRule,
         ruleOrigin,
+        /* 审批卡上写明本次操作落在哪个授权范围，确认者一眼看到上下文。 */
+        scopeName: this.currentScope()?.name,
       });
     });
   }

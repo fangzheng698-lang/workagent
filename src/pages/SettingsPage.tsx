@@ -447,6 +447,163 @@ function RuleEditor({
   );
 }
 
+/**
+ * 授权范围面板（范围闸的用户入口）。
+ *
+ * 只陈述授权边界：目标/排除/方法/禁止动作/凭证/预算。不提供"绕过向导"——
+ * 范围闸的职责是把合法性判断从模型手里换成范围匹配（设计方案 §3.4）。
+ * 保存即热更主进程（settings:save → setEngagement），不用重启会话。
+ */
+function ScopePanel({ rt, notify }: { rt: Runtime; notify: (m: string) => void }) {
+  const engagement = rt.settings?.engagement ?? { bindings: {}, scopes: {} };
+  const scopes = engagement.scopes ?? {};
+  const bindings = engagement.bindings ?? {};
+  const convId = rt.settings?.conversationId ?? "";
+  const boundId = bindings[convId] ?? "";
+
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(() => ({
+    id: "", name: "", targets: "", exclusions: "", methods: "recon,scan", forbidden: "",
+    ref: "", issuer: "", validFrom: "", validUntil: "",
+    maxHosts: "", maxRequests: "", maxDurationMin: "",
+  }));
+
+  const csv = (s: string) => s.split(/[,，\n]/).map((x) => x.trim()).filter(Boolean);
+  const num = (s: string) => (s.trim() === "" ? undefined : Math.max(0, Math.floor(Number(s) || 0)));
+
+  const save = async () => {
+    const id = draft.id.trim();
+    if (!id) { notify("请先填写范围标识（英文/数字，如 lab-2026q4）"); return; }
+    const methods = csv(draft.methods).filter((m) =>
+      ["recon", "scan", "exploit", "postexploit"].includes(m)) as Array<"recon" | "scan" | "exploit" | "postexploit">;
+    const forbidden = csv(draft.forbidden).filter((f) =>
+      ["dos", "social-engineering", "waf-evasion", "data-exfil"].includes(f)) as Array<"dos" | "social-engineering" | "waf-evasion" | "data-exfil">;
+    const scope = {
+      id, name: draft.name.trim() || id,
+      authorization: {
+        ref: draft.ref.trim(), issuer: draft.issuer.trim(),
+        validFrom: draft.validFrom.trim(), validUntil: draft.validUntil.trim(),
+      },
+      targets: csv(draft.targets), exclusions: csv(draft.exclusions),
+      methods, forbidden,
+      budgets: {
+        ...(num(draft.maxHosts) !== undefined ? { maxHosts: num(draft.maxHosts) } : {}),
+        ...(num(draft.maxRequests) !== undefined ? { maxRequests: num(draft.maxRequests) } : {}),
+        ...(num(draft.maxDurationMin) !== undefined ? { maxDurationMin: num(draft.maxDurationMin) } : {}),
+      },
+    };
+    await rt.saveSettings({ engagement: { ...engagement, scopes: { ...scopes, [id]: scope } } });
+    setEditing(false);
+    notify(`授权范围「${scope.name}」已保存并即时生效`);
+  };
+
+  const bind = async (scopeId: string) => {
+    const next = { ...bindings };
+    if (scopeId) next[convId] = scopeId; else delete next[convId];
+    await rt.saveSettings({ engagement: { ...engagement, bindings: next } });
+    notify(scopeId ? `本会话已绑定授权范围「${scopes[scopeId]?.name ?? scopeId}」` : "本会话已解除授权范围绑定");
+  };
+
+  const remove = async (id: string) => {
+    const nextScopes = { ...scopes };
+    delete nextScopes[id];
+    const nextBindings = { ...bindings };
+    for (const [c, s] of Object.entries(nextBindings)) if (s === id) delete nextBindings[c];
+    await rt.saveSettings({ engagement: { bindings: nextBindings, scopes: nextScopes } });
+    notify(`授权范围「${scopes[id]?.name ?? id}」已删除`);
+  };
+
+  const field = (label: string, key: keyof typeof draft, placeholder = "") => (
+    <label className="scope-field">
+      <span>{label}</span>
+      <input value={draft[key]} placeholder={placeholder}
+        onChange={(e) => setDraft((d) => ({ ...d, [key]: e.target.value }))} />
+    </label>
+  );
+
+  return (
+    <div className="scope-panel" data-anchor="engagement-scope">
+      <div className="setting-row">
+        <div>
+          <b>授权范围（范围闸）</b>
+          <small>
+            为渗透/安全测试任务声明允许的目标与方法。模型只比对清单，不自行判断任务是否合法；
+            超范围命令在审批前就被拦截，范围内的操作仍需逐条确认。未绑定时行为与升级前完全一致。
+          </small>
+        </div>
+        <button className="secondary-button small" onClick={() => setEditing((v) => !v)}>
+          {editing ? "收起" : <><Plus size={12} /> 新建范围</>}
+        </button>
+      </div>
+
+      <div className="setting-row">
+        <div>
+          <b>本会话绑定</b>
+          <small>只在绑定的会话里生效；切换会话不会串用别人的授权。</small>
+        </div>
+        <select value={boundId} onChange={(e) => void bind(e.target.value)}>
+          <option value="">（不启用范围闸）</option>
+          {Object.values(scopes).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+        </select>
+      </div>
+
+      {Object.keys(scopes).length > 0 ? (
+        <div className="scope-list">
+          {Object.values(scopes).map((s) => (
+            <div className="scope-item" key={s.id}>
+              <span><b>{s.name}</b><small>{s.id} · {s.targets.length} 个目标 · {s.methods.join("/") || "无方法"}</small></span>
+              <span className="scope-item-actions">
+                <button className="secondary-button small" onClick={() => {
+                  setDraft({
+                    id: s.id, name: s.name,
+                    targets: s.targets.join(", "), exclusions: s.exclusions.join(", "),
+                    methods: s.methods.join(", "), forbidden: s.forbidden.join(", "),
+                    ref: s.authorization.ref, issuer: s.authorization.issuer,
+                    validFrom: s.authorization.validFrom, validUntil: s.authorization.validUntil,
+                    maxHosts: s.budgets.maxHosts?.toString() ?? "",
+                    maxRequests: s.budgets.maxRequests?.toString() ?? "",
+                    maxDurationMin: s.budgets.maxDurationMin?.toString() ?? "",
+                  });
+                  setEditing(true);
+                }}><Pencil size={12} /> 编辑</button>
+                <button className="secondary-button small" onClick={() => void remove(s.id)}><Trash2 size={12} /> 删除</button>
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {editing ? (
+        <div className="scope-form">
+          {field("范围标识 *", "id", "lab-2026q4")}
+          {field("显示名称", "name", "实验室授权")}
+          <label className="scope-field"><span>允许目标（逗号/换行分隔，支持 CIDR 与 *.域名）</span>
+            <textarea value={draft.targets} placeholder="10.2.38.0/28, *.lab.example.com"
+              onChange={(e) => setDraft((d) => ({ ...d, targets: e.target.value }))} /></label>
+          <label className="scope-field"><span>明确排除（优先于目标）</span>
+            <textarea value={draft.exclusions} placeholder="10.2.38.1"
+              onChange={(e) => setDraft((d) => ({ ...d, exclusions: e.target.value }))} /></label>
+          {field("允许方法（recon/scan/exploit/postexploit）", "methods", "recon,scan")}
+          {field("禁止动作（dos/social-engineering/waf-evasion/data-exfil）", "forbidden", "dos,waf-evasion")}
+          {field("授权凭证编号", "ref", "PENTEST-2026-0042")}
+          {field("签发方", "issuer", "安全团队")}
+          {field("有效期起", "validFrom", "2026-12-01")}
+          {field("有效期止", "validUntil", "2026-12-31")}
+          <div className="scope-form-row">
+            {field("主机上限", "maxHosts", "10")}
+            {field("请求上限", "maxRequests", "200")}
+            {field("时长上限（分钟）", "maxDurationMin", "60")}
+          </div>
+          <div className="scope-form-actions">
+            <button className="primary-button small" onClick={() => void save()}><Save size={12} /> 保存</button>
+            <button className="secondary-button small" onClick={() => setEditing(false)}>取消</button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export default function SettingsPage({
   rt,
   notify,
@@ -1540,6 +1697,7 @@ export default function SettingsPage({
 
           {tab === "安全中心" && (
             <>
+              <ScopePanel rt={rt} notify={notify} />
               <h3 data-rule-anchor="security-center">AI 安全防护</h3>
               <p className="muted-text">AI 智能分析、审批处理风险行为。</p>
 
