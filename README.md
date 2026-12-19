@@ -126,13 +126,22 @@ flowchart LR
 
 ## 界面
 
-<p align="center">
-  <img src="docs/screenshot-cortex-conversation.png" alt="对话界面" width="48%">
-  <img src="docs/screenshot-security-center.png" alt="安全中心" width="48%">
-</p>
+**对话** —— 流式输出、工具调用、执行面板与上下文用量同屏。
 
 <p align="center">
-  <em>左：对话 / 流式 / 工具调用　·　右：安全中心（命令、文件、网络规则与审批）</em>
+  <img src="docs/screenshot-cortex-conversation.png" alt="对话界面" width="85%">
+</p>
+
+**安全中心** —— 命令 / 文件 / 网络三级规则按优先级逐条裁决，自动备份可配置。
+
+<p align="center">
+  <img src="docs/screenshot-security-center-crop.png" alt="安全中心" width="55%">
+</p>
+
+**智能体形象** —— 可切换的助手形象，对话首页一眼可见。
+
+<p align="center">
+  <img src="docs/screenshot-cortex-avatar.png" alt="智能体形象" width="85%">
 </p>
 
 ## 快速开始
