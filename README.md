@@ -1,108 +1,114 @@
 # Cortex
 
-**Pi agent 做底座，Cortex 的能力补上。**
+<p align="center">
+  <img src="docs/screenshot-cortex-home.png" alt="Cortex 主界面" width="760">
+</p>
 
-不是重写一个 agent，而是在 Pi 的执行边界上注入 Cortex 的会话隔离、准入控制与治理。
-视觉沿用 `pi-agent-desktop` 的设计系统（Inter / Noto Sans SC、`#f4f7fc`、蓝色渐变、lucide 图标）。
+<p align="center">
+  <strong>安全可控的本地桌面 AI Agent</strong><br>
+  让 agent 真正读写你的文件、执行你的命令 —— 同时把每一步都关在明确的边界里。
+</p>
 
-> **命名说明**：本项目此前叫 `cerebro-desktop`，现更名为 **Cortex**。
-> Cortex 是**独立的桌面 agent 应用**；它与 Cerebro 智能体平台是两个不同的东西，
-> 只是早期复用了平台的会话隔离/治理思路。代码里的 `window.cerebro` 桥接名、
-> `CEREBRO_*` 环境变量前缀、`electron/cerebro/` 目录名属于**内部契约**，
-> 为保持向后兼容（旧配置、旧工作区、已有 e2e）本次刻意不改。
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Electron-40.10.6-47848F?logo=electron" alt="Electron 40.10.6">
+  <img src="https://img.shields.io/badge/React-18.3-61DAFB?logo=react" alt="React 18.3">
+  <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript" alt="TypeScript 5.7">
+  <img src="https://img.shields.io/badge/Pi%20SDK-1.9.1-blue" alt="Pi SDK 1.9.1">
+</p>
 
-> **当前状态：已跑通真实对话。** 真实窗口 + preload + Pi Runtime + 工具集 +
-> **deepseek-v4-flash 真实回复** 全部验证通过。Electron 40.10.6（内置 Node 24.15）。
-> 模型走百智网关（`config/models.json` + `.env.local`），不碰用户自己的 `~/.pi`。
-> 详见 [`docs/architecture.md`](docs/architecture.md)。
+---
 
-## 用途
+## 为什么是 Cortex
 
-Cortex 是一个**本地桌面 AI Agent 客户端**（Electron + React + TypeScript）。它让 agent
-真正读写你本机的文件、执行命令，同时把安全边界做成硬约束而不是靠运气。
+市面上的桌面 agent 通常两选一：**能干活但不安全**（shell 随便跑、路径随便写），或者**安全但束手束脚**（只能聊天、碰不到本地文件）。
 
-适合：
+Cortex 想同时要两样：
 
-- **本地编码助手** —— agent 直接在你的工作区里干活，保留完整的 agent loop 与工具集
-- **可控的治理实验场** —— 想给 agent 加规则（谁能读写什么、哪些命令能跑、能访问哪些域名），
-  但不想改 agent 内核
-- **桌面 agent 产品原型** —— 七页面 UI（对话 / 智能体 / 会话树 / 任务中心 / 工具箱 / 工作区 / 设置）
-  可直接改造成自己的产品
+- **真执行** —— agent 在你的工作区里读写文件、跑命令、用工具，不是只能对话的壳
+- **真边界** —— 路径越界被拦截、危险命令被识别、权限按会话分级，且都是在主进程**先裁决再执行**，不是事后弹窗
 
-不适合：纯云端托管 agent、不需要本地文件与命令执行、或只想要一个聊天壳的场景。
-
-## 核心优势
-
-| 优势 | 说明 |
-|---|---|
-| **站在 Pi 肩膀上，不重复造轮子** | agent loop、工具、上下文压缩、会话树由 Pi SDK 提供；Cortex 只叠加治理层，不重写 agent |
-| **安全是硬约束，不是弹窗** | 启动 fail-closed；文件工具路径归一 + 越界拦截；bash 在 partial 信任下**真的阻断**而非"假审批"；命令语义识别灾难删除 / 扫主目录 / 套壳提权；Docker / seatbelt 沙箱隔离 |
-| **进程边界不可让渡** | SDK 只在主进程，Renderer 拿不到 session / fs / 凭据，只能经 preload 窄桥通信 |
-| **不改工具实现** | 全部走 Pi 的 `tool_call` 事件，就地改写 `event.input`，兼容 Pi 原生能力 |
-| **会话自治可控** | 自治度四档（read / write / exec / external）+ 主进程准入链，先裁决再审批 |
-| **上下文与记忆治理** | 压缩阈值跟随模型窗口、压缩净收益度量、过期事实逐条确认、注入字节预算 |
-| **并发与恢复** | 多 Agent 并行编排、后台任务持久化、interrupted 一键续跑、会话树 fork |
-| **可验证** | 全套 `verify:*` 门禁脚本（零测试框架），架构决策记在 `docs/adr/` |
+它不重写 agent 内核，而是基于 [Pi Coding Agent SDK](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)，在其事件边界上注入一层治理能力。
 
 > 一句话：**Pi 给你一个能干活的 agent，Cortex 让它敢在你本机干活。**
 
-## 架构一句话
+## 界面
 
-```
-Renderer (React)  ──IPC──▶  主进程 PiRuntime  ──SDK──▶  Pi AgentSession
-只发 prompt / 收事件         createAgentSession + Cerebro 扩展
-拿不到 session/SDK/fs        真 agent loop + 8 个工具 + 上下文压缩 + 会话树
-```
+<p align="center">
+  <img src="docs/screenshot-cortex-conversation.png" alt="对话界面" width="48%">
+  <img src="docs/screenshot-security-center.png" alt="安全中心" width="48%">
+</p>
 
-## 运行
+<p align="center">
+  <em>左：对话 / 流式 / 工具调用　·　右：安全中心（命令、文件、网络规则与审批）</em>
+</p>
+
+## 核心能力
+
+| 能力 | 它解决什么 |
+|---|---|
+| **会话工作区隔离** | 路径归一 + 越界拦截，agent 只在你的会话工作区内读写文件 |
+| **启动 fail-closed** | 没有租户 / 会话上下文就直接拒绝启动，不带病运行 |
+| **真拒绝，非假审批** | Pi 的 hook 是同步的，所以 partial 信任下 bash 被**真的阻断**，而不是弹个窗假装有人在看 |
+| **命令语义判断** | 识别灾难性删除、扫主目录、套壳提权等危险命令，在 `gateShell` 之前裁决 |
+| **会话自治四档** | `read / write / exec / external` 分级授权，主进程先于审批卡裁决 |
+| **Docker / seatbelt 沙箱** | bash 跑在内核级隔离里；macOS 下用 `sandbox_init`，容器里用 Docker |
+| **上下文与记忆治理** | 压缩阈值跟随模型窗口、压缩净收益度量、过期事实逐条确认、注入字节预算 |
+| **多 Agent 与后台任务** | 多代理并行编排、后台任务持久化、interrupted 一键续跑、会话树 fork |
+| **完整对话体验** | 流式输出、执行中 steer、`/compact`、编辑重发、diff 视图、上下文用量可视 |
+
+## 快速开始
+
+**前置要求**
+
+- Node.js ≥ 22.19（Pi SDK 依赖 `node:fs.globSync`）
+- macOS 或 Linux（macOS 用 seatbelt，Docker 沙箱跨平台）
+- npm
 
 ```bash
+git clone https://github.com/fangzheng698-lang/workagent.git
+cd workagent
+
 npm install
 
-# Electron 二进制单独装（国内镜像，缓存命中约 3 分钟）
+# Electron 二进制单独安装（脚本已配国内镜像）
 bash scripts/install-electron.sh 40.10.6
+```
 
-# 关键：本机环境有 ELECTRON_RUN_AS_NODE=1，会让 Electron 退化成纯 Node（窗口不创建）
+**配置模型凭据**（二选一）
+
+```bash
+pi auth                       # 方式一：Pi CLI 登录
+# 或编辑 ~/.pi/agent/auth.json 方式二：直接填写 provider 凭据
+```
+
+**启动**
+
+```bash
 env -u ELECTRON_RUN_AS_NODE \
   CEREBRO_DISABLE_CHROMIUM_SANDBOX=1 CEREBRO_ALLOW_MULTI_INSTANCE=1 \
   npm run electron:start
 ```
 
-`.npmrc` 已配国内镜像（华为云实测 0.6 MB/s，GitHub 直连常卡死）。
+> `env -u ELECTRON_RUN_AS_NODE` 不能省：该环境变量会让 Electron 退化成纯 Node，窗口根本不会创建。
 
-模型凭据：需要 `pi auth` 登录，或配 `~/.pi/agent/auth.json`。
-**当前该文件是 `{}`（空）**，所以 session 能建、工具能挂，但发消息会因缺 provider 失败——
-界面会明确显示这个原因，不假装能用。
+模型网关配置见 [`config/models.json`](config/models.json) 与 [`docs/architecture.md`](docs/architecture.md)。
 
-## Cortex 能力叠加了什么
+## 架构
 
-全部通过 Pi 的 `tool_call` 事件注入（**修改 `event.input`，不替换任何工具**）：
+```
+Renderer (React)  ──IPC──▶  主进程 PiRuntime  ──SDK──▶  Pi AgentSession
+  只发 prompt / 收事件       createAgentSession + 治理扩展    agent loop + 工具 + 压缩 + 会话树
+  拿不到 session/SDK/fs      审批 / 路径守卫 / 命令语义
+```
 
-| 能力 | 实现 | 状态 |
-|---|---|---|
-| 会话工作区隔离 | 路径归一 + 越界拦截 | ✅ 已验证 |
-| 启动 fail-closed | 无租户/会话即拒绝启动 | ✅ |
-| bash 准入控制 | partial 信任下**真的阻断**（不是弹窗） | ✅ |
-| 上下文压缩 | Pi 原生（`getContextUsage` / `compact`） | ✅ 直通 |
-| 会话树 fork | Pi 原生（`getUserMessagesForForking` / `navigateTree`） | ✅ 接口已接 |
-| 补齐 ls/grep/find | 默认没挂，显式注册 | ✅ |
-| bash sandbox gRPC | 需统一宿主/容器挂载 | ❌ 未接 |
-| trace 落 tool_executions | 需接平台上报 | ❌ 未接 |
+**三条不可让渡的边界：**
 
-### 为什么 ls/grep/find 要显式补
+1. **SDK 只在主进程** —— fs / 子进程 / shell / 凭据都在主进程，Renderer 拿不到，隔离假设才成立
+2. **preload 必须是 CJS** —— 项目是 `type: module`，但 preload 只支持 CommonJS，构建后由脚本强制改名为 `.cjs`
+3. **入口用 `.cjs` + 动态 import** —— 绕开旧版 Electron 的 ESM loader 缺陷
 
-实测 `createAgentSession` 默认只激活 `read / bash / edit / write`。
-`ls / grep / find` 有实现但默认不挂 —— 模型想列目录时手上没工具，就会用 bash 拼 `ls`，
-而 **bash 不受路径归一约束**，等于绕过隔离。所以必须补上。
-
-### 为什么 bash 在 partial 下直接阻断
-
-Pi 的 `tool_call` hook 是**同步返回**，无法 await 用户决定。所以只有两条路：
-
-- 发通知但不阻断 —— **这是假审批**，用户以为有人在看，命令其实已执行
-- 按信任级别真的阻断 —— 行为明确、不可绕过
-
-选后者。partial 下 bash 被 block，理由告诉模型"改用文件工具"或"切到完全信任"。
+所有治理能力都通过 Pi 的 `tool_call` 事件**就地改写 `event.input`**实现，不替换任何工具。完整设计与踩坑记录见 [`docs/architecture.md`](docs/architecture.md)，架构决策见 [`docs/adr/`](docs/adr/)。
 
 ## 验证
 
@@ -113,7 +119,8 @@ bash verify.sh ui         # UI 结构（Playwright + 进程内路由）
 node scripts/electron-smoke.mjs   # preload 格式 / main 引用 / ESM 依赖链
 ```
 
-已验证通过的证据（`bash verify.sh runtime`）：
+<details>
+<summary><code>verify.sh runtime</code> 实测输出</summary>
 
 ```
 Cortex 扩展已被 Pi 加载              4 个扩展
@@ -126,32 +133,31 @@ Cortex 扩展已被 Pi 加载              4 个扩展
 真实 runner：/etc/passwd → block，理由可读
 ```
 
-## 已知环境坑（都踩过，都记在 docs 里）
+</details>
 
-| 现象 | 原因 |
-|---|---|
-| 窗口打不开，`--version` 打印 node 版本 | `ELECTRON_RUN_AS_NODE=1` |
-| `Cannot read properties of undefined (reading 'exports')` | Electron 33 内置 Node 20 的 ESM loader 缺陷 |
-| `node:fs does not provide an export named 'globSync'` | Pi SDK 要求 Node ≥ 22.19，Electron 33 只有 20 |
-| `window.cerebro` 永远 undefined | preload 被当 ESM 解析（必须 `.cjs`） |
+## 路线图
 
-## 结构
+- [ ] bash 沙箱统一宿主：Docker gRPC 接入，统一容器挂载
+- [ ] 执行轨迹上报：把 tool 执行结果落到 `tool_executions`
+- [ ] 更多 provider 与模型网关适配
+- [ ] Windows 平台支持
 
-```
-electron/bootstrap.cjs     主进程入口（CJS，动态 import ESM 业务）
-electron/main.ts           窗口 + IPC + 文件树
-electron/pi-runtime.ts     PiRuntime：createAgentSession + Cortex 扩展 + 事件归一
-electron/cerebro/          内部目录（历史命名，未随产品改名；见上方命名说明）
-electron/preload.ts        contextBridge 窄接口
-src/usePiRuntime.ts        Renderer 侧状态（不做乐观更新）
-src/App.tsx                七页面
-src/data.ts                类型与真实能力登记表
-docs/architecture.md       架构、硬约束、实施记录
-```
+## 文档
 
-## 页面
+- [架构与硬约束](docs/architecture.md)
+- [架构决策记录 ADR](docs/adr/)
+- [项目看板](docs/project/BOARD.md)
+- [上下文压缩对比](docs/context-compaction-comparison.md)
+- [能力实测报告](docs/能力实测报告_2026-10-23.md)
 
-对话（首页/会话页）· 智能体 · 会话树 · 任务中心 · 工具箱 · 工作区 · 设置
+## 关于名字
 
-演示数据 vs 真实数据在 UI 上有区分：任务中心的历史任务为演示，当前会话的
-用户/助手/工具调用计数、上下文用量来自真实 Runtime。
+Cortex 此前叫 `cerebro-desktop`，是**独立的桌面 agent 应用**，与 Cerebro 智能体平台是两个项目 —— 只是早期复用了平台的会话隔离 / 治理思路。代码里的 `window.cerebro` 桥接名、`CEREBRO_*` 环境变量前缀、`electron/cerebro/` 目录名属于历史内部契约，为兼容旧配置与工作区刻意保留。
+
+## License
+
+[MIT](LICENSE) —— 可自由使用、修改、分发，只需保留版权声明。
+
+## 贡献
+
+欢迎 issue 与 PR。提交前请跑一遍上面的验证命令，并阅读 [`AGENTS.md`](AGENTS.md) 里的开发须知（尤其是构建产物与提交卫生规则）。
