@@ -56,7 +56,7 @@ fs.writeFileSync(path.join(ud, "users.json"), JSON.stringify({
 }, null, 2));
 fs.writeFileSync(path.join(ud, "accounts", accountId, "cerebro-settings.json"), JSON.stringify({
   gateway: {
-    baseUrl: "https://ai-api-gateway.app.baizhi.cloud/api/openai",
+    baseUrl: "https://your-gateway.example.com/api/openai",
     apiKey: key,
     model: "grok-4.7",
     providerId: "baizhi",

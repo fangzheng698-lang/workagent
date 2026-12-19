@@ -83,7 +83,7 @@ function writeStubGateway() {
         {
           gateway: {
             baseUrl: "https://stub.invalid/api/openai",
-            apiKey: "sk-e2e-stub-not-a-real-key",
+            apiKey: "sk-placeholder0000000000000002",
             model: "stub-model",
             providerId: "stub",
             api: "openai-completions",

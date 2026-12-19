@@ -28,7 +28,7 @@ const proxy = http.createServer((req, res) => {
     let roles = [];
     try { roles = JSON.parse(body).messages.map(m => m.role); } catch {}
     log.push({ url: req.url, roles });
-    const up = await fetch("https://ai-api-gateway.app.baizhi.cloud/api/openai" + req.url, {
+    const up = await fetch("https://your-gateway.example.com/api/openai" + req.url, {
       method: req.method,
       headers: { Authorization: `Bearer ${env.CEREBRO_LLM_API_KEY}`, "Content-Type": "application/json" },
       body,

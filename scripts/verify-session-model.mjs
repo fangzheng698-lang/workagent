@@ -78,7 +78,7 @@ const cipher = {
   decrypt: (b) => Buffer.from(b, "base64").toString("utf8").slice(2),
 };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "session-model-"));
-const SECRET = "sk-SESSION-SECRET-1234";
+const SECRET = "sk-placeholder0000000000000009";
 const withSession = {
   ...ss.DEFAULT_SETTINGS,
   gateway: A,

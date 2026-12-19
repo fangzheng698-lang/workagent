@@ -39,7 +39,7 @@ const cipher = {
   decrypt: (b) => Buffer.from(b, "base64").toString("utf8").slice(2),
 };
 
-const GKEY = "sk-ant-api03-SECRETVALUE1234567890";
+const GKEY = "sk-placeholder0000000000000004";
 const gw = { baseUrl: "https://api.example.com", apiKey: GKEY, model: "m", providerId: "openai", api: "openai-completions" };
 
 check("★ 有 cipher 时 apiKey 落盘为密文，磁盘无明文", () => {

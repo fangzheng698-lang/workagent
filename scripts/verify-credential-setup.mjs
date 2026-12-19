@@ -78,7 +78,7 @@ const { isUnconfigured } = stateMod;
 
 const FULL = {
   baseUrl: "https://gw.example.com/v1",
-  apiKey: "sk-test-1234567890",
+  apiKey: "sk-placeholder0000000000000005",
   model: "deepseek-v4-flash",
   providerId: "baizhi",
 };
@@ -353,7 +353,7 @@ console.log("── E. 本地端点（Ollama / LM Studio）──");
   }
   const remote = [
     "https://api.openai.com/v1",
-    "https://ai-api-gateway.app.baizhi.cloud/api/openai",
+    "https://your-gateway.example.com/api/openai",
     "https://192.168.1.10:8080/v1",
     /* 127 开头但不是回环写法（域名）—— 不该误判 */
     "https://127.example.com/v1",

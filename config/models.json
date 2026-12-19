@@ -2,7 +2,7 @@
   "providers": {
     "baizhi": {
       "name": "百智 AI 网关",
-      "baseUrl": "https://ai-api-gateway.app.baizhi.cloud/api/openai",
+      "baseUrl": "https://your-gateway.example.com/api/openai",
       "api": "openai-completions",
       "apiKey": "$CEREBRO_LLM_API_KEY",
       "compat": {

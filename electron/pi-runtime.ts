@@ -3934,7 +3934,7 @@ export class PiRuntime {
        *
        * ## 为什么需要（实测，2026-10-21）
        *
-       * 本网关（ai-api-gateway.app.baizhi.cloud）**不接受 developer 角色**，
+       * 本网关（your-gateway.example.com）**不接受 developer 角色**，
        * 一发就是 502 + 内部 400001
        * "the request was rejected by an internal MaaS component"。
        * 字段级对照已确认：体积（system 39k 字）、7 个 tools、

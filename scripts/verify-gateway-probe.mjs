@@ -86,7 +86,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const baseUrl = `http://127.0.0.1:${server.address().port}`;
 const cfg = (over = {}) => ({
-  baseUrl, apiKey: "sk-new-key-123", model: "deepseek-flash",
+  baseUrl, apiKey: "sk-placeholder0000000000000006", model: "deepseek-flash",
   providerId: "baizhi", api: "openai-completions", ...over,
 });
 
@@ -167,7 +167,7 @@ await checkAsync("Anthropic 兼容：走 /v1/messages + x-api-key", async () => 
   assert.equal(r.ok, true);
   assert.equal(r.endpoint, `${baseUrl}/v1/messages`);
   const hit = seen[before];
-  assert.equal(hit.headers["x-api-key"], "sk-new-key-123");
+  assert.equal(hit.headers["x-api-key"], "sk-placeholder0000000000000006");
   assert.equal(hit.headers["anthropic-version"], "2023-06-01");
   assert.equal(hit.headers.authorization, undefined);
 });
@@ -183,10 +183,10 @@ check("★ 探测不污染 process.env / 不写设置文件", () => {
 
 check("★ 指纹含 key：只换 key 也必须变", () => {
   const a = gatewaySignature(cfg());
-  const b = gatewaySignature(cfg({ apiKey: "sk-other-key-456" }));
+  const b = gatewaySignature(cfg({ apiKey: "sk-placeholder0000000000000007" }));
   assert.notEqual(a, b);
   assert.equal(gatewaySignature(cfg()), a, "同样配置指纹必须稳定");
-  assert.ok(!a.includes("sk-new-key-123"), "指纹不能带明文 key（会被写进日志）");
+  assert.ok(!a.includes("sk-placeholder0000000000000006"), "指纹不能带明文 key（会被写进日志）");
 });
 
 check("指纹覆盖协议与端点", () => {
@@ -199,7 +199,7 @@ check("★ resolveGateway 回传 api（以前丢了，Anthropic 配置静默失�
   const emptyRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-envroot-"));
   const g = resolveGateway(emptyRoot, cfg({ api: "anthropic-messages" }));
   assert.equal(g.api, "anthropic-messages");
-  assert.equal(g.apiKey, "sk-new-key-123");
+  assert.equal(g.apiKey, "sk-placeholder0000000000000006");
 });
 
 /**
@@ -235,11 +235,11 @@ check("★ 不替用户猜模型：缺 model / providerId 必须返回未配置"
 
 check("★ 模型目录选中端点用 $ENV 引用，换 key 才能即时生效", () => {
   const built = fallbackCatalog({
-    baseUrl, apiKey: "sk-new-key-123", model: "deepseek-flash", providerId: "baizhi",
+    baseUrl, apiKey: "sk-placeholder0000000000000006", model: "deepseek-flash", providerId: "baizhi",
   });
   assert.ok(built, "合法选中端点必须生成目录");
   assert.equal(built.file.providers.baizhi.apiKey, "$CEREBRO_LLM_API_KEY");
-  assert.ok(!JSON.stringify(built.file).includes("sk-new-key-123"), "目录里不该留明文 key");
+  assert.ok(!JSON.stringify(built.file).includes("sk-placeholder0000000000000006"), "目录里不该留明文 key");
 });
 
 check("★ registerProvider 也用 $ENV（它会覆盖目录里的 provider）", () => {
