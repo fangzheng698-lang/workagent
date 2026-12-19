@@ -537,7 +537,7 @@ test("审查：硬编码密钥 → blocked，且不回显密钥本身", () => {
   assert.equal(r.verdict, "blocked");
   const f = r.findings.find((x) => x.rule === "hardcoded-secret");
   assert.ok(f);
-  assert.ok(!String(f.snippet).includes("abcdefghij"), "密钥被回显到 UI 了");
+  assert.ok(!String(f.snippet).includes("placeholder0000000000000003"), "密钥被回显到 UI 了");
 });
 
 test("审查：正常 MCP 服务器（含 child_process + fetch）→ 只 warn，不 block", () => {

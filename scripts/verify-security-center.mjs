@@ -359,7 +359,7 @@ check("敏感打码：sk- 密钥被替换为占位符", () => {
   const r = maskSensitive("我的 key 是 sk-placeholder0000000000000008 请保存");
   assert.equal(r.findings.length, 1);
   assert.ok(r.text.includes("[已打码"), r.text);
-  assert.ok(!r.text.includes("sk-abc123"));
+  assert.ok(!r.text.includes("sk-placeholder0000000000000008"));
 });
 check("普通文本不打码（无误报）", () => {
   const r = maskSensitive("今天天气不错，去吃火锅");
