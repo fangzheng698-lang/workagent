@@ -28,6 +28,7 @@ import {
   DEFAULT_EGRESS_POLICY, DEFAULT_PROCESS_POLICY,
   type EgressPolicy, type MountRule, type ProcessPolicy,
 } from "./sandbox-policy.js";
+import { parseEngagementScope, type EngagementScope } from "./scope-gate.js";
 
 export type TrustLevel = "partial" | "full";
 
@@ -97,6 +98,14 @@ export interface Settings {
    * `pi:preset:apply` 是全部通道的必经点——绑在这里不会漏。
    */
   conversationAgents: Record<string, string>;
+  /**
+   * 渗透测试授权范围（范围闸）。未设置 = 无范围闸，现有行为完全不变。
+   *
+   * bindings 把会话 id 绑到某个 scope；普通对话不绑定。
+   * 凭证只存标识（ref/issuer），不存全文，避免敏感文件入库。
+   * 与主进程设置同源（与 conversationAgents 同理）：所有入口都要能读到。
+   */
+  engagement?: EngagementScope;
   /**
    * 用户自建业务域（显示名数组，如 ["投标方案","渠道商务"]）。
    * 与出厂 CATEGORY（coding/bid/...）并排出现在分类筛选与专家编辑表单里；
@@ -304,6 +313,8 @@ export const DEFAULT_SETTINGS: Settings = {
   trust: "partial",
   activeAgentId: "coding",
   conversationAgents: {},
+  /* 默认无范围闸：不设置 = 现有行为不变（方案不变量 3） */
+  engagement: { bindings: {}, scopes: {} },
   customDomains: [],
   userSkillDomainIndex: {},
   memoryEnabled: true,
@@ -784,6 +795,11 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
       }
     }
     base.conversationAgents = cleaned;
+  }
+
+  // 授权范围（范围闸）：纯函数解析，非法条目整条丢弃——写错就失效，不意外放权
+  if (raw.engagement !== undefined) {
+    base.engagement = parseEngagementScope(raw.engagement);
   }
   return base;
 }

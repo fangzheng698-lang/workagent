@@ -73,7 +73,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin; scopeName?: string }
   | { type: "browser-secret-input"; id: string; origin: string; method: string; timeoutMs: number; issuedAt: number }
   | { type: "browser-show"; url: string; threadId: string }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
@@ -410,6 +410,8 @@ export interface Settings {
   agents: AgentPreset[];
   /** 会话绑定专家（会话 id → 预设 id）。与主进程 Settings 镜像；普通对话缺省 coding 底座。 */
   conversationAgents: Record<string, string>;
+  /** 授权范围（范围闸）：scopes + 会话绑定。与主进程 Settings 镜像；缺省 = 无范围闸。 */
+  engagement?: import("../electron/core/scope-gate.ts").EngagementScope;
   /** 用户自建业务域（显示名）。与出厂分类并排出现在分类行与专家编辑表单。 */
   customDomains: string[];
   /** 技能域归属用户覆盖（技能名/目录名 → 域显示名）。frontmatter domain: 之下、出厂索引之上。 */
@@ -1434,7 +1436,7 @@ export interface CerebroBridge {
    */
   savePastedImage(name: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; error?: string }>;
   approve(id: string, decision: "allow" | "always" | "deny", conversationId?: string): Promise<{ ok: boolean }>;
-  pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin }>>;
+  pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin; scopeName?: string }>>;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
   /** 测试环境才可用：走真实审批卡，等点击后再回判定。 */
   e2eGateAwait?(req: { tool: string; args: unknown }): Promise<{

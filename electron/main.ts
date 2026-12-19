@@ -441,6 +441,8 @@ async function createRuntime(hostOpts: {
     },
     activeAgentId: settings.activeAgentId,
     conversationAgents: settings.conversationAgents ?? {},
+    /* 授权范围随 settings 经 opts 传入（与 security / policy 同一口径）。 */
+    engagement: settings.engagement,
     sessionPrune: {
       enabled: settings.sessionPruneEnabled !== false,
       keepRecent: settings.sessionPruneKeepRecent,
@@ -2307,6 +2309,8 @@ app.whenReady().then(async () => {
     if (patch.conversationId) identity.conversationId = patch.conversationId;
     // 安全中心配置热更：保存即生效，不等重启（与 setTrust 同一条理）
     if (patch.security && runtime) await runtime.call("setSecurityConfig", settings.security ?? patch.security);
+    // 授权范围热更：改完范围/绑定即生效，不等重启（预算计数随之清零）
+    if (patch.engagement !== undefined && runtime) await runtime.call("setEngagement", settings.engagement);
     // 技能飞轮热更（ADR-0013 P1）：开关/预算保存即生效，不等重启
     if (patch.skillFlywheel && runtime) await runtime.call("setSkillFlywheel", patch.skillFlywheel);
     if (typeof patch.workGraphEnabled === "boolean" && runtime) {
