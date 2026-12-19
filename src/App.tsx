@@ -202,6 +202,12 @@ export default function App() {
   const [isHome, setIsHome] = useState(true);
   const [avatarOpen, setAvatarOpen] = useState(false);
   /**
+   * 启动冻结：runtime 恢复上次会话（读 settings.conversationId + 回填历史）
+   * 是异步的。渲染层若立刻显示欢迎页，会先闪几帧「你好，Cortex」再跳到
+   * 上次会话。冻结期间只渲染启动页，数据就绪后一次性渲染真实界面。
+   */
+  const [booting, setBooting] = useState(true);
+  /**
    * 当前本机账户的显示名（ADR-0016）。空串 = 读不到（未登录/桥接未就绪）。
    *
    * 为什么单独拉一次而不是塞进 settings：账户是**身份**，settings 是**偏好**，
@@ -349,17 +355,28 @@ export default function App() {
   /** 启动时拉起 Pi Runtime（真实会话目录 + 真 pi agent）。 */
   useEffect(() => {
     void (async () => {
-      const ok = await rt.start();
       /**
-       * 有历史就直接进对话页，不要停在欢迎页。
-       *
-       * 之前的行为：恢复成功、历史也读出来了，但界面停在 isHome=true 的
-       * 欢迎页，blocks 一条都不渲染 —— 用户会以为记录丢了（实测踩到）。
-       * 判据用"历史里有没有消息"，不用 blocks（blocks 可能还在异步回填中）。
+       * 无论成功失败都要解冻，否则启动页会永久遮住界面。
+       * 用 finally 而不是各分支 return —— 失败路径（桥接不可用 /
+       * 主进程启动异常）过去直接 return，界面冻结在这版会卡死。
        */
-      if (!ok) return;
-      const hist = await rt.historyCount();
-      if (hist > 0) setIsHome(false);
+      try {
+        const ok = await rt.start();
+        /**
+         * 有历史就直接进对话页，不要停在欢迎页。
+         *
+         * 之前的行为：恢复成功、历史也读出来了，但界面停在 isHome=true 的
+         * 欢迎页，blocks 一条都不渲染 —— 用户会以为记录丢了（实测踩到）。
+         * 判据用"历史里有没有消息"，不用 blocks（blocks 可能还在异步回填中）。
+         */
+        if (!ok) return;
+        const hist = await rt.historyCount();
+        if (hist > 0) setIsHome(false);
+      } finally {
+        // 解冻放在下一帧，让 rt.start() 里 setConn("ready") 等状态更新
+        // 与 isHome 的切换合并到同一次渲染，避免解冻瞬间又闪一帧欢迎页。
+        requestAnimationFrame(() => setBooting(false));
+      }
     })();
     // 只跑一次；身份变化由设置页/侧边栏显式重启
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -962,6 +979,21 @@ export default function App() {
    * 整棵树崩成白屏。加一层 `?.` 即可：压缩模式本来就是可选外观。
    */
   const compact = rt.settings?.ui?.compact ?? false;
+
+  /**
+   * 启动冻结页：runtime 恢复上次会话期间显示，避免欢迎页闪现。
+   * 底色与 app-shell 一致（--surface-canvas），所以从启动页到真实界面
+   * 是无感切换，不会先闪欢迎页再跳会话。
+   */
+  if (booting) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-orb"><CortexAvatar variant="welcome" /></div>
+        <div className="boot-title">Cortex</div>
+        <div className="boot-sub"><span className="boot-spinner" />正在恢复会话…</div>
+      </div>
+    );
+  }
 
   return (
     <div className={`app-shell ${compact ? "compact" : ""} ${inspectorExpanded ? "inspector-expanded" : ""}`}>
