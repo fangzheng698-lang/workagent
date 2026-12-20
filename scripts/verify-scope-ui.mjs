@@ -1,10 +1,11 @@
 /**
- * 范围闸 UI 接线门禁（第 5 步）—— 源码级断言。
+ * 范围闸 UI 接线门禁（HIT 修订版，§8.5）—— 源码级断言。
  *
- * 为什么单测不够：scope-gate.test.mjs 钉死了裁决纯函数，
- * verify-scope-gate.mjs 钉死了 settings → 安全闸 → system prompt 的链路。
- * 这里补最后一截：**用户怎么配授权、怎么看到授权上下文**。
- * 漏掉任何一环，范围闸在真实会话里就是"配置了但看不见也改不了"。
+ * 修订背景（设计方案 §8）：授权不再预配置（ScopePanel 编辑表单已废弃），
+ * 改为 HIT 运行时授权：模型调 request_engagement 提交草案 → 弹审批卡
+ * （允许一次 / 本次会话始终允许 / 拒绝）→ 决策回写。
+ *
+ * 对标 WorkBuddy（asar 实证）：授权动作全在审批卡，设置页只放通用策略。
  *
  * 源码级断言先 stripComments 再匹配——注释里写同名符号会让断言恒真。
  */
@@ -20,6 +21,10 @@ const approval = read("src/Approval.tsx");
 const useRuntime = read("src/usePiRuntime.ts");
 const runtime = read("electron/pi-runtime.ts");
 const main = read("electron/main.ts");
+const gate = read("electron/core/scope-gate.ts");
+const engTool = fs.existsSync("electron/core/engagement-tool.ts")
+  ? read("electron/core/engagement-tool.ts")
+  : "";
 
 let fails = 0;
 function check(name, ok, detail = "") {
@@ -27,38 +32,94 @@ function check(name, ok, detail = "") {
   if (!ok) fails++;
 }
 
-/* ── 1. 前端 settings 镜像能承载 engagement ── */
+/* ── 1. 草案展示链路：approval-request 带 scopeProposal ── */
+check(
+  "bridge approval-request 事件带 scopeProposal",
+  /scopeProposal\??\s*:/.test(bridge),
+);
+check(
+  "ApprovalRequest 含 scopeProposal 字段",
+  /scopeProposal\??\s*:/.test(approval),
+);
+check(
+  "审批卡渲染授权草案",
+  /req\.scopeProposal/.test(approval),
+);
+check(
+  "主进程 requestApproval 支持携带草案",
+  /scopeProposal\??\s*:/.test(runtime) && /scopeProposal/.test(approval),
+);
+check(
+  "前端审批事件回填 scopeProposal",
+  /scopeProposal\s*:\s*e\.scopeProposal/.test(useRuntime),
+);
+
+/* ── 2. HIT 三按钮语义（复用 allow/always/deny，文案换 scope 语义） ── */
+check(
+  "草案卡按钮文案：允许一次",
+  /允许一次/.test(approval),
+);
+check(
+  "草案卡按钮文案：本次会话始终允许",
+  /本次会话始终允许/.test(approval),
+);
+check(
+  "决策回发仍走 bridge.approve(allow|always|deny)",
+  /approve\(id,\s*decision/.test(useRuntime) || /approve\s*\(/.test(useRuntime),
+);
+
+/* ── 3. request_engagement 工具（模型提交授权草案的入口） ── */
+check(
+  "engagement-tool.ts 定义 request_engagement",
+  /name:\s*"request_engagement"/.test(engTool),
+);
+check(
+  "工具挂进会话 customTools",
+  /engagementToolFor|buildEngagementTool/.test(runtime),
+);
+check(
+  "范围闸 deny 引导模型提案（request_engagement 出现在 deny reason）",
+  /request_engagement/.test(runtime),
+);
+
+/* ── 4. HIT 决策落点（pi-runtime） ── */
+check(
+  "「允许一次」：scopeOnceArmed 短路（不产生绑定）",
+  /scopeOnceArmed/.test(runtime),
+);
+check(
+  "「本次会话始终允许」：绑定写 engagement.bindings",
+  /mergeScopeBinding/.test(runtime),
+);
+check(
+  "拒绝返回 error 给模型",
+  /用户拒绝授权/.test(runtime),
+);
+
+/* ── 5. mergeScopeBinding 纯函数（scope-gate） ── */
+check(
+  "scope-gate 导出 mergeScopeBinding",
+  /export function mergeScopeBinding/.test(gate),
+);
+
+/* ── 6. 设置页改只读展示（不再有编辑表单） ── */
+check(
+  "设置页保留授权范围只读展示",
+  /授权范围/.test(settingsPage),
+);
+check(
+  "设置页不再写 engagement.bindings（编辑入口已废弃）",
+  !/saveSettings\s*\(\s*\{\s*engagement\s*:/.test(settingsPage),
+);
+check(
+  "设置页不再有编辑表单（editing 状态与 scope-form 已移除）",
+  !/setEditing|scope-form/.test(settingsPage),
+);
+
+/* ── 7. 保留：scopeName 上下文 + 热更 + 预算计数 ── */
 check(
   "前端 Settings 镜像含 engagement 字段",
   /engagement\??\s*:/.test(bridge),
-);
-
-/* ── 2. 设置页授权范围面板 ── */
-check(
-  "设置页有授权范围面板组件",
-  /function\s+ScopePanel\s*\(/.test(settingsPage),
-);
-check(
-  "设置页渲染授权范围面板",
-  /<ScopePanel\b/.test(settingsPage),
-);
-check(
-  "会话级 scope 绑定写 engagement.bindings",
-  /engagement\.bindings|bindings\s*:\s*\{\s*\.\.\./.test(settingsPage),
-);
-check(
-  "面板保存走 saveSettings({ engagement })",
-  /saveSettings\s*\(\s*\{\s*engagement\s*:/.test(settingsPage),
-);
-
-/* ── 3. 审批卡显示 scope 上下文 ── */
-check(
-  "ApprovalRequest 含 scopeName 字段",
-  /scopeName\??\s*:/.test(approval),
-);
-check(
-  "审批卡渲染授权范围标识",
-  /授权范围/.test(approval) && /req\.scopeName/.test(approval),
 );
 check(
   "approval-request 事件带 scopeName",
@@ -72,8 +133,6 @@ check(
   "主进程 requestApproval 发 scopeName",
   /scopeName\s*:\s*this\.currentScope\s*\(\)\s*\?/.test(runtime),
 );
-
-/* ── 4. 运行期热更 + 预算计数 ── */
 check(
   "pi-runtime 有 setEngagement 热更入口",
   /setEngagement\s*\(/.test(runtime),
@@ -88,6 +147,6 @@ check(
 );
 
 console.log("");
-if (fails === 0) console.log("范围闸 UI 接线门禁通过");
-else console.log(`${fails} 项未接线（第 5 步骨架预期红灯）`);
+if (fails === 0) console.log("范围闸 HIT 接线门禁通过");
+else console.log(`${fails} 项未接线（HIT 修订预期红灯）`);
 process.exit(fails === 0 ? 0 : 1);

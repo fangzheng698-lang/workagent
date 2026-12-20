@@ -288,10 +288,13 @@ import {
 import {
   buildScopePromptBlock,
   extractScopeTargets,
+  mergeScopeBinding,
   parseEngagementScope,
   type EngagementScope,
   type Scope,
+  type ScopeDraft,
 } from "./core/scope-gate.js";
+import { buildEngagementTool, type EngagementDecision } from "./core/engagement-tool.js";
 import { explainApprovalOrigin, type RuleOrigin } from "./core/rule-origin.js";
 import { appendSecurityAudit } from "./plugins/enterprise/security-audit.js";
 import { decideCommandSemantics } from "./core/command-semantics.js";
@@ -672,7 +675,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: RuleOrigin; scopeName?: string }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: RuleOrigin; scopeName?: string; scopeProposal?: { scopeName: string; draft: string } }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
   /**
    * agent 打开了内置浏览器标签。渲染层据此展开右侧「浏览器」。
@@ -1493,6 +1496,13 @@ export class PiRuntime {
   private scopeUsedHosts = new Set<string>();
   private scopeUsedRequests = 0;
   /**
+   * HIT「允许一次」的武装标记（设计方案 §8.3）。
+   * request_engagement 卡上点「允许一次」后置 true；下一次**将被范围闸 deny**
+   * 的调用直接放行并消费（不产生绑定，计入预算）。范围内调用不消费它——
+   * 用户的"一次"要花在被拦的那次操作上，不能被顺手调用白白用掉。
+   */
+  private scopeOnceArmed = false;
+  /**
    * 运行时的创建时间戳。
    *
    * 只在拿不到会话 id 时用作检查点目录名的一部分，保证**同一进程内**
@@ -1559,7 +1569,7 @@ export class PiRuntime {
   /** 待审批的 shell 调用（callId → resolve）。用 Map 而非队列，支持并发审批。 */
   private pendingApprovals = new Map<string, (d: ApprovalDecision) => void>();
   /** 审批元信息（供重开后恢复审批卡）。 */
-  private approvalMeta = new Map<string, { tool: string; command: string; matchedRule?: string; ruleOrigin?: RuleOrigin }>();
+  private approvalMeta = new Map<string, { tool: string; command: string; matchedRule?: string; ruleOrigin?: RuleOrigin; scopeProposal?: { scopeName: string; draft: string } }>();
   /** 本会话内用户选择「总是允许」的工具集合。 */
   private alwaysAllow = new Set<string>();
   /**
@@ -2348,6 +2358,10 @@ export class PiRuntime {
     return {
       cfg: () => this.securityCfg,
       scope: () => this.currentScope(),
+      scopeOnceArmed: () => this.scopeOnceArmed,
+      consumeScopeOnce: () => {
+        this.scopeOnceArmed = false;
+      },
       scopeCtx: () => ({
         turnCount: this.turnCount,
         usedHosts: this.scopeUsedHosts,
@@ -5363,6 +5377,8 @@ export class PiRuntime {
     matchedRule?: string;
     interceptKind?: string;
     interceptReason?: string;
+    /** HIT 授权草案（request_engagement 卡只读展示，设计方案 §8.3）。 */
+    scopeProposal?: { scopeName: string; draft: string };
   }): Promise<ApprovalDecision> {
     return new Promise<ApprovalDecision>((resolve) => {
       /*
@@ -5377,6 +5393,7 @@ export class PiRuntime {
       const ruleOrigin = explainApprovalOrigin(req);
       this.approvalMeta.set(req.id, {
         tool: req.tool, command: req.command, matchedRule: req.matchedRule, ruleOrigin,
+        scopeProposal: req.scopeProposal,
       });
 
       writeActivity(this.workspace, "confirming");
@@ -5392,8 +5409,62 @@ export class PiRuntime {
         ruleOrigin,
         /* 审批卡上写明本次操作落在哪个授权范围，确认者一眼看到上下文。 */
         scopeName: this.currentScope()?.name,
+        /* HIT 授权草案：request_engagement 卡只读展示目标/方法/预算。 */
+        scopeProposal: req.scopeProposal,
       });
     });
+  }
+
+  /**
+   * HIT 授权请求（request_engagement 工具的实现体，设计方案 §8.2/§8.3）。
+   *
+   * 把草案弹成审批卡，等用户三选一：
+   * - allow  →「允许一次」：武装 scopeOnceArmed，不产生绑定；
+   * - always →「本次会话始终允许」：mergeScopeBinding 固化草案 + 热更 + 预算清零；
+   * - deny   → 拒绝：返回 error 语义文本，模型停止。
+   * 决策都写审计（对齐 WorkBuddy 审计三分：已批准/已拦截）。
+   */
+  async requestEngagementApproval(draft: ScopeDraft, summary: string): Promise<EngagementDecision> {
+    const id = `engagement-${Date.now().toString(36)}-${++this.toolSeq}`;
+    /* 卡面草案：结构化字段渲染成只读清单，用户不改草案（§8.1 决策）。 */
+    const draftText = [
+      `名称：${draft.name ?? ""}`,
+      `目标：${Array.isArray(draft.targets) ? draft.targets.join(", ") : ""}`,
+      `方法：${Array.isArray(draft.methods) ? draft.methods.join(", ") : ""}`,
+      Array.isArray(draft.forbidden) && draft.forbidden.length ? `禁止：${draft.forbidden.join(", ")}` : "",
+      draft.budgets?.maxHosts !== undefined || draft.budgets?.maxRequests !== undefined
+        ? `预算：${draft.budgets?.maxHosts !== undefined ? `${draft.budgets.maxHosts} 台主机` : ""}${draft.budgets?.maxRequests !== undefined ? ` · ${draft.budgets.maxRequests} 次请求` : ""}`
+        : "",
+      summary ? `说明：${summary}` : "",
+    ].filter(Boolean).join("\n");
+
+    const reply = await this.requestApproval({
+      id,
+      tool: "request_engagement",
+      command: draft.name ?? "授权范围草案",
+      scopeProposal: { scopeName: draft.name ?? "", draft: draftText },
+    });
+
+    if (reply === "allow") {
+      this.scopeOnceArmed = true;
+      this.appendTrace({ type: "tool", tool: "request_engagement", requested: draftText.split("\n")[0] ?? "", ok: true, reason: "HIT 授权：允许一次" });
+      return "once";
+    }
+    if (reply === "always") {
+      const convId = this.currentConversationId() || "default";
+      const base = this.opts.engagement ?? { bindings: {}, scopes: {} };
+      const next = mergeScopeBinding(base, draft, convId);
+      if (next !== base) {
+        this.setEngagement(next);
+        this.appendTrace({ type: "tool", tool: "request_engagement", requested: draftText.split("\n")[0] ?? "", ok: true, reason: "HIT 授权：已绑定到会话" });
+        return "session";
+      }
+      /* 草案不合法（缺 name/targets）→ 按拒绝处理，让模型改草案重提。 */
+      this.appendTrace({ type: "tool", tool: "request_engagement", requested: draftText.split("\n")[0] ?? "", ok: false, reason: "HIT 授权：草案不合法" });
+      return "deny";
+    }
+    this.appendTrace({ type: "tool", tool: "request_engagement", requested: draftText.split("\n")[0] ?? "", ok: false, reason: "用户拒绝授权" });
+    return "deny";
   }
 
   /** Renderer 回传审批结果。返回 false 表示 id 已失效（已决定或重复点击）。 */
@@ -5542,15 +5613,17 @@ export class PiRuntime {
         target: meta.command,
         matchedRule: meta.matchedRule,
         ruleOrigin: meta.ruleOrigin,
+        scopeName: this.currentScope()?.name,
+        scopeProposal: meta.scopeProposal,
       });
     }
   }
 
   /** 当前待审批列表（重连/重开后能恢复审批卡，不至于卡死）。 */
-  pendingApprovalList(): Array<{ id: string; tool: string; command: string; matchedRule?: string; ruleOrigin?: RuleOrigin }> {
+  pendingApprovalList(): Array<{ id: string; tool: string; command: string; matchedRule?: string; ruleOrigin?: RuleOrigin; scopeProposal?: { scopeName: string; draft: string } }> {
     return [...this.pendingApprovals.keys()].map((id) => {
       const p = this.approvalMeta.get(id);
-      return { id, tool: p?.tool ?? "", command: p?.command ?? "", matchedRule: p?.matchedRule, ruleOrigin: p?.ruleOrigin };
+      return { id, tool: p?.tool ?? "", command: p?.command ?? "", matchedRule: p?.matchedRule, ruleOrigin: p?.ruleOrigin, scopeProposal: p?.scopeProposal };
     });
   }
 
@@ -13832,6 +13905,30 @@ export class PiRuntime {
     this.stepHold = null;
     this.stepHoldTaskId = "";
     this.taskLive = false;
+    /**
+     * 停止必须连**挂起中的审批**一起收尾（2026-12-20 HIT 实测）。
+     *
+     * run 可能正阻塞在 `await requestApproval(...)` 的 Promise 上——此刻
+     * 没有模型流可掐，`session.abort()` 对它无能为力；不 resolve 这些
+     * Promise，工具调用永远不返回，整轮就"停止不了"：状态条一直转圈、
+     * 会话停在 confirming，只能重启应用。
+     *
+     * 结算语义是 **deny**（按拒绝回 error result），工具链自然解开；
+     * turnAborted 保证模型流不会在中断点后继续。同时广播
+     * approval-resolved 让渲染层清卡、写"已拒绝执行"痕迹——与
+     * 「已中止本轮执行」notice 并存，语义清楚：卡没批，轮次已停。
+     */
+    const hangingIds = [...this.pendingApprovals.keys()];
+    const hangingFns = [...this.pendingApprovals.values()];
+    this.pendingApprovals.clear();
+    for (const id of hangingIds) {
+      /** 卡面元数据一并清：残留会让恢复接口列出一张已死的卡。 */
+      this.approvalMeta.delete(id);
+      this.emit({ type: "approval-resolved", id, allowed: false, scope: "once" });
+    }
+    for (const fn of hangingFns) fn("deny");
+    /** 挂着的技能草案同理：中止即不安装。 */
+    this.pendingSkillDraft = null;
     writeActivity(this.workspace, this.needsConfirmation() ? "confirming" : "done");
     /**
      * SDK 文档原文：「abort continues queued messages when they remain in
@@ -14493,6 +14590,7 @@ async function sessionToolsFor(rt: PiRuntime, cwd: string): Promise<ToolDefiniti
     taskListToolFor(rt),
     taskToolFor(rt),
     memorySearchToolFor(rt),
+    engagementToolFor(rt),
     ...browserToolsFor(rt),
     ...externalBrowserToolsFor(rt),
     ...delegateToolsFor(rt),
@@ -14863,6 +14961,16 @@ function taskListToolFor(rt: { taskListState(): TaskListState; setTaskList(next:
   return buildTaskListTool({
     get: () => rt.taskListState(),
     set: (next) => rt.setTaskList(next),
+  });
+}
+
+/**
+ * request_engagement 工具 —— HIT 授权入口（设计方案 §8.2）。
+ * 模型提交草案 → 审批卡三选一 → 决策落回（armed / 绑定 / 拒绝）。
+ */
+function engagementToolFor(rt: PiRuntime): ToolDefinition {
+  return buildEngagementTool({
+    request: (draft, summary) => rt.requestEngagementApproval(draft, summary),
   });
 }
 

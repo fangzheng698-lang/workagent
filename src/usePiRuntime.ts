@@ -864,6 +864,7 @@ export function usePiRuntime(opts: {
               matchedRule: e.matchedRule,
               ruleOrigin: e.ruleOrigin,
               scopeName: e.scopeName,
+              scopeProposal: e.scopeProposal,
             },
           ]);
           return;
@@ -1262,6 +1263,7 @@ export function usePiRuntime(opts: {
           matchedRule: a.matchedRule,
           ruleOrigin: a.ruleOrigin,
           scopeName: a.scopeName,
+          scopeProposal: a.scopeProposal,
           timeoutMs: 180_000,
           issuedAt: Date.now(),
         })));
@@ -1586,6 +1588,10 @@ export function usePiRuntime(opts: {
     const restored = r?.restored ?? [];
     setStreaming(false);
     setAborted(true);
+    /** 主进程 abort 已把挂起审批按 deny 结算并广播 approval-resolved；
+     *  技能草案卡没有对应事件，这里就地清掉 —— 中止是全局意图，没有
+     *  "轮次停了但草案还等你确认" 的中间态。 */
+    setSkillDraft(null);
     /**
      * 中止后必须留一条可见痕迹。
      *

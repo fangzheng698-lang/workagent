@@ -159,6 +159,35 @@ await check("预算计数：maxHosts 用满后拦下新主机", () => {
   assert.match(over.rule, /budgets\.maxHosts/);
 });
 
+/* ── 6. HIT 决策：mergeScopeBinding 绑定合并（设计方案 §8.3） ── */
+const { mergeScopeBinding, EMPTY_ENGAGEMENT } = scopeGate;
+
+await check("HIT「本次会话始终允许」：草案固化为绑定，旧绑定保留", () => {
+  const draft = {
+    id: "hit-1", name: "内网渗透授权", targets: ["10.2.38.0/28"],
+    exclusions: [], methods: ["recon", "scan"], forbidden: [], boundAt: 0, boundConv: "",
+  };
+  const next = mergeScopeBinding(EMPTY_ENGAGEMENT, draft, "conv-a");
+  assert.equal(next.scopes["hit-1"]?.name, "内网渗透授权", "草案应入库");
+  assert.equal(next.bindings["conv-a"], "hit-1", "会话应绑定草案");
+});
+
+await check("HIT 绑定更新：同会话换授权覆盖，其他会话不受影响", () => {
+  const draftA = { id: "hit-a", name: "A", targets: ["10.0.0.0/8"], exclusions: [], methods: ["recon"], forbidden: [], boundAt: 1, boundConv: "" };
+  const draftB = { id: "hit-b", name: "B", targets: ["10.2.38.0/28"], exclusions: [], methods: ["scan"], forbidden: [], boundAt: 2, boundConv: "" };
+  let eng = mergeScopeBinding(EMPTY_ENGAGEMENT, draftA, "conv-1");
+  eng = mergeScopeBinding(eng, draftB, "conv-1");
+  assert.equal(eng.bindings["conv-1"], "hit-b", "同会话重绑应覆盖");
+  assert.equal(eng.bindings["conv-2"], undefined, "其他会话不受影响");
+  assert.ok(eng.scopes["hit-a"], "旧 scope 清单保留（审计可回溯）");
+});
+
+await check("HIT 草案缺 id/name 时拒绝入库（防御性）", () => {
+  const bad = { name: "", targets: ["10.0.0.0/8"], methods: [] };
+  const next = mergeScopeBinding(EMPTY_ENGAGEMENT, bad, "conv-1");
+  assert.equal(next.bindings["conv-1"], undefined, "无 id 的草案不得绑定");
+});
+
 console.log("");
 if (fails === 0) console.log("范围闸接线行为门禁通过");
 else console.log(`${fails} 项失败`);
