@@ -727,7 +727,12 @@ export default function SettingsPage({
    *   · ready=true, degraded   → 可用但有前提未满足（docker 缺镜像）
    *   · ready=true             → 可用
    */
-  const sbxMode = sec?.sandbox?.mode ?? "off";
+  /**
+   * 回退值必须与主进程 DEFAULT_SANDBOX_CONFIG.mode 同源（sandbox-policy.ts
+   * 按 darwin→seatbelt）。旧代码硬编码 "off"，新默认启用后这里若不同步，
+   * 设置页会在用户没选过任何模式时误报"未启用沙箱"。
+   */
+  const sbxMode = sec?.sandbox?.mode ?? platformNativeMode ?? "off";
   const probeView = (() => {
     if (!sbxProbe) return null;
     if (sbxMode === "off") {

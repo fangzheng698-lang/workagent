@@ -321,6 +321,7 @@ import {
   type RewindOutcome,
 } from "./core/checkpoint-store.js";
 import { runInSandbox, DEFAULT_SANDBOX_CONFIG, describeIsolation, type SandboxConfig } from "./core/sandbox-exec.js";
+import type { MountRule } from "./core/sandbox-policy.js";
 import { createSandboxedBashTool } from "./core/sandboxed-bash.js";
 import { selfReview } from "./plugins/enterprise/self-review.js";
 import { checkCompletionGate, inferTaskClass, type GateResult, type MappedCheck } from "./plugins/enterprise/completion-gate.js";
@@ -2186,8 +2187,46 @@ export class PiRuntime {
    * sessionToolsFor 里需要，而那里是模块级函数、拿不到 private 字段。
    * 用一个只读取值的方法把边界说清楚，也避免把整个 securityCfg 暴露出去。
    */
+  /**
+   * 运行时挂载授权（P2 per-op 动态发放，2026-12-20，对齐 WorkBuddy
+   * 的 sandbox extension token）。
+   *
+   * WorkBuddy 的审批粒度是"允许写 X → broker 当场发放
+   * com.workbuddy.sandbox.read-write extension"，授权即时进入内核
+   * 强制层。Cortex 的对应机制是 MountRule：审批通过后往本数组追加
+   * 一条，`currentSandboxConfig` 把它并进 cfg —— seatbelt profile 与
+   * docker mounts 都吃这份配置，授权立刻生效，无需重启会话。
+   *
+   * 为什么独立一个数组而不是写回 `securityCfg`：securityCfg 来自
+   * settings（用户持久化配置），运行时授权是**会话级**的——对齐
+   * 「允许一次」与「本会话总是允许」的语义边界，会话结束即失效；
+   * 写回 settings 会把临时授权固化成永久配置，越权。
+   *
+   * 粒度：审批的是单个文件（write 工具的 target），但 bash 命令改写
+   * 的是目录内任意路径 —— 按文件发授权下一条命令照样被 profile 拒。
+   * 所以授权落 **dirname**（对齐 alwaysAllowExtPaths 的既有粒度）。
+   */
+  private runtimeMounts: MountRule[] = [];
+
+  /** 记录已授权路径（去重 + 审计），供 currentSandboxConfig 并入。 */
+  private grantSandboxMount(dir: string, reason: string): void {
+    const norm = path.resolve(dir);
+    if (this.runtimeMounts.some((m) => path.resolve(m.path) === norm)) return;
+    this.runtimeMounts.push({
+      path: norm, read: true, write: true, delete: true,
+      note: `审批授权 · ${reason.slice(0, 80)}`,
+    });
+    this.securityAudit({
+      ts: Date.now(), kind: "沙箱执行", action: "allowed", tool: "bash",
+      detail: `per-op 授权：沙箱开放写权限 ${norm}（${reason.slice(0, 80)}）`,
+    });
+  }
+
   currentSandboxConfig(): ReturnType<() => SandboxConfig> {
-    return this.securityCfg.sandbox ?? DEFAULT_SANDBOX_CONFIG;
+    const base = this.securityCfg.sandbox ?? DEFAULT_SANDBOX_CONFIG;
+    /** 运行时授权非空时合成副本；空时返回原配置（避免每次调用都拷贝）。 */
+    if (this.runtimeMounts.length === 0) return base;
+    return { ...base, mounts: [...(base.mounts ?? []), ...this.runtimeMounts] };
   }
 
   /** 当前策略下每个档位的一句话摘要。 */
@@ -4804,6 +4843,16 @@ export class PiRuntime {
             if (reply === "always") {
               this.alwaysAllowExtPaths.push(path.dirname(target));
             }
+            /**
+             * P2 per-op 授权：真的写会话外（未被改写进 worktree）时，
+             * 把目录开放给沙箱 —— 否则同一目录里的 bash 命令会被
+             * seatbelt/docker profile 拒掉，出现"写文件通过了、
+             * 读它的命令却被沙箱拦"的自相矛盾（WorkBuddy 用
+             * extension token 解决的正是这个）。
+             */
+            if (landed === target) {
+              this.grantSandboxMount(path.dirname(target), `${event.toolName} 会话外授权`);
+            }
             input.path = landed;
             this.emit({ type: "approval-resolved", id, allowed: true, scope: reply === "always" ? "session" : "once" });
             if (landed !== target) {
@@ -5260,6 +5309,44 @@ export class PiRuntime {
       return { block: true, reason: "（测试模式）此操作需要人工审批" };
     }
 
+    /**
+     * ★ 沙箱内免审批路由（P1，2026-12-20，对齐 WorkBuddy route:"sandbox"）。
+     *
+     * WorkBuddy 的执行路由里，沙箱 enabled 时命令**直接进沙箱执行**
+     * （审计 `sandbox-executed: "allowed"`），不再逐条弹卡 —— 审批卡
+     * 的本职是"防宿主裸跑"，命令一旦注定只能看见沙箱内的世界
+     * （deny-default profile + 只有会话目录可写 + 断网），卡上的确认
+     * 就失去了信息量：用户点"允许"批准的本来就是一个受限执行。
+     * 逐条弹卡只剩打断，没有保护增益。
+     *
+     * 到这里时 deny 硬底线（安全规则/命令语义闸/越界）都已在前面的
+     * 分支拦完 —— 能走到 approve 的都是"没有禁止、只是要人点头"的
+     * 命令。这类命令进沙箱执行是语义无损的降打扰。
+     *
+     * 条件三条缺一不可：
+     *   1. 只有真进沙箱的命令类工具（bash）；write/read 等文件工具
+     *      的审批是另一条链路（external 路径审批），不走这里；
+     *   2. 沙箱模式确实启用（off 时维持弹卡 —— 裸跑没有免批资格）；
+     *   3. 通道探测可用（不可用时 fail-closed 维持弹卡，绝不因为
+     *      "想少弹卡"而把命令放到无隔离的宿主上）。
+     *
+     * 审计必须留 route:"sandbox" 痕迹：事后要能回答"这条为什么没弹卡"。
+     */
+    if (
+      (tool === "bash" || tool === "powershell") &&
+      await this.sandboxRouteUsable()
+    ) {
+      this.securityAudit({
+        ts: Date.now(), kind: "沙箱执行", action: "allowed", tool,
+        detail: `${cmd.slice(0, 160)}｜沙箱内执行免审批（route:"sandbox"，mode=${this.securityCfg.sandbox?.mode}）`,
+      });
+      this.appendTrace({
+        type: "tool", tool, requested: cmd, ok: true,
+        reason: `沙箱内执行免审批（route:"sandbox"）`,
+      });
+      return undefined;
+    }
+
     // 挂起，等 Renderer 回审批结果。命中 ask 规则时把规则原文带上——
     // 卡上显示"命中规则"，用户才知道是哪条规则在问他（对齐 WorkBuddy 查看拦截规则）。
     const reply = await this.requestApproval({
@@ -5314,6 +5401,61 @@ export class PiRuntime {
     this.appendTrace({ type: "blocked", tool, requested: cmd, blocked: true, reason: reason.split("\n")[0] });
     this.pushSnapshot();
     return { block: true, reason };
+  }
+
+  /**
+   * 沙箱路由可用性（P1 免审批路由的门槛，结果缓存 5 分钟）。
+   *
+   * ## 为什么缓存
+   *
+   * 探测要拉子进程：seatbelt `--check` ~44ms、docker version 数百 ms。
+   * approve 是热路径（每条本该弹卡的命令都问一次），不缓存就是每条
+   * 命令白付一次探测费。环境不会在分钟尺度变化 —— 缓存 5 分钟足够。
+   *
+   * ## 为什么 SESSION_HOST 下不做本地探测
+   *
+   * gateShell 跑在会话宿主 utilityProcess（CEREBRO_SESSION_HOST=1）里，
+   * 它在 Chromium 沙箱内、自己就 apply 不了 seatbelt —— 本地探测必然
+   * 失败，会把免审批路由整个废掉。真正执行时 runInSandbox 的
+   * host-seatbelt 回程把命令送回主进程 apply（实测稳定可用）；回程
+   * 不可用或 apply 失败时沙箱层 fail-closed 拒绝并如实报错 —— 错误
+   * 语义在执行层兜底，gate 层只需要判断"配置上启用了沙箱"。
+   */
+  private sandboxRouteProbe: { ok: boolean; at: number } | null = null;
+
+  private async sandboxRouteUsable(): Promise<boolean> {
+    const mode = this.securityCfg.sandbox?.mode;
+    if (!mode || mode === "off") return false;
+
+    if (process.env.CEREBRO_SESSION_HOST === "1") {
+      return mode === "seatbelt" || mode === "docker" || mode === "bwrap";
+    }
+
+    if (this.sandboxRouteProbe && Date.now() - this.sandboxRouteProbe.at < 5 * 60_000) {
+      return this.sandboxRouteProbe.ok;
+    }
+
+    let ok = false;
+    try {
+      if (mode === "seatbelt") {
+        const { probeSeatbelt } = await import("./core/seatbelt-exec.js");
+        ok = probeSeatbelt().ok;
+      } else if (mode === "docker") {
+        const cfg = this.securityCfg.sandbox;
+        if (cfg) {
+          const { probeDocker, probeImage } = await import("./core/sandbox-exec.js");
+          const p = probeDocker();
+          ok = p.ok && probeImage(cfg.image);
+        }
+      } else if (mode === "bwrap") {
+        const { probeBwrap } = await import("./core/linux-sandbox.js");
+        ok = probeBwrap().ok;
+      }
+    } catch {
+      ok = false;
+    }
+    this.sandboxRouteProbe = { ok, at: Date.now() };
+    return ok;
   }
 
   /**
@@ -11619,7 +11761,12 @@ export class PiRuntime {
      * 沙箱不可用时的行为由 failClosed 决定，且**必须留痕**：
      * 静默回落宿主会让用户以为有隔离，这是最坏的安全态。
      */
-    const sbx = this.securityCfg.sandbox;
+    /**
+     * 走 currentSandboxConfig() 而不是直接读 securityCfg.sandbox：
+     * 运行时授权（runtimeMounts，P2 per-op 发放）只在后者并入，
+     * 直接读会漏掉 —— "写文件被批准了、读它的 ! 命令却被沙箱拦"。
+     */
+    const sbx = this.currentSandboxConfig();
 
     /**
      * ★「少问」档下 bash 默认走 seatbelt。
