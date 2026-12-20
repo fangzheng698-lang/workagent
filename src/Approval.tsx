@@ -49,6 +49,12 @@ export interface ApprovalRequest {
    * 授权不等于免审批，但确认时应该知道这次授权是谁批的、范围叫什么。
    */
   scopeName?: string;
+  /**
+   * HIT 授权草案（request_engagement 卡，设计方案 §8.3）。
+   * 有值时卡片变成授权卡：展示草案（只读）+ 三级授权按钮
+   * 「允许一次 / 本次会话始终允许 / 拒绝」。
+   */
+  scopeProposal?: { scopeName: string; draft: string };
 }
 
 /** 审批没有时间上限：卡一直挂到用户在上面做决定，不显示倒计时。 */
@@ -75,6 +81,8 @@ export function ApprovalCard({
    * 的可用性优先于这条提示，绝不能因为 probe 挂了挡住用户在回路。
    */
   const isCommand = /^(bash|shell|powershell|exec)$/i.test(req.tool);
+  /* HIT 授权卡：草案只读展示，标题/按钮换成授权语义（设计方案 §8.3）。 */
+  const isEngagement = req.scopeProposal != null;
   const [isolation, setIsolation] = useState<{ mode: string; text: string } | null>(null);
   useEffect(() => {
     if (!isCommand) return;
@@ -92,13 +100,15 @@ export function ApprovalCard({
    * 「删除文件命中询问规则，需要确认。」），让用户知道这是自己
    * 配的规则在起作用，不是系统随机拦。
    */
-  const title = req.matchedRule
-    ? `命中询问规则，需要确认。`
-    : req.parentToolCallId
-      ? "需要你确认"
-      : req.external
-        ? "需要你确认会话外访问"
-        : "需要你确认";
+  const title = isEngagement
+    ? `请求授权：${req.scopeProposal!.scopeName || "授权范围草案"}`
+    : req.matchedRule
+      ? `命中询问规则，需要确认。`
+      : req.parentToolCallId
+        ? "需要你确认"
+        : req.external
+          ? "需要你确认会话外访问"
+          : "需要你确认";
   /* 文件类审批拆出路径行（WorkBuddy 同款「文件：」「当前命令：」两行结构） */
   const isFileTool = req.external || /^(read|write|edit|ls|find|grep)$/i.test(req.tool);
   const filePath = isFileTool && !req.target.includes(" ") ? req.target : null;
@@ -108,7 +118,9 @@ export function ApprovalCard({
    * 命中哪条规则）挪到命令框的脚注，不跟标题抢同一行——标题行要能在
    * 不读完说明的情况下做决定。
    */
-  const subtitle = req.external
+  const subtitle = isEngagement
+    ? "确认后绑定到本会话（会话结束自动失效）；sudo 等高危命令仍会被安全中心拦截"
+    : req.external
     ? "这条会直接作用在会话目录之外的真实文件上"
     : req.parentToolCallId
       ? "这是脚本里的内层调用，不是模型直接调的"
@@ -138,10 +150,14 @@ export function ApprovalCard({
       </div>
 
       <div className="approval-cmd">
-        <div className="approval-cmd-row">
-          {req.external || filePath ? <FolderOpen size={13} /> : <Terminal size={13} />}
-          <code>{req.target}</code>
-        </div>
+        {isEngagement ? (
+          <pre className="approval-scope-draft">{req.scopeProposal!.draft}</pre>
+        ) : (
+          <div className="approval-cmd-row">
+            {req.external || filePath ? <FolderOpen size={13} /> : <Terminal size={13} />}
+            <code>{req.target}</code>
+          </div>
+        )}
         {req.matchedRule || req.parentToolCallId || req.scopeName ? (
           <div className="approval-cmd-meta">
             {req.matchedRule ? <><span>命中规则</span><code className="approval-rule">{req.matchedRule}</code></> : null}
@@ -169,17 +185,28 @@ export function ApprovalCard({
           <ShieldX size={13} /> 拒绝
         </button>
         <span className="approval-actions-gap" />
-        <button
-          className="approve-btn"
-          disabled={busy}
-          title={req.external ? "只对本会话、该目录生效，切会话后失效" : `只对本会话的 ${req.tool} 生效，切会话后失效`}
-          onClick={() => onDecide("always")}
-        >
-          <ShieldCheck size={13} />
-          {req.external ? "本会话总是允许该目录" : `本会话总是允许 ${req.tool}`}
-        </button>
+        {isEngagement ? (
+          <button
+            className="approve-btn"
+            disabled={busy}
+            title="草案固化为本会话的授权范围，会话结束自动失效"
+            onClick={() => onDecide("always")}
+          >
+            <ShieldCheck size={13} /> 本次会话始终允许
+          </button>
+        ) : (
+          <button
+            className="approve-btn"
+            disabled={busy}
+            title={req.external ? "只对本会话、该目录生效，切会话后失效" : `只对本会话的 ${req.tool} 生效，切会话后失效`}
+            onClick={() => onDecide("always")}
+          >
+            <ShieldCheck size={13} />
+            {req.external ? "本会话总是允许该目录" : `本会话总是允许 ${req.tool}`}
+          </button>
+        )}
         <button className="approve-btn primary" disabled={busy} onClick={() => onDecide("allow")}>
-          <Check size={13} /> {req.matchedRule ? "允许执行" : "允许本次"}
+          <Check size={13} /> {isEngagement ? "允许一次" : req.matchedRule ? "允许执行" : "允许本次"}
         </button>
       </div>
 

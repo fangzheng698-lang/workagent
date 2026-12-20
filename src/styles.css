@@ -3562,6 +3562,12 @@ body.col-resizing { cursor: col-resize; user-select: none; }
   margin-top: 5px; padding-top: 5px; border-top: 1px solid var(--line);
   font-size: 10.5px; color: var(--text-muted);
 }
+/* HIT 授权草案（request_engagement 卡）：只读清单，pre 保留换行。 */
+.approval-scope-draft {
+  margin: 0; padding: 0; border: 0; background: none;
+  font-family: inherit; font-size: 12px; line-height: 1.6;
+  color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere;
+}
 /* M6：审批卡上明示命令的隔离级别。裸跑用警告色，沙箱用安全色——
    这是放行决策的一部分，不能埋在灰字里。 */
 .approval-isolation {

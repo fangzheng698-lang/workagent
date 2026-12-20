@@ -73,7 +73,7 @@ export type RuntimeEvent =
   | { type: "path-rewritten"; tool: string; from: string; to: string }
   | { type: "path-blocked"; tool: string; requested: string; reason: string }
   | { type: "shell-blocked"; tool: string; command: string; reason: string }
-  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin; scopeName?: string }
+  | { type: "approval-request"; id: string; tool: string; target: string; diff?: string; external?: boolean; parentToolCallId?: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin; scopeName?: string; scopeProposal?: { scopeName: string; draft: string } }
   | { type: "browser-secret-input"; id: string; origin: string; method: string; timeoutMs: number; issuedAt: number }
   | { type: "browser-show"; url: string; threadId: string }
   | { type: "approval-resolved"; id: string; allowed: boolean; scope: "once" | "session" }
@@ -1436,7 +1436,7 @@ export interface CerebroBridge {
    */
   savePastedImage(name: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; error?: string }>;
   approve(id: string, decision: "allow" | "always" | "deny", conversationId?: string): Promise<{ ok: boolean }>;
-  pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin; scopeName?: string }>>;
+  pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin; scopeName?: string; scopeProposal?: { scopeName: string; draft: string } }>>;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
   /** 测试环境才可用：走真实审批卡，等点击后再回判定。 */
   e2eGateAwait?(req: { tool: string; args: unknown }): Promise<{

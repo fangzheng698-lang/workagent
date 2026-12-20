@@ -568,6 +568,10 @@ export interface SecurityGateDeps {
   scope?: () => Scope | null;
   /** 范围闸的会话预算上下文（可选）。不传时预算不生效。 */
   scopeCtx?: () => ScopeContext;
+  /** HIT「允许一次」武装标记（可选）。true 时下一次范围闸 deny 直接放行。 */
+  scopeOnceArmed?: () => boolean;
+  /** 消费「允许一次」标记（可选）。范围闸放行后由实现方清掉。 */
+  consumeScopeOnce?: () => void;
 }
 
 export interface SecurityGateResult {
@@ -609,15 +613,26 @@ export async function gateSecurityCall(
       const ctx = deps.scopeCtx?.() ?? { turnCount: 0, usedHosts: new Set<string>(), usedRequests: 0 };
       const decision = decideScope(call, scope, ctx);
       if (decision.action === "deny") {
-        deps.audit({
-          ts: Date.now(), kind: "范围闸", action: "blocked", tool,
-          detail: String(input.command ?? input.url ?? input.path ?? "").slice(0, 200),
-          rule: decision.rule,
-        });
-        return {
-          block: true,
-          reason: `范围闸：${decision.reason}。请补充授权范围或修改测试目标。`,
-        };
+        /* HIT「允许一次」：武装标记只花在被拦的调用上（设计方案 §8.3）。
+         * 放行但不免审批——继续走下面 decideCommand，硬底线仍能拦 sudo。 */
+        if (deps.scopeOnceArmed?.()) {
+          deps.consumeScopeOnce?.();
+          deps.audit({
+            ts: Date.now(), kind: "范围闸", action: "allowed", tool,
+            detail: String(input.command ?? input.url ?? input.path ?? "").slice(0, 200),
+            rule: "hit:once-pass",
+          });
+        } else {
+          deps.audit({
+            ts: Date.now(), kind: "范围闸", action: "blocked", tool,
+            detail: String(input.command ?? input.url ?? input.path ?? "").slice(0, 200),
+            rule: decision.rule,
+          });
+          return {
+            block: true,
+            reason: `范围闸：${decision.reason}。可调用 request_engagement 工具提交授权草案请求用户确认（允许一次 / 本次会话始终允许），或修改目标到已授权范围内。`,
+          };
+        }
       }
     }
   }

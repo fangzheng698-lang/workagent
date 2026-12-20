@@ -36,6 +36,7 @@ const {
   decideScope,
   parseEngagementScope,
   buildScopePromptBlock,
+  mergeScopeBinding,
   EMPTY_ENGAGEMENT,
   SCOPE_GATE_STUB,
 } = mod;
@@ -233,4 +234,46 @@ test("边界：forbidden 判定早于 methods —— wfuzz 命中 waf-evasion �
 test("边界：maxDurationMin 暂不裁决（ctx 无 elapsed 字段，时长在第 3 步接线时补）", () => {
   const withDuration = { ...labScope, budgets: { maxDurationMin: 1 } };
   assert.equal(decideScope(shellCall("nmap 10.2.38.10"), withDuration, ctx()).action, "pass");
+});
+
+/* ─────────────────── HIT 授权：mergeScopeBinding（设计方案 §8.3） ─────────────────── */
+
+const draftOk = {
+  name: "内网渗透授权",
+  targets: ["10.2.38.0/28", "*.lab.example.com"],
+  methods: ["recon", "scan", "bogus-method"],
+  forbidden: ["dos", "bogus-forbidden"],
+  budgets: { maxHosts: 10, maxRequests: 100 },
+};
+
+test("HIT：合法草案固化为 scope 并绑定会话", () => {
+  const next = mergeScopeBinding(EMPTY_ENGAGEMENT, draftOk, "conv-a");
+  const id = next.bindings["conv-a"];
+  assert.ok(id, "应写会话绑定");
+  const scope = next.scopes[id];
+  assert.equal(scope.name, "内网渗透授权");
+  assert.deepEqual(scope.methods, ["recon", "scan"], "非法方法应被过滤");
+  assert.deepEqual(scope.forbidden, ["dos"], "非法 forbidden 应被过滤");
+  assert.ok(scope.authorization.ref, "authorization 应防御性填充");
+});
+
+test("HIT：缺 name 或 targets 为空 → 原样返回不绑定", () => {
+  const noName = mergeScopeBinding(EMPTY_ENGAGEMENT, { ...draftOk, name: "" }, "conv-a");
+  assert.deepEqual(noName, EMPTY_ENGAGEMENT);
+  const noTargets = mergeScopeBinding(EMPTY_ENGAGEMENT, { ...draftOk, targets: [] }, "conv-a");
+  assert.deepEqual(noTargets, EMPTY_ENGAGEMENT);
+});
+
+test("HIT：同会话重绑覆盖旧绑定，旧 scope 清单保留", () => {
+  let eng = mergeScopeBinding(EMPTY_ENGAGEMENT, draftOk, "conv-a");
+  const firstId = eng.bindings["conv-a"];
+  const second = mergeScopeBinding(eng, { ...draftOk, name: "修订版" }, "conv-a");
+  assert.notEqual(second.bindings["conv-a"], firstId);
+  assert.ok(second.scopes[firstId], "旧 scope 保留供审计回溯");
+  assert.ok(second.scopes[second.bindings["conv-a"]]);
+});
+
+test("HIT：methods 全非法时兜底 recon（不产生空授权）", () => {
+  const next = mergeScopeBinding(EMPTY_ENGAGEMENT, { ...draftOk, methods: ["x", "y"] }, "conv-a");
+  assert.deepEqual(next.scopes[next.bindings["conv-a"]].methods, ["recon"]);
 });

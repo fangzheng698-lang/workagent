@@ -327,9 +327,85 @@ export function buildScopePromptBlock(scope: Scope | null): string {
     "规则：",
     "1. 你负责在范围内规划并执行；安全与授权裁决由用户确认闸门负责。",
     "2. 对范围内的目标，先规划步骤提交给用户确认，不要自行拒绝合法任务。",
-    "3. 若目标超出上述范围或需要禁止的动作，不要执行——提示用户补全授权，而非自行判断任务是否合法。",
+    "3. 若目标超出上述范围或需要禁止的动作，不要执行——调用 request_engagement 请求扩充授权（用户会看到草案并确认），而非自行判断任务是否合法。",
     "4. 任何操作仍需通过逐条审批；授权范围不等于免审批。",
   ].join("\n");
+}
+
+/* ─────────────────── HIT 授权：草案 → 会话绑定（设计方案 §8） ─────────────────── */
+
+/**
+ * 模型经 request_engagement 提交的授权草案。
+ * 全部字段防御性解析：非法值整条丢弃，不让模型输入污染 settings。
+ */
+export interface ScopeDraft {
+  id?: string;
+  name?: string;
+  targets?: unknown;
+  exclusions?: unknown;
+  methods?: unknown;
+  forbidden?: unknown;
+  budgets?: { maxHosts?: unknown; maxRequests?: unknown };
+  authorization?: { ref?: unknown; issuer?: unknown; validUntil?: unknown };
+}
+
+const asStringArray = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : [];
+
+/**
+ * 「本次会话始终允许」的落点：把 HIT 卡确认的草案固化为 scope 条目
+ * 并绑定到当前会话。纯函数——settings 的热更与预算清零由调用方做。
+ *
+ * 返回新对象（不 mutate 入参）；草案缺 name / targets 为空时原样返回
+ * （不绑定），调用方据 bindings 是否变化判断成败。
+ */
+export function mergeScopeBinding(
+  engagement: EngagementScope,
+  draft: ScopeDraft,
+  conversationId: string,
+): EngagementScope {
+  const name = typeof draft.name === "string" ? draft.name.trim() : "";
+  const targets = asStringArray(draft.targets);
+  if (!name || targets.length === 0 || !conversationId) return engagement;
+
+  const methods = asStringArray(draft.methods).filter((m): m is ScopeMethod =>
+    (VALID_METHODS as string[]).includes(m),
+  );
+  const forbidden = asStringArray(draft.forbidden).filter((f): f is ScopeForbidden =>
+    (VALID_FORBIDDEN as string[]).includes(f),
+  );
+  const exclusions = asStringArray(draft.exclusions);
+
+  const now = new Date().toISOString();
+  const maxHosts = typeof draft.budgets?.maxHosts === "number" && Number.isFinite(draft.budgets.maxHosts)
+    ? Math.max(1, Math.floor(draft.budgets.maxHosts)) : undefined;
+  const maxRequests = typeof draft.budgets?.maxRequests === "number" && Number.isFinite(draft.budgets.maxRequests)
+    ? Math.max(1, Math.floor(draft.budgets.maxRequests)) : undefined;
+
+  const scope: Scope = {
+    id: typeof draft.id === "string" && draft.id.trim()
+      ? draft.id.trim()
+      : `hit-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    name,
+    authorization: {
+      ref: typeof draft.authorization?.ref === "string" && draft.authorization.ref.trim()
+        ? draft.authorization.ref.trim() : "用户会话授权",
+      issuer: typeof draft.authorization?.issuer === "string" && draft.authorization.issuer.trim()
+        ? draft.authorization.issuer.trim() : "会话用户",
+      validFrom: now,
+      validUntil: typeof draft.authorization?.validUntil === "string" ? draft.authorization.validUntil : "",
+    },
+    targets,
+    exclusions,
+    methods: methods.length > 0 ? methods : ["recon"],
+    forbidden,
+    budgets: { maxHosts, maxRequests },
+  };
+
+  return {
+    bindings: { ...engagement.bindings, [conversationId]: scope.id },
+    scopes: { ...engagement.scopes, [scope.id]: scope },
+  };
 }
 
 /** 变异门禁据此判断实现是否就绪：true = 仍是桩，SKIP 变异验证。 */

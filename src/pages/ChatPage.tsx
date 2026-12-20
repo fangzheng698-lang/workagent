@@ -58,8 +58,8 @@ import {
   type CriterionDraft, type CriterionStatus,
 } from "../goal";
 import {
-  DEFAULT_POLICY, classifyRequest, loadPolicy,
-  policyForModeChange, policyLevel, savePolicy,
+  DEFAULT_POLICY, loadPolicy,
+  policyForModeChange, savePolicy,
   type ModePolicyHold, type SessionPolicy,
 } from "../permission";
 import { useScrollFollower } from "../useScrollFollower";
@@ -416,16 +416,21 @@ export default function ChatPage({
   useAutoGrow(taRef, prompt);
 
   /**
-   * 是否真有"在等我点头"的审批。
+   * 是否真有"在等我点头"的审批 —— **直接用主进程发来的待决列表，不做镜像过滤**。
    *
-   * 注意：主进程已经在发卡之前按策略裁决过了，所以这里收到的 approvals
-   * 基本都是真 ask。仍做一次过滤是因为**改策略的瞬间**可能有在途卡
-   * （旧策略下 emit、新策略下已不需要人工）—— 那些不该再顶着用户的注意力。
-   * 过滤用镜像策略（`policy`），与主进程同一套 classifyRequest 语义。
+   * 曾经在这里用渲染层镜像策略（`policyLevel(policy, classifyRequest(a))`）
+   * 再筛一遍，想滤掉"改策略瞬间的在途卡"。实测翻车（2026-12-20 HIT 验证）：
+   * 主进程因**会话外路径强制 ask** 发卡（read /tmp/...），镜像策略只看工具名
+   * 得 read → allow，把卡滤掉 —— 后端挂着等点头，UI 一张卡都不给，
+   * 会话死锁在"待确认"状态（左侧徽标亮、状态条转圈、卡消失）。
+   *
+   * 根因：镜像永远不全。范围闸 armed 短路、external 强制、安全中心规则
+   * （ask read(/tmp/*) 这类）都只有主进程知道，工具名分类推不出真实裁决。
+   * 主进程发卡 = 需要人工，这是唯一权威信号；多显示一张本可放行的卡
+   * 代价是多点一次，漏显示一张卡代价是会话死锁 —— 保险丝只能装在
+   * "宁可多显示"这一侧。
    */
-  const askedApprovals = rt.approvals.filter(
-    (a) => policyLevel(policy, classifyRequest(a)) === "ask",
-  );
+  const askedApprovals = rt.approvals;
 
   /* 文件树 → @ 补全候选（真实目录，非示例路径） */
   useEffect(() => {
