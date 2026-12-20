@@ -193,7 +193,27 @@ export interface SandboxConfig {
 }
 
 export const DEFAULT_SANDBOX_CONFIG: SandboxConfig = {
-  mode: "off",
+  /**
+   * 默认沙箱档（2026-12-20，对齐 WorkBuddy 的"开箱即隔离"）。
+   *
+   * 曾经默认 "off" —— 结果是沙箱实现齐全（docker/seatbelt/bwrap 三通道
+   * 2658 行）但没人开，模型 bash 一律宿主裸跑，用户体感"没有沙箱"。
+   * WorkBuddy 的执行路由是 sandbox-enabled 即默认进沙箱
+   * （route:"sandbox"），隔离是出厂状态而不是可选项。
+   *
+   * macOS 默认 seatbelt：进程内 apply（~44ms）+ per-op 文件粒度，
+   * 从 GUI 主进程 spawn 实测稳定可用（native cortex-seatbelt 走
+   * sandbox_init，与 WorkBuddy sandbox-center 同一条路）。
+   *
+   * 其他平台保持 off：Linux 的 bwrap 要预装（没装就是零隔离，默认值
+   * 不能指向一个大概率不存在的东西）；docker 要 daemon + 镜像 + ~1s
+   * 启动，每条命令都走它太重。用户显式选择时设置页会给出探测结果。
+   *
+   * 兼容性：用户显式存过 mode 的（含旧版默认快照 off）按存的算 ——
+   * normalizeSandboxMode 只认白名单，显式 off 被尊重。新装用户
+   * （sandbox 字段缺省）拿到本默认。
+   */
+  mode: process.platform === "darwin" ? "seatbelt" : "off",
   image: "node:22-alpine",
   shell: "sh",
   allowNetwork: false,
