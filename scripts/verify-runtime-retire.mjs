@@ -41,6 +41,8 @@ const check = (name, ok, why) => {
       body.includes("this.pinnedModelRef = null"));
     check("退役调用有 catch 兜底（无在途写/已退役不炸 teardown）",
       /catch\s*(\(\)\s*=>\s*\{[^}]*\}|\{)/.test(body));
+    check("退役等待有界（mr.dispose 被 race 包住，防网络黑洞里的 OAuth 轮换挂死 await 方）",
+      /Promise\.race\(\s*\[\s*mr\?\.dispose\(\)/.test(body) && /setTimeout/.test(body));
   }
 
   /* ── ② start() 重入换目录：旧 runtime 先退役 ── */
@@ -63,7 +65,10 @@ const check = (name, ok, why) => {
     sigIdx > 0);
   if (sigIdx > 0) {
     const body = sh.slice(sigIdx, sigIdx + 1000);
-    check("SIGTERM 处理退役全部会话的 runtime", /sessions\.values\(\)/.test(body) && /dispose\(\)/.test(body));
+    check("SIGTERM 处理退役全部会话的 runtime",
+      /sessions\.values\(\)/.test(body) && /dispose\??\.\(/.test(body));
+    check("init 窗口守卫（live.runtime 可能是 undefined 占位，不能同步 TypeError 毁掉整批退役）",
+      /live\.runtime\?\.dispose\?\.\(\)/.test(body) && /Promise\.resolve/.test(body));
     check("退役等待有上限（超时照样退出，kill 不能被挂住的凭据拖死）",
       /race|setTimeout/.test(body));
     check("最终退出进程", /process\.exit/.test(body));

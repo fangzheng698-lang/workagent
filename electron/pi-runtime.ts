@@ -14646,7 +14646,17 @@ export class PiRuntime {
     this.modelRuntimeRef = null;
     this.pinnedModelRef = null;
     try {
-      await mr?.dispose();
+      /**
+       * 退役等待必须**有界**：SDK 的 dispose 等「在途凭据写完」，若在途是
+       * 一条网络黑洞里的 OAuth token 请求，能挂到 OS 级 TCP 超时（几十秒起）。
+       * session-host 的 drop / 同键重建 / 异常隔离都 await 这里，而主进程
+       * RPC timer 是 12h——不设上限，重建链路会被拖死。网关模式凭据是内存
+       * no-op，5s 只有真在轮换 OAuth 时才会触顶。
+       */
+      await Promise.race([
+        mr?.dispose(),
+        new Promise<void>((r) => setTimeout(r, 5_000)),
+      ]);
     } catch {
       /* 无在途写 / 已退役：teardown 不能被它炸掉 */
     }
