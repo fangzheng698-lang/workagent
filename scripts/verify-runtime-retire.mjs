@@ -80,8 +80,8 @@ const check = (name, ok, why) => {
   const dIdx = sh.indexOf('case "dispose"');
   const exitIdx = sh.indexOf("process.exit(0)", dIdx);
   const seg = sh.slice(dIdx, exitIdx);
-  check('"{t:"dispose"}" 关应用路径 await 全部退役后才 exit(0)',
-    dIdx > 0 && exitIdx > dIdx && /await live\.runtime\.dispose\(\)/.test(seg));
+  check('"{t:"dispose"}" 关应用路径退役全部后才 exit(0)',
+    dIdx > 0 && exitIdx > dIdx && /live\.runtime\.dispose\(\)/.test(seg));
 }
 
 /* ── ④ worker 共享 runtime 不退役 ── */
@@ -114,6 +114,35 @@ const check = (name, ok, why) => {
     why = "dist-electron 过期，跑 npx tsc -b --force";
   } catch { ok = false; why = "dist-electron/pi-runtime.js 不存在"; }
   check("编译产物已包含 retire 逻辑", ok, why);
+}
+
+/* ── ⑦ 关应用退出协议（before-quit 主动 dispose） ── */
+{
+  const px = strip(readFileSync(join(root, "electron/runtime-proxy.ts"), "utf8"));
+  check("RuntimeLike 暴露 disposeHost（宿主级消息，不走 seq/pending）",
+    px.includes("disposeHost(): void;") && /postMessage\(\{\s*t:\s*"dispose"\s*\}\)/.test(px));
+  const dHostIdx = px.indexOf("disposeHost() {");
+  const impl = px.slice(dHostIdx, px.indexOf("kill()", dHostIdx));
+  check("disposeHost 不置 exited（宿主自退由 exit 事件收敛，避免双重置态）",
+    impl.length > 0 && !impl.includes("exited = true"));
+
+  const mn = strip(readFileSync(join(root, "electron/main.ts"), "utf8"));
+  const qIdx = mn.indexOf('app.on("before-quit"');
+  check("main.ts 注册了 before-quit 退出协议", qIdx > 0);
+  if (qIdx > 0) {
+    const seg = mn.slice(qIdx, qIdx + 1200);
+    check("对全部存活宿主（sessionHosts/parked/runtime）发 disposeHost",
+      /sessionHosts\.values\(\)/.test(seg) && /parked\.values\(\)/.test(seg) && /disposeHost\(\)/.test(seg));
+    check("有宽限期 preventDefault + 二次 quit（1.5s 内没退交给 SIGTERM 兜底）",
+      /preventDefault/.test(seg) && /setTimeout/.test(seg) && /app\.quit\(\)/.test(seg));
+    check("重入守卫（quitGraceArmed，防 preventDefault 递归）", /quitGraceArmed/.test(seg));
+  }
+
+  const sh = strip(readFileSync(join(root, "electron/session-host.ts"), "utf8"));
+  const dIdx2 = sh.indexOf('case "dispose"');
+  const dSeg = sh.slice(dIdx2, dIdx2 + 700);
+  check("宿主 dispose 并行退役（串行 N 条会话会把自退时间乘倍）",
+    dIdx2 > 0 && /Promise\.all/.test(dSeg) && /sessions\.values\(\)/.test(dSeg));
 }
 
 console.log(failed === 0 ? "\n会话级热切换 retire 门禁通过" : `\n${failed} 项未通过`);

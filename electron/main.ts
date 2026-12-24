@@ -4788,6 +4788,36 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin") app.quit();
 });
 
+/* ─────────── 关应用：先请宿主优雅退役 ───────────
+ *
+ * 退出协议两级：
+ *   1. before-quit 主动发 { t:"dispose" } → 宿主并行退役全部 ModelRuntime
+ *      （等在途凭据写完，内部有界 5s）后 exit(0)；
+ *   2. 1.5s 宽限期内没退的，交给 Electron 退出时的 SIGTERM —— 宿主
+ *      SIGTERM 处理按同样语义退役（3s 上限）后自退。
+ *
+ * 为什么不完全依赖 SIGTERM：宽限路径让「凭据写完再退」是主进程可观测
+ * 的确定时序，而不是退出竞速的附属品；两条路径语义一致，谁先到谁生效。
+ */
+let quitGraceArmed = false;
+app.on("before-quit", (e) => {
+  if (quitGraceArmed) return;
+  quitGraceArmed = true;
+  const hosts = [...sessionHosts.values(), ...parked.values(), ...(runtime ? [runtime] : [])]
+    .filter((h) => h.alive());
+  for (const h of hosts) {
+    try {
+      h.disposeHost();
+    } catch {
+      /* 端口已关：交给 SIGTERM 兜底 */
+    }
+  }
+  if (hosts.length > 0) {
+    e.preventDefault();
+    setTimeout(() => app.quit(), 1500);
+  }
+});
+
 interface TreeNode {
   name: string;
   kind: "dir" | "file";
