@@ -458,6 +458,23 @@ process.on("unhandledRejection", (reason) => {
   });
 });
 
+/**
+ * SIGTERM = 主进程 rt.kill()（换网关 / 换会话级模型 / 换账户）。
+ *
+ * pi ≥1.11 retire 语义（#11692）：退出前必须退役全部 ModelRuntime ——
+ * 停目录刷新与 auth 解析、等在途凭据写完，否则轮换中的 OAuth refresh
+ * token 会丢。等待有上限（3s）：主进程期望 kill 是快的，被挂住的
+ * 凭据写不能拖死整个重建链路。
+ */
+process.on("SIGTERM", () => {
+  const retireAll = Promise.all(
+    [...sessions.values()].map((live) => live.runtime.dispose().catch(() => {})),
+  );
+  void Promise.race([retireAll, new Promise<void>((r) => setTimeout(r, 3000))]).finally(() => {
+    process.exit(0);
+  });
+});
+
 main().catch((err) => {
   post({ t: "fatal", message: err?.message ?? String(err) });
   process.exit(1);

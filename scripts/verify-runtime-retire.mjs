@@ -1,0 +1,115 @@
+#!/usr/bin/env node
+/**
+ * 会话级模型热切换 retire 语义门禁（对齐 pi ≥1.11 #11692）。
+ *
+ * pi 1.11 给 ModelRuntime 加了 dispose()：退役 = 停目录刷新与 auth 解析、
+ * 等在途凭据写完 —— OAuth 轮换中已开始的 refresh token 请求会被写完而不是丢。
+ * Cortex 的对齐点：
+ *   1. PiRuntime.dispose() 必须退役 modelRuntimeRef（不能只拆 session）；
+ *   2. start() 重入换目录时，旧 runtime 必须先退役再换引用；
+ *   3. 宿主进程收到 SIGTERM（主进程 rt.kill()）必须先优雅退役再退出；
+ *   4. worker 与主会话共享同一 runtime（factory 复用语义）—— worker 的
+ *      dispose 绝不能碰 modelRuntimeRef，退役只归 PiRuntime.dispose()；
+ *   5. 宿主侧所有 teardown 保持 await（等凭据写完，不抢 process.exit）。
+ */
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const strip = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+
+let failed = 0;
+const check = (name, ok, why) => {
+  console.log(`${ok ? "✅" : "❌"} ${name}${ok || !why ? "" : ` —— ${why}`}`);
+  if (!ok) failed++;
+};
+
+/* ── ① PiRuntime.dispose() 退役 ModelRuntime ── */
+{
+  const rt = strip(readFileSync(join(root, "electron/pi-runtime.ts"), "utf8"));
+  // 类方法本体：从 "  dispose()" 起截一段足够覆盖整个方法的窗口
+  const m = rt.match(/\n  (?:async )?dispose\(\)[:\s\S]{0,900}?\n  \}/);
+  check("PiRuntime.dispose() 方法存在", m !== null);
+  if (m) {
+    const body = m[0];
+    check("dispose 是 async（能等在途凭据写完）", /async dispose\(\)/.test(body));
+    check("dispose 退役 modelRuntimeRef（置 null 后调用 .dispose()）",
+      body.includes("this.modelRuntimeRef = null") && /mr\s*&&|mr\?\.dispose|await mr/.test(body),
+      "找不到对 modelRuntimeRef 的退役调用");
+    check("pinnedModelRef 一并清空（防退役实例被复用）",
+      body.includes("this.pinnedModelRef = null"));
+    check("退役调用有 catch 兜底（无在途写/已退役不炸 teardown）",
+      /catch\s*(\(\)\s*=>\s*\{[^}]*\}|\{)/.test(body));
+  }
+
+  /* ── ② start() 重入换目录：旧 runtime 先退役 ── */
+  const assignIdx = rt.indexOf("this.modelRuntimeRef = modelRuntime ?? null");
+  check("start() 里 modelRuntimeRef 赋值点存在", assignIdx > 0);
+  if (assignIdx > 0) {
+    const before = rt.slice(Math.max(0, assignIdx - 600), assignIdx);
+    check("赋值前有重入退役守卫（旧 ref 存在且不同 → dispose）",
+      /this\.modelRuntimeRef\s*&&\s*this\.modelRuntimeRef\s*!==\s*modelRuntime/.test(before) &&
+      /\.dispose\(\)/.test(before),
+      "重入重建会泄漏旧 ModelRuntime（目录刷新/auth 解析不停）");
+  }
+}
+
+/* ── ③ 宿主进程 SIGTERM 优雅退役 ── */
+{
+  const sh = strip(readFileSync(join(root, "electron/session-host.ts"), "utf8"));
+  const sigIdx = sh.indexOf('process.on("SIGTERM"');
+  check("宿主注册了 SIGTERM 处理（proc.kill() 是 SIGTERM，默认处理不会给退役窗口）",
+    sigIdx > 0);
+  if (sigIdx > 0) {
+    const body = sh.slice(sigIdx, sigIdx + 1000);
+    check("SIGTERM 处理退役全部会话的 runtime", /sessions\.values\(\)/.test(body) && /dispose\(\)/.test(body));
+    check("退役等待有上限（超时照样退出，kill 不能被挂住的凭据拖死）",
+      /race|setTimeout/.test(body));
+    check("最终退出进程", /process\.exit/.test(body));
+  }
+  /* ── ⑤ 宿主侧 teardown 保持 await（不抢 process.exit）── */
+  const awaited = (sh.match(/await\s+\w+\.runtime\.dispose\(\)/g) ?? []).length;
+  check(`session-host 的 runtime.dispose() 全部 await（实测 ${awaited} 处）`, awaited >= 3);
+  /* dispose 消息处理里 await 之后再 exit */
+  const dIdx = sh.indexOf('case "dispose"');
+  const exitIdx = sh.indexOf("process.exit(0)", dIdx);
+  const seg = sh.slice(dIdx, exitIdx);
+  check('"{t:"dispose"}" 关应用路径 await 全部退役后才 exit(0)',
+    dIdx > 0 && exitIdx > dIdx && /await live\.runtime\.dispose\(\)/.test(seg));
+}
+
+/* ── ④ worker 共享 runtime 不退役 ── */
+{
+  const raw = readFileSync(join(root, "electron/pi-runtime.ts"), "utf8");
+  // worker 工厂返回的 dispose：只拆自己的 session，绝不能碰 modelRuntimeRef
+  let workerIdx = -1;
+  for (let from = 0; ; ) {
+    const i = raw.indexOf("async dispose() {", from);
+    if (i < 0) break;
+    if (raw.slice(i, i + 400).includes("unsub")) { workerIdx = i; break; }
+    from = i + 1;
+  }
+  check("worker 工厂的 dispose 存在", workerIdx > 0);
+  if (workerIdx > 0) {
+    const body = strip(raw.slice(workerIdx, workerIdx + 400));
+    check("worker dispose 不触 modelRuntimeRef（共享 factory 语义：退役不归 worker）",
+      !body.includes("modelRuntimeRef"));
+    check("worker dispose 只释放自己的 session", /session\.dispose\(\)/.test(body));
+  }
+}
+
+/* ── ⑥ 编译产物一致性 ── */
+{
+  const built = join(root, "dist-electron/pi-runtime.js");
+  let ok = true, why = "";
+  try {
+    const t = readFileSync(built, "utf8");
+    ok = /dispose/.test(t) && t.includes("modelRuntimeRef");
+    why = "dist-electron 过期，跑 npx tsc -b --force";
+  } catch { ok = false; why = "dist-electron/pi-runtime.js 不存在"; }
+  check("编译产物已包含 retire 逻辑", ok, why);
+}
+
+console.log(failed === 0 ? "\n会话级热切换 retire 门禁通过" : `\n${failed} 项未通过`);
+process.exit(failed === 0 ? 0 : 1);
