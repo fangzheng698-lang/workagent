@@ -80,6 +80,7 @@
     "verify:sandbox:default": "node scripts/verify-sandbox-default.mjs",
     "verify:sandbox:route": "node scripts/verify-sandbox-route.mjs",
     "verify:sandbox:grants": "node scripts/verify-sandbox-grants.mjs",
+    "verify:runtime:retire": "node scripts/verify-runtime-retire.mjs",
     "verify:sandbox:e2e": "node scripts/verify-sandbox-e2e.mjs",
     "verify:egress": "node scripts/verify-egress.mjs",
     "verify:egress:e2e": "node scripts/verify-egress-e2e.mjs",

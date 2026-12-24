@@ -2947,6 +2947,17 @@ export class PiRuntime {
      * 每个 worker 各建一份既慢又可能与主会话解析出不同的 provider 状态。
      * "怎么连模型"与"谁来用"无关，所以共用；"看到什么历史"才需要隔离。
      */
+    /**
+     * start() 重入换目录（重建路径）：旧 runtime 按 pi ≥1.11 替换语义退役——
+     * 停目录刷新与 auth 解析、等在途凭据写完。退役后的实例绝不能被复用方拿到。
+     */
+    if (this.modelRuntimeRef && this.modelRuntimeRef !== modelRuntime) {
+      try {
+        await this.modelRuntimeRef.dispose();
+      } catch {
+        /* 已退役：不挡重建 */
+      }
+    }
     this.modelRuntimeRef = modelRuntime ?? null;
     this.pinnedModelRef = pinnedModel ?? null;
     this.agentDirRef = agentDir;
@@ -14614,13 +14625,31 @@ export class PiRuntime {
     return this.bgManager()?.readLog(id) ?? { ok: false, content: "", truncated: false };
   }
 
-  dispose() {
+  /**
+   * 拆场：后台任务、会话、模型运行时依次退役。
+   *
+   * pi ≥1.11 的 retire 语义（#11692）：ModelRuntime.dispose() 停目录刷新与
+   * auth 解析、等在途凭据写完 —— OAuth 轮换已开始的 refresh token 请求会被
+   * 写完而不是丢。退役后的 runtime 不得再被任何会话拿到；本实例的 worker
+   * 与主会话同生共死，这里退役不会误伤别的实例。
+   *
+   * 返回 Promise：宿主侧 teardown 全部 await 它，保证「退出前等凭据写完」。
+   */
+  async dispose(): Promise<void> {
     /* 后台任务必须一起清场，否则窗口关了子进程还在跑。 */
     this.bgTasks?.dispose();
     this.bgTasks = null;
     this.unsubscribe?.();
     this.session?.dispose();
     this.session = null;
+    const mr = this.modelRuntimeRef;
+    this.modelRuntimeRef = null;
+    this.pinnedModelRef = null;
+    try {
+      await mr?.dispose();
+    } catch {
+      /* 无在途写 / 已退役：teardown 不能被它炸掉 */
+    }
   }
 }
 
