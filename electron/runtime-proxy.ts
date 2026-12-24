@@ -61,6 +61,14 @@ export interface RuntimeLike {
   crashHost(): void;
   /** 关闭宿主进程（不等待 dispose 回包）。 */
   kill(): void;
+  /**
+   * 关应用：请宿主退役全部 ModelRuntime 后自退。
+   *
+   * 发 `{ t: "dispose" }`（宿主级消息，不走 seq/pending——宿主退役完
+   * exit(0)，回包无人认领会被路由丢弃）。不等待回包：退出时序由
+   * main.ts 的 before-quit 宽限期负责，超时由 Electron 的 SIGTERM 兜底。
+   */
+  disposeHost(): void;
   /** 宿主是否还活着。 */
   alive(): boolean;
   /** 当前未回包的请求数（供诊断）。 */
@@ -295,6 +303,21 @@ export function spawnRuntimeProxy(
       if (exited) return;
       try {
         proc.postMessage({ t: "crash", id });
+      } catch {
+        /* 端口已关 */
+      }
+    },
+    /**
+     * 关应用：请宿主退役全部 ModelRuntime 后自退。
+     *
+     * 发 `{ t: "dispose" }`（宿主级消息，不走 seq/pending——宿主退役完
+     * exit(0)，回包无人认领会被路由丢弃）。不等待回包：退出时序由
+     * main.ts 的 before-quit 宽限期负责，超时由 Electron 的 SIGTERM 兜底。
+     */
+    disposeHost() {
+      if (exited) return;
+      try {
+        proc.postMessage({ t: "dispose" });
       } catch {
         /* 端口已关 */
       }

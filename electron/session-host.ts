@@ -399,13 +399,15 @@ async function main(): Promise<void> {
         return;
       }
       case "dispose": {
-        for (const live of sessions.values()) {
-          try {
-            await live.runtime.dispose();
-          } catch {
-            /* 关应用：拆失败也照样退出进程 */
-          }
-        }
+        /**
+         * 关应用：并行退役全部 ModelRuntime。每条 dispose 内部有 5s 上限，
+         * 并行保证整份宿主最多 5s 就能回包自退（串行 N 条会话会乘倍）。
+         */
+        await Promise.all(
+          [...sessions.values()].map((live) =>
+            live.runtime.dispose().catch(() => {}),
+          ),
+        );
         sessions.clear();
         post({ t: "result", id: msg.id, seq: Number(msg.seq), ok: true, value: null });
         process.exit(0);
