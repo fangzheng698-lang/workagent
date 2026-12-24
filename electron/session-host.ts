@@ -467,8 +467,15 @@ process.on("unhandledRejection", (reason) => {
  * 凭据写不能拖死整个重建链路。
  */
 process.on("SIGTERM", () => {
+  /**
+   * 逐条自守：init 窗口里 live.runtime 还是 undefined 占位（sessions.set
+   * 先于 start() 完成），dispose() 若同步抛也绝不能毁掉整批退役——
+   * 否则落进 uncaughtException 裸退，一条 ModelRuntime 都没退役。
+   */
   const retireAll = Promise.all(
-    [...sessions.values()].map((live) => live.runtime.dispose().catch(() => {})),
+    [...sessions.values()].map((live) =>
+      Promise.resolve(live.runtime?.dispose?.()).catch(() => {}),
+    ),
   );
   void Promise.race([retireAll, new Promise<void>((r) => setTimeout(r, 3000))]).finally(() => {
     process.exit(0);
