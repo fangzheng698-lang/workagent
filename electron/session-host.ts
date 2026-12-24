@@ -38,6 +38,7 @@
 
 import { pathToFileURL } from "node:url";
 import { bindHostBrowser, bindHostSeatbelt } from "./host-seatbelt.js";
+import { disposeAllSessions } from "./host-retire.js";
 import * as path from "node:path";
 import * as fs from "node:fs";
 
@@ -400,14 +401,11 @@ async function main(): Promise<void> {
       }
       case "dispose": {
         /**
-         * 关应用：并行退役全部 ModelRuntime。每条 dispose 内部有 5s 上限，
-         * 并行保证整份宿主最多 5s 就能回包自退（串行 N 条会话会乘倍）。
+         * 关应用：并行退役全部 ModelRuntime（disposeAllSessions，见
+         * host-retire.ts——并行、逐条自守、占位自守）。每条 dispose 内部
+         * 有界 5s，并行保证整份宿主最多 5s 就能回包自退。
          */
-        await Promise.all(
-          [...sessions.values()].map((live) =>
-            live.runtime.dispose().catch(() => {}),
-          ),
-        );
+        await disposeAllSessions(sessions);
         sessions.clear();
         post({ t: "result", id: msg.id, seq: Number(msg.seq), ok: true, value: null });
         process.exit(0);
@@ -470,16 +468,18 @@ process.on("unhandledRejection", (reason) => {
  */
 process.on("SIGTERM", () => {
   /**
-   * 逐条自守：init 窗口里 live.runtime 还是 undefined 占位（sessions.set
-   * 先于 start() 完成），dispose() 若同步抛也绝不能毁掉整批退役——
-   * 否则落进 uncaughtException 裸退，一条 ModelRuntime 都没退役。
+   * SIGTERM = 主进程 rt.kill()（换网关 / 换会话级模型 / 换账户）。
+   *
+   * pi ≥1.11 retire 语义（#11692）：退出前必须退役全部 ModelRuntime ——
+   * 停目录刷新与 auth 解析、等在途凭据写完，否则轮换中的 OAuth refresh
+   * token 会丢。退役走 disposeAllSessions（并行、逐条自守，见
+   * host-retire.ts）；等待有上限（3s）：主进程期望 kill 是快的，被
+   * 挂住的凭据写不能拖死整个重建链路。
    */
-  const retireAll = Promise.all(
-    [...sessions.values()].map((live) =>
-      Promise.resolve(live.runtime?.dispose?.()).catch(() => {}),
-    ),
-  );
-  void Promise.race([retireAll, new Promise<void>((r) => setTimeout(r, 3000))]).finally(() => {
+  void Promise.race([
+    disposeAllSessions(sessions),
+    new Promise<void>((r) => setTimeout(r, 3000)),
+  ]).finally(() => {
     process.exit(0);
   });
 });

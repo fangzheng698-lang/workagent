@@ -65,10 +65,8 @@ const check = (name, ok, why) => {
     sigIdx > 0);
   if (sigIdx > 0) {
     const body = sh.slice(sigIdx, sigIdx + 1000);
-    check("SIGTERM 处理退役全部会话的 runtime",
-      /sessions\.values\(\)/.test(body) && /dispose\??\.\(/.test(body));
-    check("init 窗口守卫（live.runtime 可能是 undefined 占位，不能同步 TypeError 毁掉整批退役）",
-      /live\.runtime\?\.dispose\?\.\(\)/.test(body) && /Promise\.resolve/.test(body));
+    check("SIGTERM 走统一的并行退役实现（disposeAllSessions，dispose/SIGTERM 语义同源）",
+      /disposeAllSessions\(sessions\)/.test(body));
     check("退役等待有上限（超时照样退出，kill 不能被挂住的凭据拖死）",
       /race|setTimeout/.test(body));
     check("最终退出进程", /process\.exit/.test(body));
@@ -76,12 +74,23 @@ const check = (name, ok, why) => {
   /* ── ⑤ 宿主侧 teardown 保持 await（不抢 process.exit）── */
   const awaited = (sh.match(/await\s+\w+\.runtime\.dispose\(\)/g) ?? []).length;
   check(`session-host 的 runtime.dispose() 全部 await（实测 ${awaited} 处）`, awaited >= 3);
-  /* dispose 消息处理里 await 之后再 exit */
+  /* dispose 消息处理里退役之后再 exit */
   const dIdx = sh.indexOf('case "dispose"');
   const exitIdx = sh.indexOf("process.exit(0)", dIdx);
   const seg = sh.slice(dIdx, exitIdx);
   check('"{t:"dispose"}" 关应用路径退役全部后才 exit(0)',
-    dIdx > 0 && exitIdx > dIdx && /live\.runtime\.dispose\(\)/.test(seg));
+    dIdx > 0 && exitIdx > dIdx && /disposeAllSessions\(sessions\)/.test(seg));
+
+  /* ── ③b 退役核心 host-retire.ts（单测覆盖行为，这里钉实现形态）── */
+  const hr = strip(readFileSync(join(root, "electron/host-retire.ts"), "utf8"));
+  check("退役核心：Promise.all 并行（wall ≈ 最慢一条，不是求和）",
+    hr.includes("export async function disposeAllSessions") && /Promise\.all/.test(hr));
+  check("退役核心：逐条 try/catch（单条凭据写挂了不毁整批）",
+    /try\s*\{/.test(hr) && /catch\s*\{[^}]*failed\+\+/.test(hr));
+  check("退役核心：占位自守（runtime 缺失用可选链，init 窗口不炸）",
+    /live\.runtime\?\.dispose\?\.\(\)/.test(hr));
+  check("退役核心：返回 failed 计数（主进程诊断要知道没退干净几条）",
+    /failed\s*:\s*\d|failed,/.test(hr) || /failed\s*\}/.test(hr));
 }
 
 /* ── ④ worker 共享 runtime 不退役 ── */
@@ -141,8 +150,8 @@ const check = (name, ok, why) => {
   const sh = strip(readFileSync(join(root, "electron/session-host.ts"), "utf8"));
   const dIdx2 = sh.indexOf('case "dispose"');
   const dSeg = sh.slice(dIdx2, dIdx2 + 700);
-  check("宿主 dispose 并行退役（串行 N 条会话会把自退时间乘倍）",
-    dIdx2 > 0 && /Promise\.all/.test(dSeg) && /sessions\.values\(\)/.test(dSeg));
+  check("宿主 dispose 走统一并行退役实现（串行 N 条会话会把自退时间乘倍）",
+    dIdx2 > 0 && /disposeAllSessions\(sessions\)/.test(dSeg));
 }
 
 console.log(failed === 0 ? "\n会话级热切换 retire 门禁通过" : `\n${failed} 项未通过`);
