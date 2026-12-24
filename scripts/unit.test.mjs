@@ -3471,3 +3471,68 @@ test("空会话：今天和昨天分开折叠", () => {
   ], { now: NOW });
   assert.deepEqual(rows.map((r) => [r.when, r.count]), [["今天", 2], ["昨天", 3]]);
 });
+
+/* ── N. 宿主退役协议：disposeAllSessions 并行语义 ──
+ *
+ * 背景：dispose / SIGTERM 的「并行退役全部 ModelRuntime」抽在
+ * host-retire.ts（宿主入口依赖 Electron parentPort，抽出来才可单测）。
+ * 这些用例钉住的是 #11692 对齐时的三条硬语义：
+ *   1. 并行 —— wall ≈ 最慢一条，不是求和（串行 N 条 × 5s 会把退出拖死）；
+ *   2. 逐条自守 —— 一条凭据写挂了，别的会话照样退役；
+ *   3. 占位自守 —— init 窗口 / 缺 runtime 不炸整批。
+ */
+{
+  const { disposeAllSessions } = await import("../dist-electron/host-retire.js");
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  test("宿主退役：并行 —— wall ≈ 最慢一条（串行实现会 ≥ 求和）", async () => {
+    const sessions = new Map();
+    for (let i = 0; i < 5; i++) {
+      sessions.set(`s${i}`, { runtime: { dispose: () => sleep(120) } });
+    }
+    const t0 = Date.now();
+    const r = await disposeAllSessions(sessions);
+    const wall = Date.now() - t0;
+    assert.equal(r.total, 5);
+    assert.equal(r.failed, 0);
+    assert.ok(wall < 400, `并行退役应 ≈120ms，实测 ${wall}ms —— 串行实现是 ≥600ms，退出协议会被拖死`);
+  });
+
+  test("宿主退役：单条 reject 不毁整批，其余全部退到", async () => {
+    const retired = [];
+    const sessions = new Map([
+      ["bad", { runtime: { dispose: async () => { await sleep(10); throw new Error("挂住的凭据写"); } } }],
+      ...[1, 2, 3].map((i) => [`ok${i}`, {
+        runtime: { dispose: async () => { await sleep(20); retired.push(i); } },
+      }]),
+    ]);
+    const r = await disposeAllSessions(sessions);
+    assert.equal(r.failed, 1, "失败要被计数（主进程诊断要用），不是静默吞掉");
+    assert.deepEqual([...retired].sort(), [1, 2, 3]);
+  });
+
+  test("宿主退役：dispose 同步 throw 也自守（async 箭头内 try 能接住同步抛）", async () => {
+    let called = 0;
+    const sessions = new Map([
+      ["boom", { runtime: { dispose() { throw new Error("同步抛"); } } }],
+      ["ok", { runtime: { dispose: () => { called++; } } }],
+    ]);
+    const r = await disposeAllSessions(sessions);
+    assert.equal(called, 1);
+    assert.equal(r.failed, 1);
+  });
+
+  test("宿主退役：undefined runtime 占位（init 窗口）不炸整批", async () => {
+    const sessions = new Map([
+      ["placeholder", {}],
+      ["ok", { runtime: { dispose: () => {} } }],
+    ]);
+    const r = await disposeAllSessions(sessions);
+    assert.equal(r.total, 2);
+    assert.equal(r.failed, 0);
+  });
+
+  test("宿主退役：空宿主立即完成（SIGTERM 到达时没有会话）", async () => {
+    assert.deepEqual(await disposeAllSessions(new Map()), { total: 0, failed: 0 });
+  });
+}
