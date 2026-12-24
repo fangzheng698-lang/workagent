@@ -253,9 +253,9 @@
     "verify:codemodeslots": "node scripts/verify-codemode-slots.mjs"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^1.9.1",
-    "@earendil-works/pi-ai": "^1.9.1",
-    "@earendil-works/pi-coding-agent": "^1.9.1",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
