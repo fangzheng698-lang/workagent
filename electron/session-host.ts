@@ -38,6 +38,7 @@
 
 import { pathToFileURL } from "node:url";
 import { bindHostBrowser, bindHostSeatbelt } from "./host-seatbelt.js";
+import { bindHostConflictQuery, type ConflictAnswer } from "./host-conflict.js";
 import { disposeAllSessions } from "./host-retire.js";
 import * as path from "node:path";
 import * as fs from "node:fs";
@@ -186,6 +187,12 @@ async function initRuntime(
     sinkAttached: false,
   };
   live.runtime = new PiRuntime(cleanOpts as never, (ev) => emitFor(sessionId, ev));
+  // 强制隔离判定走 conflict-query 回程（会话 id 在闭包里捕获——
+  // 查询发生在后续工具调用里，activeCallSessionId 届时可能已变）。
+  live.runtime.setConflictResolver(async (cwd): Promise<ConflictAnswer | null> => {
+    const v = (await requestConflictQuery(sessionId, cwd)) as ConflictAnswer | null;
+    return v ?? null;
+  });
   sessions.set(sessionId, live);
   try {
     await live.runtime.start();
@@ -211,6 +218,39 @@ let seatbeltSeq = 0;
 const seatbeltPending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 let browserSeq = 0;
 const browserPending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+let conflictSeq = 0;
+const conflictPending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+
+/**
+ * 写冲突查询回程（强制隔离判定用）：「别的会话共享了哪个仓库」只有
+ * 主进程知道。与 seatbelt 同构，但**超时必须短**——写闸是热路径上的
+ * 同步前置，回程黑洞挂 12h 等于把每次写都拖死；2s 内不答按无冲突
+ * 继续（fail-open，黄条提示仍在主进程侧兜底）。
+ */
+async function requestConflictQuery(sessionId: string, cwd: string): Promise<unknown> {
+  const seq = ++conflictSeq;
+  return new Promise((resolve, reject) => {
+    conflictPending.set(seq, { resolve, reject });
+    const timer = setTimeout(() => {
+      conflictPending.delete(seq);
+      reject(new Error("主进程 conflict-query 回包超时"));
+    }, 2000);
+    const pending = conflictPending.get(seq);
+    if (pending) {
+      const orig = pending.resolve;
+      pending.resolve = (v) => {
+        clearTimeout(timer);
+        orig(v);
+      };
+      const origReject = pending.reject;
+      pending.reject = (e) => {
+        clearTimeout(timer);
+        origReject(e);
+      };
+    }
+    post({ t: "conflict-query", id: sessionId, seq, cwd });
+  });
+}
 
 /** 宿主进程在 Chromium 沙箱里，seatbelt 只能回主进程套。 */
 async function requestSeatbelt(
@@ -365,6 +405,14 @@ async function main(): Promise<void> {
         else pending.reject(new Error(String(msg.value ?? "seatbelt 失败")));
         return;
       }
+      case "conflict-query-result": {
+        const pending = conflictPending.get(Number(msg.seq));
+        if (!pending) return;
+        conflictPending.delete(Number(msg.seq));
+        if (msg.ok) pending.resolve(msg.value);
+        else pending.reject(new Error(String(msg.value ?? "conflict-query 失败")));
+        return;
+      }
       case "browser-result": {
         const pending = browserPending.get(Number(msg.seq));
         if (!pending) return;
@@ -433,6 +481,10 @@ async function main(): Promise<void> {
   });
 
   bindHostSeatbelt(requestSeatbelt);
+  bindHostConflictQuery(async (cwd): Promise<ConflictAnswer | null> => {
+    const v = (await requestConflictQuery(activeCallSessionId, cwd)) as ConflictAnswer | null;
+    return v ?? null;
+  });
   bindHostBrowser(requestBrowser);
   post({ t: "host-up" });
 }

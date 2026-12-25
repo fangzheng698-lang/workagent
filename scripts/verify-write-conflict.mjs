@@ -28,6 +28,9 @@ const check = (name, ok, why) => {
   console.log(`${ok ? "✅" : "❌"} ${name}${ok || !why ? "" : ` —— ${why}`}`);
   if (!ok) failed++;
 };
+/** 缺文件按空串读（TDD 红阶段文件可能还不存在——走 ❌ 而不是 crash）。 */
+const readSrc = (p) => (existsSync(p) ? readFileSync(p, "utf8") : "");
+const stripSrc = (p) => strip(readSrc(p));
 
 /* ── ① WorkspaceRegistry ── */
 {
@@ -128,6 +131,64 @@ const check = (name, ok, why) => {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
   check("package.json 登记 verify:write-conflict 门禁",
     typeof pkg.scripts?.["verify:write-conflict"] === "string");
+}
+
+/* ── ⑥ 并行写强制隔离规则开关（设计方案后行项，默认 off） ── */
+{
+  const sc = stripSrc(join(root, "electron/core/security-center.ts"));
+  check("SecurityConfig 声明 parallelWriteIsolation",
+    /parallelWriteIsolation\s*\??\s*:/.test(sc));
+  check("默认关闭（DEFAULT_SECURITY_CONFIG 里 parallelWriteIsolation: false 或缺省）",
+    !/parallelWriteIsolation\s*:\s*true/.test(sc));
+
+  const pr = stripSrc(join(root, "electron/pi-runtime.ts"));
+  check("gateShell 读开关（securityCfg.parallelWriteIsolation）",
+    /parallelWriteIsolation/.test(pr));
+  check("闸点读 write-tools 单一来源（isWriteClassTool 导出）",
+    /isWriteClassTool/.test(pr) && /looksLikeWriteCommand/.test(pr));
+  // 升级语义：命中冲突时压掉三类自动放行
+  check("命中冲突压掉 mandate 短路（isolationHold 参与 mandateHit 判定）",
+    /mandateHit\s*&&\s*!.*[iI]solation/.test(pr));
+  check("命中冲突压掉规则 allow 短路",
+    /byRule[\s\S]{0,120}action === "allow"[\s\S]{0,120}&&\s*!.*[iI]solation/.test(pr));
+  check("命中冲突压掉沙箱免审批路由",
+    /!.*[iI]solation[\s\S]{0,200}sandboxRouteUsable\(\)/.test(pr));
+  check("命中冲突压掉策略 allow（升级为 ask）",
+    /hooked\.action === "allow"[\s\S]{0,80}&&\s*!.*[iI]solation/.test(pr));
+  check("文件写工具闸：applyDecision 前有隔离判定",
+    /applyDecision\(decision, input\)/.test(pr) &&
+    /setConflictResolver|queryWriteConflict/.test(pr));
+
+  const hc = readSrc(join(root, "electron/host-conflict.ts"));
+  check("host-conflict 回程模块：bind/available/query 三件套",
+    /export function bindHostConflictQuery/.test(hc) &&
+    /export function hostConflictAvailable/.test(hc) &&
+    /export (async )?function querySharedRepo/.test(hc));
+
+  const sh = stripSrc(join(root, "electron/session-host.ts"));
+  check("session-host 绑定冲突查询回程", /bindHostConflictQuery/.test(sh));
+  check("session-host 发送 conflict-query 消息", /t: "conflict-query"/.test(sh));
+  check("session-host 处理 conflict-query-result 回包", /conflict-query-result/.test(sh));
+  check("回程查询有硬超时（不挂死写闸）", /conflictPending/.test(sh) && /超时|timeout/i.test(sh));
+
+  const rp = stripSrc(join(root, "electron/runtime-proxy.ts"));
+  check("proxy 分发 conflict-query 并回包", /conflict-query/.test(rp));
+
+  const mt2 = stripSrc(join(root, "electron/main.ts"));
+  check("main 抽 computeWriteConflict（提示与强制查询共用）",
+    /function computeWriteConflict/.test(mt2));
+  check("main 为 proxy 注册冲突查询 handler",
+    /setProxyConflictQueryHandler/.test(mt2));
+  check("安全配置热更推全部 runtime（不只当前）",
+    /for \(const \w+ of allConversationIds\(\)\)[\s\S]{0,220}setSecurityConfig/.test(mt2));
+
+  const sp = stripSrc(join(root, "src/pages/SettingsPage.tsx"));
+  check("设置页有「并行写仓库强制隔离」开关行",
+    /并行写/.test(sp) && /parallelWriteIsolation/.test(sp));
+
+  const wt = readSrc(join(root, "electron/core/write-tools.ts"));
+  check("write-tools 单一来源模块导出写类清单",
+    /WRITE_CLASS_TOOLS/.test(wt) && /bash|powershell/.test(wt));
 }
 
 console.log(failed === 0 ? "\n写冲突提示 + worktree 派生门禁通过" : `\n${failed} 项未通过`);

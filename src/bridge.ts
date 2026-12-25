@@ -563,6 +563,8 @@ export interface SecurityConfigView {
   deleteProtection: boolean;
   batchDeleteThreshold: number;
   unmatchedDelete: "ask" | "allow" | "deny";
+  /** 并行写仓库强制隔离（多会话治理 P3 后行项，默认 off）。 */
+  parallelWriteIsolation?: boolean;
   commandRules: SecurityRuleView[];
   fileRules: SecurityRuleView[];
   networkRules: SecurityRuleView[];

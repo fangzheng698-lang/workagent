@@ -36,6 +36,7 @@ type HostOutMessage =
   | { t: "event"; id: string; event: RuntimeEvent }
   | { t: "fatal"; id?: string; message: string }
   | { t: "seatbelt"; id?: string; seq: number; command: string; cwd: string; cfg: unknown }
+  | { t: "conflict-query"; id?: string; seq: number; cwd: string }
   | {
       t: "browser";
       id?: string;
@@ -105,6 +106,21 @@ const CALL_TIMEOUT_MS = 12 * 60 * 60 * 1000; // 长任务上限，即一天内�
 
 const seatbeltClaimed = new Set<string>();
 const browserClaimed = new Set<string>();
+const conflictClaimed = new Set<string>();
+
+/**
+ * 写冲突查询 handler（强制隔离判定）：宿主发来 {t:"conflict-query",
+ * id, seq, cwd}，主进程按会话登记表算「cwd 所在仓库是否与其他存活
+ * 会话共持」，回 conflict-query-result。handler 由 main 注册——
+ * 模块级单份即可：判定需要的会话全集在 main，与具体 proxy 无关。
+ */
+let conflictQueryHandler: ((convId: string, cwd: string) => Promise<unknown>) | null = null;
+
+export function setProxyConflictQueryHandler(
+  fn: ((convId: string, cwd: string) => Promise<unknown>) | null,
+): void {
+  conflictQueryHandler = fn;
+}
 
 /**
  * 治理事件观察口（多会话治理 P1/P2 的地基）。
@@ -247,6 +263,31 @@ export function spawnRuntimeProxy(
           (err: Error) => {
             try {
               proc.postMessage({ t: "browser-result", id: msg.id, seq: msg.seq, ok: false, value: err.message });
+            } catch { /* 端口已关 */ }
+          },
+        );
+        return;
+      }
+      case "conflict-query": {
+        const claim = `${msg.id ?? ""}:${msg.seq}`;
+        if (conflictClaimed.has(claim)) return;
+        conflictClaimed.add(claim);
+        const handler = conflictQueryHandler;
+        if (!handler) {
+          try {
+            proc.postMessage({ t: "conflict-query-result", id: msg.id, seq: msg.seq, ok: true, value: null });
+          } catch { /* 端口已关 */ }
+          return;
+        }
+        void handler(String(msg.id ?? ""), String(msg.cwd ?? "")).then(
+          (value) => {
+            try {
+              proc.postMessage({ t: "conflict-query-result", id: msg.id, seq: msg.seq, ok: true, value });
+            } catch { /* 端口已关 */ }
+          },
+          (err: Error) => {
+            try {
+              proc.postMessage({ t: "conflict-query-result", id: msg.id, seq: msg.seq, ok: false, value: err.message });
             } catch { /* 端口已关 */ }
           },
         );

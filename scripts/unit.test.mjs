@@ -3788,3 +3788,33 @@ test("空会话：今天和昨天分开折叠", () => {
   });
 
 }
+
+/* ── R. 写类判定单一来源（P3 强制隔离的闸门口径） ── */
+{
+  const wt = await import("../dist-electron/core/write-tools.js");
+  test("写类工具清单：文件写工具按名判定，bash/powershell 属写类，读工具不是", () => {
+    assert.ok(wt.isWriteClassTool("write"));
+    assert.ok(wt.isWriteClassTool("edit"));
+    assert.ok(wt.isWriteClassTool("apply_patch"));
+    assert.ok(wt.isWriteClassTool("bash"));
+    assert.ok(wt.isWriteClassTool("powershell"));
+    assert.ok(!wt.isWriteClassTool("read"));
+    assert.ok(!wt.isWriteClassTool("grep"));
+    assert.ok(!wt.isWriteClassTool("ls"));
+  });
+  test("shell 写命令启发式：重定向/写文件/git 变更历史/装包 算写", () => {
+    assert.ok(wt.looksLikeWriteCommand("echo hi > out.txt"));
+    assert.ok(wt.looksLikeWriteCommand("rm -rf build"));
+    assert.ok(wt.looksLikeWriteCommand("git commit -m x"));
+    assert.ok(wt.looksLikeWriteCommand("git push origin main"));
+    assert.ok(wt.looksLikeWriteCommand("npm install left-pad"));
+    assert.ok(wt.looksLikeWriteCommand("touch a b && echo x | tee y"));
+  });
+  test("shell 写命令启发式：读命令不误伤（读路径不打扰是硬语义）", () => {
+    assert.ok(!wt.looksLikeWriteCommand("ls -la"));
+    assert.ok(!wt.looksLikeWriteCommand("cat package.json"));
+    assert.ok(!wt.looksLikeWriteCommand("git status && git log --oneline -5"));
+    assert.ok(!wt.looksLikeWriteCommand("grep -rn todo src/"));
+    assert.ok(!wt.looksLikeWriteCommand("git diff HEAD~1"));
+  });
+}
