@@ -3536,3 +3536,83 @@ test("空会话：今天和昨天分开折叠", () => {
     assert.deepEqual(await disposeAllSessions(new Map()), { total: 0, failed: 0 });
   });
 }
+
+/* ── O. 审批收件箱：ApprovalInboxRegistry ──
+ *
+ * 收件箱是视图不是第二决策权威（设计方案 G4）：登记表只维护
+ * 「哪些会话挂着待决审批」的指针；「全部拒绝」逐条转发、逐条
+ * 独立返回结果（审计各自留痕）；绝没有 allowAll。
+ */
+{
+  const { ApprovalInboxRegistry } = await import("../dist-electron/approval-inbox.js");
+
+  test("收件箱：登记/移除生命周期 + resolved 迟到幂等", () => {
+    const r = new ApprovalInboxRegistry();
+    r.register("c1", { id: "a1", tool: "bash", target: "nmap -sV x" });
+    assert.equal(r.list().length, 1);
+    assert.equal(r.list()[0].convId, "c1");
+    r.remove("c1", "a1");
+    assert.equal(r.list().length, 0);
+    r.remove("c1", "a1"); // 重复移除是 no-op，不炸
+    assert.equal(r.list().length, 0);
+  });
+
+  test("收件箱：同会话多张卡按登记序排列，age 随时间增长", async () => {
+    const r = new ApprovalInboxRegistry();
+    r.register("c1", { id: "a1", tool: "bash", target: "cmd-1" });
+    await new Promise((res) => setTimeout(res, 15));
+    r.register("c1", { id: "a2", tool: "write", target: "/tmp/f" });
+    const items = r.list();
+    assert.equal(items.length, 2);
+    assert.deepEqual(items.map((i) => i.id), ["a1", "a2"]);
+    assert.ok(items[0].ageMs >= items[1].ageMs, "先登记的卡应更老（age 更大）——收件箱按登记序排列");
+  });
+
+  test("收件箱：scopeProposal 卡标记为 scope 类", () => {
+    const r = new ApprovalInboxRegistry();
+    r.register("c1", { id: "a1", tool: "request_engagement", target: "授权草案", scopeProposal: { scopeName: "靶场", draft: "10.0.0.0/28" } });
+    assert.equal(r.list()[0].kind, "scope");
+    r.register("c2", { id: "a2", tool: "bash", target: "ls" });
+    assert.equal(r.list().find((i) => i.id === "a2").kind, "command");
+  });
+
+  test("收件箱：denyAll 逐条转发并独立返回结果，已移除的条目跳过（幂等）", async () => {
+    const r = new ApprovalInboxRegistry();
+    r.register("c1", { id: "a1", tool: "bash", target: "x" });
+    r.register("c1", { id: "a2", tool: "bash", target: "y" });
+    const denied = [];
+    const denyFn = async (convId, id) => {
+      denied.push(id);
+      return id === "a1"; // a1 成功、a2 失败
+    };
+    const results = await r.denyAll("c1", denyFn);
+    assert.deepEqual(denied.sort(), ["a1", "a2"], "每条都要被独立转发");
+    assert.equal(results.find((x) => x.id === "a1").ok, true);
+    assert.equal(results.find((x) => x.id === "a2").ok, false);
+    assert.equal(r.list().length, 0, "转发完成后登记表清空");
+    // 二次 denyAll：表已空 → 空结果，不炸（重复点击幂等）
+    const again = await r.denyAll("c1", denyFn);
+    assert.equal(again.length, 0);
+    assert.equal(denied.length, 2, "第二次没有再转发任何条目");
+  });
+
+  test("收件箱：单条 denyFn 抛异常不毁整批，failed 条目如实报告", async () => {
+    const r = new ApprovalInboxRegistry();
+    r.register("c1", { id: "a1", tool: "bash", target: "x" });
+    r.register("c1", { id: "a2", tool: "bash", target: "y" });
+    const results = await r.denyAll("c1", async (_c, id) => {
+      if (id === "a1") throw new Error("会话已关");
+      return true;
+    });
+    assert.equal(results.find((x) => x.id === "a1").ok, false);
+    assert.equal(results.find((x) => x.id === "a2").ok, true);
+  });
+
+  test("收件箱：会话移除时清空该会话全部登记（会话关了卡就不存在了）", () => {
+    const r = new ApprovalInboxRegistry();
+    r.register("c1", { id: "a1", tool: "bash", target: "x" });
+    r.register("c2", { id: "a2", tool: "bash", target: "y" });
+    r.removeConversation("c1");
+    assert.deepEqual(r.list().map((i) => i.convId), ["c2"]);
+  });
+}

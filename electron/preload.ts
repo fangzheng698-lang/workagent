@@ -380,6 +380,17 @@ contextBridge.exposeInMainWorld("cerebro", {
 
   /** 当前待审批列表。 */
   pendingApprovals: (conversationId?: string) => ipcRenderer.invoke("cerebro:pending-approvals", conversationId),
+
+  /** 收件箱（设计方案 P1）：全部会话待决审批的指针快照。 */
+  inboxList: () => ipcRenderer.invoke("cerebro:inbox:list"),
+  /** 收件箱「全部拒绝」：逐条转发 resolveApproval，主进程侧只做编排。 */
+  inboxDenyAll: (convId: string) => ipcRenderer.invoke("cerebro:inbox:deny-all", convId),
+  /** 订阅收件箱变更（登记/移除时主进程广播），返回取消函数。 */
+  onInboxUpdated: (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on("inbox:updated", listener);
+    return () => ipcRenderer.removeListener("inbox:updated", listener);
+  },
   ...(IS_E2E ? {
     /** 测试环境才可用：弹出审批卡但不执行。带会话 id 时打到那条，不要求正在看。 */
     e2eHoldApproval: (command: string, conversationId?: string) => ipcRenderer.invoke("cerebro:e2e-hold-approval", command, conversationId),

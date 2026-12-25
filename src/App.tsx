@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Bot, Brain, ChevronRight, Cpu, Database, Keyboard, LayoutGrid,
@@ -37,6 +37,7 @@ import { placeConversationMenu } from "./menu-place";
 import { HistoryNav } from "./HistoryNav";
 import { buildTurnNav, historyNavVisible } from "./history-nav";
 import WorkspacePicker from "./WorkspacePicker";
+import InboxPanel, { type InboxEntry } from "./InboxPanel";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
 import SchedulesPage from "./pages/SchedulesPage";
@@ -187,6 +188,10 @@ export default function App() {
   const [inspectorOpen, setInspectorOpen] = useState(false);
   /** 右侧栏铺满当前窗口。再点一次还原，不另开窗口。 */
   const [inspectorExpanded, setInspectorExpanded] = useState(false);
+  /** 审批收件箱（设计方案 P1）：条目是指针，决策走 approve 单一路径。 */
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [inboxEntries, setInboxEntries] = useState<InboxEntry[]>([]);
+  const [inboxBusy, setInboxBusy] = useState<ReadonlySet<string>>(new Set());
   /** 右侧栏宽度。拖完写入本地，下次打开还是这个宽度。 */
   const [inspectorWidth, setInspectorWidth] = useState(() => readWidth("cortex:inspector-width", 640));
   /** 文件页里树和预览的分界。存的是树的宽度。 */
@@ -261,6 +266,23 @@ export default function App() {
       offLook?.();
     };
   }, []);
+
+  /* ── 审批收件箱（P1）：变更广播驱动，不轮询；窗口聚焦兜底刷新 ── */
+  const refreshInbox = useCallback(async () => {
+    const b = window.cerebro;
+    if (!b?.inboxList) return;
+    setInboxEntries(await b.inboxList());
+  }, []);
+  useEffect(() => {
+    void refreshInbox();
+    const off = window.cerebro?.onInboxUpdated?.(() => { void refreshInbox(); });
+    const onFocus = () => { if (document.visibilityState === "visible") void refreshInbox(); };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      off?.();
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [refreshInbox]);
   /**
    * 用户**主动**点了「对话」回首页 —— 此时即使 blocks 里还有内容，
    * 也不能被"有内容就进对话页"的不变式拽回去。
@@ -440,6 +462,42 @@ export default function App() {
           ? `已查看会话 ${id}（只读：另一条会话仍在执行或等你确认）`
           : `已切换到会话 ${id}`);
     setBusy("");
+  };
+
+  /* ── 收件箱动作：拒绝走 approve 单一路径；跳转 = 指针语义 ── */
+  const openConvFromInbox = (convId: string) => {
+    const conv = rt.conversations.find((c) => c.id === convId);
+    const projectId = conv ? projects.find((p) => conv.path.includes(`/${p.id}/`))?.id : undefined;
+    if (projectId) void openProjectConversation(convId, projectId);
+    else void switchConversation(convId);
+  };
+  const inboxDenyOne = async (convId: string, id: string) => {
+    setInboxBusy((prev) => new Set(prev).add(id));
+    try {
+      await window.cerebro?.approve(id, "deny", convId);
+    } finally {
+      await refreshInbox();
+      setInboxBusy((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
+  };
+  const inboxDenyAll = async (convId: string) => {
+    const ids = inboxEntries.filter((e) => e.convId === convId).map((e) => e.id);
+    if (ids.length === 0) return;
+    setInboxBusy((prev) => new Set([...prev, ...ids]));
+    try {
+      await window.cerebro?.inboxDenyAll(convId);
+    } finally {
+      await refreshInbox();
+      setInboxBusy((prev) => {
+        const next = new Set(prev);
+        ids.forEach((i) => next.delete(i));
+        return next;
+      });
+    }
   };
 
   /**
@@ -1519,6 +1577,19 @@ export default function App() {
           执行面板开关改成浮在内容右上角，避免为了一个按钮留 76px 顶栏。
           连接状态在页脚，模型在输入框右下角。
         */}
+        {/*
+          审批收件箱入口（P1）：有挂起卡才出现，角标是总数。
+          与 confirm-banner 互补：横幅只指一条，收件箱聚合全部、可免切换拒绝。
+        */}
+        {inboxEntries.length > 0 && (
+          <button
+            className="icon-button inbox-toggle"
+            title={`审批收件箱：${inboxEntries.length} 张卡等你处理`}
+            onClick={() => { setInboxOpen(true); void refreshInbox(); }}
+          >
+            收件箱<span className="inbox-badge">{inboxEntries.length}</span>
+          </button>
+        )}
         <button
           className="icon-button inspector-toggle"
           title="执行面板"
@@ -1749,6 +1820,15 @@ export default function App() {
 
 
       {toast && <div className="toast"><CircleHelp size={16} />{toast}</div>}
+      <InboxPanel
+        open={inboxOpen}
+        entries={inboxEntries}
+        busyIds={inboxBusy}
+        onClose={() => setInboxOpen(false)}
+        onOpenConversation={openConvFromInbox}
+        onDenyOne={inboxDenyOne}
+        onDenyAll={inboxDenyAll}
+      />
     </div>
   );
 }
