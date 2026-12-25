@@ -6641,3 +6641,83 @@ body { min-width: 0; min-height: 560px; }
   .boot-orb { animation: none; }
   .boot-spinner { animation-duration: 1.6s; }
 }
+
+/* ══════════════ 审批收件箱（设计方案 P1） ══════════════ */
+/* 入口按钮：浮在内容右上，与执行面板开关同层；有挂起卡才渲染。 */
+.inbox-toggle {
+  position: absolute; top: 10px; right: 56px;
+  z-index: 8; -webkit-app-region: no-drag;
+  width: auto; height: 32px; padding: 0 10px;
+  display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid #f3dfb0; border-radius: 10px;
+  background: var(--surface-canvas); color: var(--amber-deep);
+  font-size: 12px; box-shadow: 0 8px 24px #17284d14;
+}
+.inbox-badge {
+  min-width: 18px; height: 18px; padding: 0 5px;
+  display: inline-grid; place-items: center;
+  border-radius: 9px; background: var(--amber-deep); color: var(--text-on-dark);
+  font-size: 11px; font-weight: 600;
+}
+/* 抽屉：scrim 点击关闭，面板右侧滑入。 */
+.inbox-scrim {
+  position: fixed; inset: 0; z-index: 92;
+  background: #17284d26;
+}
+.inbox-panel {
+  position: absolute; top: 0; right: 0; bottom: 0;
+  width: min(460px, calc(100vw - 48px));
+  background: var(--surface-canvas); border-left: 1px solid var(--border-subtle);
+  box-shadow: -12px 0 32px #17284d1f;
+  display: flex; flex-direction: column; gap: 4px;
+  overflow-y: auto; padding: 14px;
+}
+.inbox-head { display: flex; align-items: baseline; gap: 8px; padding: 2px 4px 10px; }
+.inbox-head b { font-size: 15px; color: var(--text-body); }
+.inbox-sub { flex: 1; font-size: 12px; color: var(--text-muted); }
+.inbox-empty { padding: 32px 8px; text-align: center; font-size: 13px; color: var(--text-muted); }
+.inbox-group { border: 1px solid var(--border-subtle); border-radius: 12px; margin-bottom: 10px; overflow: hidden; }
+.inbox-group-head {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; background: var(--surface-subtle);
+}
+.inbox-conv {
+  flex: 1; border: 0; background: transparent; text-align: left;
+  color: var(--text-body); font-size: 13px; cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.inbox-conv:hover { color: var(--brand-deep); }
+.inbox-deny-all {
+  border: 1px solid var(--border-subtle); border-radius: 8px;
+  background: transparent; color: var(--text-muted);
+  font-size: 12px; padding: 3px 10px; cursor: pointer;
+}
+.inbox-deny-all:hover:not(:disabled) { border-color: var(--amber-deep); color: var(--amber-deep); }
+.inbox-deny-all:disabled { opacity: 0.5; cursor: default; }
+.inbox-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; border-top: 1px solid var(--border-subtle);
+}
+.inbox-kind {
+  flex: none; font-size: 11px; padding: 2px 8px; border-radius: 8px;
+  background: var(--surface-subtle); color: var(--text-muted);
+}
+.inbox-kind.kind-scope { background: #f3dfb0; color: var(--amber-deep); }
+.inbox-title {
+  flex: 1; min-width: 0; border: 0; background: transparent;
+  text-align: left; font-size: 13px; color: var(--text-body); cursor: pointer;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.inbox-title:hover { color: var(--brand-deep); }
+.inbox-age { flex: none; font-size: 11px; color: var(--text-muted); }
+.inbox-deny-one {
+  flex: none; border: 1px solid var(--border-subtle); border-radius: 8px;
+  background: transparent; color: var(--text-muted);
+  font-size: 12px; padding: 3px 10px; cursor: pointer;
+}
+.inbox-deny-one:hover:not(:disabled) { border-color: var(--amber-deep); color: var(--amber-deep); }
+.inbox-deny-one:disabled { opacity: 0.5; cursor: default; }
+.inbox-foot {
+  margin-top: auto; padding: 10px 4px 2px;
+  font-size: 11px; color: var(--text-muted); border-top: 1px solid var(--border-subtle);
+}

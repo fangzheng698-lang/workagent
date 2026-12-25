@@ -1437,6 +1437,12 @@ export interface CerebroBridge {
   savePastedImage(name: string, bytes: Uint8Array): Promise<{ ok: boolean; path?: string; error?: string }>;
   approve(id: string, decision: "allow" | "always" | "deny", conversationId?: string): Promise<{ ok: boolean }>;
   pendingApprovals(): Promise<Array<{ id: string; tool: string; command: string; matchedRule?: string; ruleOrigin?: import("../electron/core/rule-origin.ts").RuleOrigin; scopeName?: string; scopeProposal?: { scopeName: string; draft: string } }>>;
+  /** 收件箱快照：全部会话的待决审批指针（P1）。条目只是指针，决策走 approve 单一路径。 */
+  inboxList(): Promise<Array<{ convId: string; id: string; kind: "scope" | "command" | "file" | "network" | "other"; title: string; at: number; ageMs: number }>>;
+  /** 收件箱「全部拒绝」：逐条转发，返回每条独立结果（审计各自留痕）。 */
+  inboxDenyAll(convId: string): Promise<{ results: Array<{ id: string; ok: boolean }> }>;
+  /** 订阅收件箱变更广播（不轮询），返回取消函数。 */
+  onInboxUpdated(cb: () => void): () => void;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
   /** 测试环境才可用：走真实审批卡，等点击后再回判定。 */
   e2eGateAwait?(req: { tool: string; args: unknown }): Promise<{

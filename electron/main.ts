@@ -135,6 +135,7 @@ import {
 import { bindBrowserShown, browserCapabilityProbe, initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
 import { spawnSessionHost } from "./session-spawn.js";
 import { type RuntimeLike, type RuntimeHost } from "./runtime-proxy.js";
+import { ApprovalInboxRegistry } from "./approval-inbox.js";
 
 /**
  * 主进程侧持有的 runtime 形态（ADR-0017）：真实例活在宿主进程里，
@@ -223,6 +224,13 @@ function conversationFromArgv(argv: string[]): string {
  * `parked` 里，不因为切走就被拆掉。事件只从当前这条送给界面。
  */
 let runtime: RuntimeHost | null = null;
+
+/**
+ * 审批收件箱登记表（设计方案 P1）：「哪些会话挂着待决审批」的指针表。
+ * 纯内存；登记在 attachProxyEventSinkTo 咽喉点（可见性过滤之前），
+ * 移除靠 approval-resolved 事件流 + 会话拆除时的 removeConversation。
+ */
+const approvalInbox = new ApprovalInboxRegistry();
 
 /**
  * 统一调用入口 —— 兼容「直连实例」与「进程代理」两种 runtime。
@@ -415,7 +423,7 @@ async function createRuntime(hostOpts: {
   const rt = proxy as unknown as RuntimeHost;
   sessionHosts.set(key, proxy);
   touchHost(rt);
-  attachProxyEventSinkTo(proxy, (e) => pushFrom(rt, e, key));
+  attachProxyEventSinkTo(proxy, key, (e) => pushFrom(rt, e, key));
 
   /**
    * init 是一次性握手，不能用长任务上限（12h）等它：宿主侧任何早期失败
@@ -523,8 +531,20 @@ async function drainHostRecovery(): Promise<void> {
 }
 
 /** proxy 的事件出口 → pushFrom。供 createRuntime / 事件转发层使用。 */
-function attachProxyEventSinkTo(proxy: RuntimeLike, fn: (e: RuntimeEvent) => void): void {
-  (proxy as unknown as { setEventSink(fn: (e: RuntimeEvent) => void): void }).setEventSink(fn);
+function attachProxyEventSinkTo(proxy: RuntimeLike, key: string, fn: (e: RuntimeEvent) => void): void {
+  /**
+   * 咽喉点统一过一遍收件箱登记：approval-request / approval-resolved
+   * 的登记/移除必须在 pushFrom 的可见性过滤之前——后台会话的事件
+   * 会被 `source !== runtime` 丢弃，收件箱正是要捞起这些。
+   */
+  (proxy as unknown as { setEventSink(fn: (e: RuntimeEvent) => void): void }).setEventSink((e) => {
+    approvalInbox.observe(key, e as Extract<RuntimeEvent, { type: "approval-request" | "approval-resolved" }>);
+    fn(e);
+    /* 收件箱变更广播：渲染层据此刷新徽标与抽屉（不轮询）。 */
+    if (e.type === "approval-request" || e.type === "approval-resolved") {
+      win?.webContents.send("inbox:updated");
+    }
+  });
 }
 
 /**
@@ -553,6 +573,9 @@ function forgetPinnedRuntime(rt: RuntimeHost | null | undefined): void {
  */
 function killRuntimeIntentionally(rt: RuntimeHost): void {
   (rt as unknown as { __cortexIntentionalKill?: boolean }).__cortexIntentionalKill = true;
+  /* 会话拆了，收件箱里它名下的待决审批也不存在了。 */
+  const ck = rt.conversationKey();
+  if (ck) approvalInbox.removeConversation(ck.split("::").pop() || ck);
   rt.kill();
 }
 
@@ -2607,7 +2630,7 @@ app.whenReady().then(async () => {
           && (!opts.projectId || viewingKey.startsWith(`${opts.projectId}::`))
           && (opts.projectId || !viewingKey.includes("::"))
         ) {
-          current.setEventSink((e: RuntimeEvent) => pushFrom(current, e, viewingKey));
+          attachProxyEventSinkTo(current, viewingKey, (e: RuntimeEvent) => pushFrom(current, e, viewingKey));
           linkPeers();
           void current.call("replayPendingApprovals");
           void current.call("replayTaskList");
@@ -2650,7 +2673,7 @@ app.whenReady().then(async () => {
             parkRuntime(current);
           }
           const parkedKey = registeredKeyFor(parkedHit) ?? parkedHit.conversationKey();
-          parkedHit.setEventSink((e: RuntimeEvent) => pushFrom(parkedHit, e, parkedKey));
+          attachProxyEventSinkTo(parkedHit, parkedKey, (e: RuntimeEvent) => pushFrom(parkedHit, e, parkedKey));
           runtime = parkedHit;
           linkPeers();
           void parkedHit.call("replayPendingApprovals");
@@ -4088,6 +4111,30 @@ app.whenReady().then(async () => {
     if (!target) await waitForRuntime(30_000);
     const rt = target ?? runtime;
     return (await rt?.call("pendingApprovalList")) ?? [];
+  });
+
+  /** 收件箱快照：全部会话的待决审批指针（设计方案 P1）。 */
+  ipcMain.handle("cerebro:inbox:list", () => approvalInbox.list());
+
+  /**
+   * 收件箱「全部拒绝」：逐条转发到各卡所在的会话，走 resolveApproval
+   * 单一决策路径（审计在 resolveApproval 内部逐条留痕）。
+   * 这里只做转发编排，不聚合结果、不允许——allow-all 连 RPC 面都不留。
+   */
+  ipcMain.handle("cerebro:inbox:deny-all", async (_e, conversationId: string) => {
+    const convId = String(conversationId ?? "").trim();
+    if (!convId) return { results: [] };
+    const target = runtimeForConversation(convId);
+    if (!target) {
+      /* 会话没起来：登记表里的卡已经是幽灵（宿主不在了卡必然死了），清掉。 */
+      approvalInbox.removeConversation(convId);
+      return { results: [] };
+    }
+    const results = await approvalInbox.denyAll(convId, async (_c, id) => {
+      const applied = (await target.call("resolveApproval", id, "deny")) ?? false;
+      return Boolean(applied);
+    });
+    return { results };
   });
 
   /**
