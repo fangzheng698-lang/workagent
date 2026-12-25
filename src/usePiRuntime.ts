@@ -404,6 +404,14 @@ export function usePiRuntime(opts: {
    * 结果一到就删，不比请求活得久。
    */
   const approvalMeta = useRef(new Map<string, { tool: string; target: string }>());
+  /**
+   * 写冲突黄条（P3/A5）：主进程广播的提示按审批 id 暂存。
+   *
+   * hint 广播与 approval-request 事件走不同通道，先后顺序不保证——
+   * 先到的 hint 存进 ref，approval-request 到达时合并；已在卡上的
+   * hint 直接 patch 进状态让卡立即补黄条。resolved 时随手清掉。
+   */
+  const approvalHintsRef = useRef(new Map<string, string>());
   /** 正在处理中的审批 id（防重复点击）。 */
   const [approvalBusy, setApprovalBusy] = useState<string | null>(null);
   /** 待确认的技能草案。没有事件就没有卡，不从本地猜测。 */
@@ -571,6 +579,16 @@ export function usePiRuntime(opts: {
     if (!settings) return;
     setDensityState(normalizeDensity(settings.ui?.density));
   }, [settings]);
+
+  /* ── 写冲突黄条（P3/A5）：主进程检测共持仓库后广播，这里合并进卡状态 ── */
+  useEffect(() => {
+    const b = bridge();
+    const off = b?.onApprovalHint?.(({ id, text }) => {
+      approvalHintsRef.current.set(id, text);
+      setApprovals((prev) => prev.map((a) => (a.id === id ? { ...a, hint: text } : a)));
+    });
+    return () => off?.();
+  }, []);
 
   useEffect(() => {
     const b = bridge();
@@ -865,11 +883,13 @@ export function usePiRuntime(opts: {
               ruleOrigin: e.ruleOrigin,
               scopeName: e.scopeName,
               scopeProposal: e.scopeProposal,
+              hint: approvalHintsRef.current.get(e.id),
             },
           ]);
           return;
 
         case "approval-resolved": {
+          approvalHintsRef.current.delete(e.id);
           setApprovals((prev) => prev.filter((a) => a.id !== e.id));
           const meta = approvalMeta.current.get(e.id);
           approvalMeta.current.delete(e.id);
@@ -1188,6 +1208,11 @@ export function usePiRuntime(opts: {
     tenantId?: string;
     conversationId?: string;
     projectId?: string;
+    /**
+     * 会话工作目录（P3/A6：/worktree 派生的新会话绑定 worktree 路径）。
+     * 只在**新建**会话时有意义；常规切换不传，主进程按会话目录解析。
+     */
+    cwd?: string;
   }): Promise<boolean | "view"> => {
     /*
      * 每次 start 都先清任务圆：目标会话的清单由主进程在「接回 parked
@@ -1927,6 +1952,17 @@ export function usePiRuntime(opts: {
     const b = bridge();
     if (!b) return { ok: false as const, error: "无桥接：仅在 Electron 窗口内可用" };
     return b.readFile(relPath);
+  }, []);
+
+  /**
+   * /worktree <分支>（P3/A6）：派生隔离工作区。返回路径后由调用方
+   * start({ conversationId, cwd: path }) 新建会话——这里是"加工作区"，
+   * 不切走当前会话；派生是加会话，不是迁移。
+   */
+  const createWorktree = useCallback(async (branch: string) => {
+    const b = bridge();
+    if (!b?.worktreeCreate) return { ok: false as const, error: "无桥接：仅在 Electron 窗口内可用" };
+    return b.worktreeCreate(branch);
   }, []);
 
   /** 会话目录文件树（`@` 补全与工作区页面共用，同一份真实数据）。 */
@@ -2688,6 +2724,7 @@ export function usePiRuntime(opts: {
     density, setDensity,
     copyText, regenerateTurn, branchFromTurn, resolveEntryId,
     switchConversation, newConversation, readFile, refresh, refreshList, hydrateHistory,
+    createWorktree,
     projects, createProject, updateProject, deleteProject, newProjectConversation,
     projectMemory, saveProjectMemory,
     filetree, skills, chooseFiles, savePastedImage, runShell, pushShellResult,

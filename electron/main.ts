@@ -138,6 +138,8 @@ import { type RuntimeLike, type RuntimeHost, setGovernanceEventSink } from "./ru
 import { ApprovalInboxRegistry } from "./approval-inbox.js";
 import { buildTaskSnapshot } from "./task-hub.js";
 import type { BackgroundTask } from "./core/agents/background-tasks.js";
+import { WorkspaceRegistry } from "./workspace-registry.js";
+import { createWorktree } from "./core/worktree.js";
 
 /**
  * 主进程侧持有的 runtime 形态（ADR-0017）：真实例活在宿主进程里，
@@ -235,6 +237,16 @@ let runtime: RuntimeHost | null = null;
 const approvalInbox = new ApprovalInboxRegistry();
 
 /**
+ * 写冲突注册表（设计方案 P3）：只缓存 cwd → 仓库根，**不存会话名册**。
+ * 冲突判定在审批事件到达时按当前存活会话实时算——会话死了自然不算，
+ * 不需要在 drop/reap/恢复每条路径上清理（幽灵提示比没有提示更糟）。
+ */
+const workspaceRegistry = new WorkspaceRegistry();
+
+/** 会写文件/执行命令的工具：写冲突提示只挂这些工具的审批卡（读路径不打扰）。 */
+const WRITE_CONFLICT_TOOLS = /^(bash|powershell|write|edit|patch|multiedit|apply_patch)$/i;
+
+/**
  * 治理观察口（多会话治理 P1/P2 的唯一登记点）。
  *
  * 宿主侧对治理事件不缓冲、proxy 侧绕过静音——停放会话的审批卡与
@@ -248,6 +260,34 @@ setGovernanceEventSink((key, e) => {
   }
   if (e.type === "bg-tasks-changed") {
     win?.webContents.send("tasks:updated");
+  }
+  /**
+   * 写冲突黄条（设计方案 P3 / A5）：写类工具的审批卡上提示
+   * 「该仓库正被别的会话使用」。
+   *
+   * **只提示不拦截**——并行写同一仓库是合法操作（用户可能就是想这样），
+   * 提示改不了任何审批语义，决策仍走 resolveApproval 单一路径。
+   * 检测挂在审批事件上（稀疏的人机决策点），不轮询、不挂读路径。
+   */
+  if (e.type === "approval-request" && WRITE_CONFLICT_TOOLS.test(e.tool ?? "")) {
+    const convId = key.split("::").pop() || key;
+    const rt = runtimeForConversation(convId);
+    const ws = rt?.workspace ?? "";
+    if (ws) {
+      const sessions = allConversationIds()
+        .map((id) => ({ convId: id, workspace: runtimeForConversation(id)?.workspace ?? "" }))
+        .filter((s) => s.workspace);
+      const conflict = workspaceRegistry.findConflict(convId, ws, sessions);
+      if (conflict) {
+        win?.webContents.send("approval:hint", {
+          convId,
+          id: e.id,
+          text:
+            `仓库 ${conflict.repoRoot} 正被会话 ${conflict.others.join("、")} 使用，` +
+            `并行写入可能互相卷提交或抢 index.lock。建议 /worktree <分支> 派生隔离（原会话不受影响）。`,
+        });
+      }
+    }
   }
 });
 
@@ -4220,6 +4260,33 @@ app.whenReady().then(async () => {
     const ok = ((await target.call("cancelBackgroundTask", taskId)) as boolean) ?? false;
     if (ok) win?.webContents.send("tasks:updated");
     return { ok };
+  });
+
+  /**
+   * /worktree <分支>：一条命令派生隔离工作区（设计方案 P3 / A6）。
+   *
+   * 只做两件事：`git worktree add .worktrees/<分支> -b <分支>`（复用
+   * worker 隔离的 createWorktree，参数化执行无 shell 拼接）+ 返回路径。
+   * **新建会话并绑定 cwd 由渲染层的 start({ cwd }) 完成**——这里是
+   * "加一个工作区"，不动任何现有会话（原会话不 park 不 kill）。
+   * 非会话外路径：产物固定落仓库内 .worktrees/，用户找得到也清得掉。
+   */
+  ipcMain.handle("cerebro:worktree:create", async (e, branch: string) => {
+    if (!isAppWindowSender(e)) return { ok: false as const, error: "调用来源不被信任" };
+    const name = String(branch ?? "").trim();
+    if (!name) return { ok: false as const, error: "用法：/worktree <分支名>" };
+    if (name.includes("..") || name.length > 100 || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(name)) {
+      return { ok: false as const, error: "分支名只允许字母、数字、. _ / -，且不以 - 或 . 开头" };
+    }
+    const ws = runtime?.workspace ?? "";
+    const repoRoot = workspaceRegistry.repoRootOf(ws);
+    if (!repoRoot) {
+      return { ok: false as const, error: "当前会话不在 git 仓库内，无法派生 worktree" };
+    }
+    const wtPath = path.join(repoRoot, ".worktrees", name);
+    const r = createWorktree({ name, branch: name, path: wtPath }, repoRoot);
+    if (!r.ok) return { ok: false as const, error: r.error ?? "创建 worktree 失败" };
+    return { ok: true as const, path: r.path, branch: name, repoRoot };
   });
 
   /**
