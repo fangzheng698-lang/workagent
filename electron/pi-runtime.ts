@@ -626,6 +626,14 @@ export type RuntimeEvent =
   | { type: "expert-grew"; expertId: string; expertName: string; skillName: string; file: string; ownedSkills: string[] }
   /** 会话内任务清单（模型通过 task_list 工具维护，UI 只渲染）。 */
   | { type: "task-list"; items: Array<{ id: string; text: string; status: "pending" | "doing" | "done" | "paused" }>; revision: number }
+  /**
+   * 后台任务状态变更（多会话治理 P2：任务面板的推送信号）。
+   *
+   * 必须在联合里显式声明，且属于治理事件（session-host 对它绕过停放
+   * 缓冲）——停放会话的任务跑完/失败，主进程的任务面板要实时知道。
+   * 事件本身不带数据：收到后拉一次快照（cerebro:tasks:snapshot）。
+   */
+  | { type: "bg-tasks-changed" }
   /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   /**
@@ -14592,8 +14600,11 @@ export class PiRuntime {
     if (this.bgTasks) return this.bgTasks;
     const ws = this.workspace;
     if (!ws) return null;
-    this.bgTasks = new BackgroundTaskManager(path.join(ws, ".cerebro", "tasks"), 5);
-    return this.bgTasks;
+    const mgr = new BackgroundTaskManager(path.join(ws, ".cerebro", "tasks"), 5);
+    /* 任务状态变更 → 治理事件（宿主侧绕过停放缓冲，主进程据此广播 tasks:updated）。 */
+    mgr.onUpdate(() => this.emit({ type: "bg-tasks-changed" }));
+    this.bgTasks = mgr;
+    return mgr;
   }
 
   startBackgroundTask(command: string): { ok: true; task: BackgroundTask } | { ok: false; error: string } {

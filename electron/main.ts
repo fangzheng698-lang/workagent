@@ -134,8 +134,10 @@ import {
 } from "./pi-runtime.js";
 import { bindBrowserShown, browserCapabilityProbe, initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
 import { spawnSessionHost } from "./session-spawn.js";
-import { type RuntimeLike, type RuntimeHost } from "./runtime-proxy.js";
+import { type RuntimeLike, type RuntimeHost, setGovernanceEventSink } from "./runtime-proxy.js";
 import { ApprovalInboxRegistry } from "./approval-inbox.js";
+import { buildTaskSnapshot } from "./task-hub.js";
+import type { BackgroundTask } from "./core/agents/background-tasks.js";
 
 /**
  * 主进程侧持有的 runtime 形态（ADR-0017）：真实例活在宿主进程里，
@@ -231,6 +233,23 @@ let runtime: RuntimeHost | null = null;
  * 移除靠 approval-resolved 事件流 + 会话拆除时的 removeConversation。
  */
 const approvalInbox = new ApprovalInboxRegistry();
+
+/**
+ * 治理观察口（多会话治理 P1/P2 的唯一登记点）。
+ *
+ * 宿主侧对治理事件不缓冲、proxy 侧绕过静音——停放会话的审批卡与
+ * 后台任务变更实时到达这里，渲染转发 sink 停不停都不影响。
+ * key 是宿主登记键（带项目前缀），approvalInbox.observe 内部归一化。
+ */
+setGovernanceEventSink((key, e) => {
+  approvalInbox.observe(key, e as Extract<RuntimeEvent, { type: "approval-request" | "approval-resolved" }>);
+  if (e.type === "approval-request" || e.type === "approval-resolved") {
+    win?.webContents.send("inbox:updated");
+  }
+  if (e.type === "bg-tasks-changed") {
+    win?.webContents.send("tasks:updated");
+  }
+});
 
 /**
  * 统一调用入口 —— 兼容「直连实例」与「进程代理」两种 runtime。
@@ -423,7 +442,7 @@ async function createRuntime(hostOpts: {
   const rt = proxy as unknown as RuntimeHost;
   sessionHosts.set(key, proxy);
   touchHost(rt);
-  attachProxyEventSinkTo(proxy, key, (e) => pushFrom(rt, e, key));
+  attachProxyEventSinkTo(proxy, (e) => pushFrom(rt, e, key));
 
   /**
    * init 是一次性握手，不能用长任务上限（12h）等它：宿主侧任何早期失败
@@ -531,20 +550,14 @@ async function drainHostRecovery(): Promise<void> {
 }
 
 /** proxy 的事件出口 → pushFrom。供 createRuntime / 事件转发层使用。 */
-function attachProxyEventSinkTo(proxy: RuntimeLike, key: string, fn: (e: RuntimeEvent) => void): void {
+function attachProxyEventSinkTo(proxy: RuntimeLike, fn: (e: RuntimeEvent) => void): void {
   /**
-   * 咽喉点统一过一遍收件箱登记：approval-request / approval-resolved
-   * 的登记/移除必须在 pushFrom 的可见性过滤之前——后台会话的事件
-   * 会被 `source !== runtime` 丢弃，收件箱正是要捞起这些。
+   * 这是渲染转发 sink：停放时会被 setEventSink(null) 停掉，属正常行为。
+   * 收件箱登记与任务变更推送**不在这里**——它们挂在治理观察口
+   * （setGovernanceEventSink）上，与渲染转发解耦：停放会话的审批卡
+   * 与后台任务变更恰恰发生在 sink 静音期间，观察口不能跟着断流。
    */
-  (proxy as unknown as { setEventSink(fn: (e: RuntimeEvent) => void): void }).setEventSink((e) => {
-    approvalInbox.observe(key, e as Extract<RuntimeEvent, { type: "approval-request" | "approval-resolved" }>);
-    fn(e);
-    /* 收件箱变更广播：渲染层据此刷新徽标与抽屉（不轮询）。 */
-    if (e.type === "approval-request" || e.type === "approval-resolved") {
-      win?.webContents.send("inbox:updated");
-    }
-  });
+  (proxy as unknown as { setEventSink(fn: (e: RuntimeEvent) => void): void }).setEventSink(fn);
 }
 
 /**
@@ -629,6 +642,20 @@ function parkRuntime(rt: RuntimeHost): void {
   touchHost(rt);
   /* 切走后再收，不在停放的同步路径上 await：判定要问宿主忙不忙。 */
   void reapIdleHosts();
+}
+
+/**
+ * 全部存活会话的侧栏 id（多会话治理 P2：任务面板的聚合范围）。
+ * 宿主登记表、停放表、当前正在看的三处取并集——停放会话的后台任务
+ * 正是要被面板捞起来的，只看当前 runtime 等于没做聚合。
+ */
+function allConversationIds(): string[] {
+  const ids = new Set<string>();
+  for (const key of sessionHosts.keys()) ids.add(key.split("::").pop() || key);
+  for (const key of parked.keys()) ids.add(key);
+  const cur = runtime ? parkKey(runtime) : "";
+  if (cur) ids.add(cur);
+  return [...ids];
 }
 
 /**
@@ -2630,7 +2657,7 @@ app.whenReady().then(async () => {
           && (!opts.projectId || viewingKey.startsWith(`${opts.projectId}::`))
           && (opts.projectId || !viewingKey.includes("::"))
         ) {
-          attachProxyEventSinkTo(current, viewingKey, (e: RuntimeEvent) => pushFrom(current, e, viewingKey));
+          attachProxyEventSinkTo(current, (e: RuntimeEvent) => pushFrom(current, e, viewingKey));
           linkPeers();
           void current.call("replayPendingApprovals");
           void current.call("replayTaskList");
@@ -2673,7 +2700,7 @@ app.whenReady().then(async () => {
             parkRuntime(current);
           }
           const parkedKey = registeredKeyFor(parkedHit) ?? parkedHit.conversationKey();
-          attachProxyEventSinkTo(parkedHit, parkedKey, (e: RuntimeEvent) => pushFrom(parkedHit, e, parkedKey));
+          attachProxyEventSinkTo(parkedHit, (e: RuntimeEvent) => pushFrom(parkedHit, e, parkedKey));
           runtime = parkedHit;
           linkPeers();
           void parkedHit.call("replayPendingApprovals");
@@ -3925,6 +3952,8 @@ app.whenReady().then(async () => {
       const r = await runtime?.call<{ ok: boolean; error?: string; task?: unknown }>("startBackgroundTask", command);
       if (!r) return { ok: false as const, error: "Pi Runtime 未启动" };
       if (!r.ok) return { ok: false as const, error: r.error };
+      /* 任务面板增量推送：启动也算状态变更（面板出现新行）。 */
+      win?.webContents.send("tasks:updated");
       return { ok: true as const, task: r.task };
     } catch (e) {
       return { ok: false as const, error: (e as Error).message };
@@ -3937,9 +3966,11 @@ app.whenReady().then(async () => {
     return onlyRunning ? all.filter((t: { status: string }) => t.status === "running") : all;
   });
 
-  ipcMain.handle("cerebro:bg-cancel", async (_e, id: string) => ({
-    ok: (await runtime?.call("cancelBackgroundTask", id)) ?? false,
-  }));
+  ipcMain.handle("cerebro:bg-cancel", async (_e, id: string) => {
+    const ok = ((await runtime?.call("cancelBackgroundTask", id)) as boolean) ?? false;
+    if (ok) win?.webContents.send("tasks:updated");
+    return { ok };
+  });
 
   /** 续跑被重启中断的任务（原命令 + 原目录，retriedOf 串链）。 */
   ipcMain.handle("cerebro:bg-retry", async (e, id: string) => {
@@ -3948,6 +3979,7 @@ app.whenReady().then(async () => {
       const r = await runtime?.call<{ ok: boolean; error?: string; task?: unknown }>("retryBackgroundTask", id);
       if (!r) return { ok: false as const, error: "Pi Runtime 未启动" };
       if (!r.ok) return { ok: false as const, error: r.error };
+      win?.webContents.send("tasks:updated");
       return { ok: true as const, task: r.task };
     } catch (err) {
       return { ok: false as const, error: (err as Error).message };
@@ -4135,6 +4167,59 @@ app.whenReady().then(async () => {
       return Boolean(applied);
     });
     return { results };
+  });
+
+  /* ─────────── 任务面板（多会话治理 P2） ─────────── */
+
+  /**
+   * 跨会话任务快照：全部存活会话（含停放）的后台任务 + 忙态 + 待决审批数。
+   *
+   * 推送（bg-tasks-changed → tasks:updated）只当"该刷新了"的信号，
+   * 状态本体永远从这里拉——推送不带数据，快照是唯一状态源。
+   * 单会话取数失败不毁整张快照：那条会话按空任务呈现（停放的宿主
+   * 可能正好在忙别的），面板宁可少一行也不能整页报错。
+   */
+  ipcMain.handle("cerebro:tasks:snapshot", async () => {
+    const waitingByConv = new Map<string, number>();
+    for (const e of approvalInbox.list()) {
+      waitingByConv.set(e.convId, (waitingByConv.get(e.convId) ?? 0) + 1);
+    }
+    const inputs = await Promise.all(
+      allConversationIds().map(async (convId) => {
+        const rt = runtimeForConversation(convId);
+        if (!rt) return null;
+        let tasks: BackgroundTask[] = [];
+        let busy = false;
+        try {
+          tasks = ((await rt.call("backgroundTasks")) as BackgroundTask[]) ?? [];
+        } catch { /* 该会话取不到就按空呈现 */ }
+        try {
+          busy = ((await rt.call("sessionBusy")) as boolean) ?? false;
+        } catch { /* 忙态取不到按空闲 */ }
+        return {
+          convId,
+          busy,
+          waitingApprovals: waitingByConv.get(convId) ?? 0,
+          tasks,
+        };
+      }),
+    );
+    return buildTaskSnapshot(inputs.filter((x): x is NonNullable<typeof x> => x != null));
+  });
+
+  /**
+   * 停止一个后台任务：按会话路由（任务可能属于停放中的会话），
+   * 复用现有 cancelBackgroundTask——不新造 kill 语义。
+   */
+  ipcMain.handle("cerebro:tasks:cancel", async (_e, conversationId: string, id: string) => {
+    const convId = String(conversationId ?? "").trim();
+    const taskId = String(id ?? "").trim();
+    if (!convId || !taskId) return { ok: false, error: "参数缺失" };
+    const target = runtimeForConversation(convId);
+    if (!target) return { ok: false, error: "会话不存在或已关闭" };
+    const ok = ((await target.call("cancelBackgroundTask", taskId)) as boolean) ?? false;
+    if (ok) win?.webContents.send("tasks:updated");
+    return { ok };
   });
 
   /**

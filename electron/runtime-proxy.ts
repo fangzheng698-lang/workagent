@@ -105,6 +105,24 @@ const CALL_TIMEOUT_MS = 12 * 60 * 60 * 1000; // 长任务上限，即一天内�
 
 const seatbeltClaimed = new Set<string>();
 const browserClaimed = new Set<string>();
+
+/**
+ * 治理事件观察口（多会话治理 P1/P2 的地基）。
+ *
+ * 收件箱登记与任务变更推送必须独立于渲染转发 sink：停放会话的
+ * render sink 会被 setEventSink(null) 停掉（省带宽、防重放污染），
+ * 但审批卡与后台任务恰恰发生在停放期间——观察口不能跟着断流。
+ * main.ts 注册一次，全部代理共享；key 是宿主登记键（带项目前缀）。
+ */
+type GovernanceSink = (key: string, e: RuntimeEvent) => void;
+let governanceSink: GovernanceSink | null = null;
+export function setGovernanceEventSink(fn: GovernanceSink | null): void {
+  governanceSink = fn;
+}
+
+/** 与 session-host.ts 的 GOVERNANCE_EVENT_TYPES 保持同一份清单。 */
+const GOVERNANCE_EVENT_TYPES = new Set(["approval-request", "approval-resolved", "bg-tasks-changed"]);
+
 /** 每条代理的回包序号从不同区间起，避免共享端口上 seq 撞车。 */
 let proxySeqBase = 1;
 function nextProxySeqBase(): number {
@@ -184,8 +202,15 @@ export function spawnRuntimeProxy(
         return;
       }
       case "event": {
+        const eventType = (msg.event as { type?: string } | null)?.type;
+        const isGovernance = eventType != null && GOVERNANCE_EVENT_TYPES.has(eventType);
+        /* 治理事件先进观察口：与渲染转发解耦，停放期间也要到达。
+         * 宿主侧对治理事件不缓冲，proxy 这里就是唯一的实时通路。 */
+        if (isGovernance) governanceSink?.(msg.id ?? id, msg.event);
         if (eventsMuted || !eventSink) {
-          mutedBuffer.push(msg.event);
+          /* 治理事件不进静音缓冲：观察已经发生，重放只会重复登记；
+           * 渲染层卡面由 replayPendingApprovals 重建，不靠事件重放。 */
+          if (!isGovernance) mutedBuffer.push(msg.event);
           return;
         }
         eventSink(msg.event);

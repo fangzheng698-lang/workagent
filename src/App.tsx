@@ -38,6 +38,7 @@ import { HistoryNav } from "./HistoryNav";
 import { buildTurnNav, historyNavVisible } from "./history-nav";
 import WorkspacePicker from "./WorkspacePicker";
 import InboxPanel, { type InboxEntry } from "./InboxPanel";
+import TasksPanel, { type TaskSnapshot } from "./TasksPanel";
 import ChatPage from "./pages/ChatPage";
 import ExpertsPage from "./pages/ExpertsPage";
 import SchedulesPage from "./pages/SchedulesPage";
@@ -192,6 +193,10 @@ export default function App() {
   const [inboxOpen, setInboxOpen] = useState(false);
   const [inboxEntries, setInboxEntries] = useState<InboxEntry[]>([]);
   const [inboxBusy, setInboxBusy] = useState<ReadonlySet<string>>(new Set());
+  /** 任务面板（设计方案 P2）：跨会话后台任务总览，快照是唯一状态源。 */
+  const [tasksOpen, setTasksOpen] = useState(false);
+  const [taskSnapshot, setTaskSnapshot] = useState<TaskSnapshot | null>(null);
+  const [tasksBusy, setTasksBusy] = useState<ReadonlySet<string>>(new Set());
   /** 右侧栏宽度。拖完写入本地，下次打开还是这个宽度。 */
   const [inspectorWidth, setInspectorWidth] = useState(() => readWidth("cortex:inspector-width", 640));
   /** 文件页里树和预览的分界。存的是树的宽度。 */
@@ -283,6 +288,27 @@ export default function App() {
       window.removeEventListener("focus", onFocus);
     };
   }, [refreshInbox]);
+
+  /* ── 任务面板（P2）：tasks:updated 广播驱动，不轮询；快照是唯一状态源 ── */
+  const refreshTasks = useCallback(async () => {
+    const b = window.cerebro;
+    if (!b?.tasksSnapshot) return;
+    try {
+      setTaskSnapshot(await b.tasksSnapshot());
+    } catch {
+      /* 快照取不到保持旧值：面板宁可略旧也不能闪没 */
+    }
+  }, []);
+  useEffect(() => {
+    void refreshTasks();
+    const off = window.cerebro?.onTasksUpdated?.(() => { void refreshTasks(); });
+    const onFocus = () => { if (document.visibilityState === "visible") void refreshTasks(); };
+    window.addEventListener("focus", onFocus);
+    return () => {
+      off?.();
+      window.removeEventListener("focus", onFocus);
+    };
+  }, [refreshTasks]);
   /**
    * 用户**主动**点了「对话」回首页 —— 此时即使 blocks 里还有内容，
    * 也不能被"有内容就进对话页"的不变式拽回去。
@@ -470,6 +496,20 @@ export default function App() {
     const projectId = conv ? projects.find((p) => conv.path.includes(`/${p.id}/`))?.id : undefined;
     if (projectId) void openProjectConversation(convId, projectId);
     else void switchConversation(convId);
+  };
+  /** 任务面板跳转与停止：与收件箱同一套指针语义，停止复用取消链路。 */
+  const tasksCancelOne = async (convId: string, id: string) => {
+    setTasksBusy((prev) => new Set(prev).add(id));
+    try {
+      await window.cerebro?.tasksCancel?.(convId, id);
+    } finally {
+      await refreshTasks();
+      setTasksBusy((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
+    }
   };
   const inboxDenyOne = async (convId: string, id: string) => {
     setInboxBusy((prev) => new Set(prev).add(id));
@@ -1590,6 +1630,21 @@ export default function App() {
             收件箱<span className="inbox-badge">{inboxEntries.length}</span>
           </button>
         )}
+        {/*
+          任务面板入口（P2）：有运行中任务才出现，角标是运行总数。
+          对齐 WorkBuddy 的「N 个后台任务运行中」——多会话并行时
+          不用逐个切回去看哪个跑完没有。
+        */}
+        {(taskSnapshot?.runningTotal ?? 0) > 0 && (
+          <button
+            className="icon-button inbox-toggle tasks-toggle"
+            style={{ right: inboxEntries.length > 0 ? 132 : 56 }}
+            title={`任务面板：${taskSnapshot?.runningTotal} 个后台任务运行中`}
+            onClick={() => { setTasksOpen(true); void refreshTasks(); }}
+          >
+            任务<span className="inbox-badge">{taskSnapshot?.runningTotal}</span>
+          </button>
+        )}
         <button
           className="icon-button inspector-toggle"
           title="执行面板"
@@ -1828,6 +1883,14 @@ export default function App() {
         onOpenConversation={openConvFromInbox}
         onDenyOne={inboxDenyOne}
         onDenyAll={inboxDenyAll}
+      />
+      <TasksPanel
+        open={tasksOpen}
+        snapshot={taskSnapshot}
+        busyIds={tasksBusy}
+        onClose={() => setTasksOpen(false)}
+        onOpenConversation={openConvFromInbox}
+        onCancel={(convId, id) => void tasksCancelOne(convId, id)}
       />
     </div>
   );

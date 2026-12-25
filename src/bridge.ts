@@ -1443,6 +1443,22 @@ export interface CerebroBridge {
   inboxDenyAll(convId: string): Promise<{ results: Array<{ id: string; ok: boolean }> }>;
   /** 订阅收件箱变更广播（不轮询），返回取消函数。 */
   onInboxUpdated(cb: () => void): () => void;
+  /** 任务面板快照（P2）：跨会话后台任务 + 会话忙态 + 待决审批数。推送只当信号，状态以快照为准。 */
+  tasksSnapshot(): Promise<{
+    rows: Array<{
+      convId: string; id: string; command: string;
+      status: "running" | "done" | "failed" | "cancelled" | "interrupted";
+      startedAt: number; endedAt: number | null; durationMs: number;
+      exitCode: number | null; error?: string; bytes: number; cwd: string;
+      retriedOf?: string; logFile: string; tail: string;
+    }>;
+    runningTotal: number;
+    sessions: Array<{ convId: string; busy: boolean; waitingApprovals: number; runningTasks: number }>;
+  }>;
+  /** 停止一个后台任务：按会话路由，复用现有 cancelBackgroundTask。 */
+  tasksCancel(convId: string, id: string): Promise<{ ok: boolean; error?: string }>;
+  /** 订阅任务变更广播（不轮询），返回取消函数。 */
+  onTasksUpdated(cb: () => void): () => void;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
   /** 测试环境才可用：走真实审批卡，等点击后再回判定。 */
   e2eGateAwait?(req: { tool: string; args: unknown }): Promise<{
