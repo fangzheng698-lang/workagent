@@ -391,6 +391,17 @@ contextBridge.exposeInMainWorld("cerebro", {
     ipcRenderer.on("inbox:updated", listener);
     return () => ipcRenderer.removeListener("inbox:updated", listener);
   },
+
+  /** 任务面板（设计方案 P2）：跨会话后台任务快照（含停放会话）。 */
+  tasksSnapshot: () => ipcRenderer.invoke("cerebro:tasks:snapshot"),
+  /** 停止一个后台任务：按会话路由，复用现有 cancelBackgroundTask。 */
+  tasksCancel: (convId: string, id: string) => ipcRenderer.invoke("cerebro:tasks:cancel", convId, id),
+  /** 订阅任务变更（bg-tasks-changed / 启停转发时主进程广播），返回取消函数。 */
+  onTasksUpdated: (cb: () => void) => {
+    const listener = () => cb();
+    ipcRenderer.on("tasks:updated", listener);
+    return () => ipcRenderer.removeListener("tasks:updated", listener);
+  },
   ...(IS_E2E ? {
     /** 测试环境才可用：弹出审批卡但不执行。带会话 id 时打到那条，不要求正在看。 */
     e2eHoldApproval: (command: string, conversationId?: string) => ipcRenderer.invoke("cerebro:e2e-hold-approval", command, conversationId),

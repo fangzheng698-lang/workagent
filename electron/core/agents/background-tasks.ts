@@ -64,6 +64,12 @@ const TAIL_LIMIT = 8 * 1024;
 export class BackgroundTaskManager {
   private readonly tasks = new Map<string, BackgroundTask>();
   private readonly children = new Map<string, ChildProcess>();
+  /**
+   * 任务状态变更订阅（多会话治理 P2：任务面板的增量推送源头）。
+   * 回调无参数——订阅方（pi-runtime）收到后发一条 bg-tasks-changed
+   * 事件，快照由主进程按需拉取；这里不搬数据，避免回调里拖大对象。
+   */
+  private readonly updateCbs = new Set<() => void>();
   private seq = 0;
 
   constructor(
@@ -147,6 +153,26 @@ export class BackgroundTaskManager {
     return [...this.tasks.values()].filter((t) => t.status === "running");
   }
 
+  /**
+   * 订阅任务状态变更（启动/结束/取消都会触发）。返回退订函数。
+   * 观察者异常绝不影响任务链路本身——面板收不到推送是体验问题，
+   * 任务跑一半被回调炸掉是事故。
+   */
+  onUpdate(cb: () => void): () => void {
+    this.updateCbs.add(cb);
+    return () => this.updateCbs.delete(cb);
+  }
+
+  private notify(): void {
+    for (const cb of this.updateCbs) {
+      try {
+        cb();
+      } catch {
+        /* 观察者异常不外溢 */
+      }
+    }
+  }
+
   /** 全部任务（UI 面板）。按启动时间倒序。 */
   all(): BackgroundTask[] {
     return [...this.tasks.values()].sort((a, b) => b.startedAt - a.startedAt);
@@ -204,6 +230,7 @@ export class BackgroundTaskManager {
     };
     this.tasks.set(id, task);
     this.persist();
+    this.notify();
 
     let child: ChildProcess;
     try {
@@ -256,6 +283,7 @@ export class BackgroundTaskManager {
       try { fs.closeSync(fd); } catch { /* 已关闭 */ }
       this.children.delete(id);
       this.persist();
+      this.notify();
     };
 
     child.on("error", (e) => finish("failed", null, `进程错误：${e.message}`));
@@ -297,6 +325,7 @@ export class BackgroundTaskManager {
     if (!child || !task || task.status !== "running") return false;
     task.status = "cancelled";
     task.endedAt = Date.now();
+    this.notify();
     try {
       child.kill("SIGTERM");
     } catch { /* 已退出 */ }

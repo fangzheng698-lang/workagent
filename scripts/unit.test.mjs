@@ -3616,3 +3616,90 @@ test("空会话：今天和昨天分开折叠", () => {
     assert.deepEqual(r.list().map((i) => i.convId), ["c2"]);
   });
 }
+
+/* ── P. 任务面板：buildTaskSnapshot 聚合 ──
+ *
+ * 快照是纯聚合（设计方案 §2.2）：多会话任务打上会话归属、running
+ * 优先、同会话去重（宿主登记表与停放表可能同时持有同一 runtime）。
+ * 面板只是视图（G4），聚合层不做任何裁决。
+ */
+{
+  const { buildTaskSnapshot } = await import("../dist-electron/task-hub.js");
+
+  const mkTask = (id, status, startedAt, extra = {}) => ({
+    id,
+    command: `cmd-${id}`,
+    status,
+    startedAt,
+    endedAt: status === "running" ? null : startedAt + 5000,
+    exitCode: status === "done" ? 0 : status === "running" ? null : 1,
+    logFile: `/tmp/${id}.log`,
+    tail: "",
+    bytes: 0,
+    cwd: "/tmp",
+    ...extra,
+  });
+
+  test("任务快照：多会话任务都打上会话归属（后台会话的任务正是要被捞起来的）", () => {
+    const snap = buildTaskSnapshot([
+      { convId: "c1", busy: true, waitingApprovals: 0, tasks: [mkTask("t1", "running", 1000)] },
+      { convId: "c2", busy: false, waitingApprovals: 1, tasks: [mkTask("t2", "done", 900)] },
+    ]);
+    assert.equal(snap.rows.length, 2);
+    assert.equal(snap.rows.find((r) => r.id === "t1").convId, "c1");
+    assert.equal(snap.rows.find((r) => r.id === "t2").convId, "c2");
+    assert.equal(snap.runningTotal, 1);
+  });
+
+  test("任务快照：running 优先，其余按启动时间倒序", () => {
+    const snap = buildTaskSnapshot([
+      { convId: "c1", busy: true, waitingApprovals: 0, tasks: [
+        mkTask("old-done", "done", 100),
+        mkTask("new-running", "running", 300),
+        mkTask("mid-done", "failed", 200),
+      ] },
+    ]);
+    assert.deepEqual(snap.rows.map((r) => r.id), ["new-running", "mid-done", "old-done"]);
+  });
+
+  test("任务快照：同会话去重（宿主登记表与停放表重复提交同一会话不双计）", () => {
+    const snap = buildTaskSnapshot([
+      { convId: "c1", busy: true, waitingApprovals: 0, tasks: [mkTask("t1", "running", 1000)] },
+      { convId: "c1", busy: false, waitingApprovals: 0, tasks: [mkTask("t1", "running", 1000)] },
+    ]);
+    assert.equal(snap.rows.length, 1, "同一会话的任务不得重复计入");
+    assert.equal(snap.sessions.length, 1);
+    assert.equal(snap.runningTotal, 1);
+  });
+
+  test("任务快照：durationMs —— running 用 now-startedAt，已结束用 endedAt-startedAt", () => {
+    const now = 10_000;
+    const snap = buildTaskSnapshot([
+      { convId: "c1", busy: true, waitingApprovals: 0, tasks: [
+        mkTask("r", "running", 8000),
+        mkTask("d", "done", 1000),
+      ] },
+    ], now);
+    assert.equal(snap.rows.find((r) => r.id === "r").durationMs, 2000);
+    assert.equal(snap.rows.find((r) => r.id === "d").durationMs, 5000);
+  });
+
+  test("任务快照：会话摘要带忙态/待决审批数/运行中任务数", () => {
+    const snap = buildTaskSnapshot([
+      { convId: "c1", busy: true, waitingApprovals: 2, tasks: [
+        mkTask("t1", "running", 1000),
+        mkTask("t2", "failed", 900),
+      ] },
+    ]);
+    assert.deepEqual(snap.sessions, [
+      { convId: "c1", busy: true, waitingApprovals: 2, runningTasks: 1 },
+    ]);
+  });
+
+  test("任务快照：空输入返回空快照不炸", () => {
+    const snap = buildTaskSnapshot([]);
+    assert.deepEqual(snap.rows, []);
+    assert.deepEqual(snap.sessions, []);
+    assert.equal(snap.runningTotal, 0);
+  });
+}

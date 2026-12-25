@@ -51,20 +51,21 @@ const check = (name, ok, why) => {
 {
   const mt = strip(readFileSync(join(root, "electron/main.ts"), "utf8"));
 
-  // 登记点：attachProxyEventSinkTo 是全部 sink 挂接的唯一咽喉（3 处调用点），
-  // 注册发生在 pushFrom 可见性过滤之前——后台会话的卡正是要被收件箱捞起来的
-  const sinkIdx = mt.indexOf("function attachProxyEventSinkTo(");
-  check("咽喉点 sink 函数存在且带登记键", sinkIdx > 0);
-  if (sinkIdx > 0) {
-    const seg = mt.slice(sinkIdx, sinkIdx + 700);
-    check("审批事件在咽喉点登记（后台会话过滤之前，后台卡正是要被捞起来的）",
+  // 登记点：治理观察口（setGovernanceEventSink）是唯一登记点——
+  // 它与渲染转发 sink 解耦，停放（setEventSink(null)）期间依然生效；
+  // 停放会话的审批卡正是收件箱要捞起来的
+  const govIdx = mt.indexOf("setGovernanceEventSink(");
+  check("治理观察口存在（登记与渲染转发解耦）", govIdx > 0);
+  if (govIdx > 0) {
+    const seg = mt.slice(govIdx, govIdx + 900);
+    check("审批事件在治理观察口登记（停放静音也不断流，后台卡正是要被捞起来的）",
       /approvalInbox\.observe/.test(seg) && /approval-request/.test(seg),
-      "attachProxyEventSinkTo 里找不到登记调用");
+      "setGovernanceEventSink 里找不到登记调用");
     check("resolved 事件同步移除登记（卡被处理后收件箱立刻清）",
       /approval-resolved/.test(seg));
   }
-  check("全部 sink 挂接都走咽喉点（3 处调用点，无绕过）",
-    (mt.match(/attachProxyEventSinkTo\(/g) ?? []).length === 4
+  check("全部 sink 挂接都走咽喉点（无绕过）",
+    /attachProxyEventSinkTo\(/.test(mt)
       && !/setEventSink\(\(e: RuntimeEvent\)/.test(mt),
     "存在直接 setEventSink 绕过登记的调用点");
 

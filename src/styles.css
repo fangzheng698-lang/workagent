@@ -6721,3 +6721,20 @@ body { min-width: 0; min-height: 560px; }
   margin-top: auto; padding: 10px 4px 2px;
   font-size: 11px; color: var(--text-muted); border-top: 1px solid var(--border-subtle);
 }
+
+/* ══════════════ 任务面板（多会话治理 P2） ══════════════ */
+/* 复用收件箱的抽屉骨架（inbox-panel/scrim/row）；这里只补任务特有部件。 */
+.tasks-toggle { border-color: #cfe3d8; color: var(--green-deep); }
+.tasks-status {
+  flex: none; font-size: 11px; padding: 2px 8px; border-radius: 8px;
+  background: var(--surface-subtle); color: var(--text-muted);
+}
+.tasks-status.st-running { background: var(--amber-soft, #f3dfb0); color: var(--amber-deep); }
+.tasks-status.st-done { background: var(--green-soft); color: var(--green-deep); }
+.tasks-status.st-failed { background: var(--red-soft); color: var(--red-deep); }
+.tasks-row .inbox-title { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.tasks-errors { padding: 2px 10px 8px; display: flex; flex-direction: column; gap: 4px; }
+.tasks-error {
+  font-size: 11px; color: var(--red-deep);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}

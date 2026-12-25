@@ -94,9 +94,25 @@ function post(msg: HostMessage): void {
   }
 }
 
+/**
+ * 治理事件类型：停放（sinkAttached=false）也必须实时送达主进程。
+ *
+ * 收件箱（approval-*）与任务面板（bg-tasks-changed）的观察口都在主进程，
+ * 若这类事件被缓冲，"人在 B 会话、A 弹审批卡"就退回成"切回去才能看到"
+ * ——多会话治理 P1/P2 的核心场景直接失效。渲染层的卡面重建不依赖事件
+ * 重放（replayPendingApprovals 兜底），所以绕过缓冲不会漏 UI 状态。
+ */
+const GOVERNANCE_EVENT_TYPES = new Set(["approval-request", "approval-resolved", "bg-tasks-changed"]);
+
 function emitFor(id: string, e: unknown): void {
   const live = sessions.get(id);
   if (!live) return;
+  const type = (e as { type?: string } | null)?.type;
+  if (type != null && GOVERNANCE_EVENT_TYPES.has(type)) {
+    /* 治理事件不缓冲：观察口在主进程，必须实时到达 */
+    post({ t: "event", id, event: e });
+    return;
+  }
   if (live.sinkAttached) {
     post({ t: "event", id, event: e });
   } else {
