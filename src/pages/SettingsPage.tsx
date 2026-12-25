@@ -1745,6 +1745,20 @@ export default function SettingsPage({
                   </div>
 
                   <h3 className="sub">沙箱安全</h3>
+                  <div className="setting-row" data-rule-anchor="parallel-write-isolation">
+                    <div>
+                      <b>并行写仓库强制隔离</b>
+                      <small>
+                        多开多条会话写同一个 git 仓库时，把写类操作（写文件、改历史的命令）
+                        的自动放行全部压掉、升级为人工确认——命中冲突的卡片带黄条说明。
+                        默认关闭：只提示不拦截；开启后 deny 规则仍恒赢。
+                      </small>
+                    </div>
+                    <button className={`switch ${sec.parallelWriteIsolation ? "on" : ""}`}
+                      onClick={() => void saveSec({ ...sec, parallelWriteIsolation: !sec.parallelWriteIsolation })}>
+                      {sec.parallelWriteIsolation ? <><Check size={12} /> 开</> : "关"}
+                    </button>
+                  </div>
                   <div className="setting-row">
                     <div>
                       <b>沙箱安全</b>

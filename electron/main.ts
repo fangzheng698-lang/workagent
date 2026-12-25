@@ -134,11 +134,11 @@ import {
 } from "./pi-runtime.js";
 import { bindBrowserShown, browserCapabilityProbe, initSharedBrowserHost, sharedBrowser, shutdownExternalBrowser } from "./pi-runtime.js";
 import { spawnSessionHost } from "./session-spawn.js";
-import { type RuntimeLike, type RuntimeHost, setGovernanceEventSink } from "./runtime-proxy.js";
+import { type RuntimeLike, type RuntimeHost, setGovernanceEventSink, setProxyConflictQueryHandler } from "./runtime-proxy.js";
 import { ApprovalInboxRegistry } from "./approval-inbox.js";
 import { buildTaskSnapshot } from "./task-hub.js";
 import type { BackgroundTask } from "./core/agents/background-tasks.js";
-import { WorkspaceRegistry } from "./workspace-registry.js";
+import { WorkspaceRegistry, type WriteConflict } from "./workspace-registry.js";
 import { createWorktree } from "./core/worktree.js";
 
 /**
@@ -247,6 +247,24 @@ const workspaceRegistry = new WorkspaceRegistry();
 const WRITE_CONFLICT_TOOLS = /^(bash|powershell|write|edit|patch|multiedit|apply_patch)$/i;
 
 /**
+ * 写冲突判定（提示与强制隔离共用同一份结论）。
+ *
+ * 输入会话 cwd → git 仓库根（WorkspaceRegistry 缓存）→ 与当前**存活**
+ * 会话的仓库根比对，排除自身。注册表不存会话名册：会话死了自然不算，
+ * 幽灵冲突结构性不存在。
+ */
+function computeWriteConflict(
+  convId: string,
+  ws: string,
+): WriteConflict | null {
+  if (!ws) return null;
+  const sessions = allConversationIds()
+    .map((id) => ({ convId: id, workspace: runtimeForConversation(id)?.workspace ?? "" }))
+    .filter((s) => s.workspace);
+  return workspaceRegistry.findConflict(convId, ws, sessions);
+}
+
+/**
  * 治理观察口（多会话治理 P1/P2 的唯一登记点）。
  *
  * 宿主侧对治理事件不缓冲、proxy 侧绕过静音——停放会话的审批卡与
@@ -273,22 +291,28 @@ setGovernanceEventSink((key, e) => {
     const convId = key.split("::").pop() || key;
     const rt = runtimeForConversation(convId);
     const ws = rt?.workspace ?? "";
-    if (ws) {
-      const sessions = allConversationIds()
-        .map((id) => ({ convId: id, workspace: runtimeForConversation(id)?.workspace ?? "" }))
-        .filter((s) => s.workspace);
-      const conflict = workspaceRegistry.findConflict(convId, ws, sessions);
-      if (conflict) {
-        win?.webContents.send("approval:hint", {
-          convId,
-          id: e.id,
-          text:
-            `仓库 ${conflict.repoRoot} 正被会话 ${conflict.others.join("、")} 使用，` +
-            `并行写入可能互相卷提交或抢 index.lock。建议 /worktree <分支> 派生隔离（原会话不受影响）。`,
-        });
-      }
+    const conflict = computeWriteConflict(convId, ws);
+    if (conflict) {
+      win?.webContents.send("approval:hint", {
+        convId,
+        id: e.id,
+        text:
+          `仓库 ${conflict.repoRoot} 正被会话 ${conflict.others.join("、")} 使用，` +
+          `并行写入可能互相卷提交或抢 index.lock。建议 /worktree <分支> 派生隔离（原会话不受影响）。`,
+      });
     }
   }
+});
+
+/**
+ * 强制隔离判定（conflict-query 回程 handler）：宿主写闸在升级为 ask
+ * 前问主进程「这个 cwd 的仓库是否与其他存活会话共持」。与提示共用
+ * computeWriteConflict——提示说冲突、闸说没冲突（或反之）都是语义分裂。
+ */
+setProxyConflictQueryHandler(async (convId, cwd) => {
+  const c = computeWriteConflict(convId, cwd);
+  /* 回包统一 ConflictAnswer 形态（conflict 显式布尔——宿主闸按它判定）。 */
+  return c ? { conflict: true, others: c.others, repoRoot: c.repoRoot } : null;
 });
 
 /**
@@ -2397,8 +2421,16 @@ app.whenReady().then(async () => {
     /* 账户在场时租户落点由账户决定，settings.tenantId 不得反写（ADR-0016 §2.1） */
     if (!activeAccount && patch.tenantId) identity.tenantId = patch.tenantId;
     if (patch.conversationId) identity.conversationId = patch.conversationId;
-    // 安全中心配置热更：保存即生效，不等重启（与 setTrust 同一条理）
-    if (patch.security && runtime) await runtime.call("setSecurityConfig", settings.security ?? patch.security);
+    // 安全中心配置热更：保存即生效，不等重启（与 setTrust 同一条理）。
+    // 必须推**全部**存活 runtime（含停放）——并行写隔离这类开关只热更
+    // 当前会话的话，B 会话仍按旧配置放行，开关就形同虚设。
+    if (patch.security) {
+      const secCfg = settings.security ?? patch.security;
+      for (const id of allConversationIds()) {
+        const rt = runtimeForConversation(id);
+        if (rt?.alive?.()) void rt.call("setSecurityConfig", secCfg).catch(() => { /* 停放/垂死的宿主跳过 */ });
+      }
+    }
     // 授权范围热更：改完范围/绑定即生效，不等重启（预算计数随之清零）
     if (patch.engagement !== undefined && runtime) await runtime.call("setEngagement", settings.engagement);
     // 技能飞轮热更（ADR-0013 P1）：开关/预算保存即生效，不等重启

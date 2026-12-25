@@ -259,6 +259,8 @@ import { buildMemorySearchTool } from "./plugins/enterprise/memory/memory-search
 import { BrowserHost, type BrowserToolContext } from "./core/browser/browser-host.js";
 import { buildBrowserTools } from "./core/browser/browser-tool-bridge.js";
 import { hostBrowserAvailable, requestHostBrowser } from "./host-seatbelt.js";
+import { querySharedRepo, type ConflictAnswer } from "./host-conflict.js";
+import { isWriteClassTool, looksLikeWriteCommand } from "./core/write-tools.js";
 import { ExternalBrowser } from "./core/browser/external-browser.js";
 import { buildExternalBrowserTools } from "./core/browser/external-browser-tools.js";
 import { buildDelegateParallelTool, buildDelegateTaskTool } from "./core/subagent/delegate-tool.js";
@@ -2361,6 +2363,33 @@ export class PiRuntime {
   setSecurityConfig(cfg: SecurityConfig): void {
     this.securityCfg = cfg;
     this.pushSnapshot();
+  }
+
+  /**
+   * 写冲突裁决器（强制隔离判定）。
+   *
+   * 直连实例由 main 注入本地闭包（判定需要的会话全集就在主进程）；
+   * 宿主实例由 session-host 在构造后绑定 conflict-query 回程。
+   * 没有注入时 querySharedRepo 返回 null（fail-open：不拦截，黄条
+   * 提示仍在主进程侧兜底）——闸本身绝不因为链路故障把写堵死。
+   */
+  private conflictResolver: ((cwd: string) => Promise<ConflictAnswer | null>) | null = null;
+
+  setConflictResolver(fn: ((cwd: string) => Promise<ConflictAnswer | null>) | null): void {
+    this.conflictResolver = fn;
+  }
+
+  private async queryWriteConflict(): Promise<ConflictAnswer | null> {
+    const ws = this.workspace;
+    if (!ws) return null;
+    if (this.conflictResolver) {
+      try {
+        return await this.conflictResolver(ws);
+      } catch {
+        return null;
+      }
+    }
+    return querySharedRepo(ws);
   }
 
   /**
@@ -4986,6 +5015,50 @@ export class PiRuntime {
          * `gateShell` 是最后一道否决（bash/powershell 的准入控制），
          * 它放行之后就不会再有拦截了，所以这里是"确定要执行"的最早点。
          */
+        /**
+         * ★ 并行写强制隔离——文件写闸（gateShell 只管 shell，文件写在这里）。
+         *
+         * 会话内路径在路径守卫是 pass/rewrite 直通的，不经任何审批；
+         * 开关开启 + 仓库共持时，这一类写也必须问一句（否则"强制隔离"
+         * 对最常用的 write/edit 完全不生效）。审批失败/拒绝的语义与
+         * gateShell 的 shell 闸一致：拒绝 = block，模型改道 worktree。
+         */
+        if (
+          this.securityCfg.parallelWriteIsolation &&
+          isWriteClassTool(event.toolName) &&
+          event.toolName !== "bash" &&
+          event.toolName !== "powershell"
+        ) {
+          const c = await this.queryWriteConflict();
+          if (c?.conflict) {
+            const isoId = event.toolCallId ?? `iso-${Date.now()}-${++this.toolSeq}`;
+            const reply = await this.requestApproval({
+              id: isoId,
+              tool: event.toolName,
+              command: requested || summarizeArgs(input),
+            });
+            this.emit({ type: "approval-resolved", id: isoId, allowed: reply === "allow" || reply === "always", scope: "once" });
+            if (reply !== "allow" && reply !== "always") {
+              this.turnAudit.pathBlocked++;
+              const why =
+                `并行写隔离：仓库 ${c.repoRoot} 正被会话 ${c.others.join("、")} 使用，` +
+                `本次 ${event.toolName} 写操作未获确认，未执行。\n` +
+                `建议 /worktree <分支> 派生隔离后再写（原会话不受影响）。`;
+              this.emit({ type: "path-blocked", tool: event.toolName, requested, reason: why });
+              this.appendTrace({
+                type: "blocked", tool: event.toolName, requested: requested || summarizeArgs(input),
+                blocked: true, reason: why.split("\n")[0],
+              });
+              this.pushSnapshot();
+              return { block: true, reason: why };
+            }
+            this.appendTrace({
+              type: "tool", tool: event.toolName, requested: requested || summarizeArgs(input),
+              ok: true, reason: "并行写隔离 · 用户已确认本次写",
+            });
+          }
+        }
+
         this.snapshotForTool(event.toolName, event.input as Record<string, unknown>);
 
         return applyDecision(decision, input);
@@ -5193,6 +5266,31 @@ export class PiRuntime {
       };
     }
     /**
+     * ★ 并行写强制隔离（多会话治理 P3 后行项，默认 off）。
+     *
+     * 开关开启 + 本会话仓库根与其他存活会话共持时，写类操作的**自动
+     * 放行**全部压掉（mandate / 规则 allow / 策略 allow / 沙箱免审批），
+     * 升级为人工审批卡。语义边界：
+     *   · deny 恒赢——deny 规则与策略 deny 在这里之前/之后照旧生效，
+     *     隔离是"多问一句"，不是"放行通道"；
+     *   · 读路径不打扰——shell 走 looksLikeWriteCommand 保守启发式，
+     *     文件写按工具名判定（`ls` 这类永远不该被隔离问）；
+     *   · 回程失败 fail-open——查不到冲突就放行，闸不堵写。
+     */
+    let isolationHold: ConflictAnswer | null = null;
+    if (this.securityCfg.parallelWriteIsolation && isWriteClassTool(tool)) {
+      const isShellTool = tool === "bash" || tool === "powershell";
+      const writeish = !isShellTool || looksLikeWriteCommand(summarizeArgs(input));
+      if (writeish) isolationHold = await this.queryWriteConflict();
+      if (isolationHold?.conflict) {
+        this.securityAudit({
+          ts: Date.now(), kind: "命令安全", action: "asked", tool,
+          detail: `${summarizeArgs(input).slice(0, 160)}｜并行写隔离：仓库 ${isolationHold.repoRoot} 与会话 ${isolationHold.others.join("、")} 共持，自动放行压掉升级为 ask`,
+        });
+      }
+    }
+
+    /**
      * ★ Mandate 复核 —— 「本会话总是允许」的结构化版本。
      *
      * 必须排在 deny 规则**之后**：批过 `git` 不等于能 `git push --force`，
@@ -5200,7 +5298,7 @@ export class PiRuntime {
      * 行为与加这个功能之前完全一致。
      */
     const mandateHit = this.matchMandate(tool, ruleValue);
-    if (mandateHit) {
+    if (mandateHit && !isolationHold?.conflict) {
       this.appendTrace({
         type: "tool", tool, requested: summarizeArgs(input) || "(无参数)",
         ok: true, reason: `命中会话授权 ${mandateHit}（mandate）`,
@@ -5208,7 +5306,7 @@ export class PiRuntime {
       return undefined;
     }
 
-    if (byRule && byRule.action === "allow") {
+    if (byRule && byRule.action === "allow" && !isolationHold?.conflict) {
       /**
        * 规则放行要留痕。decideGate 本来就 allow 的不必刷屏，但如果
        * 它是被规则从 approve 降下来的，事后必须能回答"凭什么没问我"。
@@ -5277,7 +5375,7 @@ export class PiRuntime {
      * 规则 1 报的就是这个）。用户下次切回"谨慎"档时，那条记录
      * 仍在放行 —— 策略看起来"没生效"。现在 allow 一律只此一次。
      */
-    if (hooked.action === "allow") {
+    if (hooked.action === "allow" && !isolationHold?.conflict) {
       this.policyAllowed.set(tool, (this.policyAllowed.get(tool) ?? 0) + 1);
       /**
        * 只有"策略从 approve 降到 allow"才值得留痕；decideGate 本来就
@@ -5292,7 +5390,7 @@ export class PiRuntime {
       return undefined;
     }
 
-    if (decision.action === "allow") {
+    if (decision.action === "allow" && !isolationHold?.conflict) {
       // 只读工具：静默放行，但破坏性工具被"会话内已授权"跳过时仍要留痕
       if (this.alwaysAllow.has(tool) && cls.capability === "destructive") {
         this.appendTrace({
@@ -5353,6 +5451,7 @@ export class PiRuntime {
      */
     if (
       (tool === "bash" || tool === "powershell") &&
+      !isolationHold?.conflict &&
       await this.sandboxRouteUsable()
     ) {
       this.securityAudit({

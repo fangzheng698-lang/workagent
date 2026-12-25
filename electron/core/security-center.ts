@@ -96,6 +96,13 @@ export interface SecurityConfig {
   batchDeleteThreshold: number;
   /** 未匹配文件规则的删除：ask / allow / deny。 */
   unmatchedDelete: UnmatchedDelete;
+  /**
+   * 并行写仓库强制隔离（多会话治理 P3 后行项，默认 off）。
+   * 开启后：本会话仓库根与其他存活会话共持时，写类操作的**自动放行**
+   * （mandate / 规则 allow / 策略 allow / 沙箱免审批）全部压掉，
+   * 升级为人工审批卡——deny 规则恒赢，不因本开关改变。
+   */
+  parallelWriteIsolation?: boolean;
   commandRules: SecurityRule[];
   fileRules: SecurityRule[];
   networkRules: SecurityRule[];
@@ -126,6 +133,7 @@ export const DEFAULT_SECURITY_CONFIG: SecurityConfig = {
   deleteProtection: true,
   batchDeleteThreshold: 50,
   unmatchedDelete: "ask",
+  parallelWriteIsolation: false,
   commandRules: [
     { id: "cmd-sudo", action: "deny", pattern: "sudo ", note: "不给模型提权" },
     { id: "cmd-rmrf-root", action: "deny", pattern: "rm -rf /", note: "根目录级联删除" },
