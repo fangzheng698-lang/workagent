@@ -540,6 +540,28 @@ export default function ChatPage({
         openRewind(action.scope);
         return;
       }
+      if (action.kind === "worktree") {
+        /**
+         * /worktree <分支>（P3/A6）：派生隔离工作区 + 新建会话绑定其 cwd。
+         * 派生是**加**会话：原会话不 park 不 kill，原地不动。
+         */
+        void (async () => {
+          if (rt.conn !== "ready") {
+            notify(rt.conn === "unavailable" ? "需在 Electron 窗口内运行" : `运行时未就绪：${rt.error || "启动中"}`);
+            return;
+          }
+          const r = await rt.createWorktree(action.branch);
+          if (!r.ok) {
+            notify(`派生失败：${r.error}`);
+            return;
+          }
+          const started = await rt.start({ conversationId: `task-${Date.now()}`, cwd: r.path });
+          notify(started === true
+            ? `已派生 worktree「${r.branch}」并切到新会话（${r.path}）；原会话未受影响`
+            : `worktree 已建于 ${r.path}，但新建会话未完成（${String(started)}）`);
+        })();
+        return;
+      }
       notify(`未知命令：/${name}`);
     },
   });
@@ -1246,6 +1268,29 @@ export default function ChatPage({
         setPrompt("");
         saveDraft(activeConvId, "");
         notify(resolveExpertSwitch(action.target));
+        return;
+      }
+      if (action.kind === "worktree") {
+        /**
+         * /worktree <分支>（P3/A6）：打字回车走**这条**路径
+         * （补全选中走 onCommand 那条，两处都必须接——rewind 的教训）。
+         * 派生是**加**会话：原会话不 park 不 kill，原地不动。
+         */
+        if (rt.conn !== "ready") {
+          notify(rt.conn === "unavailable" ? "需在 Electron 窗口内运行" : `运行时未就绪：${rt.error || "启动中"}`);
+          return;
+        }
+        setPrompt("");
+        saveDraft(activeConvId, "");
+        const r = await rt.createWorktree(action.branch);
+        if (!r.ok) {
+          notify(`派生失败：${r.error}`);
+          return;
+        }
+        const started = await rt.start({ conversationId: `task-${Date.now()}`, cwd: r.path });
+        notify(started === true
+          ? `已派生 worktree「${r.branch}」并切到新会话（${r.path}）；原会话未受影响`
+          : `worktree 已建于 ${r.path}，但新建会话未完成（${String(started)}）`);
         return;
       }
       if (action.kind === "compact" || action.kind === "undo" || action.kind === "thinking") {

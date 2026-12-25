@@ -6738,3 +6738,14 @@ body { min-width: 0; min-height: 560px; }
   font-size: 11px; color: var(--red-deep);
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+/* ══════════════ 写冲突黄条（多会话治理 P3） ══════════════ */
+/* 只提示不拦截：挂审批卡内，与沙箱隔离条同级、同视觉语言（amber 系）。 */
+.approval-hint {
+  display: flex; align-items: flex-start; gap: 6px;
+  padding: 6px 9px; margin-bottom: 8px;
+  border: 1px solid #f3dfb0; border-radius: 8px;
+  background: #fdf6e3; color: var(--amber-deep, #8a6d1a);
+  font-size: 12px; line-height: 1.5;
+}
+.approval-hint svg { flex: none; margin-top: 2px; }

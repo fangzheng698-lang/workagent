@@ -55,6 +55,12 @@ export interface ApprovalRequest {
    * 「允许一次 / 本次会话始终允许 / 拒绝」。
    */
   scopeProposal?: { scopeName: string; draft: string };
+  /**
+   * 主进程检测到的写冲突提示（多会话治理 P3 / A5）。
+   * 该命令要写的仓库正被其他存活会话使用。**只提示不拦截**：
+   * 黄条不改任何审批语义，决策仍走本卡的三个按钮。
+   */
+  hint?: string;
 }
 
 /** 审批没有时间上限：卡一直挂到用户在上面做决定，不显示倒计时。 */
@@ -150,6 +156,13 @@ export function ApprovalCard({
       </div>
 
       <div className="approval-cmd">
+        {/* 写冲突黄条（P3/A5）：只提示不拦截——决策仍是下面三个按钮。 */}
+        {req.hint ? (
+          <div className="approval-hint" role="note">
+            <AlertTriangle size={12} />
+            <span>{req.hint}</span>
+          </div>
+        ) : null}
         {isEngagement ? (
           <pre className="approval-scope-draft">{req.scopeProposal!.draft}</pre>
         ) : (

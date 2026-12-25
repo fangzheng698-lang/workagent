@@ -9,7 +9,7 @@
 export const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ThinkingLevelName = (typeof THINKING_LEVELS)[number];
 
-export const EXECUTABLE_SLASH = ["compact", "undo", "thinking", "rewind"] as const;
+export const EXECUTABLE_SLASH = ["compact", "undo", "thinking", "rewind", "worktree"] as const;
 
 export type SlashAction =
   | { kind: "send" }
@@ -22,6 +22,11 @@ export type SlashAction =
    * `/expert coding` 回到底座。渲染层按当前专家表解析名字。
    */
   | { kind: "expert"; target: string | null }
+  /**
+   * 派生 worktree 隔离工作区并新建会话（多会话治理 P3 / A6）。
+   * 分支名已过渲染层轻校验；严格校验与 git 执行都在主进程。
+   */
+  | { kind: "worktree"; branch: string }
   /**
    * 打开回退菜单（对齐 Claude Code 的 `/rewind`）。
    *
@@ -104,10 +109,20 @@ export function classifySlash(text: string, opts: SlashClassifyOpts = {}): Slash
      */
     return { kind: "expert", target: arg || null };
   }
+  if (name === "worktree") {
+    /**
+     * /worktree <分支> → 派生隔离工作区并新建会话（多会话治理 P3 / A6）。
+     * 缺参数给用法不静默；分支名严格校验在主进程（参数化 git，无注入面），
+     * 这里只拦空参数和明显带空格的输入，让用户早点看到错误。
+     */
+    if (!arg) return { kind: "reject", message: "用法：/worktree <分支名>。将在当前仓库的 .worktrees/ 下派生并新建会话。" };
+    if (/\s/.test(arg)) return { kind: "reject", message: "分支名不能含空格（子目录用 - 或 / 分隔）。" };
+    return { kind: "worktree", branch: arg };
+  }
   if (!arg && opts.skillNames?.includes(name)) return { kind: "send" };
   return {
     kind: "reject",
-    message: `不认识 /${name}。对话框只执行 /compact、/undo、/thinking 和 /rewind。`,
+    message: `不认识 /${name}。对话框只执行 /compact、/undo、/thinking、/rewind 和 /worktree。`,
   };
 }
 

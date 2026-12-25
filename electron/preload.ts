@@ -402,6 +402,19 @@ contextBridge.exposeInMainWorld("cerebro", {
     ipcRenderer.on("tasks:updated", listener);
     return () => ipcRenderer.removeListener("tasks:updated", listener);
   },
+
+  /** 写冲突黄条（P3）：主进程在写类审批事件上检测共持仓库后广播。 */
+  onApprovalHint: (cb: (hint: { convId: string; id: string; text: string }) => void) => {
+    const listener = (_e: unknown, hint: { convId: string; id: string; text: string }) => cb(hint);
+    ipcRenderer.on("approval:hint", listener);
+    return () => ipcRenderer.removeListener("approval:hint", listener);
+  },
+
+  /** /worktree <分支>：派生隔离工作区（返回路径，新会话绑定由渲染层 start 完成）。 */
+  worktreeCreate: (branch: string) =>
+    ipcRenderer.invoke("cerebro:worktree:create", branch) as Promise<
+      { ok: true; path: string; branch: string; repoRoot: string } | { ok: false; error: string }
+    >,
   ...(IS_E2E ? {
     /** 测试环境才可用：弹出审批卡但不执行。带会话 id 时打到那条，不要求正在看。 */
     e2eHoldApproval: (command: string, conversationId?: string) => ipcRenderer.invoke("cerebro:e2e-hold-approval", command, conversationId),

@@ -1459,6 +1459,12 @@ export interface CerebroBridge {
   tasksCancel(convId: string, id: string): Promise<{ ok: boolean; error?: string }>;
   /** 订阅任务变更广播（不轮询），返回取消函数。 */
   onTasksUpdated(cb: () => void): () => void;
+  /** 写冲突黄条（P3）：写类审批卡提示「仓库正被其他会话使用」。只提示不拦截。 */
+  onApprovalHint(cb: (hint: { convId: string; id: string; text: string }) => void): () => void;
+  /** /worktree <分支>：派生隔离工作区，返回路径（新会话绑定由 start({ cwd }) 完成）。 */
+  worktreeCreate(branch: string): Promise<
+    { ok: true; path: string; branch: string; repoRoot: string } | { ok: false; error: string }
+  >;
   e2eHoldApproval?(command: string): Promise<{ ok: boolean; id?: string; error?: string }>;
   /** 测试环境才可用：走真实审批卡，等点击后再回判定。 */
   e2eGateAwait?(req: { tool: string; args: unknown }): Promise<{

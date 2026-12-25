@@ -3703,3 +3703,88 @@ test("空会话：今天和昨天分开折叠", () => {
     assert.equal(snap.runningTotal, 0);
   });
 }
+
+/* ── Q. 写冲突检测：WorkspaceRegistry（P3/A5） ──
+ *
+ * 提示的正确性只有真实 git 才能证明：rev-parse 的仓库根、worktree 的
+ * 独立根、非 git 目录的负缓存——替身模拟不出这些语义。
+ */
+{
+  const { WorkspaceRegistry } = await import("../dist-electron/workspace-registry.js");
+  const { execFileSync } = await import("node:child_process");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+
+  /**
+   * fixture 惰性创建：node:test 的用例在**模块同步代码全部执行完**之后
+   * 才跑——在模块体里先建后删，用例跑起来时仓库已经没了（ENOENT）。
+   * 改成每个用例开头调 fixture()，首个调用建仓库，exit 时清理。
+   */
+  let FIXTURE = null;
+  const fixture = () => {
+    if (FIXTURE) return FIXTURE;
+    const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "ws-reg-test-"));
+    const repo = path.join(ROOT, "repo");
+    fs.mkdirSync(repo, { recursive: true });
+    const git = (args, cwd) => execFileSync("git", args, { cwd, encoding: "utf-8" });
+    git(["init", "-q"], repo);
+    git(["config", "user.email", "t@t.local"], repo);
+    git(["config", "user.name", "t"], repo);
+    fs.writeFileSync(path.join(repo, "a.txt"), "x\n");
+    git(["add", "."], repo);
+    git(["commit", "-qm", "init"], repo);
+    const nonGit = path.join(ROOT, "plain");
+    fs.mkdirSync(nonGit, { recursive: true });
+    process.on("exit", () => { try { fs.rmSync(ROOT, { recursive: true, force: true }); } catch { /* 已清 */ } });
+    FIXTURE = { ROOT, repo, git, nonGit };
+    return FIXTURE;
+  };
+
+  test("写冲突：仓库根用 git rev-parse 解析；非 git 目录返回 null（负缓存不重复 fork）", () => {
+    const { repo, nonGit } = fixture();
+    const reg = new WorkspaceRegistry();
+    assert.equal(reg.repoRootOf(repo), fs.realpathSync(repo));
+    assert.equal(reg.repoRootOf(nonGit), null);
+    assert.equal(reg.repoRootOf(nonGit), null, "第二次走负缓存，结果一致");
+    assert.equal(reg.repoRootOf(""), null, "空 cwd 不可判定");
+  });
+
+  test("写冲突：同仓库的两个会话互相命中，提示排除自身", () => {
+    const { repo } = fixture();
+    const reg = new WorkspaceRegistry();
+    const sessions = [
+      { convId: "c1", workspace: repo },
+      { convId: "c2", workspace: repo },
+    ];
+    const c1 = reg.findConflict("c1", repo, sessions);
+    assert.ok(c1, "同仓库另一会话存在时应命中");
+    assert.equal(c1.repoRoot, fs.realpathSync(repo));
+    assert.deepEqual(c1.others, ["c2"], "提示里只有别人，不含自己");
+    assert.equal(reg.findConflict("c1", repo, [sessions[0]]), null, "只有自己持有 → 无冲突");
+  });
+
+  test("写冲突：worktree 派生后是独立根，不再命中提示（A6 的出口）", () => {
+    const { repo, git } = fixture();
+    const wt = path.join(repo, ".worktrees", "fix-x");
+    git(["worktree", "add", "-q", "-b", "fix-x", wt], repo);
+    const reg = new WorkspaceRegistry();
+    const sessions = [
+      { convId: "c1", workspace: repo },
+      { convId: "c2", workspace: wt },
+    ];
+    assert.equal(reg.findConflict("c2", wt, sessions), null, "worktree 会话不与主仓库互指");
+    assert.equal(reg.findConflict("c1", repo, sessions), null);
+  });
+
+  test("写冲突：取不到 workspace 的会话跳过（不可判定 ≠ 冲突）", () => {
+    const { repo } = fixture();
+    const reg = new WorkspaceRegistry();
+    const sessions = [
+      { convId: "c1", workspace: repo },
+      { convId: "cDead", workspace: "" },
+    ];
+    assert.equal(reg.findConflict("c1", repo, sessions), null);
+  });
+
+}
