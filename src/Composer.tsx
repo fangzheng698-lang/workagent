@@ -301,6 +301,24 @@ export function usePrefixComposer(opts: {
       return false;
     }
     if (e.key === "Escape") { e.preventDefault(); setState(null); return true; }
+    /**
+     * `!` / `!!` 前缀：整行是 shell 命令，Enter 直接执行（`!!` 走后台）。
+     *
+     * ★ 必须放在 items 空判之前：`!` 前缀的候选列表恒为空数组
+     * （shell 命令没有补全），先判空就会 return false 漏到普通发送——
+     * 用户实测抓到过：`!! sleep 120` 被整句发给模型当代办执行。
+     */
+    if (state.prefix === "!" && e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      const bg = detectBackgroundShell(value);
+      const cmd = (bg.command || value.trim().replace(/^!+\s*/, "")).trim();
+      if (cmd) {
+        onRunShell(cmd, { background: bg.isBackground });
+        setValue("");
+        setState(null);
+      }
+      return true;
+    }
     if (items.length === 0) return false;
     if (e.key === "ArrowDown") { e.preventDefault(); setActive((i) => (i + 1) % items.length); return true; }
     if (e.key === "ArrowUp") { e.preventDefault(); setActive((i) => (i - 1 + items.length) % items.length); return true; }

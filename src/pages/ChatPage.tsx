@@ -63,7 +63,7 @@ import {
   type ModePolicyHold, type SessionPolicy,
 } from "../permission";
 import { useScrollFollower } from "../useScrollFollower";
-import { TOPOLOGY_META, modeMeta, type AgentTopology, type WorkMode } from "../modes";
+import { TOPOLOGY_META, modeMeta, detectBackgroundShell, type AgentTopology, type WorkMode } from "../modes";
 import { buildModeBlock, type AgentsOutcome } from "../mode-block";
 import { summarizeAgentCost, describeCost, wastefulHint } from "../agent-cost";
 import type { Runtime } from "../usePiRuntime";
@@ -1236,6 +1236,24 @@ export default function ChatPage({
     }
     const clean = text.trim();
     if (!clean && attachments.length === 0) return;
+
+    /**
+     * 行首 `!` / `!!` 先拦：整行是 shell 命令（`!!` 走后台），不进模型。
+     *
+     * 这条主要兜**发送按钮**路径——Enter 已由 Composer.onKeyDown 在弹层
+     * 分支里优先消费。不在这里补一刀的话，点纸飞机发 `!! sleep 120`
+     * 会整句发给模型，模型只能自己 nohup，绕开任务管理器（实测抓到）。
+     */
+    if (clean.startsWith("!") && attachments.length === 0) {
+      const bg = detectBackgroundShell(clean);
+      const cmd = (bg.command || clean.replace(/^!+\s*/, "")).trim();
+      if (cmd) {
+        setPrompt("");
+        saveDraft(activeConvId, "");
+        void runShell(cmd, { background: bg.isBackground });
+        return;
+      }
+    }
 
     /**
      * 行首 `/` 先分类，再决定发不发。
