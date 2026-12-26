@@ -1093,6 +1093,38 @@ export default function App() {
     );
   }
 
+  /**
+   * 治理入口按钮（P1 收件箱 / P2 任务面板）：有内容才出现。
+   *
+   * ★ 摆放位置走 slot 注入：会话页塞进 conv-tools 工具条（跟随布局），
+   *   其他页没有工具条，退回右上浮层（inbox-toggle 的绝对定位）。
+   *   此前两个按钮是硬编码 right 偏移的浮层，conv-tools 工具条
+   *   （会话树/任务/工作区，right:92 起向左铺）一出现就叠盖——
+   *   任务面板实测时「后台①」正好压住「工作区」（用户截图抓到）。
+   */
+  const govButtons = (
+    <>
+      {inboxEntries.length > 0 && (
+        <button
+          className="icon-button inbox-toggle"
+          title={`审批收件箱：${inboxEntries.length} 张卡等你处理`}
+          onClick={() => { setInboxOpen(true); void refreshInbox(); }}
+        >
+          收件箱<span className="inbox-badge">{inboxEntries.length}</span>
+        </button>
+      )}
+      {(taskSnapshot?.runningTotal ?? 0) > 0 && (
+        <button
+          className="icon-button inbox-toggle tasks-toggle"
+          title={`任务面板：${taskSnapshot?.runningTotal} 个后台任务运行中`}
+          onClick={() => { setTasksOpen(true); void refreshTasks(); }}
+        >
+          后台<span className="inbox-badge">{taskSnapshot?.runningTotal}</span>
+        </button>
+      )}
+    </>
+  );
+
   return (
     <div className={`app-shell ${compact ? "compact" : ""} ${inspectorExpanded ? "inspector-expanded" : ""}`}>
       {/* ══════ 左侧栏 ══════ */}
@@ -1618,33 +1650,11 @@ export default function App() {
           连接状态在页脚，模型在输入框右下角。
         */}
         {/*
-          审批收件箱入口（P1）：有挂起卡才出现，角标是总数。
-          与 confirm-banner 互补：横幅只指一条，收件箱聚合全部、可免切换拒绝。
+          治理入口（P1 收件箱 / P2 任务面板）：会话页经 toolbarExtra
+          注入 conv-tools 工具条（见 ChatPage）；其余页面没有工具条，
+          在这里退回右上浮层。
         */}
-        {inboxEntries.length > 0 && (
-          <button
-            className="icon-button inbox-toggle"
-            title={`审批收件箱：${inboxEntries.length} 张卡等你处理`}
-            onClick={() => { setInboxOpen(true); void refreshInbox(); }}
-          >
-            收件箱<span className="inbox-badge">{inboxEntries.length}</span>
-          </button>
-        )}
-        {/*
-          任务面板入口（P2）：有运行中任务才出现，角标是运行总数。
-          对齐 WorkBuddy 的「N 个后台任务运行中」——多会话并行时
-          不用逐个切回去看哪个跑完没有。
-        */}
-        {(taskSnapshot?.runningTotal ?? 0) > 0 && (
-          <button
-            className="icon-button inbox-toggle tasks-toggle"
-            style={{ right: inboxEntries.length > 0 ? 132 : 56 }}
-            title={`任务面板：${taskSnapshot?.runningTotal} 个后台任务运行中`}
-            onClick={() => { setTasksOpen(true); void refreshTasks(); }}
-          >
-            任务<span className="inbox-badge">{taskSnapshot?.runningTotal}</span>
-          </button>
-        )}
+        {page !== "新建任务" && govButtons}
         <button
           className="icon-button inspector-toggle"
           title="执行面板"
@@ -1671,6 +1681,7 @@ export default function App() {
             onOpenSettings={() => openSettings("模型")}
             onOpenConversation={(convId, projectId) => void openProjectConversation(convId, projectId)}
             onCreateProject={() => void createProject()}
+            toolbarExtra={govButtons}
           >
             {/*
               工作空间选择器（对齐 WorkBuddy「选择工作空间」）：
