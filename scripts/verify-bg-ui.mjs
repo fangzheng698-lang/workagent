@@ -302,6 +302,39 @@ check(
 }
 
 await app.close();
+
+/* ── 源码断言：`!`/`!!` 前缀的两条发送路径都必须拦截（用户实测回归） ──
+ *
+ * 事故：`!! sleep 120` 被 Enter 整句发给模型。根因——Composer 的
+ * `!` 执行分支挂在 `if (!state)` 里，而 recompute 对行首 `!` 必置
+ * state 非空，分支成死代码；Enter 落到弹层空 items → return false →
+ * 普通发送。发送按钮（send()）也只拦 `/` 不拦 `!`。
+ */
+{
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const root = join(fileURLToPath(import.meta.url), "..", "..");
+  const read = (p) => {
+    try { return readFileSync(join(root, p), "utf8"); } catch { return ""; }
+  };
+  const composer = read("src/Composer.tsx");
+  const chat = read("src/pages/ChatPage.tsx");
+  let f2 = 0;
+  const c = (name, ok) => { console.log(`${ok ? "✅" : "❌"} ${name}`); if (!ok) f2++; };
+
+  c("Composer：弹层分支里 `!` 前缀 Enter 先于空 items 判定执行",
+    /state\.prefix === "!" && e\.key === "Enter"[\s\S]{0,400}items\.length === 0/.test(composer));
+  c("Composer：`!` 执行用 detectBackgroundShell 判前后台",
+    /detectBackgroundShell\(value\)/.test(composer));
+  c("ChatPage：send() 拦截行首 `!`（发送按钮路径）",
+    /clean\.startsWith\("!"\)[\s\S]{0,200}detectBackgroundShell\(clean\)/.test(chat));
+  c("ChatPage：拦截后走 runShell 不进模型",
+    /detectBackgroundShell\(clean\)[\s\S]{0,300}runShell\(/.test(chat));
+  console.log(f2 === 0 ? "`!` 前缀拦截源码断言通过" : `${f2} 项失败`);
+  if (f2 > 0) process.exitCode = 1;
+}
+
 console.log("");
 console.log(fails === 0 ? "后台任务 UI 门禁通过" : `${fails} 项失败`);
 process.exit(fails === 0 ? 0 : 1);
