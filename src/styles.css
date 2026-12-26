@@ -1312,6 +1312,14 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
 .conv-tools button:hover { color: var(--text-body); border-color: var(--border-strong); }
 .conv-tools button.on { color: var(--brand-deep); border-color: var(--border-strong); background: var(--surface-subtle); }
 
+/* 治理入口（收件箱/后台任务）在工具条内：取消浮层定位，对齐兄弟按钮观感。 */
+.conv-tools .inbox-toggle {
+  position: static; box-shadow: none;
+  width: auto; height: 26px; padding: 0 8px;
+  border-radius: 7px; font-size: 11px; gap: 4px;
+}
+
+
 .conv-drawer {
   border: 1px solid #e2e9f4; border-radius: 11px; background: var(--surface-canvas);
   margin: 0 0 8px; max-height: 46vh; display: flex; flex-direction: column;

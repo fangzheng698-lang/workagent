@@ -123,7 +123,7 @@ const SUGGESTIONS = [
 ];
 
 export default function ChatPage({
-  rt, notify, isHome, onLeaveHome, onOpenSettings, children,
+  rt, notify, isHome, onLeaveHome, onOpenSettings, children, toolbarExtra,
   onOpenConversation, onCreateProject,
   traceViewConvId, onExitTraceView, onOpenFile,
 }: {
@@ -140,6 +140,12 @@ export default function ChatPage({
    * 项目的清单/切换逻辑已经集中在 App（侧栏分组同源），传进来避免两处各拉一份。
    */
   children?: React.ReactNode;
+  /**
+   * 顶栏工具条附加按钮（P1 收件箱 / P2 任务面板的治理入口）。
+   * App 注入、conv-tools 渲染——跟随工具条布局而不是硬编码 right
+   * 偏移的浮层，浮层会和会话树/任务/工作区叠盖（实测抓到）。
+   */
+  toolbarExtra?: React.ReactNode;
   /**
    * 工作区抽屉里的项目记忆用。回调在 App（和侧栏同源），
    * 面板自己读项目清单，这里不另拉一份。
@@ -2699,6 +2705,12 @@ export default function ChatPage({
           >
             <FolderOpen size={13} /> 工作区
           </button>
+          {/*
+            治理入口（收件箱 / 后台任务面板）：App 注入的 slot。
+            放工具条流里而不是浮层——浮层硬编码 right 偏移，会跟
+            这排按钮叠盖（P2 实测抓到）。
+          */}
+          {toolbarExtra}
         </div>
       )}
       {drawer && !searchOpen && (
