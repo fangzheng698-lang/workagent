@@ -14,7 +14,9 @@
   <img src="https://img.shields.io/badge/Electron-40.10.6-47848F?logo=electron" alt="Electron 40.10.6">
   <img src="https://img.shields.io/badge/React-18.3-61DAFB?logo=react" alt="React 18.3">
   <img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript" alt="TypeScript 5.7">
-  <img src="https://img.shields.io/badge/Pi%20SDK-1.9.1-blue" alt="Pi SDK 1.9.1">
+  <img src="https://img.shields.io/badge/Pi%20SDK-1.11.0-blue" alt="Pi SDK 1.11.0">
+  <img src="https://img.shields.io/badge/%E5%8D%95%E6%B5%8B-318%20pass-brightgreen" alt="单元测试 318 条通过">
+  <img src="https://img.shields.io/badge/%E9%AA%8C%E8%AF%81%E9%97%A8%E7%A6%81-271%20%E4%B8%AA-orange" alt="271 个验证门禁">
 </p>
 
 ---
@@ -67,7 +69,21 @@ Pi 的 `tool_call` hook 是**同步返回**的，无法 `await` 用户决定。�
 
 > 启发：上下文管理不是"压缩得越狠越好"，而是要有**收益度量**和**可追溯的清理**。
 
-### 5. 三条不可让渡的进程 / 构建边界
+### 5. 多会话治理：停放会话不能"眼不见为净"
+
+窗口里只显示当前会话，但**审批卡、后台任务、写冲突发生在看不见的停放会话里**。早期实现把治理观察口挂在渲染层事件槽上——切走会话 `setEventSink(null)` 一停，观察口跟着断流，"人在 B 会话、A 弹审批卡"这个核心场景直接失效。
+
+修复后的结构是**治理事件与渲染转发彻底解耦**：
+
+- 宿主侧：治理事件（approval-\* / bg-tasks-changed）绕过停放缓冲实时直发
+- 主进程侧：独立治理观察口统一登记（审批收件箱、任务面板、写冲突检测共用），渲染槽回归纯转发
+- 收件箱登记在可见性过滤**之前**——后台会话的卡正是要被捞起来的那批
+
+在此之上叠了三件套：**审批收件箱**（跨会话聚合待确认卡，只提供拒绝、决策仍走单一路径）、**任务面板**（全会话后台任务聚合，推送只当信号、快照是唯一状态源）、**写路径隔离**（检测共持仓库 → 黄条提示 → `/worktree` 一条命令派生 → 可选的强制隔离开关，默认关）。
+
+> 启发：治理数据的登记点必须在"可见性过滤"上游。**任何挂在视图层的能力，视图一收窄能力就跟着消失。**
+
+### 6. 三条不可让渡的进程 / 构建边界
 
 | 边界 | 为什么 |
 |---|---|
@@ -84,18 +100,24 @@ Pi 的 `tool_call` hook 是**同步返回**的，无法 `await` 用户决定。�
 ```mermaid
 flowchart LR
     subgraph R["Renderer · React"]
-        UI["对话 / 设置 / 安全中心<br/>只发 prompt · 收事件"]
+        UI["对话 / 收件箱 / 任务面板 / 安全中心<br/>只发 prompt · 收事件"]
     end
     subgraph M["主进程 · Node"]
         BR["window.cerebro 窄桥<br/>contextBridge"]
-        RT["PiRuntime<br/>createAgentSession"]
-        GATE["准入链<br/>路径守卫 · 命令语义 · 沙箱"]
+        GOV["治理层<br/>审批裁决 · 路径守卫 · 收件箱 · 任务聚合"]
+        PROXY["runtime-proxy<br/>会话代理"]
+    end
+    subgraph H["会话宿主 · utilityProcess"]
+        RT["多条 PiRuntime<br/>（一宿主多会话，ADR-0018）"]
     end
     subgraph S["Pi AgentSession · SDK"]
         LOOP["agent loop · 7 工具<br/>压缩 · 会话树"]
     end
-    UI -->|IPC| BR --> RT
-    RT <-->|tool_call 改写| GATE
+    UI -->|IPC| BR --> PROXY
+    BR <--> GOV
+    PROXY <-->|治理事件实时直发| GOV
+    PROXY --> RT
+    RT <-->|tool_call 改写| GOV
     RT <-->|SDK| LOOP
 ```
 
@@ -103,8 +125,9 @@ flowchart LR
 
 | 维度 | 已落地 |
 |---|---|
-| **安全** | 工作区隔离 · fail-closed 启动 · 真拒绝非假审批 · 命令语义判断 · 会话自治四档 · Docker/seatbelt 沙箱 · 域名级出网裁决 |
+| **安全** | 工作区隔离 · fail-closed 启动 · 真拒绝非假审批 · 命令语义判断 · 会话自治四档 · Docker/seatbelt 沙箱（macOS 默认开启）· 域名级出网裁决 |
 | **上下文 / 记忆** | 压缩阈值跟随窗口 · 压缩净收益度量 · 压缩后重读关键文件 · 记忆时间戳 · 过期事实逐条确认 · 注入字节预算 |
+| **多会话治理** | 跨会话审批收件箱 · 全会话任务面板 · 会话热切换优雅退役 · 写冲突提示 · `/worktree` 一条命令派生 · 并行写强制隔离开关（默认关） |
 | **多 Agent / 任务** | 多代理并行编排 · 后台任务持久化 · interrupted 一键续跑 · 会话树 fork · 技能域名治理 |
 | **对话体验** | 流式输出 · 执行中 steer · `/compact` · 编辑重发 · diff 视图 · 会话内搜索 · 回答队列 · 草稿持久化 |
 | **产品化** | 首次运行凭据向导 · 暗色模式三档 · 动效降级总闸 · 内容宽度可拖拽 |
@@ -178,7 +201,7 @@ env -u ELECTRON_RUN_AS_NODE \
 
 ## 验证与门禁
 
-项目有零测试框架的验证体系：每个能力点对应一个 `scripts/verify-*.mjs`，自己 `assert`，可单行复跑。
+项目有零测试框架的验证体系：**271 个 `scripts/verify-*.mjs`**（212 项登记进 gate），每项断言一个能力点，配合 318 条单元测试。可单行复跑：
 
 ```bash
 bash verify.sh type       # 三个 tsconfig 全过
@@ -216,9 +239,10 @@ Cortex 扩展已被 Pi 加载              4 个扩展
 
 ## 路线图
 
+- [x] 工具级审批真阻断：HIT 审批卡（允许一次 / 会话内授权 / 拒绝），主进程裁决、deny 结算挂起卡
+- [x] 多会话治理三阶段：审批收件箱 → 任务面板 → 写路径隔离（提示 / 派生 / 强制隔离开关）
 - [ ] bash 沙箱统一宿主：Docker gRPC 接入，统一容器挂载
 - [ ] 执行轨迹上报：把 tool 执行结果落到 `tool_executions`
-- [ ] 工具级审批异步 hook（目前仅 UI 预审批）
 - [ ] 国际化（i18n）、长对话虚拟化、数学公式渲染
 - [ ] Windows 平台支持
 
