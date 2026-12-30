@@ -1,5 +1,7 @@
 # Cortex
 
+[中文](README.md) | [English](README.en.md)
+
 <p align="center">
   <img src="docs/screenshot-cortex-home.png" alt="Cortex 主界面" width="760">
 </p>
