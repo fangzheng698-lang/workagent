@@ -3,7 +3,7 @@
 [English](README.en.md) | [中文](README.md)
 
 <p align="center">
-  <img src="docs/screenshot-cortex-home.png" alt="Cortex home" width="760">
+  <img src="docs/social-preview.png" alt="Cortex — local-first desktop AI agent" width="760">
 </p>
 
 <p align="center">
