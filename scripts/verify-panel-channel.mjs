@@ -240,7 +240,7 @@ check("bridge / preload 透传齐全", () => {
 const { parsePanelDataRequest, panelDataOk, panelDataError, PANEL_DATA_KINDS, PANEL_REQUEST_TIMEOUT_MS } = panelDataMod;
 
 check("★ 信封解析：合法 request 通过，kind 必须在白名单", () => {
-	assert.deepEqual(PANEL_DATA_KINDS, ["trajectory"], "T1 白名单恰为 trajectory，加类型必须改这里+main.ts 两处");
+	assert.deepEqual(PANEL_DATA_KINDS, ["trajectory", "export-training"], "白名单加类型必须改这里+main.ts 两处");
 	const ok = parsePanelDataRequest({ type: "request", requestId: "r1", payload: { kind: "trajectory" } });
 	assert.ok(ok && ok.kind === "trajectory" && ok.requestId === "r1");
 });
@@ -268,7 +268,11 @@ check("★ main.ts：panel:data handler 在位，复用 runtime 轨迹投影，�
 	const handler = mainCode.slice(at, mainCode.indexOf("ipcMain.handle", at + 20));
 	assert.match(handler, /parsePanelDataRequest/, "信封校验必须走 panel-data.ts 纯函数");
 	assert.match(handler, /runtime\?\.call\("trajectory"\)/, "数据源必须复用 runtime 只读投影");
-	assert.ok(!/readFileSync|readdir|path\.join\(/.test(handler), "handler 里不许出现文件读取/路径拼接——面板没有任意读权限");
+	// trajectory 分支（只读投影）不许自己读文件；export 分支合法写盘但路径固定
+	const trajAt = handler.indexOf('parsed.kind === "trajectory"');
+	const trajBlock = handler.slice(trajAt, handler.indexOf("parsed.kind === \"export-training\"", trajAt));
+	assert.ok(!/readFileSync|readdir|path\.join\(/.test(trajBlock), "trajectory 分支不许出现文件读取/路径拼接——数据只来自 runtime 只读投影");
+	assert.ok(!/args\.path|req\.path|args\.file/.test(handler), "路径不许由面板指定——导出落盘位置主进程说了算");
 });
 
 check("★ 渲染层：request 进白名单、转发校验 requestId、超时兜底在位", () => {
@@ -333,6 +337,63 @@ check("bridge / preload：onPanelEvent 订阅与退订在位", () => {
 	assert.match(bridgeSrc, /onPanelEvent\(cb: \(e: \{ name: string \}\) => void\): \(\) => void/);
 	assert.match(preloadCode, /ipcRenderer\.on\("panel:event"/);
 	assert.match(preloadCode, /removeListener\("panel:event"/, "必须返回退订函数");
+});
+/* ══════════ ⑦ 试点插件：训练数据导出面板 ══════════ */
+
+const pilotRoot = path.resolve("plugins/training-export");
+check("★ 试点插件 manifest 合法，装载出 workbench 面板（真实仓库目录）", () => {
+	assert.ok(fs.existsSync(path.join(pilotRoot, "plugin.json")), "plugins/training-export/plugin.json 不存在");
+	assert.ok(fs.existsSync(path.join(pilotRoot, "panel.html")), "panel.html 不存在");
+	const r = manifestMod.loadPlugin(pilotRoot);
+	assert.ok(r.ok, "试点插件应装载成功");
+	const panels = r.ok ? r.panels : [];
+	assert.equal(panels.length, 1);
+	assert.equal(panels[0].id, "workbench");
+});
+
+check("★ export-training 纯逻辑：format 白名单 / 空内容拒 / 2MB 上限", () => {
+	const mod = panelDataMod;
+	assert.equal(typeof mod.parseTrainingExportArgs, "function");
+	assert.ok(mod.parseTrainingExportArgs({ format: "sft-dpo-v1", content: "x" }).content === "x");
+	assert.ok("error" in mod.parseTrainingExportArgs({ format: "evil", content: "x" }), "白名单外 format 拒");
+	assert.ok("error" in mod.parseTrainingExportArgs({ format: "sft-dpo-v1", content: "" }), "空内容拒");
+	assert.ok("error" in mod.parseTrainingExportArgs({ format: "sft-dpo-v1", content: "x".repeat(2_000_001) }), "超上限拒");
+});
+
+check("★ 导出边界脱敏：明文凭据一律替换，真实正则验证", () => {
+	const { redactForExport } = panelDataMod;
+	/* 测试样例运行时拼接构造——源码里不落明文凭据字面量 */
+	const leak = ["sk-", "abc123XYZdef456"].join("") + " " +
+		["ghp_", "ABCDEFGHIJKLMNOPQRSTU"].join("") + " " +
+		["AKIA", "IOSFODNN7EXAMPLE"].join("") + " " +
+		"password=" + "hunter2222";
+	const r = redactForExport(leak);
+	assert.ok(r.redacted >= 4, `应替换至少 4 处，实际 ${r.redacted}`);
+	assert.ok(!r.content.includes("sk-abc123XYZdef456"), "API key 必须被替换");
+	assert.ok(!r.content.includes("ghp_ABCDEFGHIJKLMNOPQRSTU"), "GitHub token 必须被替换");
+	assert.ok(!r.content.includes("AKIAIOSFODNN7EXAMPLE"), "AWS key 必须被替换");
+	assert.ok(!r.content.includes("hunter2222"), "password 必须被替换");
+	const clean = redactForExport("正常轨迹内容 const x = compute(1); read src/main.ts");
+	assert.equal(clean.redacted, 0, "正常代码不许误伤");
+	assert.equal(clean.content, "正常轨迹内容 const x = compute(1); read src/main.ts");
+});
+
+check("★ 面板 JS：订阅信号拉数据 + 导出走主进程裁决 + 请求信封形态", () => {
+	const panelHtml = fs.readFileSync(path.join(pilotRoot, "panel.html"), "utf8");
+	assert.match(panelHtml, /type: "ready"/, "面板必须先发 ready");
+	assert.match(panelHtml, /"trajectory"/, "拉数据走 T1 trajectory");
+	assert.match(panelHtml, /"export-training"/, "导出走主进程裁决的 export-training");
+	assert.match(panelHtml, /trace-updated/, "订阅 T2 推送信号");
+	assert.match(panelHtml, /type: "request"/, "请求信封形态正确");
+});
+
+check("main.ts：export-training 分支固定路径 + 写盘前脱敏", () => {
+	const at = mainCode.indexOf('"export-training"');
+	assert.ok(at > 0, "main.ts 缺 export-training 分支");
+	const block = mainCode.slice(at, mainCode.indexOf("panelDataError(parsed.requestId, `未知的", at));
+	assert.match(block, /redactForExport/, "写盘前必须脱敏");
+	assert.match(block, /exports/, "落盘目录固定");
+	assert.ok(!/args\.path|req\.path/.test(block), "路径不许由面板指定");
 });
 
 /* ── 收尾 ── */

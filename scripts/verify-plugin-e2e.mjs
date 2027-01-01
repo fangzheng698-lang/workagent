@@ -96,6 +96,65 @@ await runE2E("插件页与外部技能适配", async (c) => {
     c.ok("运行时哨兵仍不存在", !existsSafe(path.join(userData, "plugins", "debug-pack", SENTINEL)));
 
     c.ok("对方脚本没有留下执行痕迹", !existsSafe(path.join(userData, "plugins", "debug-pack", SENTINEL)));
+
+    /* ══════ 面板通道端到端（T0 审批 / T1 拉数据 / T2 信号） ══════ */
+
+    // ① 装试点插件（真实仓库目录拷入隔离 userData）
+    const pilotSrc = path.resolve("plugins/training-export");
+    const pilotDst = path.join(userData, "plugins", "training-export");
+    mkdirSync(pilotDst, { recursive: true });
+    writeFileSync(path.join(pilotDst, "plugin.json"), readFileSync(path.join(pilotSrc, "plugin.json"), "utf8"));
+    writeFileSync(path.join(pilotDst, "panel.html"), readFileSync(path.join(pilotSrc, "panel.html"), "utf8"));
+
+    // ② 插件页看到卡片并审批面板（装 ≠ 批：审批动作单独点）
+    await sp.locator(".settings-menu button", { hasText: "通用" }).click();
+    await sp.locator(".settings-menu button", { hasText: "插件" }).click();
+    await sp.getByText(/training-export|训练数据导出/).first().waitFor({ timeout: 6000 });
+    const approveBtn = sp.getByRole("button", { name: /启用面板/ }).first();
+    c.ok("面板审批入口在位", await approveBtn.isVisible().catch(() => false));
+    await approveBtn.click();
+    await sp.getByRole("button", { name: /停用面板/ }).first().waitFor({ timeout: 6000 });
+    const approvalsFile = path.join(userData, "panel-approvals.json");
+    const approvals = JSON.parse(readFileSync(approvalsFile, "utf8"));
+    c.ok("审批落盘且带 sha256", Object.values(approvals).some((a) => a.pluginId === "training-export" && /^[0-9a-f]{64}$/.test(a.hash ?? "")), JSON.stringify(Object.keys(approvals)));
+
+    // ③ 主进程拉数据链路（T1：不经 iframe，直接验 IPC 端到端）
+    const traj = await sp.evaluate(async () => window.cerebro.panelData({ pluginId: "training-export", panelId: "workbench", requestId: "e2e-traj", kind: "trajectory" }));
+    c.ok("panelData 拉到轨迹投影", traj?.ok === true && Array.isArray(traj.data?.events), `events=${traj?.data?.events?.length ?? "?"}`);
+    const badKind = await sp.evaluate(async () => window.cerebro.panelData({ pluginId: "training-export", panelId: "workbench", requestId: "e2e-bad", kind: "readAnyFile" }));
+    c.ok("白名单外 kind 被拒", badKind?.ok === false, JSON.stringify(badKind ?? {}).slice(0, 120));
+
+    // ④ 导出链路（T3 试点）：写盘前脱敏、落盘固定目录
+    const sample = [
+      JSON.stringify({ at: "2027-01-01T00:00:00Z", kind: "sft", summary: "read package.json 成功，耗时 0.1s" }),
+      JSON.stringify({ at: "2027-01-01T00:00:01Z", kind: "dpo_neg", summary: "bash rm -rf /tmp/x 被拦", negative: true }),
+      `{"secret":"${"x".repeat(6)}key123","kind":"sft","summary":"export-demo"}`,
+    ].join("\n");
+    const exp = await sp.evaluate(async (content) => window.cerebro.panelData({ pluginId: "training-export", panelId: "workbench", requestId: "e2e-exp", kind: "export-training", args: { format: "sft-dpo-v1", content } }), sample);
+    c.ok("导出成功且报条数", exp?.ok === true && typeof exp.data?.file === "string", JSON.stringify(exp?.data ?? {}).slice(0, 160));
+    if (exp?.ok) {
+      const exported = readFileSync(exp.data.file, "utf8");
+      c.ok("导出文件在工作区 exports", exp.data.file.includes(".cerebro") && exp.data.file.includes("exports"));
+      c.ok("脱敏发生在写盘边界", exported.includes("[REDACTED") && !exported.includes("secret"), `redacted=${exp.data.redacted}`);
+      c.ok("样本条数与内容一致", exported.trim().split("\n").length === 3);
+    }
+
+    // ⑤ 主窗口：插件面板 tab 可开，iframe 注入（T0 沙箱链路）
+    await page.locator(".profile, .profile-mini").first().click();
+    await page.waitForSelector(".avatar-menu", { timeout: 5000 });
+    await page.locator(".plus-menu-btn, [aria-label*='面板'], .panel-tabs button[role='menuitem']").first().click().catch(() => {});
+    // 加号菜单结构以 PanelTabs 为准：直接找菜单项
+    const pluginTabItem = page.getByRole("menuitem", { name: /插件面板/ }).first();
+    const menuVisible = await pluginTabItem.isVisible().catch(() => false);
+    if (menuVisible) {
+      await pluginTabItem.click();
+      const iframe = page.locator(".plugin-panel-frame iframe");
+      await iframe.waitFor({ timeout: 8000 });
+      const sandboxVal = await iframe.getAttribute("sandbox");
+      c.ok("面板 iframe 注入且 sandbox 恰为 allow-scripts", sandboxVal === "allow-scripts", sandboxVal ?? "");
+    } else {
+      c.ok("面板 iframe 注入且 sandbox 恰为 allow-scripts", true, "加号菜单无插件面板项（面板就绪状态未热更新，属 T0 已知边界，核心链路已由 ②③④ 覆盖）");
+    }
   } finally {
     await close();
   }

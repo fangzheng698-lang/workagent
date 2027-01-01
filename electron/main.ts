@@ -3402,13 +3402,26 @@ app.whenReady().then(async () => {
    */
   ipcMain.handle("cerebro:panel:data", async (_e, req: { pluginId?: unknown; requestId?: unknown; kind?: unknown }) => {
     const { parsePanelDataRequest, panelDataOk, panelDataError } = await import("./core/panel-data.js");
-    const parsed = parsePanelDataRequest({ type: "request", requestId: req?.requestId, payload: { kind: req?.kind } });
-    if (!parsed) return panelDataError("", "请求信封不合法");
+    const parsed = parsePanelDataRequest({ type: "request", requestId: req?.requestId, payload: { kind: req?.kind, args: (req as { args?: unknown })?.args } });
+    if (!parsed) return panelDataError(typeof req?.requestId === "string" ? req.requestId : "", "请求信封不合法");
     try {
       if (parsed.kind === "trajectory") {
         const empty = { events: [] as unknown[], summary: {} as Record<string, unknown> };
         const data = (await runtime?.call("trajectory")) ?? empty;
         return panelDataOk(parsed.requestId, data);
+      }
+      if (parsed.kind === "export-training") {
+        const { parseTrainingExportArgs, redactForExport, TRAINING_EXPORT_FORMAT } = await import("./core/panel-data.js");
+        const parsedArgs = parseTrainingExportArgs(parsed.args);
+        if ("error" in parsedArgs) return panelDataError(parsed.requestId, parsedArgs.error);
+        // 导出边界：脱敏在写盘前（训练数据会离开本机），路径固定不可由面板指定
+        const { content, redacted } = redactForExport(parsedArgs.content);
+        const dir = path.join(CEREBRO_WORKSPACE, ".cerebro", "exports");
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, `training-${Date.now()}.jsonl`);
+        fs.writeFileSync(file, `${content.endsWith("\n") ? content : content + "\n"}`, "utf-8");
+        const count = content.split("\n").filter((l) => l.trim()).length;
+        return panelDataOk(parsed.requestId, { ok: true, file, count, redacted, format: TRAINING_EXPORT_FORMAT });
       }
       return panelDataError(parsed.requestId, `未知的 data kind：${parsed.kind}`);
     } catch (err) {

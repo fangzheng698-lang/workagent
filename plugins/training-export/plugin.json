@@ -1,0 +1,7 @@
+{
+	"id": "training-export",
+	"name": "训练数据导出",
+	"version": "0.1.0",
+	"description": "把会话轨迹整理成训练样本（SFT/DPO 视图），导出到工作区 .cerebro/exports/。",
+	"panels": [{ "id": "workbench", "title": "训练数据", "entry": "panel.html" }]
+}

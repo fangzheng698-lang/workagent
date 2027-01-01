@@ -1,0 +1,131 @@
+<!doctype html>
+<!--
+  训练数据导出面板 —— panel 三件套（T0 审批注入 / T1 数据拉取 / T2 信号推送）的端到端试点。
+
+  运行在 sandbox iframe（allow-scripts、无 same-origin）里：
+    · 拿不到宿主 DOM / localStorage / cookie
+    · 数据只能经 postMessage 白名单桥：request（拉）+ event（信号）
+    · 导出走主进程裁决的 export-training（路径固定、写盘前脱敏）
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>训练数据导出</title>
+<style>
+	:root { color-scheme: light dark; }
+	* { box-sizing: border-box; }
+	body { margin: 0; font: 13px/1.6 -apple-system, "PingFang SC", sans-serif; padding: 14px 16px; }
+	h1 { font-size: 15px; margin: 0 0 4px; }
+	.muted { opacity: .65; font-size: 12px; }
+	.row { display: flex; gap: 8px; align-items: center; margin: 12px 0; flex-wrap: wrap; }
+	button { font: inherit; padding: 5px 14px; border-radius: 8px; border: 1px solid rgba(127,127,127,.45); background: transparent; cursor: pointer; }
+	button:disabled { opacity: .5; cursor: default; }
+	#status { font-size: 12px; }
+	#events { border: 1px solid rgba(127,127,127,.3); border-radius: 10px; max-height: 260px; overflow: auto; }
+	.ev { padding: 6px 10px; border-bottom: 1px solid rgba(127,127,127,.18); display: flex; gap: 8px; align-items: baseline; }
+	.ev:last-child { border-bottom: none; }
+	.badge { flex: none; font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(127,127,127,.4); }
+	.badge.ok { color: #1a7f37; } .badge.fail { color: #cf222e; }
+	.ev small { opacity: .6; flex: none; }
+	.ev .req { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+	#out { margin-top: 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+	.empty { padding: 18px; text-align: center; opacity: .6; }
+	.counts b { font-size: 15px; }
+</style>
+</head>
+<body>
+	<h1>训练数据导出</h1>
+	<div class="muted" id="sub">连接主进程…</div>
+	<div class="row counts" id="counts" hidden>
+		<span>轨迹事件 <b id="c-total">0</b></span>
+		<span>SFT 样本 <b id="c-sft">0</b></span>
+		<span>DPO 负样本 <b id="c-dpo">0</b></span>
+	</div>
+	<div class="row">
+		<button id="refresh">刷新轨迹</button>
+		<button id="export" disabled>导出训练样本 (JSONL)</button>
+		<span id="status"></span>
+	</div>
+	<div id="events"><div class="empty">还没有轨迹数据。</div></div>
+	<div id="out"></div>
+<script>
+"use strict";
+/* ── 信封纪律：与宿主 render 侧的校验对齐，面板侧不依赖宿主实现 ── */
+var seq = 0;
+var pending = {};
+var PLUGIN = null, PANEL = null;
+
+function send(kind, args) {
+	var requestId = "p" + (++seq);
+	return new Promise(function (resolve, reject) {
+		pending[requestId] = { resolve: resolve, reject: reject };
+		var payload = { kind: kind };
+		if (args) payload.args = args;
+		window.parent.postMessage({ type: "request", requestId: requestId, payload: payload }, "*");
+		setTimeout(function () {
+			if (pending[requestId]) { delete pending[requestId]; reject(new Error("请求超时")); }
+		}, 8000);
+	});
+}
+window.addEventListener("message", function (e) {
+	if (e.source !== window.parent) return;
+	var d = e.data || {};
+	if (d.type === "init") { PLUGIN = d.payload.pluginId; PANEL = d.payload.panelId; document.getElementById("sub").textContent = "已连接主进程（" + PLUGIN + "）"; send("trajectory").then(render, function (err) { status("拉取失败：" + err.message); }); return; }
+	if (d.type === "event" && d.name === "trace-updated") { send("trajectory").then(render, function () {}); return; }
+	if (d.type === "response" && pending[d.requestId]) {
+		var p = pending[d.requestId]; delete pending[d.requestId];
+		d.ok ? p.resolve(d.data) : p.reject(new Error(d.error || "失败"));
+	}
+});
+window.parent.postMessage({ type: "ready" }, "*");
+
+function status(t) { document.getElementById("status").textContent = t || ""; }
+function esc(s) { var div = document.createElement("div"); div.textContent = String(s); return div.innerHTML; }
+
+var EVENTS = [], SUMMARY = {};
+function render(data) {
+	EVENTS = (data && data.events) || [];
+	SUMMARY = (data && data.summary) || {};
+	var tool = EVENTS.filter(function (ev) { return ev.type === "tool"; });
+	document.getElementById("c-total").textContent = EVENTS.length;
+	document.getElementById("c-sft").textContent = tool.filter(function (ev) { return ev.status === "ok" && ev.summary; }).length;
+	document.getElementById("c-dpo").textContent = tool.filter(function (ev) { return ev.status === "fail" || ev.status === "blocked"; }).length;
+	document.getElementById("counts").hidden = false;
+	var box = document.getElementById("events");
+	if (!EVENTS.length) { box.innerHTML = '<div class="empty">还没有轨迹数据。跑几个工具调用再来。</div>'; document.getElementById("export").disabled = true; return; }
+	box.innerHTML = tool.slice(-40).reverse().map(function (ev) {
+		var cls = ev.status === "ok" ? "ok" : "fail";
+		return '<div class="ev"><span class="badge ' + cls + '">' + esc(ev.status) + '</span><span class="req" title="' + esc(ev.summary || "") + '">' + esc(ev.summary || "") + '</span><small>' + esc(ev.at || "") + '</small></div>';
+	}).join("");
+	document.getElementById("export").disabled = false;
+	document.getElementById("out").textContent = "";
+	status("");
+}
+
+/* 样本整理：SFT = 成功执行（requested→result），DPO = 失败/被拦（负样本）。 */
+function buildSamples() {
+	var lines = [];
+	var tool = EVENTS.filter(function (ev) { return ev.type === "tool" && ev.summary; });
+	tool.forEach(function (ev) {
+		var rec = { at: ev.at, kind: ev.status === "ok" ? "sft" : "dpo_neg", summary: ev.summary };
+		if (ev.status !== "ok") rec.negative = true;
+		lines.push(JSON.stringify(rec));
+	});
+	return lines.join("\n");
+}
+
+document.getElementById("refresh").addEventListener("click", function () { status("拉取中…"); send("trajectory").then(render, function (err) { status("拉取失败：" + err.message); }); });
+document.getElementById("export").addEventListener("click", function () {
+	var content = buildSamples();
+	if (!content) { status("没有可导出的样本"); return; }
+	status("导出中…");
+	send("export-training", { format: "sft-dpo-v1", content: content })
+		.then(function (r) {
+			document.getElementById("out").textContent = "已导出 " + r.count + " 条样本（脱敏替换 " + r.redacted + " 处）：\n" + r.file;
+			status("");
+		})
+		.catch(function (err) { status("导出失败：" + err.message); });
+});
+</script>
+</body>
+</html>
