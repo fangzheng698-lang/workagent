@@ -515,6 +515,14 @@ export interface TraceRecord {
   reason?: string;
   message?: string;
   durationMs?: number;
+  /**
+   * 结果载荷（三元组的 result 一侧，供训练/重放）。由
+   * core/tool-end-trace.ts 的 traceResultPayload 判定：≤4000 字符全落，
+   * 超限截断并如实标 resultTruncated。空结果 / 未知形态不落。
+   */
+  result?: string;
+  resultChars?: number;
+  resultTruncated?: boolean;
   sessionId?: string;
   tenantId: string;
   conversationId: string;
@@ -3582,6 +3590,8 @@ export class PiRuntime {
           toolName: tool,
           // end 事件不带 args，取 start 时记下的摘要
           requested: (callId ? this.callArgs.get(callId) : "") ?? "",
+          // 结果载荷：raw 就是 SDK 原始结果，落不落、截不截由纯判定决定
+          result: raw,
         });
         if (trace) this.appendTrace(trace);
         const args = callId ? this.callArgs.get(callId) ?? "" : "";

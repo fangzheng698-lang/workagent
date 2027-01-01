@@ -53,7 +53,7 @@ execFileSync(
   [path.resolve("electron/core/tool-end-trace.ts"), "--bundle", "--format=esm", `--outfile=${out}`],
   { stdio: "pipe" },
 );
-const { SLOW_TOOL_MS, sdkDurationMs, toolEndTrace, slowToolSample } =
+const { SLOW_TOOL_MS, sdkDurationMs, toolEndTrace, slowToolSample, traceResultPayload, normalizeToolResult, MAX_TRACE_RESULT_CHARS } =
   await import(pathToFileURL(out).href);
 
 const piSrc = fs.readFileSync(path.resolve("electron/pi-runtime.ts"), "utf8");
@@ -216,6 +216,72 @@ check("策略模块导出三个纯函数供主进程与门禁共用", () => {
   assert.equal(typeof sdkDurationMs, "function");
   assert.equal(typeof toolEndTrace, "function");
   assert.equal(typeof slowToolSample, "function");
+});
+
+/* ══════════ ④ 结果载荷（训练/重放三元组的 result 一侧） ══════════ */
+
+check("★ 执行过 + 有结果 → 载荷全落（string 形态）", () => {
+  const row = toolEndTrace({ durationMs: 100, toolName: "bash", requested: "ls", result: "file1\nfile2" });
+  assert.equal(row.result, "file1\nfile2");
+  assert.equal(row.resultChars, 11);
+  assert.equal(row.resultTruncated, false, "未超限不许带截断标记");
+});
+
+check("★ SDK 对象形态 {content} / content 数组 / {stdout} 都能规范化", () => {
+  assert.equal(normalizeToolResult({ content: "abc" }), "abc");
+  assert.equal(normalizeToolResult({ content: [{ text: "a" }, { text: "b" }] }), "ab");
+  assert.equal(normalizeToolResult({ stdout: "out" }), "out");
+  const row = toolEndTrace({ durationMs: 50, toolName: "edit", result: { content: [{ text: "done" }] } });
+  assert.equal(row.result, "done");
+  assert.equal(row.resultChars, 4);
+});
+
+check("★ 超上限截断：result 是截断文本，resultChars 是截断前长度，标记如实", () => {
+  assert.equal(MAX_TRACE_RESULT_CHARS, 4000);
+  const long = "x".repeat(4001);
+  const p = traceResultPayload(long);
+  assert.equal(p.result.length, 4000);
+  assert.equal(p.resultChars, 4001, "长度必须是截断前的真实长度");
+  assert.equal(p.resultTruncated, true);
+  const row = toolEndTrace({ durationMs: 10, toolName: "read", requested: "big.log", result: long });
+  assert.equal(row.resultTruncated, true);
+  assert.equal(row.resultChars, 4001);
+});
+
+check("空结果 / 未知形态 → 不落载荷字段（记录保持纯元数据）", () => {
+  for (const raw of [undefined, null, "", 42, {}, { content: "" }, { unknown: true }]) {
+    const row = toolEndTrace({ durationMs: 10, toolName: "bash", result: raw });
+    assert.ok(row, "执行过就该落行");
+    assert.equal(row.result, undefined, `raw=${JSON.stringify(raw)} 不该落载荷`);
+    assert.equal(row.resultChars, undefined);
+    assert.equal(row.resultTruncated, undefined);
+  }
+  assert.equal(traceResultPayload(""), null);
+  assert.equal(traceResultPayload(null), null);
+});
+
+check("★ 失败执行也落结果文本（报错正文正是训练要的负样本信号）", () => {
+  const row = toolEndTrace({ durationMs: 80, isError: true, toolName: "bash", requested: "npm test", result: { stdout: "FAIL 3 tests" } });
+  assert.equal(row.ok, false);
+  assert.equal(row.result, "FAIL 3 tests");
+});
+
+check("★ 未执行（无 durationMs）即使带结果也不落行（审批等待不是工具输出）", () => {
+  const row = toolEndTrace({ durationMs: undefined, isError: true, toolName: "bash", result: "never ran" });
+  assert.equal(row, null);
+});
+
+check("主进程接线：raw 传入 toolEndTrace，TraceRecord 声明载荷字段", () => {
+  assert.match(piCode, /result: raw,/);
+  assert.match(piSrc, /result\?: string/);
+  assert.match(piSrc, /resultChars\?: number/);
+  assert.match(piSrc, /resultTruncated\?: boolean/);
+});
+
+check("载荷模块导出三个纯符号供门禁复用", () => {
+  assert.equal(typeof traceResultPayload, "function");
+  assert.equal(typeof normalizeToolResult, "function");
+  assert.equal(typeof MAX_TRACE_RESULT_CHARS, "number");
 });
 
 /* ── 收尾 ── */

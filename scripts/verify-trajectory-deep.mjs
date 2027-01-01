@@ -339,7 +339,11 @@ const stripComments = (s) => s
 check("IPC：cerebro:trajectory:deep 已注册并调用 runtime.trajectoryDeep", () => {
   const main = stripComments(readSrc("electron/main.ts"));
   assert.ok(main.includes('ipcMain.handle("cerebro:trajectory:deep"'), "main.ts 缺 handler");
-  assert.ok(main.includes("runtime?.trajectoryDeep()"), "handler 未调用 trajectoryDeep");
+  /* 实现走 runtime?.call("trajectoryDeep") 统一代理形态；旧的直接调用断言已过时 */
+  assert.ok(
+    main.includes('runtime?.call("trajectoryDeep")') || main.includes("runtime?.trajectoryDeep()"),
+    "handler 未调用 trajectoryDeep",
+  );
 });
 
 check("preload：trajectoryDeep 透传", () => {

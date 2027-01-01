@@ -50,7 +50,71 @@ export type ToolEndTrace = {
   durationMs: number;
   /** 只有慢的或失败的才写，避免 trace 变成噪音。 */
   reason?: string;
+  /**
+   * 结果载荷（训练/重放三元组的 result 一侧）。见 traceResultPayload()。
+   * 成功与失败都落 —— 失败的报错文本正是"这次为什么没成"的证据。
+   */
+  result?: string;
+  /** 规范化后的完整文本长度（截断前）。与 result 配对出现。 */
+  resultChars?: number;
+  /** true = 超过 MAX_TRACE_RESULT_CHARS 被截断，如实标注，不假装完整。 */
+  resultTruncated?: boolean;
 };
+
+/**
+ * 结果载荷上限（字符）。trace 是证据链不是全量日志：read 返回整个文件、
+ * bash 返回几万行输出的场景按上限截断，防止 trace.jsonl 膨胀。
+ * 截断必须带 resultTruncated 标记 —— 和 extractDiff 的 diffTruncated 同一纪律。
+ */
+export const MAX_TRACE_RESULT_CHARS = 4000;
+
+/**
+ * 把 SDK 的原始结果规范化为纯文本。
+ *
+ * 判据与 pi-runtime 的 summarizeResult 对齐（string / {content} /
+ * content 数组 / {stdout}），但**不截 400** —— 截断决策归
+ * traceResultPayload，按 MAX_TRACE_RESULT_CHARS 统一执行。
+ * 未知形态返回空串：宁可少记，不可记错。
+ */
+export function normalizeToolResult(raw: unknown): string {
+  if (typeof raw === "string") return raw;
+  if (raw && typeof raw === "object") {
+    const o = raw as Record<string, unknown>;
+    if (typeof o.content === "string") return o.content;
+    if (Array.isArray(o.content)) {
+      const text = o.content
+        .map((c) => (typeof c === "object" && c && "text" in c ? String((c as { text: unknown }).text) : ""))
+        .join("");
+      if (text) return text;
+    }
+    if (typeof o.stdout === "string") return o.stdout;
+  }
+  return "";
+}
+
+export type TraceResultPayload = {
+  result: string;
+  resultChars: number;
+  resultTruncated: boolean;
+};
+
+/**
+ * 一次工具调用的结果载荷。
+ *
+ * @returns null = 没有可落的结果文本（空结果 / 未知形态），记录保持纯元数据。
+ */
+export function traceResultPayload(raw: unknown): TraceResultPayload | null {
+  const text = normalizeToolResult(raw);
+  if (!text) return null;
+  if (text.length <= MAX_TRACE_RESULT_CHARS) {
+    return { result: text, resultChars: text.length, resultTruncated: false };
+  }
+  return {
+    result: text.slice(0, MAX_TRACE_RESULT_CHARS),
+    resultChars: text.length,
+    resultTruncated: true,
+  };
+}
 
 /**
  * 一次 `tool_execution_end` 该落什么 trace。
@@ -63,6 +127,8 @@ export function toolEndTrace(e: {
   isError?: boolean;
   toolName?: string;
   requested?: string;
+  /** SDK 的原始结果对象；落不落载荷由 traceResultPayload 判定。 */
+  result?: unknown;
 }): ToolEndTrace | null {
   const ms = sdkDurationMs(e.durationMs);
   if (ms === null) return null;
@@ -71,6 +137,7 @@ export function toolEndTrace(e: {
   const reason = slow || !ok
     ? `${ok ? "完成" : "失败"}，耗时 ${(ms / 1000).toFixed(1)}s`
     : undefined;
+  const payload = traceResultPayload(e.result);
   return {
     type: "tool",
     tool: e.toolName ?? "unknown",
@@ -78,6 +145,7 @@ export function toolEndTrace(e: {
     ok,
     durationMs: ms,
     ...(reason ? { reason } : {}),
+    ...(payload ? { result: payload.result, resultChars: payload.resultChars, resultTruncated: payload.resultTruncated } : {}),
   };
 }
 
