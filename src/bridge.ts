@@ -1237,6 +1237,12 @@ export interface CerebroBridge {
   memory(): Promise<MemoryInfo>;
   /** 已装插件的只读快照。空目录返回空数组，不是错误。 */
   pluginsList(): Promise<PluginStatusItem[]>;
+  /** 插件面板列表（含审批状态）。abs 只对 approved 状态返回。 */
+  panelsList(): Promise<PanelView[]>;
+  /** 审批一个插件面板（记录 entry 的 sha256，更新即失效）。 */
+  panelsApprove(pluginId: string, panelId: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** 撤销面板审批（幂等，未批过也返回成功）。 */
+  panelsRevoke(pluginId: string, panelId: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** 只改该插件的钩子开关。下次启动生效，不改钩子命令。 */
   setPluginHooks(id: string, enabled: boolean): Promise<{ ok: true; enabled: boolean; declared: number } | { ok: false; error: string }>;
   /** 记忆分域迁移：默认只出计划（dryRun），确认后才落盘。 */
@@ -1702,6 +1708,17 @@ export interface PluginStatusItem {
   mcp: Array<{ name: string; state: "deferred" }>;
   hooksDeclared: number;
   hooksEnabled: boolean;
+}
+
+/** 插件面板视图。state: unapproved（装了没批）/ approved（可注入）/ stale（有旧审批但文件变了）。 */
+export interface PanelView {
+  pluginId: string;
+  pluginName: string;
+  panelId: string;
+  title: string;
+  state: "unapproved" | "approved" | "stale";
+  /** 仅 approved 返回；其余状态不给加载地址。 */
+  abs: string | null;
 }
 
 export type AccountMutation =

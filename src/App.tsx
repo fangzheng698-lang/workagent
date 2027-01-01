@@ -16,6 +16,7 @@ import { FileViewer } from "./FileViewer";
 import { SessionFiles } from "./SessionFiles";
 import { PanelHome } from "./PanelHome";
 import { PanelTabs } from "./PanelTabs";
+import { PluginPanels } from "./PluginPanels";
 import { PanelTerminal } from "./PanelTerminal";
 import { ChangesPanel } from "./ChangesPanel";
 import { closeExtra, openExtra, type ExtraPanel, type PanelTab } from "./panel-tabs";
@@ -394,6 +395,25 @@ export default function App() {
     setInspectorOpen(true);
     setInspectorTab((cur) => (cur === "browser" ? cur : "preview"));
   }, [previewUrl, previewDismissed]);
+
+  /**
+   * 已审批插件面板的个数（>0 即「插件面板」标签可开）。
+   * 拉一次 + 插件审批操作后由设置页刷新同一份 —— 这里不做轮询。
+   */
+  const [pluginPanelCount, setPluginPanelCount] = useState(0);
+  const refreshPluginPanels = useCallback(() => {
+    const api = window.cerebro?.panelsList;
+    if (!api) return;
+    void api().then((list) => setPluginPanelCount(list.filter((p) => p.state === "approved").length));
+  }, []);
+  useEffect(() => {
+    refreshPluginPanels();
+    /* 审批/撤销发生在设置页；窗口聚焦时对齐一次，代价是一次 IPC */
+    const onFocus = () => refreshPluginPanels();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshPluginPanels]);
+  const pluginPanelsReady = pluginPanelCount > 0;
 
   const notify = (m: string) => {
     setToast(m);
@@ -915,7 +935,7 @@ export default function App() {
    * changedLines 由调用方从 diff 解析传入（+/- 行号）。
    */
   const revealExtra = (id: ExtraPanel) => {
-    const next = openExtra(openExtras, id, { previewReady: Boolean(previewUrl) });
+    const next = openExtra(openExtras, id, { previewReady: Boolean(previewUrl), pluginPanelsReady: pluginPanelsReady });
     if (next.error) {
       notify(next.error);
       return;
@@ -1735,11 +1755,13 @@ export default function App() {
               active={inspectorTab}
               openExtras={openExtras}
               previewReady={Boolean(previewUrl)}
+              pluginPanelsReady={pluginPanelsReady}
               extraLabel={(id) => {
                 if (id === "file") return (openFile?.path.split("/").pop() ?? "文件").slice(0, 18);
                 if (id === "preview") return "预览";
                 if (id === "browser") return "浏览器";
                 if (id === "terminal") return "终端";
+                if (id === "plugin") return "插件面板";
                 return "变更";
               }}
               onSelect={setInspectorTab}
@@ -1827,6 +1849,10 @@ export default function App() {
           ) : inspectorTab === "changes" ? (
             <div className="inspector-stage">
               <ChangesPanel active onOpenFile={openFileInPanel} />
+            </div>
+          ) : inspectorTab === "plugin" ? (
+            <div className="inspector-stage">
+              <PluginPanels />
             </div>
           ) : inspectorTab === "conv" ? (
             <ConvInfoPanel rt={rt} onOpenFile={openFileInPanel} />

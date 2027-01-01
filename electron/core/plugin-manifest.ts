@@ -30,6 +30,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as crypto from "node:crypto";
 import { inferSkillDomain, SKILL_DOMAIN_LABELS } from "./skill-domains.js";
 
 /** manifest 文件名。放插件目录根部，与 package.json 无关（不要求 npm 包）。 */
@@ -69,6 +70,15 @@ export interface ManifestHook {
 	timeoutMs?: number;
 }
 
+export interface ManifestPanel {
+	/** 插件内唯一。 */
+	id: string;
+	/** 侧边栏标签文案。 */
+	title: string;
+	/** 相对插件根的 HTML 入口（sandbox iframe 加载）。 */
+	entry: string;
+}
+
 export interface PluginManifest {
 	id: string;
 	name?: string;
@@ -80,11 +90,29 @@ export interface PluginManifest {
 	mcp?: Record<string, ManifestMcpServer>;
 	/** hooks 额外要求 manifest 顶层 enabled，见 loadPlugin 的返回。 */
 	hooks?: { enabled?: boolean; on?: ManifestHook[] };
+	/**
+	 * 面板通道：插件可以给用户界面加侧边栏页面。
+	 *
+	 * ⚠️ 装 ≠ 批。面板要出现在 UI，还必须过「逐版本审批」——见
+	 * core/panel-approvals.ts：审批记录 entry 的 sha256，文件一变
+	 * 状态即回 stale，面板从 UI 消失，需要重新审批。随时可撤销。
+	 */
+	panels?: ManifestPanel[];
 }
 
 export interface ManifestIssue {
-	rule: "id" | "skills" | "mcp" | "hooks" | "io";
+	rule: "id" | "skills" | "mcp" | "hooks" | "panels" | "io";
 	message: string;
+}
+
+/** loadPlugin 解析后的面板：entry 绝对路径 + 内容 sha256（审批判定依据）。 */
+export interface LoadedPanel {
+	id: string;
+	title: string;
+	/** 入口 HTML 绝对路径。只经「已审批」校验后交给 iframe 加载。 */
+	abs: string;
+	/** entry 文件内容的 sha256。文件一变就失效，这就是逐版本审批的判据。 */
+	hash: string;
 }
 
 export interface LoadedPlugin {
@@ -102,6 +130,8 @@ export interface LoadedPlugin {
 	/** 校验通过、随 manifest 启用的 hooks（manifest.hooks.enabled 为真才非空）。 */
 	hooksEnabled: boolean;
 	hooks: ManifestHook[];
+	/** 解析后的面板（entry 存在且 hash 已算）。出现 ≠ 已审批，审批状态在 panel-approvals。 */
+	panels: LoadedPanel[];
 }
 
 export interface PluginSkillRecord {
@@ -248,6 +278,41 @@ export function validateManifestShape(raw: unknown): { manifest?: PluginManifest
 		}
 	}
 
+	// panels：id 合法、title 必填、entry 必须是安全的相对 .html 路径（iframe 只吃 HTML）
+	if (m.panels !== undefined) {
+		if (!Array.isArray(m.panels)) {
+			issues.push({ rule: "panels", message: "panels 必须是数组" });
+		} else {
+			const seen = new Set<string>();
+			const panels: ManifestPanel[] = [];
+			for (const raw of m.panels) {
+				const p = (raw ?? {}) as Record<string, unknown>;
+				const pid = typeof p.id === "string" ? p.id.trim() : "";
+				const title = typeof p.title === "string" ? p.title.trim() : "";
+				const entry = typeof p.entry === "string" ? p.entry.trim() : "";
+				if (!ID_RE.test(pid)) {
+					issues.push({ rule: "panels", message: `面板 id 不合法：${pid || "(空)"}` });
+					continue;
+				}
+				if (seen.has(pid)) {
+					issues.push({ rule: "panels", message: `面板 id 重复：${pid}` });
+					continue;
+				}
+				if (!title) {
+					issues.push({ rule: "panels", message: `面板 ${pid} 缺 title` });
+					continue;
+				}
+				if (!entry || path.isAbsolute(entry) || entry.includes("..") || !entry.toLowerCase().endsWith(".html")) {
+					issues.push({ rule: "panels", message: `面板 ${pid} 的 entry 不合法（须为插件内的相对 .html 路径）：${entry}` });
+					continue;
+				}
+				seen.add(pid);
+				panels.push({ id: pid, title, entry });
+			}
+			if (panels.length) manifest.panels = panels;
+		}
+	}
+
 	return { manifest, issues };
 }
 
@@ -289,7 +354,20 @@ export function loadPlugin(root: string): PluginLoadResult {
 	const hooksEnabled = manifest.hooks?.enabled === true;
 	const hooks = hooksEnabled ? (manifest.hooks?.on ?? []) : [];
 
-	return { ok: true, id: manifest.id, root, manifest, skillDirs, skills, issues, hooksEnabled, hooks };
+	// 面板：entry 必须真实存在（hash 才有意义）。缺文件记 issue 跳过该项，
+	// 插件其余部分照常装载 —— 与 skills 的处理同一纪律。
+	const panels: LoadedPanel[] = [];
+	for (const ref of manifest.panels ?? []) {
+		const abs = path.resolve(root, ref.entry);
+		if (!fs.existsSync(abs)) {
+			issues.push({ rule: "panels", message: `面板 ${ref.id} 的 entry 文件不存在：${ref.entry}` });
+			continue;
+		}
+		const hash = crypto.createHash("sha256").update(fs.readFileSync(abs)).digest("hex");
+		panels.push({ id: ref.id, title: ref.title, abs, hash });
+	}
+
+	return { ok: true, id: manifest.id, root, manifest, skillDirs, skills, issues, hooksEnabled, hooks, panels };
 }
 
 function readDeclaredSkillName(skillMd: string): string {

@@ -1,0 +1,240 @@
+/**
+ * panel 通道门禁 —— 插件面板的声明、逐版本审批、注入隔离三条线全验。
+ *
+ * ## 守的三件事
+ *
+ * 1. **装 ≠ 批**：manifest 里声明 panels 只代表解析出来了；审批状态由
+ *    panel-approvals 判定（unapproved / approved / stale），判据是 entry
+ *    内容的 sha256 —— 插件一更新，旧审批自动作废（stale），必须重新批。
+ *    撤销随时可做。审批存储 fail-closed：审批文件坏了 = 全部未批，
+ *    绝不做"半页恢复"。
+ * 2. **注入隔离**：面板在 sandbox iframe（allow-scripts、无
+ *    allow-same-origin）里加载，postMessage 桥按白名单收发。断言渲染层
+ *    没有 allow-same-origin —— 这条防的是后来者"顺手"把 iframe 沙箱
+ *    放宽成同源。
+ * 3. **加载地址只给已审批的**：panels:list 对 unapproved/stale 返回
+ *    abs=null —— 未审批的面板连 URL 都拿不到，这是注入最后一道门。
+ *
+ * 运行：node scripts/verify-panel-channel.mjs
+ */
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+
+let fails = 0;
+const check = (label, fn) => {
+	try {
+		fn();
+		console.log(`✅ ${label}`);
+	} catch (e) {
+		console.log(`❌ ${label}\n   ${e.message}`);
+		fails++;
+	}
+};
+
+/* ── 转译真源码 ── */
+const esbuildBin = fs
+	.readdirSync(path.resolve("node_modules/@esbuild"))
+	.map((d) => path.resolve("node_modules/@esbuild", d, "bin/esbuild"))
+	.find((p) => fs.existsSync(p));
+if (!esbuildBin) {
+	console.log("❌ 找不到 esbuild 平台二进制");
+	process.exit(1);
+}
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-panel-channel-"));
+const transpile = (src, out) => {
+	const target = path.join(tmpDir, out);
+	execFileSync(esbuildBin, [path.resolve(src), "--bundle", "--format=esm", "--platform=node", `--outfile=${target}`], { stdio: "pipe" });
+	return pathToFileURL(target).href;
+};
+const manifestMod = await import(transpile("electron/core/plugin-manifest.ts", "plugin-manifest.mjs"));
+const approvalsMod = await import(transpile("electron/core/panel-approvals.ts", "panel-approvals.mjs"));
+
+const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
+const mainCode = stripComments(fs.readFileSync(path.resolve("electron/main.ts"), "utf8"));
+const renderSrc = fs.readFileSync(path.resolve("src/PluginPanels.tsx"), "utf8");
+const renderCode = stripComments(renderSrc);
+const tabsCode = stripComments(fs.readFileSync(path.resolve("src/panel-tabs.ts"), "utf8"));
+const settingsCode = stripComments(fs.readFileSync(path.resolve("src/pages/SettingsPage.tsx"), "utf8"));
+const preloadCode = stripComments(fs.readFileSync(path.resolve("electron/preload.ts"), "utf8"));
+const bridgeSrc = fs.readFileSync(path.resolve("src/bridge.ts"), "utf8");
+
+/* ══════════ ① manifest：panels 通道声明与校验 ══════════ */
+
+const fixture = fs.mkdtempSync(path.join(tmpDir, "plugin-"));
+const PLUGIN = {
+	id: "demo-panels",
+	name: "演示面板",
+	panels: [{ id: "workbench", title: "训练工作台", entry: "panel.html" }],
+};
+
+const writePlugin = (mutate) => {
+	fs.rmSync(fixture, { recursive: true, force: true });
+	fs.mkdirSync(fixture, { recursive: true });
+	const manifest = structuredClone(PLUGIN);
+	if (mutate) mutate(manifest);
+	fs.writeFileSync(path.join(fixture, "plugin.json"), JSON.stringify(manifest));
+	fs.writeFileSync(path.join(fixture, "panel.html"), "<!doctype html><html><body>panel</body></html>");
+	return () => fs.readFileSync(path.join(fixture, "panel.html"));
+};
+
+check("★ 合法 panels：解析出面板，entry hash 是 64 位 sha256", () => {
+	writePlugin();
+	const r = manifestMod.loadPlugin(fixture);
+	assert.ok(r.ok, "插件应装载成功");
+	const panels = r.ok ? r.panels : [];
+	assert.equal(panels.length, 1);
+	assert.equal(panels[0].id, "workbench");
+	assert.equal(panels[0].title, "训练工作台");
+	assert.match(panels[0].hash, /^[0-9a-f]{64}$/);
+});
+
+check("entry 缺文件 → 记 issue 跳过该项，插件其余照常装载", () => {
+	writePlugin();
+	fs.rmSync(path.join(fixture, "panel.html"));
+	const r = manifestMod.loadPlugin(fixture);
+	assert.ok(r.ok, "缺 entry 文件不该拖垮整个插件");
+	assert.equal((r.ok ? r.panels : []).length, 0);
+	assert.ok((r.ok ? r.issues : []).some((i) => i.rule === "panels" && /不存在/.test(i.message)));
+});
+
+for (const [label, mutate, frag] of [
+	["缺 title", (m) => { delete m.panels[0].title; }, /缺 title/],
+	["entry 绝对路径", (m) => { m.panels[0].entry = "/etc/passwd.html"; }, /entry 不合法/],
+	["entry 带 ..", (m) => { m.panels[0].entry = "../escape.html"; }, /entry 不合法/],
+	["entry 非 html", (m) => { m.panels[0].entry = "panel.js"; }, /entry 不合法/],
+	["面板 id 不合法", (m) => { m.panels[0].id = "Bad Id"; }, /id 不合法/],
+]) {
+	check(`manifest 校验拒绝：${label}`, () => {
+		writePlugin(mutate);
+		const r = manifestMod.loadPlugin(fixture);
+		const issues = r.ok ? r.issues : r.issues;
+		assert.ok(issues.some((i) => i.rule === "panels" && frag.test(i.message)), `期望命中 ${frag}，实际 ${JSON.stringify(issues)}`);
+	});
+}
+
+check("重复面板 id 只进一个", () => {
+	writePlugin((m) => m.panels.push({ id: "workbench", title: "重复", entry: "panel.html" }));
+	const r = manifestMod.loadPlugin(fixture);
+	assert.equal((r.ok ? r.panels : []).length, 1);
+	assert.ok((r.ok ? r.issues : []).some((i) => /面板 id 重复/.test(i.message)));
+});
+
+/* ══════════ ② 逐版本审批：三态判定 + fail-closed 存储 ══════════ */
+
+const home = fs.mkdtempSync(path.join(tmpDir, "home-"));
+const readFile = writePlugin();
+const loaded = manifestMod.loadPlugin(fixture);
+const panel = loaded.ok ? loaded.panels[0] : null;
+const { loadPanelApprovals, approvePanel, revokePanel, panelState, panelApprovalsPath } = approvalsMod;
+
+check("★ 初始 unapproved：没批的连状态都不该是可注入", () => {
+	assert.equal(panelState(panel.hash, loadPanelApprovals(home)[`${PLUGIN.id}/workbench`]), "unapproved");
+});
+
+check("★ 批准 → approved；记录的 hash 是批下那刻的文件指纹", () => {
+	approvePanel(home, { pluginId: PLUGIN.id, panelId: "workbench", hash: panel.hash });
+	const map = loadPanelApprovals(home);
+	assert.equal(panelState(panel.hash, map[`${PLUGIN.id}/workbench`]), "approved");
+	assert.match(map[`${PLUGIN.id}/workbench`].approvedAt, /^\d{4}-\d{2}-\d{2}T/);
+});
+
+check("★ 插件更新改了 entry → 旧审批作废（stale），更新不继承审批权", () => {
+	fs.writeFileSync(path.join(fixture, "panel.html"), "<!doctype html><html><body>UPDATED</body></html>");
+	const newHash = (manifestMod.loadPlugin(fixture).ok ? manifestMod.loadPlugin(fixture).panels[0] : null).hash;
+	assert.notEqual(newHash, panel.hash, "文件变了 hash 必须变");
+	assert.equal(panelState(newHash, loadPanelApprovals(home)[`${PLUGIN.id}/workbench`]), "stale");
+});
+
+check("★ 重新审批新版本 → 恢复 approved；撤销 → 回 unapproved（幂等）", () => {
+	const newHash = (manifestMod.loadPlugin(fixture).ok ? manifestMod.loadPlugin(fixture).panels[0] : null).hash;
+	approvePanel(home, { pluginId: PLUGIN.id, panelId: "workbench", hash: newHash });
+	assert.equal(panelState(newHash, loadPanelApprovals(home)[`${PLUGIN.id}/workbench`]), "approved");
+	assert.deepEqual(revokePanel(home, PLUGIN.id, "workbench"), { ok: true, existed: true });
+	assert.equal(panelState(newHash, loadPanelApprovals(home)[`${PLUGIN.id}/workbench`]), "unapproved");
+	assert.deepEqual(revokePanel(home, PLUGIN.id, "workbench"), { ok: true, existed: false }, "重复撤销幂等");
+});
+
+check("★ fail-closed：审批文件损坏 = 全部未批，绝不半页恢复", () => {
+	approvePanel(home, { pluginId: PLUGIN.id, panelId: "workbench", hash: panel.hash });
+	fs.writeFileSync(panelApprovalsPath(home), "{ 这不是 JSON");
+	assert.deepEqual(loadPanelApprovals(home), {}, "解析失败必须返回空表");
+	fs.writeFileSync(panelApprovalsPath(home), "[1,2,3]");
+	assert.deepEqual(loadPanelApprovals(home), {}, "数组形态也拒收");
+	assert.equal(panelState(panel.hash, loadPanelApprovals(home)[`${PLUGIN.id}/workbench`]), "unapproved");
+	/* 审批表里键与内容不一致的脏行也要滤掉 */
+	fs.writeFileSync(panelApprovalsPath(home), JSON.stringify({ "x/y": { pluginId: "a", panelId: "b", hash: "z" } }));
+	assert.deepEqual(loadPanelApprovals(home), {});
+});
+
+/* ══════════ ③ main.ts 接线：加载地址只给已审批的 ══════════ */
+
+check("★ 三个 IPC handler 注册（list / approve / revoke）", () => {
+	assert.match(mainCode, /ipcMain\.handle\("cerebro:panels:list"/);
+	assert.match(mainCode, /ipcMain\.handle\("cerebro:panels:approve"/);
+	assert.match(mainCode, /ipcMain\.handle\("cerebro:panels:revoke"/);
+});
+
+check("★ abs 只对 approved 返回，unapproved/stale 连 URL 都拿不到", () => {
+	const at = mainCode.indexOf('"cerebro:panels:list"');
+	const handler = mainCode.slice(at, mainCode.indexOf("ipcMain.handle", at + 20));
+	assert.match(handler, /state === "approved" \? panel\.abs : null/);
+});
+
+check("approve 前校验插件与面板存在（不存在的批不进去）", () => {
+	const at = mainCode.indexOf('"cerebro:panels:approve"');
+	const handler = mainCode.slice(at, mainCode.indexOf("ipcMain.handle", at + 20));
+	assert.match(handler, /插件或面板不存在/);
+	assert.match(handler, /panel\.hash/, "审批记录的必须是装载时算出的 hash，不是前端传的");
+});
+
+/* ══════════ ④ 渲染层：sandbox iframe + 白名单桥 ══════════ */
+
+check("★ iframe 沙箱只有 allow-scripts，绝无 allow-same-origin", () => {
+	const m = /sandbox="([^"]*)"/.exec(renderSrc);
+	assert.ok(m, "找不到 sandbox 属性");
+	assert.equal(m[1], "allow-scripts", `sandbox 白名单必须恰为 allow-scripts，实际 "${m[1]}"`);
+	assert.ok(!m[1].includes("allow-same-origin"), "same-origin 一放，file:// 同源等于放弃隔离");
+});
+
+check("★ postMessage 桥按白名单收发，且校验消息来源是自己的 iframe", () => {
+	assert.match(renderSrc, /PANEL_MESSAGE_TYPES = new Set\(/);
+	assert.match(renderSrc, /e\.source !== iframeRef\.current\?\.contentWindow/, "来源不是自己的 iframe 消息必须丢弃");
+	const setAt = renderSrc.indexOf("PANEL_MESSAGE_TYPES");
+	const setBlock = renderSrc.slice(setAt, renderSrc.indexOf("}", setAt) + 1);
+	assert.match(setBlock, /"ready"/);
+});
+
+check("★ 无已审批面板时不渲染任何 iframe（空态拒绝）", () => {
+	const emptyAt = renderSrc.indexOf("!approved.length");
+	assert.ok(emptyAt > 0, "找不到空态分支");
+	const emptyBlock = renderSrc.slice(emptyAt, renderSrc.indexOf("const active", emptyAt));
+	assert.ok(!/<iframe/.test(emptyBlock), "空态分支里不允许出现 iframe");
+});
+
+check("panel-tabs：plugin 标签存在，且无面板时 openExtra 拒绝", () => {
+	assert.match(tabsCode, /"plugin"/);
+	assert.match(tabsCode, /pluginPanelsReady/);
+	assert.match(tabsCode, /还没有已启用的插件面板/);
+});
+
+check("设置页：面板审批/撤销入口在位", () => {
+	assert.match(settingsCode, /panelsApprove|panelsRevoke/);
+	assert.match(settingsCode, /启用面板|停用面板/);
+});
+
+check("bridge / preload 透传齐全", () => {
+	assert.match(bridgeSrc, /panelsList\(\): Promise<PanelView\[\]>/);
+	assert.match(bridgeSrc, /interface PanelView/, "PanelView 类型必须在 bridge 导出（设置页与面板容器共用）");
+	assert.match(preloadCode, /cerebro:panels:list/);
+	assert.match(preloadCode, /cerebro:panels:approve/);
+	assert.match(preloadCode, /cerebro:panels:revoke/);
+});
+
+/* ── 收尾 ── */
+fs.rmSync(tmpDir, { recursive: true, force: true });
+console.log(fails === 0 ? "\n全部通过" : `\n${fails} 项失败`);
+process.exit(fails === 0 ? 0 : 1);

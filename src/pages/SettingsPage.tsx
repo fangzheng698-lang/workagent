@@ -11,7 +11,7 @@ import {
   type ThemeMode,
 } from "../theme";
 import type {
-  AccountSummary, EgressRouteView, PluginStatusItem, ProactiveCompactInfo, SecurityRuleView,
+  AccountSummary, EgressRouteView, PanelView, PluginStatusItem, ProactiveCompactInfo, SecurityRuleView,
 } from "../bridge";
 
 /**
@@ -47,6 +47,7 @@ const SHORTCUTS: { keys: string; desc: string }[] = [
 
 function PluginPanel({ notify }: { notify: (msg: string) => void }) {
   const [items, setItems] = useState<PluginStatusItem[] | null>(null);
+  const [panels, setPanels] = useState<PanelView[]>([]);
   const [note, setNote] = useState("");
 
   const load = useCallback(async () => {
@@ -64,6 +65,8 @@ function PluginPanel({ notify }: { notify: (msg: string) => void }) {
     }
     setItems(list);
     setNote(list.length === 0 ? "还没有安装插件。装上之后，这里能看出是没装、被域滤掉，还是钩子没开。" : "");
+    const papi = window.cerebro?.panelsList;
+    if (papi) setPanels(await papi().catch(() => []));
   }, []);
 
   useEffect(() => { void load(); }, [load]);
@@ -80,11 +83,34 @@ function PluginPanel({ notify }: { notify: (msg: string) => void }) {
     await load();
   };
 
+  /**
+   * 面板审批。装 ≠ 批：批准记录的是 entry 内容指纹，插件一更新就
+   * 失效重来；撤销随时可做，撤完面板立即从侧栏消失。
+   */
+  const panelAction = async (pluginId: string, panelId: string, action: "approve" | "revoke") => {
+    const api = action === "approve" ? window.cerebro?.panelsApprove : window.cerebro?.panelsRevoke;
+    if (!api) return;
+    const r = await api(pluginId, panelId).catch(() => ({ ok: false as const, error: "操作没写上" }));
+    if (!r.ok) {
+      notify(r.error);
+      return;
+    }
+    notify(action === "approve" ? "面板已启用，右侧栏「插件面板」里打开" : "面板已停用");
+    await load();
+  };
+
+  const panelsOf = (pluginId: string) => panels.filter((p) => p.pluginId === pluginId);
+  const PANEL_STATE_LABEL: Record<PanelView["state"], string> = {
+    unapproved: "未审批 · 不出现在侧栏",
+    approved: "已启用",
+    stale: "插件已更新 · 需重新审批",
+  };
+
   return (
     <>
       <h3>插件</h3>
       <p className="muted-text">
-        只显示已经装进本机的插件。技能按声明的域过滤，MCP 登记后要调用才连接，钩子开关写在这里，安装时不再改掉。
+        只显示已经装进本机的插件。技能按声明的域过滤，MCP 登记后要调用才连接，钩子开关写在这里，安装时不再改掉。插件面板要单独启用：批准的是当前版本，插件更新后要重新批。
       </p>
       {note && <EmptyState title={items?.length === 0 ? "没有插件" : "读不到插件"} hint={note} />}
       {(items ?? []).map((item) => (
@@ -100,6 +126,20 @@ function PluginPanel({ notify }: { notify: (msg: string) => void }) {
             ))}
             {item.mcp.map((m) => (
               <small key={m.name}>{m.name} · 已登记，调用时才连接</small>
+            ))}
+            {panelsOf(item.id).map((p) => (
+              <div className="panel-approval-row" key={p.panelId} style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 6 }}>
+                <small style={{ flex: 1 }}>{p.title} · {PANEL_STATE_LABEL[p.state]}</small>
+                {p.state === "approved" ? (
+                  <button className="setting-inline-btn" onClick={() => void panelAction(p.pluginId, p.panelId, "revoke")}>
+                    停用面板
+                  </button>
+                ) : (
+                  <button className="setting-inline-btn" onClick={() => void panelAction(p.pluginId, p.panelId, "approve")}>
+                    启用面板
+                  </button>
+                )}
+              </div>
             ))}
           </div>
           {item.hooksDeclared > 0 ? (

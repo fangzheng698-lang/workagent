@@ -3330,6 +3330,59 @@ app.whenReady().then(async () => {
     return setPluginHooksEnabled(root, String(id ?? ""), enabled === true);
   });
 
+  /**
+   * 插件面板：列表 / 审批 / 撤销。
+   *
+   * 信任模型见 core/panel-approvals.ts：装 ≠ 批，逐版本审批（entry 的
+   * sha256），更新失效，随时撤销。**abs 只对 approved 状态返回**——
+   * 未审批的面板连加载地址都拿不到，这是注入的最后一道门。
+   */
+  ipcMain.handle("cerebro:panels:list", async () => {
+    const { pluginsRoot, listPlugins } = await import("./core/plugin-manifest.js");
+    const { loadPanelApprovals, panelState } = await import("./core/panel-approvals.js");
+    const root = pluginsRoot(app.getPath("userData"));
+    if (!root) return [];
+    const { loaded } = listPlugins(root);
+    const approvals = loadPanelApprovals(app.getPath("userData"));
+    const out = [];
+    for (const p of loaded) {
+      for (const panel of p.panels) {
+        const state = panelState(panel.hash, approvals[`${p.id}/${panel.id}`]);
+        out.push({
+          pluginId: p.id,
+          pluginName: p.manifest.name || p.id,
+          panelId: panel.id,
+          title: panel.title,
+          state,
+          /** 仅已审批的给加载地址；unapproved/stale 只给 id 供审批操作。 */
+          abs: state === "approved" ? panel.abs : null,
+        });
+      }
+    }
+    return out;
+  });
+  ipcMain.handle("cerebro:panels:approve", async (_e, pluginId: string, panelId: string) => {
+    const { pluginsRoot, listPlugins } = await import("./core/plugin-manifest.js");
+    const { approvePanel } = await import("./core/panel-approvals.js");
+    const root = pluginsRoot(app.getPath("userData"));
+    if (!root) return { ok: false as const, error: "userData 未就绪" };
+    const { loaded } = listPlugins(root);
+    const plugin = loaded.find((p) => p.id === String(pluginId ?? ""));
+    const panel = plugin?.panels.find((x) => x.id === String(panelId ?? ""));
+    if (!plugin || !panel) return { ok: false as const, error: "插件或面板不存在（可能刚更新过，请刷新）" };
+    try {
+      approvePanel(app.getPath("userData"), { pluginId: plugin.id, panelId: panel.id, hash: panel.hash });
+      return { ok: true as const };
+    } catch (e) {
+      return { ok: false as const, error: (e as Error).message };
+    }
+  });
+  ipcMain.handle("cerebro:panels:revoke", async (_e, pluginId: string, panelId: string) => {
+    const { revokePanel } = await import("./core/panel-approvals.js");
+    const r = revokePanel(app.getPath("userData"), String(pluginId ?? ""), String(panelId ?? ""));
+    return r.ok ? { ok: true as const } : { ok: false as const, error: "撤销写入失败，请重试" };
+  });
+
   ipcMain.handle("cerebro:hooks-info", async () => {
     const { loadUserHooks, hooksPath } = await import("./core/user-hooks-runner.js");
     const dir = process.env.CEREBRO_USER_DATA ?? app.getPath("userData");

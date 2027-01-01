@@ -40,14 +40,18 @@ await runE2E("插件页与外部技能适配", async (c) => {
     c.ok("头像菜单有插件入口", await pluginItem.isVisible().catch(() => false));
     await pluginItem.click();
 
-    const settings = await page.waitForSelector("[data-page='settings']", { timeout: 6000 }).then(() => true).catch(() => false);
-    c.ok("进入设置页", settings);
-    const active = await page.locator(".settings-menu button.active").textContent().catch(() => "");
+    // 设置页已迁独立设置窗口（openSettingsWindow）：点击后等 context 出现新 page。
+    // 若等待失败则回退主窗口内查找（兼容未来改回内嵌）。
+    let sp = page;
+    const newWin = await page.context().waitForEvent("page", { timeout: 8000 }).then((np) => { sp = np; return true; }).catch(() => false);
+    const settings = await sp.waitForSelector("[data-page='settings']", { timeout: 6000 }).then(() => true).catch(() => false);
+    c.ok("进入设置页", settings, newWin ? "独立设置窗口" : "主窗口内嵌");
+    const active = await sp.locator(".settings-menu button.active").textContent().catch(() => "");
     c.ok("插件页被选中", (active ?? "").includes("插件"), active ?? "");
-    const empty = await page.getByText("还没有安装插件").first().isVisible().catch(() => false);
+    const empty = await sp.getByText("还没有安装插件").first().isVisible().catch(() => false);
     c.ok("空目录显示还没有安装插件", empty);
 
-    const bridge = await page.evaluate(async () => {
+    const bridge = await sp.evaluate(async () => {
       const list = await window.cerebro.pluginsList();
       return { count: Array.isArray(list) ? list.length : -1, hasToggle: typeof window.cerebro.setPluginHooks === "function" };
     });
@@ -72,20 +76,20 @@ await runE2E("插件页与外部技能适配", async (c) => {
     c.ok("抽出的技能域是 coding", installed.report.skills?.[0]?.domain === "coding");
     c.ok("对方运行时被标明未执行", (installed.report.skipped ?? []).some((s) => s.includes("lib/index.js") && s.includes("未执行")));
     c.ok("对方运行时确实没跑", installed.sentinel === false);
-    const listed = await page.evaluate(async () => window.cerebro.pluginsList());
+    const listed = await sp.evaluate(async () => window.cerebro.pluginsList());
     c.ok("运行中的窗口能读到插件", listed.some((item) => item.id === "debug-pack" && item.loaded), JSON.stringify(listed));
 
-    await page.locator(".settings-menu button", { hasText: "通用" }).click();
-    await page.locator(".settings-menu button", { hasText: "插件" }).click();
-    await page.getByText("debug-pack").first().waitFor({ timeout: 6000 });
-    const card = await page.evaluate(() => document.body.innerText);
+    await sp.locator(".settings-menu button", { hasText: "通用" }).click();
+    await sp.locator(".settings-menu button", { hasText: "插件" }).click();
+    await sp.getByText("debug-pack").first().waitFor({ timeout: 6000 });
+    const card = await sp.evaluate(() => document.body.innerText);
     c.ok("界面显示插件名", card.includes("debug-pack"));
     c.ok("界面显示技能域", card.includes("coding"));
     c.ok("界面显示钩子关", card.includes("钩子关"));
 
     const before = JSON.parse(readFileSync(path.join(userData, "plugins", "debug-pack", "plugin.json"), "utf8"));
-    await page.locator(".settings-panel button.switch").click();
-    await page.getByText("钩子开").first().waitFor({ timeout: 6000 });
+    await sp.locator(".settings-panel button.switch").click();
+    await sp.getByText("钩子开").first().waitFor({ timeout: 6000 });
     const after = JSON.parse(readFileSync(path.join(userData, "plugins", "debug-pack", "plugin.json"), "utf8"));
     c.ok("钩子开关写成开启", after.hooks?.enabled === true);
     c.ok("钩子命令没被改写", JSON.stringify(after.hooks?.on) === JSON.stringify(before.hooks?.on));

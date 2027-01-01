@@ -472,6 +472,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 用户 hooks 当前状态（含配置错误）。 */
   hooksInfo: () => ipcRenderer.invoke("cerebro:hooks-info"),
   pluginsList: () => ipcRenderer.invoke("cerebro:plugins:list"),
+  panelsList: () => ipcRenderer.invoke("cerebro:panels:list"),
+  panelsApprove: (pluginId: string, panelId: string) => ipcRenderer.invoke("cerebro:panels:approve", pluginId, panelId),
+  panelsRevoke: (pluginId: string, panelId: string) => ipcRenderer.invoke("cerebro:panels:revoke", pluginId, panelId),
   setPluginHooks: (id: string, enabled: boolean) => ipcRenderer.invoke("cerebro:plugins:set-hooks", id, enabled),
   ...(IS_E2E ? {
     /** 门禁专用：用真实判定链路问一次"会不会被拦"。 */

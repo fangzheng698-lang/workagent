@@ -24,6 +24,7 @@ export function PanelTabs({
   openExtras,
   extraLabel,
   previewReady,
+  pluginPanelsReady,
   expanded,
   onToggleExpand,
   onSelect,
@@ -34,6 +35,7 @@ export function PanelTabs({
   openExtras: ExtraPanel[];
   extraLabel: (id: ExtraPanel) => string;
   previewReady: boolean;
+  pluginPanelsReady: boolean;
   expanded: boolean;
   onToggleExpand: () => void;
   onSelect: (id: PanelTab) => void;
@@ -118,14 +120,17 @@ export function PanelTabs({
       {menu && (
         <div className="panel-menu" role="menu">
           {EXTRA_PANELS.map((item) => {
-            const disabled = item.id === "preview" && !previewReady;
+            const disabled =
+              (item.id === "preview" && !previewReady) || (item.id === "plugin" && !pluginPanelsReady);
+            const disabledHint =
+              item.id === "preview" ? "还没有可预览的页面" : item.id === "plugin" ? "还没有已启用的插件面板" : "";
             return (
               <button
                 key={item.id}
                 type="button"
                 role="menuitem"
                 disabled={disabled}
-                title={disabled ? "还没有可预览的页面" : item.hint}
+                title={disabled ? disabledHint : item.hint}
                 onClick={() => {
                   if (disabled) return;
                   setMenu(false);
@@ -133,7 +138,7 @@ export function PanelTabs({
                 }}
               >
                 <b>{item.label}</b>
-                <small>{disabled ? "还没有可预览的页面" : item.hint}</small>
+                <small>{disabled ? disabledHint : item.hint}</small>
               </button>
             );
           })}
