@@ -766,7 +766,7 @@ export interface CustomModel {
 export interface RouteGroupView {
   id: string;
   name: string;
-  strategy: "ordered" | "rotate" | "least-used";
+  strategy: "ordered" | "rotate" | "least-used" | "usage" | "fastest";
   members: Array<{ providerId: string; model: string }>;
   enabled: boolean;
   template?: string;

@@ -18,6 +18,12 @@
  * 纯函数，不碰 SDK、不碰磁盘。运行时只负责把返回值接到虚拟模型的 route()。
  */
 
+import {
+  type RouteTelemetry,
+  sanitizeRouteTelemetry,
+  summarizeRoute,
+} from "./route-telemetry.js";
+
 /** 一条可请求的路。身份是 provider + model，不是展示名。 */
 export interface ModelRouteRef {
   providerId: string;
@@ -31,7 +37,7 @@ export type RouteReason = "user" | "continuation" | "retry" | "direct";
  * 组内备用策略。只决定「失败后选哪条备用」，不改主路、不按内容分发。
  * ordered 是默认值，与历史行为完全一致。
  */
-export type RouteStrategy = "ordered" | "rotate" | "least-used";
+export type RouteStrategy = "ordered" | "rotate" | "least-used" | "usage" | "fastest";
 
 export type RouteFailureKind =
   | "none"
@@ -63,6 +69,12 @@ export interface RouteDecisionInput {
   chain?: readonly ModelRouteRef[];
   /** 组内备用策略。缺省 ordered，与历史行为一致。 */
   strategy?: RouteStrategy;
+  /**
+   * L2 遥测：本会话各路真实回复的耗时/次数。只有 usage / fastest 会读。
+   * 由运行时从 outcomes.jsonl 恢复并随每次回复更新；不写进 RouteState，
+   * 否则一份会话状态会塞满几十条历史样本。
+   */
+  telemetry?: RouteTelemetry;
   /** 本会话分支上一次路由器留下的状态。没有就是还在主路上。 */
   state?: RouteState;
   /** 只在 reason === "retry" 时有。 */
@@ -102,6 +114,8 @@ export interface RouteState {
   usage?: Record<string, number>;
   /** 本轮新请求以来试过的路（routeKey），防止 rotate/least-used 来回跳。 */
   tried?: string[];
+  /** fastest：每条未测路距离「探测一次」还差几次换路。 */
+  probes?: Record<string, number>;
 }
 
 export interface RouteDecision {
@@ -126,6 +140,10 @@ export type StayReason =
 
 export const DEFAULT_SAME_ROUTE_RETRIES = 2;
 export const DEFAULT_SHORT_RATE_LIMIT_SECONDS = 20;
+/** fastest：延迟相差不超过最快路的这个倍数时，视为一样快，保持列表顺序。 */
+export const FASTEST_ALIKE_RATIO = 1.1;
+/** fastest：没测过的路每换路这么多次就探测一次，避免永远不被测到。 */
+export const FASTEST_PROBE_EVERY = 5;
 
 const MAX_CHAIN = 8;
 
@@ -208,6 +226,7 @@ export function decideModelRoute(input: RouteDecisionInput): RouteDecision {
     index, rejected,
     rotation: clampIndex(input.state?.rotation, Math.max(1, chain.length)),
     usage: sanitizeUsage(input.state?.usage),
+    probes: sanitizeUsage(input.state?.probes),
     tried,
     ...carried,
   };
@@ -246,7 +265,10 @@ export function decideModelRoute(input: RouteDecisionInput): RouteDecision {
   const used = input.sameRouteAttempts ?? 0;
   if (used < need) return stay("retries_remaining");
 
-  const next = nextEligible(selected, chain, index, rejected, input.strategy ?? "ordered", base);
+  const next = nextEligible(
+    selected, chain, index, rejected, input.strategy ?? "ordered", base,
+    sanitizeRouteTelemetry(input.telemetry),
+  );
   if (!next) return stay("chain_exhausted");
 
   return {
@@ -313,7 +335,7 @@ function rememberRejection(state: RouteState, current: ModelRouteRef, kind: Rout
   return { ...state, rejected: [...state.rejected, current] };
 }
 
-type NextPatch = Pick<RouteState, "rotation" | "usage" | "tried">;
+type NextPatch = Pick<RouteState, "rotation" | "usage" | "tried" | "probes">;
 
 function nextEligible(
   selected: ModelRouteRef,
@@ -322,6 +344,7 @@ function nextEligible(
   rejected: readonly ModelRouteRef[],
   strategy: RouteStrategy,
   state: RouteState,
+  telemetry: RouteTelemetry,
 ): { route: ModelRouteRef; index: number; patch: NextPatch } | null {
   const tried = new Set(state.tried ?? []);
   // 非 ordered 才记 tried —— ordered 保持历史行为，不受本轮尝试影响。
@@ -332,19 +355,57 @@ function nextEligible(
     !rejected.some((r) => sameRoute(r, route)) &&
     !tried.has(routeKey(route));
 
-  if (strategy === "least-used") {
-    const pool = chain.map((route, i) => ({ route, i })).filter((row) => eligible(row.route));
-    if (pool.length === 0) return null;
+  const pool = chain.map((route, i) => ({ route, i })).filter((row) => eligible(row.route));
+  if (pool.length === 0) return null;
+
+  if (strategy === "least-used" || strategy === "usage") {
+    // least-used 数的是「本会话换过去的次数」，usage 数的是「真实答过的次数」
+    // （从遥测恢复，跨轮累计）。两者都不猜价格，只按观测到的次数排。
+    const countOf = (route: ModelRouteRef): number => strategy === "usage"
+      ? summarizeRoute(telemetry, routeKey(route)).calls
+      : (state.usage?.[routeKey(route)] ?? 0);
     pool.sort((a, b) => {
-      const ua = state.usage?.[routeKey(a.route)] ?? 0;
-      const ub = state.usage?.[routeKey(b.route)] ?? 0;
+      const ua = countOf(a.route);
+      const ub = countOf(b.route);
       return ua !== ub ? ua - ub : a.i - b.i;
     });
     const pick = pool[0];
-    const key = routeKey(pick.route);
-    const usage = { ...(state.usage ?? {}) };
-    usage[key] = (usage[key] ?? 0) + 1;
-    return { route: pick.route, index: pick.i + 1, patch: { usage, tried: [...tried] } };
+    const patch: NextPatch = { tried: [...tried] };
+    if (strategy === "least-used") {
+      const key = routeKey(pick.route);
+      const usage = { ...(state.usage ?? {}) };
+      usage[key] = (usage[key] ?? 0) + 1;
+      patch.usage = usage;
+    }
+    return { route: pick.route, index: pick.i + 1, patch };
+  }
+
+  if (strategy === "fastest") {
+    const rows = pool.map((row) => {
+      const key = routeKey(row.route);
+      return { ...row, key, avg: summarizeRoute(telemetry, key).avgLatencyMs };
+    });
+    const probes: Record<string, number> = { ...(state.probes ?? {}) };
+    for (const row of rows) {
+      probes[row.key] = Math.min((probes[row.key] ?? 0) + 1, FASTEST_PROBE_EVERY);
+    }
+    const measured = rows.filter((row) => row.avg !== null) as Array<(typeof rows)[number] & { avg: number }>;
+    let pick: (typeof rows)[number];
+    if (measured.length === 0) {
+      // 一条都没测过：按列表顺序试，第一条的回复就会给出样本。
+      pick = rows[0];
+    } else {
+      // 相差不到一成的算一样快，保持列表顺序 —— 不为几十毫秒来回跳。
+      const best = Math.min(...measured.map((row) => row.avg));
+      const alike = measured.filter((row) => row.avg <= best * FASTEST_ALIKE_RATIO);
+      // 没测过的路不能永远排在后面（那样永远不会得到测量）；到探测轮次就让它一次。
+      const probing = rows.filter(
+        (row) => row.avg === null && (probes[row.key] ?? 0) >= FASTEST_PROBE_EVERY,
+      );
+      pick = probing[0] ?? alike[0] ?? measured[0];
+    }
+    probes[pick.key] = 0;
+    return { route: pick.route, index: pick.i + 1, patch: { probes, tried: [...tried] } };
   }
 
   if (strategy === "rotate") {

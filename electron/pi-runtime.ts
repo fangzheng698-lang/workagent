@@ -83,6 +83,12 @@ import {
   type RouteState,
   type RouteStrategy,
 } from "./core/model-route.js";
+import {
+  emptyTelemetry,
+  recordRouteSample,
+  sanitizeRouteTelemetry,
+  type RouteTelemetry,
+} from "./core/route-telemetry.js";
 import { extractDiff } from "./core/diff-parse.js";
 import { PERSONAL_TENANT } from "./core/profile.js";
 import { BackgroundTaskManager, type BackgroundTask } from "./core/agents/background-tasks.js";
@@ -1281,6 +1287,13 @@ export class PiRuntime {
    * Pi 不把虚拟模型的失败消息交给 route()，不记这里，备用链永远看不到 503。
    */
   private noteRouteError: ((errorMessage: string) => void) | null = null;
+  /**
+   * L2 路由遥测：本会话各路真实回复的次数与耗时。
+   * 只在 usage / fastest 策略下追加到 outcomes，避免给审计文件制造噪音。
+   */
+  private routeStats: RouteTelemetry = {};
+  /** 当前已选路但还没收到 assistant 回复的请求，用于给延迟配对。 */
+  private routeInFlight: { key: string; at: number } | null = null;
   /** 智能体画像：真实注入系统提示，空串表示不注入。 */
   private persona = "";
   /**
@@ -3037,6 +3050,7 @@ export class PiRuntime {
     this.agentDirRef = agentDir;
     // 结论存储跟着会话工作区走（"这个项目这一轮做得怎么样"才有意义）
     this.outcomes = new OutcomeStore(ws);
+    this.restoreRouteTelemetry();
     /**
      * 技能使用统计：**写本会话、读跨会话**。
      *
@@ -3297,6 +3311,7 @@ export class PiRuntime {
       this.emit({ type: "notice", text });
     }
     this.outcomes = new OutcomeStore(ws);
+    this.restoreRouteTelemetry();
     this.skillUsage = new SkillUsageStore(ws, this.opts.userDataDir);
     this.turnUserText = "";
     this.turnToolCalls = [];
@@ -3678,6 +3693,8 @@ export class PiRuntime {
       }
 
       case "agent_end":
+        // 一轮走完还没配对的请求直接丢掉，不能留到下一轮误配。
+        this.routeInFlight = null;
         this.turnCount += 1;
         /**
          * 模型失败时正文是空的。不把 errorMessage 送出去，
@@ -4447,6 +4464,7 @@ export class PiRuntime {
         const role = (event as { message?: { role?: string } }).message?.role;
         if (role !== "assistant") return;
         this.captureUsageSnapshot();
+        this.recordRouteResponse((event as { message?: unknown }).message);
       });
 
       /**
@@ -8952,6 +8970,7 @@ export class PiRuntime {
           selected,
           chain: this.opts.fallbackChain ?? [],
           strategy: this.opts.routeStrategy ?? "ordered",
+          telemetry: this.routeStats,
           state: prior && errorMessage && !prior.lastError ? { ...prior, lastError: errorMessage } : prior,
           failure: request.reason === "retry" ? classifyRouteFailure(errorMessage) : undefined,
           sameRouteAttempts: attemptsOnRoute,
@@ -8974,6 +8993,11 @@ export class PiRuntime {
         if (!physical) {
           throw new Error(`备用路由找不到物理模型 ${resolved.providerId}/${resolved.model}`);
         }
+        // 配对用的起点：route() 之后这条回复落盘时才有耗时。
+        this.routeInFlight = {
+          key: routeKey({ providerId: physical.provider, model: physical.id }),
+          at: Date.now(),
+        };
         if (decision.notice && decision.notice !== announced && physical.id !== pinnedModel.id) {
           announced = decision.notice;
           this.emit({ type: "notice", text: decision.notice });
@@ -8996,6 +9020,15 @@ export class PiRuntime {
     });
     this.noteRouteError = (errorMessage: string) => {
       pendingError = errorMessage;
+      // 没有 assistant 落盘就失败的请求：记一条失败样本，不记延迟
+      // （不能把等待时间当成模型速度）。
+      const inFlight = this.routeInFlight;
+      if (!inFlight) return;
+      this.routeInFlight = null;
+      this.routeStats = recordRouteSample(this.routeStats, inFlight.key, { ok: false });
+      if (this.routeTelemetryActive) {
+        this.outcomes?.append("route_sample", { route: inFlight.key, ok: false, reason: "no_response" });
+      }
     };
   }
 
@@ -9039,6 +9072,62 @@ export class PiRuntime {
     this.opts.gateway = next ?? undefined;
     this.gateway = next;
     this.syncGatewayEnv(next);
+  }
+
+  /** 从本会话 outcomes.jsonl 重放 route_sample，重启后策略不用从零猜。 */
+  private restoreRouteTelemetry(): void {
+    let stats = emptyTelemetry();
+    for (const rec of this.outcomes?.readAll() ?? []) {
+      if (rec.kind !== "route_sample") continue;
+      const key = typeof rec.payload.route === "string" ? rec.payload.route : "";
+      if (!key) continue;
+      const ok = rec.payload.ok === true;
+      const latencyMs = typeof rec.payload.latencyMs === "number" ? rec.payload.latencyMs : undefined;
+      const at = Date.parse(rec.at);
+      stats = recordRouteSample(stats, key, {
+        ok,
+        ...(latencyMs !== undefined ? { latencyMs } : {}),
+        ...(Number.isFinite(at) ? { at } : {}),
+      });
+    }
+    this.routeStats = sanitizeRouteTelemetry(stats);
+  }
+
+  /** 只有真正消费遥测的策略才写审计样本，别把 outcomes 文件刷爆。 */
+  private get routeTelemetryActive(): boolean {
+    const s = this.opts.routeStrategy;
+    return s === "usage" || s === "fastest";
+  }
+
+  /**
+   * 每条 assistant 落盘时给上一次选路配对。
+   *
+   * 耗时是「选路 → 回复落盘」的全程，含流式输出；不含后续工具回路。
+   * 不写工具 trace：那是原始证据，路由统计是派生结论，两者分开。
+   */
+  private recordRouteResponse(message: unknown): void {
+    const inFlight = this.routeInFlight;
+    if (!inFlight) return;
+    this.routeInFlight = null;
+    const msg = message as { stopReason?: string; errorMessage?: string; provider?: string; model?: string } | undefined;
+    // 压缩 / 自评等旁路也会发 message_end，别把它们的耗时算到备用路上。
+    if (msg?.provider && msg?.model
+      && routeKey({ providerId: msg.provider, model: msg.model }) !== inFlight.key) return;
+    const ok = msg?.stopReason !== "error"
+      && msg?.stopReason !== "aborted"
+      && !msg?.errorMessage;
+    const latencyMs = Date.now() - inFlight.at;
+    this.routeStats = recordRouteSample(this.routeStats, inFlight.key, {
+      ok,
+      ...(ok ? { latencyMs } : {}),
+    });
+    if (this.routeTelemetryActive) {
+      this.outcomes?.append("route_sample", {
+        route: inFlight.key,
+        ok,
+        ...(ok ? { latencyMs } : {}),
+      });
+    }
   }
 
   /** 热更新备用链与策略。下一轮 route() 读这里；目录不会热加载，换到新端点仍需重启。 */

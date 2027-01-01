@@ -9,13 +9,15 @@
  *     （那会让界面显示 A、实际请求 B，正是 session-model.ts 禁止的串号）；
  *   · 意图路由、额度感知、缓存亲和属于 L2/L3，这里刻意不做。
  *
- * 三组模板对应 magpie 的三个静态模板：
- *   never-stuck  ≈ ordered   永不卡住
- *   spread-evenly≈ rotate    均匀分担
- *   balanced-use ≈ least-used 最省优先（按实际换路次数，不猜价格）
+ * 五组模板对应 magpie 的静态模板（后两组是 L2）：
+ *   never-stuck  ≈ ordered    永不卡住
+ *   spread-evenly≈ rotate     均匀分担
+ *   balanced-use ≈ least-used 最省优先（按本会话换路次数）
+ *   least-called ≈ usage      调用最少（按真实回复次数）
+ *   fastest-first≈ fastest    响应最快（按实测回复耗时）
  *
  * 「便宜/强」的判定需要价格元数据，Cortex 的 CustomModel 没有这个字段；
- * 与其按模型名硬猜强弱（magpie 明确避免的做法），L1 不提供smart 模板。
+ * 与其按模型名硬猜强弱（magpie 明确避免的做法），不提供 smart 模板。
  *
  * 纯逻辑，不碰 SDK、不碰磁盘。
  */
@@ -24,7 +26,9 @@ import { type ModelRouteRef, type RouteStrategy, routeKey } from "./model-route.
 
 export { type RouteStrategy } from "./model-route.js";
 
-export const ROUTE_STRATEGIES: readonly RouteStrategy[] = ["ordered", "rotate", "least-used"];
+export const ROUTE_STRATEGIES: readonly RouteStrategy[] = [
+  "ordered", "rotate", "least-used", "usage", "fastest",
+];
 
 /** 一组最多 8 个成员，与 fallbackChain 的 MAX_CHAIN 对齐。 */
 export const MAX_ROUTE_MEMBERS = 8;
@@ -100,6 +104,10 @@ export function buildRouteGroupTemplates(
       "rotate", models, selected),
     make("balanced-use", "最省优先", "失败后优先选换路次数最少的那条，把机会摊平。",
       "least-used", models, selected),
+    make("least-called", "调用最少", "失败后优先换到本会话真实回复次数最少的端点。",
+      "usage", models, selected),
+    make("fastest-first", "响应最快", "失败后优先换到实测回复最快的端点；没测过的轮流探测。",
+      "fastest", models, selected),
   ];
 }
 

@@ -43,7 +43,7 @@ export interface OutcomeRecord {
   at: string;
   /** 第几轮（会话内递增）。 */
   turn: number;
-  kind: "self_review" | "completion_gate" | "bypass_audit" | "failure_review" | "route_decision";
+  kind: "self_review" | "completion_gate" | "bypass_audit" | "failure_review" | "route_decision" | "route_sample";
   /** 结论主体，结构随 kind 变化。 */
   payload: Record<string, unknown>;
 }

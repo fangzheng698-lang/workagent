@@ -23,6 +23,8 @@ const GROUP_TEMPLATES = [
   { kind: "never-stuck", name: "永不卡住", strategy: "ordered", description: "主路失败时按你配的顺序依次换路。" },
   { kind: "spread-evenly", name: "均匀分担", strategy: "rotate", description: "失败后从上次换到的下一位开始找。" },
   { kind: "balanced-use", name: "最省优先", strategy: "least-used", description: "失败后优先选换路次数最少的那条。" },
+  { kind: "least-called", name: "调用最少", strategy: "usage", description: "失败后换到真实回复次数最少的端点。" },
+  { kind: "fastest-first", name: "响应最快", strategy: "fastest", description: "失败后换到实测回复最快的端点，未测的轮流探测。" },
 ] as const;
 
 function apiLabel(api: ProviderApi | undefined): string {

@@ -4055,12 +4055,14 @@ test("空会话：今天和昨天分开折叠", () => {
     sameRouteAttempts: 2, failure: { kind: "transient" }, ...over,
   });
 
-  test("模板：三组从已配模型生成，排除主路、去重、不猜强弱", () => {
+  test("模板：五组从已配模型生成，排除主路、去重、不猜强弱", () => {
     const templates = rg.buildRouteGroupTemplates([...models, m1], sel);
-    assert.equal(templates.length, 3);
-    assert.deepEqual(templates.map((t) => t.group.strategy), ["ordered", "rotate", "least-used"]);
+    assert.equal(templates.length, 5);
+    assert.deepEqual(templates.map((t) => t.group.strategy),
+      ["ordered", "rotate", "least-used", "usage", "fastest"]);
     for (const t of templates) assert.deepEqual(t.group.members, [m1, m2, m3]);
-    assert.deepEqual(templates.map((t) => t.kind), ["never-stuck", "spread-evenly", "balanced-use"]);
+    assert.deepEqual(templates.map((t) => t.kind),
+      ["never-stuck", "spread-evenly", "balanced-use", "least-called", "fastest-first"]);
   });
 
   test("模板：只有一个模型时生成不了，need=models（不硬凑组）", () => {
@@ -4130,5 +4132,129 @@ test("空会话：今天和昨天分开折叠", () => {
       const early = mr.decideModelRoute(base({ strategy, sameRouteAttempts: 0 }));
       assert.equal(early.stayedBecause, "retries_remaining");
     }
+  });
+}
+
+/* ── W. L2 路由遥测与 usage/fastest 策略 ── */
+{
+  const rt = await import("../dist-electron/core/route-telemetry.js");
+  const mr = await import("../dist-electron/core/model-route.js");
+  const os = await import("node:os");
+  const path = await import("node:path");
+  const fs = await import("node:fs");
+  const { OutcomeStore } = await import("../dist-electron/core/outcome-store.js");
+
+  const sel = { providerId: "p0", model: "m0" };
+  const m1 = { providerId: "p1", model: "m1" };
+  const m2 = { providerId: "p2", model: "m2" };
+  const m3 = { providerId: "p3", model: "m3" };
+  const base = (over = {}) => ({
+    reason: "retry", selected: sel, chain: [m1, m2, m3],
+    sameRouteAttempts: 2, failure: { kind: "transient" }, ...over,
+  });
+  const telemetryFrom = (rows) => rows.reduce(
+    (acc, [route, ok, ms]) => rt.recordRouteSample(acc, mr.routeKey(route), {
+      ok, ...(ok ? { latencyMs: ms } : {}),
+    }),
+    rt.emptyTelemetry(),
+  );
+
+  test("遥测：失败不记延迟；脏值清洗；只留最近 8 个成功样本", () => {
+    let stats = rt.emptyTelemetry();
+    stats = rt.recordRouteSample(stats, mr.routeKey(m1), { ok: true, latencyMs: 120 });
+    stats = rt.recordRouteSample(stats, mr.routeKey(m1), { ok: false, latencyMs: 5 });
+    assert.equal(rt.summarizeRoute(stats, mr.routeKey(m1)).avgLatencyMs, 120);
+    assert.equal(rt.summarizeRoute(stats, mr.routeKey(m1)).failures, 1);
+    for (let i = 0; i < 10; i++) {
+      stats = rt.recordRouteSample(stats, mr.routeKey(m1), { ok: true, latencyMs: 200 + i });
+    }
+    assert.equal(stats[mr.routeKey(m1)].latencies.length, 8);
+    assert.equal(rt.summarizeRoute(stats, mr.routeKey(m1)).avgLatencyMs, 205.5); // 202..209
+    const dirty = rt.sanitizeRouteTelemetry({
+      good: { calls: 2, failures: 1, latencies: [10, -1, 1e9, 30], lastAt: 1 },
+      bad: { calls: "x", failures: -2, latencies: "x", lastAt: null },
+    });
+    assert.deepEqual(dirty.good.latencies, [10, 30]);
+    assert.deepEqual(rt.summarizeRoute(dirty, "bad"), { calls: 0, failures: 0, avgLatencyMs: null });
+  });
+
+  test("usage：按真实回复次数最省优先，不看模型名、不把没测过当无限大", () => {
+    const telemetry = telemetryFrom([[m1, true, 100], [m1, true, 100], [m2, true, 200], [m3, false]]);
+    const d = mr.decideModelRoute(base({ strategy: "usage", telemetry }));
+    assert.deepEqual(d.route, m2);
+    const cold = mr.decideModelRoute(base({ strategy: "usage" }));
+    assert.deepEqual(cold.route, m1, "没有遥测时按列表顺序，不猜");
+  });
+
+  test("fastest：按实测响应耗时选，失败样本不参与速度排序", () => {
+    const telemetry = telemetryFrom([
+      [m1, true, 3000], [m2, true, 1000], [m3, false],
+    ]);
+    const d = mr.decideModelRoute(base({ strategy: "fastest", telemetry }));
+    assert.deepEqual(d.route, m2);
+  });
+
+  test("fastest：相差一成的算一样快，保持列表顺序不抖动", () => {
+    const telemetry = telemetryFrom([[m1, true, 1050], [m2, true, 1000], [m3, true, 9000]]);
+    const d = mr.decideModelRoute(base({ strategy: "fastest", telemetry }));
+    assert.deepEqual(d.route, m1, "1050 与 1000 同段，列表在前的 m1 胜出");
+  });
+
+  test("fastest：没测过的路到探测轮次优先，避免永远不被采样", () => {
+    const telemetry = telemetryFrom([[m1, true, 1000], [m2, true, 1200]]);
+    const state = {
+      index: 0, rejected: [],
+      probes: { [mr.routeKey(m3)]: mr.FASTEST_PROBE_EVERY - 1 },
+    };
+    const d = mr.decideModelRoute(base({ strategy: "fastest", telemetry, state }));
+    assert.deepEqual(d.route, m3);
+    assert.equal(d.state.probes[mr.routeKey(m3)], 0, "探测后计数归零");
+  });
+
+  test("fastest：一条都没测过时按列表顺序，第一条得到首次测量机会", () => {
+    const d = mr.decideModelRoute(base({ strategy: "fastest" }));
+    assert.deepEqual(d.route, m1);
+  });
+
+  test("usage/fastest 守住全部不变量：拒绝路不回跳、先重试、钉住、短限流不换", () => {
+    const telemetry = telemetryFrom([[m1, true, 100], [m2, true, 200]]);
+    for (const strategy of ["usage", "fastest"]) {
+      for (const failure of [
+        { kind: "auth" }, { kind: "billing" }, { kind: "content_policy" },
+        { kind: "context_overflow" }, { kind: "rate_limit", retryAfterSeconds: 5 },
+        { kind: "unknown" },
+      ]) {
+        const d = mr.decideModelRoute(base({ strategy, telemetry, failure }));
+        assert.notEqual(d.stayedBecause, "switched", `${strategy}/${failure.kind}`);
+      }
+      const pinned = mr.decideModelRoute(base({ strategy, telemetry, chain: [] }));
+      assert.equal(pinned.stayedBecause, "pinned");
+      const early = mr.decideModelRoute(base({ strategy, telemetry, sameRouteAttempts: 0 }));
+      assert.equal(early.stayedBecause, "retries_remaining");
+      const rejectedState = { index: 0, rejected: [m2] };
+      const d = mr.decideModelRoute(base({ strategy, telemetry, state: rejectedState }));
+      assert.notDeepEqual(d.route, m2, `${strategy} 不得跳到已拒绝的路`);
+    }
+  });
+
+  test("遥测可持久化：OutcomeStore 的 route_sample 重放后次数/延迟不丢", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-route-tele-"));
+    const store = new OutcomeStore(dir);
+    const key = mr.routeKey(m2);
+    store.append("route_sample", { route: key, ok: true, latencyMs: 640 });
+    store.append("route_sample", { route: key, ok: false });
+    let replay = rt.emptyTelemetry();
+    for (const rec of store.readAll()) {
+      if (rec.kind !== "route_sample") continue;
+      replay = rt.recordRouteSample(replay, rec.payload.route, {
+        ok: rec.payload.ok === true,
+        ...(typeof rec.payload.latencyMs === "number" ? { latencyMs: rec.payload.latencyMs } : {}),
+      });
+    }
+    const summary = rt.summarizeRoute(replay, key);
+    assert.equal(summary.calls, 2);
+    assert.equal(summary.failures, 1);
+    assert.equal(summary.avgLatencyMs, 640);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 }
