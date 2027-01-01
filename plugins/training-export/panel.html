@@ -42,8 +42,10 @@
 		<span>DPO 负样本 <b id="c-dpo">0</b></span>
 	</div>
 	<div class="row">
-		<button id="refresh">刷新轨迹</button>
-		<button id="export" disabled>导出训练样本 (JSONL)</button>
+		<button id="refresh">刷新</button>
+		<button id="export" disabled>导出 JSONL</button>
+		<button id="train" disabled title="把样本提交到云端微调（设置里配好训练服务后可用）">提交云端训练</button>
+		<button id="check" hidden>查训练状态</button>
 		<span id="status"></span>
 	</div>
 	<div id="events"><div class="empty">还没有轨迹数据。</div></div>
@@ -82,41 +84,51 @@ window.parent.postMessage({ type: "ready" }, "*");
 function status(t) { document.getElementById("status").textContent = t || ""; }
 function esc(s) { var div = document.createElement("div"); div.textContent = String(s); return div.innerHTML; }
 
-var EVENTS = [], SUMMARY = {};
+var EVENTS = [], SAMPLES = [];
+var LAST_JOB = null;
+
 function render(data) {
 	EVENTS = (data && data.events) || [];
-	SUMMARY = (data && data.summary) || {};
-	var tool = EVENTS.filter(function (ev) { return ev.type === "tool"; });
-	document.getElementById("c-total").textContent = EVENTS.length;
-	document.getElementById("c-sft").textContent = tool.filter(function (ev) { return ev.status === "ok" && ev.summary; }).length;
-	document.getElementById("c-dpo").textContent = tool.filter(function (ev) { return ev.status === "fail" || ev.status === "blocked"; }).length;
-	document.getElementById("counts").hidden = false;
 	var box = document.getElementById("events");
-	if (!EVENTS.length) { box.innerHTML = '<div class="empty">还没有轨迹数据。跑几个工具调用再来。</div>'; document.getElementById("export").disabled = true; return; }
+	if (!EVENTS.length) {
+		box.innerHTML = '<div class="empty">还没有轨迹数据。跑几个工具调用再来。</div>';
+		document.getElementById("export").disabled = true;
+		return;
+	}
+	var tool = EVENTS.filter(function (ev) { return ev.type === "tool"; });
 	box.innerHTML = tool.slice(-40).reverse().map(function (ev) {
 		var cls = ev.status === "ok" ? "ok" : "fail";
 		return '<div class="ev"><span class="badge ' + cls + '">' + esc(ev.status) + '</span><span class="req" title="' + esc(ev.summary || "") + '">' + esc(ev.summary || "") + '</span><small>' + esc(ev.at || "") + '</small></div>';
 	}).join("");
-	document.getElementById("export").disabled = false;
-	document.getElementById("out").textContent = "";
-	status("");
 }
 
-/* 样本整理：SFT = 成功执行（requested→result），DPO = 失败/被拦（负样本）。 */
-function buildSamples() {
-	var lines = [];
-	var tool = EVENTS.filter(function (ev) { return ev.type === "tool" && ev.summary; });
-	tool.forEach(function (ev) {
-		var rec = { at: ev.at, kind: ev.status === "ok" ? "sft" : "dpo_neg", summary: ev.summary };
-		if (ev.status !== "ok") rec.negative = true;
-		lines.push(JSON.stringify(rec));
-	});
-	return lines.join("\n");
+/* 样本视图：主进程组装（instruction/output 结构），面板只渲染与转发 */
+function renderSamples(samples) {
+	SAMPLES = samples || [];
+	document.getElementById("c-total").textContent = SAMPLES.length;
+	document.getElementById("c-sft").textContent = SAMPLES.filter(function (x) { return x.kind === "sft"; }).length;
+	document.getElementById("c-dpo").textContent = SAMPLES.filter(function (x) { return x.kind === "dpo"; }).length;
+	document.getElementById("counts").hidden = false;
+	var exportable = SAMPLES.length > 0;
+	document.getElementById("export").disabled = !exportable;
+	document.getElementById("train").disabled = !exportable;
 }
 
-document.getElementById("refresh").addEventListener("click", function () { status("拉取中…"); send("trajectory").then(render, function (err) { status("拉取失败：" + err.message); }); });
+function loadSamples() {
+	send("training-samples").then(function (r) { renderSamples(r.samples); status(""); }, function (err) { status("样本拉取失败：" + err.message); });
+}
+
+function samplesJsonl() {
+	return SAMPLES.map(function (x) { return JSON.stringify(x); }).join("\n");
+}
+
+document.getElementById("refresh").addEventListener("click", function () {
+	status("刷新中…");
+	send("trajectory").then(render, function (err) { status("拉取失败：" + err.message); });
+	loadSamples();
+});
 document.getElementById("export").addEventListener("click", function () {
-	var content = buildSamples();
+	var content = samplesJsonl();
 	if (!content) { status("没有可导出的样本"); return; }
 	status("导出中…");
 	send("export-training", { format: "sft-dpo-v1", content: content })
@@ -126,6 +138,41 @@ document.getElementById("export").addEventListener("click", function () {
 		})
 		.catch(function (err) { status("导出失败：" + err.message); });
 });
+
+/* 云端训练：提交前面板内二次确认（数据出本机必须是明确动作） */
+document.getElementById("train").addEventListener("click", function () {
+	var content = samplesJsonl();
+	if (!content) { status("没有可提交的样本"); return; }
+	var n = SAMPLES.length;
+	if (!window.confirm("把 " + n + " 条样本提交到训练服务（数据会离开本机，主进程会先脱敏）？")) return;
+	status("提交中…");
+	send("train-submit", { content: content })
+		.then(function (r) {
+			LAST_JOB = r.jobId;
+			document.getElementById("out").textContent = "训练任务已提交：\njob = " + r.jobId + "\nmodel = " + r.model;
+			var chk = document.getElementById("check");
+			chk.hidden = false;
+			status("");
+			poll();
+		})
+		.catch(function (err) { status("提交失败：" + err.message); });
+});
+document.getElementById("check").addEventListener("click", function () { if (LAST_JOB) poll(); });
+
+function poll() {
+	if (!LAST_JOB) return;
+	status("查询状态…");
+	send("train-status", { jobId: LAST_JOB })
+		.then(function (r) {
+			document.getElementById("out").textContent = "任务 " + r.jobId + "\n状态 = " + r.status + (r.fineTunedModel ? "\n产出模型 = " + r.fineTunedModel : "");
+			status("");
+		})
+		.catch(function (err) { status("查询失败：" + err.message); });
+}
+
+/* 首次 + 信号驱动：T2 信号到达即拉样本与时间线 */
+send("trajectory").then(render, function () {});
+loadSamples();
 </script>
 </body>
 </html>

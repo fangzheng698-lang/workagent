@@ -434,6 +434,12 @@ export interface Settings {
     providerId: string;
     api?: ProviderApi;
   } | null;
+  /** 训练服务配置（训练数据面板的云端第三层）。密钥只存主进程，面板请求拿不到。null = 清空。 */
+  trainingService?: {
+    baseUrl: string;
+    apiKey: string;
+    model?: string;
+  } | null;
   /** 长期记忆注入开关（记忆文件在租户工作区 memory/MEMORY.md）。 */
   memoryEnabled?: boolean;
   /** 自动记忆萃取开关（默认关；开启后每轮结束异步萃取一次）。 */

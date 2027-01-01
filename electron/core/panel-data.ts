@@ -34,11 +34,122 @@ export type PanelDataResponse =
 	| { requestId: string; ok: false; error: string };
 
 /** T1/T2 的数据类型白名单。加类型先在这里列名，main.ts handler 表同列。 */
-export const PANEL_DATA_KINDS = ["trajectory", "export-training"] as const;
+export const PANEL_DATA_KINDS = ["trajectory", "export-training", "training-samples", "train-submit", "train-status"] as const;
 
 export const PANEL_REQUEST_TIMEOUT_MS = 8_000;
 /** requestId 防滥用上限：面板不需要长 ID。 */
 export const PANEL_REQUEST_ID_MAX = 64;
+
+/* ── 训练样本组装（① 样本结构升级） ── */
+
+export const TRAINING_SAMPLE_FORMAT = "sft-dpo-v2";
+
+/** 组装输入的事件形态（TrajectoryEvent 的结构化子集，避免跨模块类型耦合）。 */
+export interface SampleEvent {
+	type: string;
+	at: string;
+	tool?: string;
+	summary?: string;
+	detail?: string;
+	status?: string;
+}
+
+export interface TrainingSample {
+	kind: "sft" | "dpo";
+	instruction: string;
+	/** SFT：模型/工具实际做了什么（成功执行的原文摘要）。 */
+	output?: string;
+	/** DPO：被拦/失败的动作（负样本侧）。 */
+	rejected?: string;
+	at: string;
+}
+
+/**
+ * 从轨迹事件组装结构化训练样本。
+ *
+ * 分组规则：一条 user_message 开启一组（到下一条为止）。组内：
+ *   · 成功的 tool 事件 → SFT 样本（instruction=用户输入原文，output=执行摘要串）
+ *   · blocked / fail 的 tool 事件 → DPO 负样本（rejected=被拦动作）
+ * 没有用户输入开头的尾部组跳过——没有 instruction 的样本不是监督样本。
+ *
+ * 纯函数：面板数据域的组装逻辑必须可被门禁直接 import 测试。
+ */
+export function buildTrainingSamples(events: SampleEvent[]): TrainingSample[] {
+	const samples: TrainingSample[] = [];
+	let instruction = "";
+	let instructionAt = "";
+	let outputs: string[] = [];
+	const flush = () => {
+		if (!instruction) return;
+		if (outputs.length > 0) {
+			samples.push({ kind: "sft", instruction, output: outputs.join("\n"), at: instructionAt });
+		}
+		outputs = [];
+	};
+	for (const ev of events) {
+		if (ev.type === "user_message") {
+			flush();
+			instruction = (ev.detail ?? ev.summary ?? "").trim();
+			instructionAt = ev.at;
+			continue;
+		}
+		if (ev.type !== "tool" && ev.type !== "blocked") continue;
+		if (!instruction) continue; // 没有用户输入开头的动作不进样本
+		const action = [ev.tool, ev.detail ?? ev.summary ?? ""].filter(Boolean).join(" ");
+		if (ev.type === "blocked" || ev.status === "fail" || ev.status === "blocked") {
+			// DPO 负样本。不打断本组：后续成功动作仍归同一 instruction（flush 在组尾统一做）
+			samples.push({ kind: "dpo", instruction, rejected: action, at: ev.at });
+		} else if (ev.status === "ok") {
+			outputs.push(action);
+		}
+	}
+	flush();
+	return samples;
+}
+
+/** 样本数组 → JSONL 文本（导出 content 的唯一来源）。 */
+export function samplesToJsonl(samples: TrainingSample[]): string {
+	return samples
+		.map((s) => JSON.stringify({ format: TRAINING_SAMPLE_FORMAT, ...s }))
+		.join("\n");
+}
+
+/* ── 云端训练 API（② 第三层：主进程代理，密钥不回面板） ── */
+
+/** 训练服务配置（settings.trainingService；参照 gateway 先例，密钥存主进程）。 */
+export interface TrainingServiceConfig {
+	baseUrl?: string;
+	apiKey?: string;
+	model?: string;
+}
+
+/**
+ * 校验 baseUrl：训练数据会离开本机，所以外网必须 https；
+ * localhost / 127.0.0.1 放行 http（自建服务在本机跑，数据不出机器）。
+ */
+export function normalizeTrainingBaseUrl(raw: string | undefined): string | null {
+	if (!raw || typeof raw !== "string") return null;
+	const url = raw.trim().replace(/\/+$/, "");
+	if (/^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(url)) return url;
+	if (/^http:\/\/(localhost|127\.0\.0\.1)(?::\d{1,5})?$/i.test(url)) return url;
+	return null;
+}
+
+/** train-submit 参数校验。content 不得超过导出上限；model 缺省走配置。 */
+export function parseTrainSubmitArgs(args: Record<string, unknown> | undefined): { content: string; model?: string } | { error: string } {
+	if (!args) return { error: "提交请求缺参数" };
+	if (typeof args.content !== "string" || args.content.length === 0) return { error: "训练数据为空" };
+	if (args.content.length > TRAINING_EXPORT_MAX_CHARS) return { error: "训练数据超过 2MB 上限" };
+	if (args.model !== undefined && (typeof args.model !== "string" || !/^[\w.-]{1,80}$/.test(args.model))) return { error: "model 名不合法" };
+	return { content: args.content, ...(typeof args.model === "string" ? { model: args.model } : {}) };
+}
+
+/** train-status 参数校验：job id 形态限制（防 SSRF 拼路径）。 */
+export function parseTrainStatusArgs(args: Record<string, unknown> | undefined): { jobId: string } | { error: string } {
+	const jobId = args?.jobId;
+	if (typeof jobId !== "string" || !/^[A-Za-z0-9_-]{1,120}$/.test(jobId)) return { error: "job id 不合法" };
+	return { jobId };
+}
 
 /* ── export-training：导出边界（训练数据底座的安全要求） ── */
 

@@ -3423,6 +3423,65 @@ app.whenReady().then(async () => {
         const count = content.split("\n").filter((l) => l.trim()).length;
         return panelDataOk(parsed.requestId, { ok: true, file, count, redacted, format: TRAINING_EXPORT_FORMAT });
       }
+      if (parsed.kind === "training-samples") {
+        const { buildTrainingSamples } = await import("./core/panel-data.js");
+        const data = (await runtime?.call("trajectory")) ?? { events: [] };
+        return panelDataOk(parsed.requestId, {
+          samples: buildTrainingSamples(((data as { events?: unknown[] }).events ?? []) as Parameters<typeof buildTrainingSamples>[0]),
+        });
+      }
+      if (parsed.kind === "train-submit") {
+        const { parseTrainSubmitArgs, redactForExport, normalizeTrainingBaseUrl, samplesToJsonl } = await import("./core/panel-data.js");
+        const parsedArgs = parseTrainSubmitArgs(parsed.args);
+        if ("error" in parsedArgs) return panelDataError(parsed.requestId, parsedArgs.error);
+        const cfg = settings.trainingService;
+        if (!cfg?.baseUrl || !cfg.apiKey) return panelDataError(parsed.requestId, "未配置训练服务——到 设置 → 通用 里填端点与密钥");
+        const base = normalizeTrainingBaseUrl(cfg.baseUrl);
+        if (!base) return panelDataError(parsed.requestId, "训练服务端点必须形如 https://host[:port]");
+        // 导出边界同样适用于云端：写盘那道脱敏在这里再来一遍
+        const { content, redacted } = redactForExport(parsedArgs.content);
+        const model = parsedArgs.model ?? cfg.model ?? "gpt-4o-mini-2024-07-18";
+        try {
+          // OpenAI 兼容两步：上传训练文件 → 建微调任务
+          const blob = new Blob([content], { type: "application/jsonl" });
+          const form = new FormData();
+          form.append("purpose", "fine-tune");
+          form.append("file", blob, "training.jsonl");
+          const upRes = await fetch(`${base}/v1/files`, { method: "POST", headers: { Authorization: `Bearer ${cfg.apiKey}` }, body: form });
+          if (!upRes.ok) return panelDataError(parsed.requestId, `文件上传失败 ${upRes.status}`);
+          const up = (await upRes.json()) as { id?: string };
+          if (!up.id) return panelDataError(parsed.requestId, "上传响应缺文件 id");
+          const jobRes = await fetch(`${base}/v1/fine_tuning/jobs`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${cfg.apiKey}`, "Content-Type": "application/json" },
+            body: JSON.stringify({ training_file: up.id, model }),
+          });
+          const job = (await jobRes.json()) as { id?: string; status?: string; error?: { message?: string } };
+          if (!jobRes.ok || !job.id) return panelDataError(parsed.requestId, `建任务失败 ${jobRes.status}: ${job.error?.message ?? ""}`.slice(0, 180));
+          console.warn(`[cerebro] 训练任务已提交：job=${job.id} model=${model} file=${up.id} samples=${content.split("\n").filter((l) => l.trim()).length} redacted=${redacted}`);
+          return panelDataOk(parsed.requestId, { jobId: job.id, status: job.status ?? "queued", model, uploadedFileId: up.id });
+        } catch (err) {
+          return panelDataError(parsed.requestId, `训练服务不可达：${err instanceof Error ? err.message.slice(0, 120) : "网络错误"}`);
+        }
+      }
+      if (parsed.kind === "train-status") {
+        const { parseTrainStatusArgs, normalizeTrainingBaseUrl } = await import("./core/panel-data.js");
+        const parsedArgs = parseTrainStatusArgs(parsed.args);
+        if ("error" in parsedArgs) return panelDataError(parsed.requestId, parsedArgs.error);
+        const cfg = settings.trainingService;
+        if (!cfg?.baseUrl || !cfg.apiKey) return panelDataError(parsed.requestId, "未配置训练服务");
+        const base = normalizeTrainingBaseUrl(cfg.baseUrl);
+        if (!base) return panelDataError(parsed.requestId, "训练服务端点不合法");
+        try {
+          const res = await fetch(`${base}/v1/fine_tuning/jobs/${parsedArgs.jobId}`, { headers: { Authorization: `Bearer ${cfg.apiKey}` } });
+          const job = (await res.json()) as { id?: string; status?: string; fine_tuned_model?: string; error?: { message?: string } };
+          if (!res.ok) return panelDataError(parsed.requestId, `查询失败 ${res.status}: ${job.error?.message ?? ""}`.slice(0, 180));
+          // 密钥绝不回面板：只挑任务状态字段
+          return panelDataOk(parsed.requestId, { jobId: job.id ?? parsedArgs.jobId, status: job.status, fineTunedModel: job.fine_tuned_model });
+        } catch (err) {
+          return panelDataError(parsed.requestId, `训练服务不可达：${err instanceof Error ? err.message.slice(0, 120) : "网络错误"}`);
+        }
+      }
       return panelDataError(parsed.requestId, `未知的 data kind：${parsed.kind}`);
     } catch (err) {
       return panelDataError(parsed.requestId, err instanceof Error ? err.message : String(err));

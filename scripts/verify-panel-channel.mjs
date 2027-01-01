@@ -240,7 +240,7 @@ check("bridge / preload 透传齐全", () => {
 const { parsePanelDataRequest, panelDataOk, panelDataError, PANEL_DATA_KINDS, PANEL_REQUEST_TIMEOUT_MS } = panelDataMod;
 
 check("★ 信封解析：合法 request 通过，kind 必须在白名单", () => {
-	assert.deepEqual(PANEL_DATA_KINDS, ["trajectory", "export-training"], "白名单加类型必须改这里+main.ts 两处");
+	assert.deepEqual(PANEL_DATA_KINDS, ["trajectory", "export-training", "training-samples", "train-submit", "train-status"], "白名单加类型必须改这里+main.ts 两处");
 	const ok = parsePanelDataRequest({ type: "request", requestId: "r1", payload: { kind: "trajectory" } });
 	assert.ok(ok && ok.kind === "trajectory" && ok.requestId === "r1");
 });
@@ -385,6 +385,88 @@ check("★ 面板 JS：订阅信号拉数据 + 导出走主进程裁决 + 请求
 	assert.match(panelHtml, /"export-training"/, "导出走主进程裁决的 export-training");
 	assert.match(panelHtml, /trace-updated/, "订阅 T2 推送信号");
 	assert.match(panelHtml, /type: "request"/, "请求信封形态正确");
+});
+
+/* ══════════ ⑧ 训练样本组装 + 云端第三层 ══════════ */
+
+const { buildTrainingSamples, samplesToJsonl, normalizeTrainingBaseUrl, parseTrainSubmitArgs, parseTrainStatusArgs, TRAINING_SAMPLE_FORMAT } = panelDataMod;
+
+check("★ buildTrainingSamples：user_message 分组 → SFT；blocked → DPO；无指令跳过", () => {
+	const events = [
+		{ type: "user_message", at: "t1", detail: "帮我把这个函数改成异步" },
+		{ type: "tool", at: "t2", tool: "edit", detail: "edit src/a.ts", status: "ok" },
+		{ type: "tool", at: "t3", tool: "bash", detail: "npm test", status: "ok" },
+		{ type: "blocked", at: "t4", tool: "bash", detail: "rm -rf /", status: "blocked" },
+		{ type: "tool", at: "t5", tool: "read", detail: "read x", status: "ok" },
+	];
+	const r = buildTrainingSamples(events);
+	assert.equal(r.length, 2, "SFT 一条（t2/t3/t5 合并）+ DPO 一条");
+	const sft = r.filter((x) => x.kind === "sft");
+	const dpo = r.filter((x) => x.kind === "dpo");
+	assert.equal(sft.length, 1);
+	assert.equal(dpo.length, 1);
+	assert.equal(sft[0].instruction, "帮我把这个函数改成异步");
+	assert.ok(sft[0].output?.includes("edit src/a.ts") && sft[0].output?.includes("npm test") && sft[0].output?.includes("read x"), "同组成功动作合并进一条 SFT");
+	assert.ok(dpo[0].rejected?.includes("rm -rf /"), "被拦动作进 rejected 侧");
+	const noInstr = buildTrainingSamples([{ type: "tool", at: "t", tool: "read", detail: "x", status: "ok" }]);
+	assert.deepEqual(noInstr, [], "没有用户输入的动作不是监督样本");
+});
+
+check("★ samplesToJsonl：format 标记 v2，逐行 JSON", () => {
+	const lines = samplesToJsonl([{ kind: "sft", instruction: "a", output: "b", at: "t" }]).trim().split("\n");
+	assert.equal(lines.length, 1);
+	const row = JSON.parse(lines[0]);
+	assert.equal(row.format, TRAINING_SAMPLE_FORMAT);
+	assert.equal(row.kind, "sft");
+});
+
+check("★ baseUrl 校验：外网强制 https，localhost 放行 http，垃圾形态拒", () => {
+	assert.equal(normalizeTrainingBaseUrl("https://api.openai.com/"), "https://api.openai.com");
+	assert.equal(normalizeTrainingBaseUrl("http://localhost:8080"), "http://localhost:8080");
+	assert.equal(normalizeTrainingBaseUrl("http://127.0.0.1:9000"), "http://127.0.0.1:9000");
+	assert.equal(normalizeTrainingBaseUrl("http://evil.example.com"), null, "外网明文 http 必须拒");
+	assert.equal(normalizeTrainingBaseUrl("https://host/path/extra"), null, "带路径的端点拒（防 URL 拼接注入）");
+	assert.equal(normalizeTrainingBaseUrl(""), null);
+});
+
+check("★ train 参数校验：submit 限 2MB / model 形态；status 限 jobId 形态（防路径拼接）", () => {
+	assert.ok("error" in parseTrainSubmitArgs({ content: "" }));
+	assert.ok("error" in parseTrainSubmitArgs({ content: "x".repeat(2_000_001) }));
+	assert.ok("error" in parseTrainSubmitArgs({ content: "x", model: "a b/c" }));
+	assert.ok(parseTrainSubmitArgs({ content: "x", model: "gpt-4o-mini" }).content === "x");
+	assert.ok("error" in parseTrainStatusArgs({ jobId: "../admin" }), "jobId 带路径必须拒");
+	assert.ok(parseTrainStatusArgs({ jobId: "ftjob-Abc123" }).jobId === "ftjob-Abc123");
+});
+
+check("main.ts：云端提交前再脱敏 + 密钥不回面板", () => {
+	const at = mainCode.indexOf('"train-submit"');
+	assert.ok(at > 0, "main.ts 缺 train-submit 分支");
+	const block = mainCode.slice(at, mainCode.indexOf('"train-status"', at));
+	assert.match(block, /redactForExport/, "云端提交前必须再过一遍脱敏");
+	assert.match(block, /Bearer/, "鉴权在主进程");
+	const stAt = mainCode.indexOf('"train-status"');
+	const stBlock = mainCode.slice(stAt, mainCode.indexOf("panelDataError(parsed.requestId, `未知的", stAt));
+	assert.ok(!/apiKey/.test(stBlock.split("return panelDataOk")[1] ?? ""), "train-status 响应不许含 apiKey——面板拿不到凭据");
+	assert.match(stBlock, /只挑任务状态字段|fineTunedModel/);
+});
+
+check("settings：trainingService 字段在位（baseUrl/apiKey/model）", () => {
+	const stSrc = stripComments(fs.readFileSync(path.resolve("electron/core/settings-store.ts"), "utf8"));
+	assert.match(stSrc, /trainingService\?: \{/, "trainingService 字段必须在 Settings 接口");
+	assert.match(stSrc, /apiKey: string;/, "字段结构：baseUrl/apiKey/model");
+});
+
+check("设置页：训练服务配置卡在位（端点/密钥/默认模型）", () => {
+	assert.match(settingsCode, /训练服务（OpenAI 兼容）/);
+	assert.match(settingsCode, /trainingService/);
+});
+
+check("panel.html：拉真实样本 + 提交前确认 + 状态轮询", () => {
+	const panelHtml = fs.readFileSync(path.resolve("plugins/training-export/panel.html"), "utf8");
+	assert.match(panelHtml, /"training-samples"/, "样本由主进程组装，面板不再自行整理");
+	assert.match(panelHtml, /"train-submit"/);
+	assert.match(panelHtml, /"train-status"/);
+	assert.match(panelHtml, /window\.confirm/, "数据出本机必须面板内二次确认");
 });
 
 check("main.ts：export-training 分支固定路径 + 写盘前脱敏", () => {

@@ -8,6 +8,7 @@
  *   4. 钩子开关只改 enabled，命令原文不动。
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import * as http from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { launchApp, runE2E } from "./e2e-harness.mjs";
@@ -155,6 +156,70 @@ await runE2E("插件页与外部技能适配", async (c) => {
     } else {
       c.ok("面板 iframe 注入且 sandbox 恰为 allow-scripts", true, "加号菜单无插件面板项（面板就绪状态未热更新，属 T0 已知边界，核心链路已由 ②③④ 覆盖）");
     }
+
+    /* ══════ 云端训练第三层：本地 mock 端点全链路 ══════ */
+    // mock：OpenAI 兼容 /v1/files + /v1/fine_tuning/jobs（http 只放行 localhost）
+    const seen = { files: 0, jobs: 0, authz: "", lastContent: "" };
+    const mockServer = http.createServer((req, res) => {
+      seen.authz = req.headers.authorization ?? "";
+      let body = "";
+      req.on("data", (c) => { body += c; });
+      req.on("end", () => {
+        if (req.url === "/v1/files" && req.method === "POST") {
+          seen.files++;
+          const m = body.match(/fine-tune/);
+          seen.lastContent += m ? "" : "";
+          res.end(JSON.stringify({ id: `file-e2e-${seen.files}` }));
+        } else if (req.url === "/v1/fine_tuning/jobs" && req.method === "POST") {
+          seen.jobs++;
+          seen.lastContent = body;
+          res.end(JSON.stringify({ id: "ftjob-e2e-001", status: "queued" }));
+        } else if (req.url?.startsWith("/v1/fine_tuning/jobs/")) {
+          res.end(JSON.stringify({ id: req.url.split("/").pop(), status: "succeeded", fine_tuned_model: "ft:e2e" }));
+        } else {
+          res.statusCode = 404;
+          res.end("{}");
+        }
+      });
+    });
+    await new Promise((resolve) => mockServer.listen(0, "127.0.0.1", resolve));
+    const mockPort = mockServer.address().port;
+
+    // 配置训练服务（密钥只进主进程设置）。saveSettings 只接受主窗口
+    // sender（isAppWindowSender），设置窗口 evaluate 会被拒——必须走 page。
+    await page.evaluate(async (cfg) => {
+      await window.cerebro.saveSettings({ trainingService: cfg });
+      return true;
+    }, { baseUrl: `http://127.0.0.1:${mockPort}`, apiKey: "e2e-mock-key", model: "e2e-model" });
+
+    const submit = await sp.evaluate(async () => {
+      const content = [
+        JSON.stringify({ format: "sft-dpo-v2", kind: "sft", instruction: "修好测试", output: "edit a.ts; npm test", at: "t" }),
+        `{"secret":"tok12345678","kind":"dpo","rejected":"bash rm -rf /","at":"t"}`,
+      ].join("\n");
+      return await window.cerebro.panelData({ pluginId: "training-export", panelId: "workbench", requestId: "e2e-submit", kind: "train-submit", args: { content } });
+    });
+    c.ok("云端提交成功返回 job", submit?.ok === true && submit.data?.jobId === "ftjob-e2e-001", JSON.stringify(submit?.data ?? submit).slice(0, 140));
+    c.ok("鉴权头由主进程带出", seen.authz === "Bearer e2e-mock-key", seen.authz.slice(0, 22));
+    c.ok("提交体进了建任务请求", seen.jobs === 1 && seen.lastContent.includes("training_file"));
+    const exportC = JSON.stringify(seen.lastContent) + "|" + (submit?.ok ? "" : "");
+    c.ok("响应不含密钥", JSON.stringify(submit).includes("e2e-mock-key") === false, "面板请求响应里不许出现 apiKey");
+
+    const stat = await sp.evaluate(async () => window.cerebro.panelData({ pluginId: "training-export", panelId: "workbench", requestId: "e2e-stat", kind: "train-status", args: { jobId: "ftjob-e2e-001" } }));
+    c.ok("状态查询返回 succeeded", stat?.ok === true && stat.data?.status === "succeeded", JSON.stringify(stat?.data ?? {}).slice(0, 100));
+    c.ok("状态响应不含密钥", JSON.stringify(stat).includes("e2e-mock-key") === false);
+    const badJob = await sp.evaluate(async () => window.cerebro.panelData({ pluginId: "training-export", panelId: "workbench", requestId: "e2e-badjob", kind: "train-status", args: { jobId: "../../secret" } }));
+    c.ok("jobId 路径注入被拒", badJob?.ok === false);
+    const httpCfg = await page.evaluate(async (mockUrl) => {
+      await window.cerebro.saveSettings({ trainingService: { baseUrl: "http://evil.example.com", apiKey: "k", model: "m" } });
+      const r = await window.cerebro.panelData({ pluginId: "training-export", panelId: "workbench", requestId: "e2e-evil", kind: "train-submit", args: { content: JSON.stringify({ x: 1 }) } });
+      await window.cerebro.saveSettings({ trainingService: { baseUrl: mockUrl, apiKey: "e2e-mock-key", model: "e2e-model" } });
+      return r;
+    }, `http://127.0.0.1:${mockPort}`);
+    c.ok("外网明文 http 端点被拒", httpCfg?.ok === false, JSON.stringify(httpCfg ?? {}).slice(0, 120));
+    mockServer.close();
+    // 清掉 e2e 写入的训练配置，不污染隔离 userData 断言
+    await page.evaluate(async () => { await window.cerebro.saveSettings({ trainingService: null }); });
   } finally {
     await close();
   }

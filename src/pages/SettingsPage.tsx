@@ -633,6 +633,10 @@ export default function SettingsPage({
   const [gwBlocked, setGwBlocked] = useState("");
   const [gwApi, setGwApi] = useState<"openai-completions" | "anthropic-messages">(rt.settings?.gateway?.api ?? "openai-completions");
   const [gwBusy, setGwBusy] = useState(false);
+  /* ── 训练服务（训练数据导出面板的云端第三层；密钥只存主进程设置） ── */
+  const [tsBase, setTsBase] = useState(rt.settings?.trainingService?.baseUrl ?? "");
+  const [tsKey, setTsKey] = useState(rt.settings?.trainingService?.apiKey ?? "");
+  const [tsModel, setTsModel] = useState(rt.settings?.trainingService?.model ?? "");
   const models = rt.settings?.models ?? [];
   /* 表单级测试结果；modelProbe 是「我的模型」里每一条各自的测试结论 */
   const [gwProbe, setGwProbe] = useState<{ state: "testing" | "ok" | "fail"; text: string; endpoint?: string } | null>(null);
@@ -1480,6 +1484,56 @@ export default function SettingsPage({
                   <small>{rt.snapshot?.gateway ? `${rt.snapshot.gateway.providerId} @ ${rt.snapshot.gateway.baseUrl}` : "未配置（走cortex自带 provider）"}</small>
                 </div>
                 <span className={`tag ${rt.snapshot?.gateway ? "" : "muted"}`}>{rt.snapshot?.gateway ? "已钉模型" : "cortex自选"}</span>
+              </div>
+
+              {/*
+                训练服务：训练数据导出面板的云端第三层。主进程代理发起
+                （/v1/files + /v1/fine_tuning/jobs，OpenAI 兼容），密钥只进
+                主进程设置，面板请求拿不到凭据。端点必须 https。
+              */}
+              <div className="setting-card">
+                <h3>训练服务（OpenAI 兼容）</h3>
+                <p className="muted-text">
+                  供「训练数据导出」面板把样本提交到云端微调。数据离开本机前会在主进程脱敏；
+                  端点必须是 https。密钥存本机设置，面板拿不到。
+                </p>
+                <div className="editor-fields">
+                  <div className="field-row">
+                    <label>端点</label>
+                    <input value={tsBase} placeholder="https://api.openai.com"
+                      onChange={(e) => setTsBase(e.target.value)} />
+                  </div>
+                  <div className="field-row">
+                    <label>API Key</label>
+                    <input type="password" value={tsKey} placeholder="sk-…"
+                      onChange={(e) => setTsKey(e.target.value)} />
+                  </div>
+                  <div className="field-row">
+                    <label>默认模型</label>
+                    <input value={tsModel} placeholder="gpt-4o-mini-2024-07-18"
+                      onChange={(e) => setTsModel(e.target.value)} />
+                  </div>
+                </div>
+                <div className="editor-actions">
+                  <button className="primary-button"
+                    onClick={() => void (async () => {
+                      const base = tsBase.trim(), key = tsKey.trim();
+                      if (!base && !key) {
+                        await rt.saveSettings({ trainingService: null });
+                        notify("已清空训练服务配置");
+                        return;
+                      }
+                      if (!/^(https:\/\/[a-z0-9.-]+(?::\d{1,5})?|http:\/\/(localhost|127\.0\.0\.1)(?::\d{1,5})?)$/i.test(base)) {
+                        notify("端点必须是 https://host[:port]（外网强制加密）；本机自建服务可用 http://localhost[:port]");
+                        return;
+                      }
+                      if (!key) { notify("API Key 不能为空"); return; }
+                      await rt.saveSettings({ trainingService: { baseUrl: base, apiKey: key, model: tsModel.trim() || undefined } });
+                      notify("训练服务已保存");
+                    })()}>
+                    保存训练服务
+                  </button>
+                </div>
               </div>
 
               {/*

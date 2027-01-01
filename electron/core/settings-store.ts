@@ -141,6 +141,16 @@ export interface Settings {
     api?: "openai-completions" | "anthropic-messages";
   } | null;
   /**
+   * 训练服务配置（训练数据导出面板的云端第三层；主进程代理发起，
+   * 密钥不回传面板——面板只拿到任务状态，拿不到凭据）。
+   * OpenAI 兼容端点（/v1/files + /v1/fine_tuning/jobs），自建服务兼容同形即可。
+   */
+  trainingService?: {
+    baseUrl: string;
+    apiKey: string;
+    model?: string;
+  } | null;
+  /**
    * 用户自定义模型（可多个，界面"模型与凭据"增删）。
    *
    * 与 gateway 的区别：gateway 是"钉死一个默认网关模型"，
@@ -647,6 +657,17 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
     const candidate = { baseUrl: s("baseUrl"), apiKey: s("apiKey"), model: s("model"), providerId: s("providerId"), api };
     if (candidate.baseUrl && candidate.apiKey && candidate.model && candidate.providerId) {
       base.gateway = candidate;
+    }
+  }
+
+  if (raw.trainingService === null) {
+    base.trainingService = null;
+  } else if (raw.trainingService && typeof raw.trainingService === "object") {
+    const t = raw.trainingService as Record<string, unknown>;
+    const s = (k: string) => (typeof t[k] === "string" ? (t[k] as string).trim() : "");
+    const candidate = { baseUrl: s("baseUrl"), apiKey: s("apiKey"), model: s("model") || undefined };
+    if (candidate.baseUrl && candidate.apiKey) {
+      base.trainingService = candidate;
     }
   }
 
