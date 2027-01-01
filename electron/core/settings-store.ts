@@ -23,6 +23,7 @@ import * as path from "node:path";
 import { DEFAULT_SECURITY_CONFIG, type SecurityConfig, type SecurityRule, type UnmatchedDelete } from "./security-center.js";
 import { DEFAULT_POLICY, sanitizePolicy, type SessionPolicy } from "../plugins/enterprise/permission-hook.js";
 import { sanitizeFallbackChain, type ModelRouteRef } from "./model-route.js";
+import { sanitizeRouteGroups, type RouteGroup } from "./route-groups.js";
 import type { GatewayConfig } from "./gateway.js";
 import {
   DEFAULT_EGRESS_POLICY, DEFAULT_PROCESS_POLICY,
@@ -166,8 +167,14 @@ export interface Settings {
    * 覆盖（normalize 会丢掉对应键，回落全局 gateway）。
    */
   conversationModels?: Record<string, GatewayConfig>;
-  /** 用户写明的备用链。空 / 缺省 = 失败不换路。 */
+  /** 用户写明的备用链。空 / 缺省 = 失败不换路。存在生效组时由组投影覆盖。 */
   fallbackChain?: ModelRouteRef[];
+  /**
+   * 命名路由组（L1）：失败后按策略选备用，不改主路。
+   * activeRouteGroupId 指向其中一组；空 = 只用上面的 fallbackChain。
+   */
+  routeGroups?: RouteGroup[];
+  activeRouteGroupId?: string;
   /**
    * 长期记忆注入开关（默认开）。
    * 记忆内容本身存在租户工作区 memory/MEMORY.md（用户可直接改文件），
@@ -778,6 +785,19 @@ function normalize(raw: Partial<Settings> | null | undefined): Settings {
       ? { providerId: base.gateway.providerId, model: base.gateway.model }
       : undefined;
     base.fallbackChain = sanitizeFallbackChain(raw.fallbackChain, selected);
+  }
+
+  // 路由组与生效 id 必须显式收录：normalize 是逐字段白名单，
+  // 新字段不在这里登记会被静默丢弃（训练服务字段踩过这个坑）。
+  if (raw.routeGroups !== undefined) {
+    const selected = base.gateway
+      ? { providerId: base.gateway.providerId, model: base.gateway.model }
+      : undefined;
+    base.routeGroups = sanitizeRouteGroups(raw.routeGroups, selected);
+  }
+  if (typeof raw.activeRouteGroupId === "string") {
+    const id = raw.activeRouteGroupId.trim();
+    if (id && (base.routeGroups ?? []).some((g) => g.id === id)) base.activeRouteGroupId = id;
   }
 
   const ids = new Set(base.agents.map((a) => a.id));

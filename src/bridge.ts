@@ -463,6 +463,9 @@ export interface Settings {
    * 空 / 缺省 = 失败不换路。界面整份保存时必须带上，否则会把主进程里的链洗掉。
    */
   fallbackChain?: Array<{ providerId: string; model: string }>;
+  /** 命名路由组与当前生效组；空 / 缺省 = 只用 fallbackChain。 */
+  routeGroups?: RouteGroupView[];
+  activeRouteGroupId?: string;
   /** 安全中心配置（与 electron/core/security-center.ts 的 SecurityConfig 镜像）。 */
   security?: SecurityConfigView;
   ui: {
@@ -757,6 +760,16 @@ export interface CustomModel {
   providerId: string;
   /** 缺省 OpenAI 兼容。 */
   api?: ProviderApi;
+}
+
+/** 路由组（L1）：失败后按策略选备用，不改主路。 */
+export interface RouteGroupView {
+  id: string;
+  name: string;
+  strategy: "ordered" | "rotate" | "least-used";
+  members: Array<{ providerId: string; model: string }>;
+  enabled: boolean;
+  template?: string;
 }
 
 export interface AppEnv {

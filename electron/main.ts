@@ -155,6 +155,7 @@ import { compileProofReport } from "./plugins/enterprise/proof-export.js";
 import { flywheelState, listArchived, archiveSkillDir, reviveSkill } from "./core/skill-flywheel.js";
 import { redactText } from "./plugins/enterprise/redact-proxy.js";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings, type AgentPreset } from "./core/settings-store.js";
+import { resolveRouteProjection } from "./core/route-groups.js";
 import { PERSONAL_TENANT, resolveProfile } from "./core/profile.js";
 import {
   type Account,
@@ -530,7 +531,8 @@ async function createRuntime(hostOpts: {
     cwd: hostOpts.cwd,
     projectId: hostOpts.projectId,
     gateway: hostOpts.gateway ?? undefined,
-    fallbackChain: settings.fallbackChain ?? [],
+    fallbackChain: resolveRouteProjection(settings).chain,
+    routeStrategy: resolveRouteProjection(settings).strategy,
     savedModels: settings.models ?? [],
     memoryEnabled: settings.memoryEnabled !== false,
     memoryAutoExtract: settings.memoryAutoExtract !== false,
@@ -2447,8 +2449,10 @@ app.whenReady().then(async () => {
     if (typeof patch.workGraphEnabled === "boolean" && runtime) {
       await runtime.call("setWorkGraphEnabled", patch.workGraphEnabled);
     }
-    if (Array.isArray(patch.fallbackChain) && runtime) {
-      await runtime.call("setFallbackChain", settings.fallbackChain ?? []);
+    if ((Array.isArray(patch.fallbackChain) || patch.routeGroups !== undefined
+      || patch.activeRouteGroupId !== undefined) && runtime) {
+      const projection = resolveRouteProjection(settings);
+      await runtime.call("setFallbackChain", projection.chain, projection.strategy);
     }
     /*
      * 设置窗和主窗口各有一份渲染层镜像。写盘之后通知所有窗口重读，

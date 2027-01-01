@@ -27,6 +27,12 @@ export interface ModelRouteRef {
 /** Pi 问路由器时的原因。与 SDK 的 ModelRouteReason 同名同义，这里不 import SDK。 */
 export type RouteReason = "user" | "continuation" | "retry" | "direct";
 
+/**
+ * 组内备用策略。只决定「失败后选哪条备用」，不改主路、不按内容分发。
+ * ordered 是默认值，与历史行为完全一致。
+ */
+export type RouteStrategy = "ordered" | "rotate" | "least-used";
+
 export type RouteFailureKind =
   | "none"
   | "context_overflow"
@@ -55,6 +61,8 @@ export interface RouteDecisionInput {
    * 缺省 / 空数组 = 不换路。钉死的子任务必须传空数组，不能传父链。
    */
   chain?: readonly ModelRouteRef[];
+  /** 组内备用策略。缺省 ordered，与历史行为一致。 */
+  strategy?: RouteStrategy;
   /** 本会话分支上一次路由器留下的状态。没有就是还在主路上。 */
   state?: RouteState;
   /** 只在 reason === "retry" 时有。 */
@@ -88,6 +96,12 @@ export interface RouteState {
   lastPhysical?: ModelRouteRef;
   /** 上一次请求失败的正文。只在重试、且 SDK 没带来 failed 时使用。 */
   lastError?: string;
+  /** rotate：下次换路的起点下标。 */
+  rotation?: number;
+  /** least-used：每条路已经换过去的次数（routeKey 为键）。 */
+  usage?: Record<string, number>;
+  /** 本轮新请求以来试过的路（routeKey），防止 rotate/least-used 来回跳。 */
+  tried?: string[];
 }
 
 export interface RouteDecision {
@@ -186,7 +200,17 @@ export function decideModelRoute(input: RouteDecisionInput): RouteDecision {
   const index = clampIndex(input.state?.index, chain.length);
   const current = index === 0 ? selected : chain[index - 1];
   const carried = carriedFailure(input.state);
-  const base: RouteState = { index, rejected, ...carried };
+  // 新的一轮用户请求清空 tried：上一轮试过哪条不该限制这一轮。
+  const tried = input.reason === "user" ? [] : (input.state?.tried ?? []).filter(
+    (k) => typeof k === "string" && k.length > 0,
+  );
+  const base: RouteState = {
+    index, rejected,
+    rotation: clampIndex(input.state?.rotation, Math.max(1, chain.length)),
+    usage: sanitizeUsage(input.state?.usage),
+    tried,
+    ...carried,
+  };
 
   const stay = (reason: StayReason, state: RouteState = base): RouteDecision => ({
     route: current,
@@ -222,12 +246,12 @@ export function decideModelRoute(input: RouteDecisionInput): RouteDecision {
   const used = input.sameRouteAttempts ?? 0;
   if (used < need) return stay("retries_remaining");
 
-  const next = nextEligible(selected, chain, index, rejected);
+  const next = nextEligible(selected, chain, index, rejected, input.strategy ?? "ordered", base);
   if (!next) return stay("chain_exhausted");
 
   return {
     route: next.route,
-    state: { index: next.index, rejected, lastPhysical: next.route },
+    state: { index: next.index, rejected, lastPhysical: next.route, ...next.patch },
     notice: fallbackNotice(current, next.route),
     stayedBecause: "switched",
   };
@@ -258,6 +282,17 @@ function carriedFailure(state: RouteState | undefined): Pick<RouteState, "lastPh
   };
 }
 
+function sanitizeUsage(raw: unknown): Record<string, number> {
+  if (!raw || typeof raw !== "object") return {};
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof key !== "string" || !key) continue;
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0) continue;
+    out[key] = Math.min(Math.floor(value), 1_000_000);
+  }
+  return out;
+}
+
 /** 换路说明。Hermes 的口径：说清从哪条换成哪条，不假装没换。 */
 export function fallbackNotice(from: ModelRouteRef, to: ModelRouteRef): string {
   return `模型备用：${labelOf(from)} 暂不可用，已改用 ${labelOf(to)}。`;
@@ -278,17 +313,58 @@ function rememberRejection(state: RouteState, current: ModelRouteRef, kind: Rout
   return { ...state, rejected: [...state.rejected, current] };
 }
 
+type NextPatch = Pick<RouteState, "rotation" | "usage" | "tried">;
+
 function nextEligible(
   selected: ModelRouteRef,
   chain: readonly ModelRouteRef[],
   index: number,
   rejected: readonly ModelRouteRef[],
-): { route: ModelRouteRef; index: number } | null {
+  strategy: RouteStrategy,
+  state: RouteState,
+): { route: ModelRouteRef; index: number; patch: NextPatch } | null {
+  const tried = new Set(state.tried ?? []);
+  // 非 ordered 才记 tried —— ordered 保持历史行为，不受本轮尝试影响。
+  if (strategy !== "ordered" && state.lastPhysical) tried.add(routeKey(state.lastPhysical));
+
+  const eligible = (route: ModelRouteRef): boolean =>
+    !sameRoute(route, selected) &&
+    !rejected.some((r) => sameRoute(r, route)) &&
+    !tried.has(routeKey(route));
+
+  if (strategy === "least-used") {
+    const pool = chain.map((route, i) => ({ route, i })).filter((row) => eligible(row.route));
+    if (pool.length === 0) return null;
+    pool.sort((a, b) => {
+      const ua = state.usage?.[routeKey(a.route)] ?? 0;
+      const ub = state.usage?.[routeKey(b.route)] ?? 0;
+      return ua !== ub ? ua - ub : a.i - b.i;
+    });
+    const pick = pool[0];
+    const key = routeKey(pick.route);
+    const usage = { ...(state.usage ?? {}) };
+    usage[key] = (usage[key] ?? 0) + 1;
+    return { route: pick.route, index: pick.i + 1, patch: { usage, tried: [...tried] } };
+  }
+
+  if (strategy === "rotate") {
+    const start = state.rotation ?? 0;
+    for (let off = 0; off < chain.length; off += 1) {
+      const i = (start + off) % chain.length;
+      if (!eligible(chain[i])) continue;
+      return {
+        route: chain[i],
+        index: i + 1,
+        patch: { rotation: (i + 1) % chain.length, tried: [...tried] },
+      };
+    }
+    return null;
+  }
+
+  // ordered：从当前下标往后找，与历史行为完全一致。
   for (let i = index; i < chain.length; i++) {
-    const route = chain[i];
-    if (sameRoute(route, selected)) continue;
-    if (rejected.some((r) => sameRoute(r, route))) continue;
-    return { route, index: i + 1 };
+    if (!eligible(chain[i])) continue;
+    return { route: chain[i], index: i + 1, patch: {} };
   }
   return null;
 }

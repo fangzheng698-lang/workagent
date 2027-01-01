@@ -256,7 +256,8 @@
     "verify:rule-origin": "node scripts/verify-rule-origin.mjs",
     "verify:codemodeslots": "node scripts/verify-codemode-slots.mjs",
     "verify:panel-channel": "node scripts/verify-panel-channel.mjs",
-    "verify:revocation": "node scripts/verify-revocation.mjs"
+    "verify:revocation": "node scripts/verify-revocation.mjs",
+    "verify:route-groups": "node scripts/verify-route-groups.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "1.11.0",

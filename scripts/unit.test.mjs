@@ -4040,3 +4040,95 @@ test("空会话：今天和昨天分开折叠", () => {
     assert.ok(matchRevocation("构建走 npm run build:ui 构建，不要只改源码 🚀", reg(base)));
   });
 }
+
+/* ── V. L1 路由组：模板 + 三策略 + 不变量 ── */
+{
+  const rg = await import("../dist-electron/core/route-groups.js");
+  const mr = await import("../dist-electron/core/model-route.js");
+  const sel = { providerId: "p0", model: "m0" };
+  const m1 = { providerId: "p1", model: "m1" };
+  const m2 = { providerId: "p2", model: "m2" };
+  const m3 = { providerId: "p3", model: "m3" };
+  const models = [sel, m1, m2, m3];
+  const base = (over = {}) => ({
+    reason: "retry", selected: sel, chain: [m1, m2, m3],
+    sameRouteAttempts: 2, failure: { kind: "transient" }, ...over,
+  });
+
+  test("模板：三组从已配模型生成，排除主路、去重、不猜强弱", () => {
+    const templates = rg.buildRouteGroupTemplates([...models, m1], sel);
+    assert.equal(templates.length, 3);
+    assert.deepEqual(templates.map((t) => t.group.strategy), ["ordered", "rotate", "least-used"]);
+    for (const t of templates) assert.deepEqual(t.group.members, [m1, m2, m3]);
+    assert.deepEqual(templates.map((t) => t.kind), ["never-stuck", "spread-evenly", "balanced-use"]);
+  });
+
+  test("模板：只有一个模型时生成不了，need=models（不硬凑组）", () => {
+    const templates = rg.buildRouteGroupTemplates([sel], sel);
+    assert.ok(templates.every((t) => t.group === null && t.need === "models"));
+  });
+
+  test("清洗：非法策略 / 空成员 / 重复 id 都被拒", () => {
+    assert.equal(rg.sanitizeRouteGroup({ id: "x", name: "x", strategy: "weird", members: [m1] }), null);
+    assert.equal(rg.sanitizeRouteGroup({ id: "x", name: "x", strategy: "ordered", members: [] }), null);
+    const groups = rg.sanitizeRouteGroups([
+      { id: "x", name: "x", strategy: "ordered", members: [m1] },
+      { id: "x", name: "x", strategy: "rotate", members: [m2] },
+    ]);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].strategy, "ordered");
+  });
+
+  test("ordered：失败按顺序换路，历史行为不变", () => {
+    let d = mr.decideModelRoute(base());
+    assert.deepEqual(d.route, m1);
+    assert.equal(d.stayedBecause, "switched");
+    d = mr.decideModelRoute(base({ state: d.state }));
+    assert.deepEqual(d.route, m2);
+  });
+
+  test("rotate：下次换路从上次位置的下一位开始", () => {
+    let d = mr.decideModelRoute(base({ strategy: "rotate" }));
+    assert.deepEqual(d.route, m1);
+    d = mr.decideModelRoute(base({ strategy: "rotate", state: d.state }));
+    assert.deepEqual(d.route, m2);
+    d = mr.decideModelRoute(base({ strategy: "rotate", state: d.state }));
+    assert.deepEqual(d.route, m3);
+  });
+
+  test("least-used：优先换到换路次数最少的那条", () => {
+    const usage = {
+      [mr.routeKey(m1)]: 3,
+      [mr.routeKey(m2)]: 0,
+      [mr.routeKey(m3)]: 1,
+    };
+    const d = mr.decideModelRoute(base({ strategy: "least-used", state: { index: 0, rejected: [], usage } }));
+    assert.deepEqual(d.route, m2);
+    assert.equal(d.state.usage[mr.routeKey(m2)], 1);
+  });
+
+  test("tried：非 ordered 换路不会来回跳，试尽后 chain_exhausted", () => {
+    const state = { index: 0, rejected: [], rotation: 1, tried: [mr.routeKey(m1), mr.routeKey(m2)] };
+    const d = mr.decideModelRoute(base({ strategy: "rotate", state }));
+    assert.deepEqual(d.route, m3);
+    const d2 = mr.decideModelRoute(base({ strategy: "rotate", state: { ...d.state, lastPhysical: m3 } }));
+    assert.equal(d2.stayedBecause, "chain_exhausted");
+  });
+
+  test("不变量：鉴权/计费/内容策略/溢出/短限流/钉死都不换路（三策略通用）", () => {
+    for (const strategy of ["ordered", "rotate", "least-used"]) {
+      for (const failure of [
+        { kind: "auth" }, { kind: "billing" }, { kind: "content_policy" },
+        { kind: "context_overflow" }, { kind: "rate_limit", retryAfterSeconds: 5 },
+        { kind: "unknown" },
+      ]) {
+        const d = mr.decideModelRoute(base({ strategy, failure }));
+        assert.notEqual(d.stayedBecause, "switched", `${strategy}/${failure.kind}`);
+      }
+      const pinned = mr.decideModelRoute(base({ strategy, chain: [] }));
+      assert.equal(pinned.stayedBecause, "pinned");
+      const early = mr.decideModelRoute(base({ strategy, sameRouteAttempts: 0 }));
+      assert.equal(early.stayedBecause, "retries_remaining");
+    }
+  });
+}

@@ -78,8 +78,10 @@ import {
   classifyRouteFailure,
   decideModelRoute,
   rememberPhysicalRoute,
+  routeKey,
   type ModelRouteRef,
   type RouteState,
+  type RouteStrategy,
 } from "./core/model-route.js";
 import { extractDiff } from "./core/diff-parse.js";
 import { PERSONAL_TENANT } from "./core/profile.js";
@@ -799,6 +801,8 @@ export interface RuntimeOptions {
   gateway?: GatewayConfig;
   /** 用户写明的备用链。缺省或空 = 失败不换路。子任务不读这个字段。 */
   fallbackChain?: ModelRouteRef[];
+  /** 组内备用策略。缺省 ordered，与历史行为一致。子任务不继承。 */
+  routeStrategy?: RouteStrategy;
   /** 已保存端点。备用链只有名字，地址和 key 从这里补。 */
   savedModels?: Array<{ baseUrl: string; apiKey: string; model: string; providerId: string }>;
   /** 长期记忆注入开关（记忆文件每轮重读，开关切换即时生效）。 */
@@ -8947,6 +8951,7 @@ export class PiRuntime {
           reason: request.reason,
           selected,
           chain: this.opts.fallbackChain ?? [],
+          strategy: this.opts.routeStrategy ?? "ordered",
           state: prior && errorMessage && !prior.lastError ? { ...prior, lastError: errorMessage } : prior,
           failure: request.reason === "retry" ? classifyRouteFailure(errorMessage) : undefined,
           sameRouteAttempts: attemptsOnRoute,
@@ -8972,6 +8977,15 @@ export class PiRuntime {
         if (decision.notice && decision.notice !== announced && physical.id !== pinnedModel.id) {
           announced = decision.notice;
           this.emit({ type: "notice", text: decision.notice });
+          // 只在真换路时落一条审计记录：路由决策是可查的结论，
+          // 不是工具证据，不能塞进 trace.jsonl 污染证据窗口。
+          this.outcomes?.append("route_decision", {
+            from: routeKey(prior?.lastPhysical ?? selected),
+            to: routeKey({ providerId: physical.provider, model: physical.id }),
+            strategy: this.opts.routeStrategy ?? "ordered",
+            reason: request.reason,
+            failure: classifyRouteFailure(errorMessage).kind,
+          });
         }
         return {
           model: physical,
@@ -9027,9 +9041,10 @@ export class PiRuntime {
     this.syncGatewayEnv(next);
   }
 
-  /** 热更新备用链。下一轮 route() 读这里。换到新端点仍要重启，目录不会热加载。 */
-  setFallbackChain(chain: ModelRouteRef[]): void {
+  /** 热更新备用链与策略。下一轮 route() 读这里；目录不会热加载，换到新端点仍需重启。 */
+  setFallbackChain(chain: ModelRouteRef[], strategy?: RouteStrategy): void {
     this.opts.fallbackChain = chain;
+    this.opts.routeStrategy = strategy ?? "ordered";
   }
 
   private writeProviderCatalog(): string {

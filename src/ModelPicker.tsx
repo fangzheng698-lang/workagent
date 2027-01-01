@@ -17,7 +17,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronUp, Plus, Settings2, Trash2, X } from "lucide-react";
 import type { Runtime } from "./usePiRuntime";
-import type { CustomModel, ProviderApi } from "./bridge";
+import type { CustomModel, ProviderApi, RouteGroupView } from "./bridge";
+
+const GROUP_TEMPLATES = [
+  { kind: "never-stuck", name: "永不卡住", strategy: "ordered", description: "主路失败时按你配的顺序依次换路。" },
+  { kind: "spread-evenly", name: "均匀分担", strategy: "rotate", description: "失败后从上次换到的下一位开始找。" },
+  { kind: "balanced-use", name: "最省优先", strategy: "least-used", description: "失败后优先选换路次数最少的那条。" },
+] as const;
 
 function apiLabel(api: ProviderApi | undefined): string {
   return api === "anthropic-messages" ? "Anthropic 兼容" : "OpenAI 兼容";
@@ -46,6 +52,12 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
   useEffect(() => { setLocalModels(rt.settings?.models ?? []); }, [rt.settings?.models]);
   const [localChain, setLocalChain] = useState<Array<{ providerId: string; model: string }>>([]);
   useEffect(() => { setLocalChain(rt.settings?.fallbackChain ?? []); }, [rt.settings?.fallbackChain]);
+  const [localGroups, setLocalGroups] = useState<RouteGroupView[]>([]);
+  const [activeGroupId, setActiveGroupId] = useState("");
+  useEffect(() => {
+    setLocalGroups(rt.settings?.routeGroups ?? []);
+    setActiveGroupId(rt.settings?.activeRouteGroupId ?? "");
+  }, [rt.settings?.routeGroups, rt.settings?.activeRouteGroupId]);
 
   /**
    * 当前会话 id。snapshot 是运行时真值：start() 直调不会改 settings.conversationId，
@@ -140,14 +152,64 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
     notify(res === true ? "此会话已恢复全局默认模型" : `恢复失败：${rt.error}`);
   };
 
+  const activeGroup = localGroups.find((g) => g.id === activeGroupId && g.enabled);
+
   const saveChain = async (next: Array<{ providerId: string; model: string }>) => {
     setLocalChain(next);
-    const saved = await rt.saveSettings({ fallbackChain: next });
+    const saved = await rt.saveSettings(activeGroup
+      ? {
+        fallbackChain: next,
+        routeGroups: localGroups.map((g) => g.id === activeGroup.id ? { ...g, members: next } : g),
+      }
+      : { fallbackChain: next });
     const fresh = saved?.fallbackChain ?? next;
     setLocalChain(fresh);
+    if (saved?.routeGroups) setLocalGroups(saved.routeGroups);
     notify(fresh.length === 0
       ? "已关闭备用：失败后不换模型"
-      : `备用顺序：${fresh.map((r) => r.model).join(" → ")}`);
+      : `${activeGroup ? `路由组「${activeGroup.name}」` : "备用顺序"}：${fresh.map((r) => r.model).join(" → ")}`);
+  };
+
+  const applyTemplate = async (t: typeof GROUP_TEMPLATES[number], enable: boolean) => {
+    const members = models
+      .filter((m) => !gw || m.providerId !== gw.providerId || m.model !== gw.model)
+      .slice(0, 8)
+      .map((m) => ({ providerId: m.providerId, model: m.model }));
+    if (members.length === 0) {
+      notify("至少再配一个端点才能建组；先用「自定义配置」加一个");
+      return;
+    }
+    const existing = localGroups.find((g) => g.id === t.kind);
+    const group: RouteGroupView = {
+      id: t.kind, name: t.name, strategy: t.strategy,
+      members, enabled: true, template: t.kind,
+    };
+    const groups = existing
+      ? localGroups.map((g) => g.id === group.id ? group : g)
+      : [...localGroups, group];
+    const nextActive = enable ? group.id : activeGroupId;
+    const saved = await rt.saveSettings({
+      routeGroups: groups,
+      activeRouteGroupId: nextActive,
+      fallbackChain: enable ? members : rt.settings?.fallbackChain ?? [],
+    });
+    setLocalGroups(saved?.routeGroups ?? groups);
+    setActiveGroupId(saved?.activeRouteGroupId ?? nextActive);
+    setLocalChain(enable ? members : rt.settings?.fallbackChain ?? []);
+    notify(enable ? `已启用路由组「${t.name}」` : `已创建路由组「${t.name}」，可在下方调整备用顺序`);
+  };
+
+  const toggleGroup = async (id: string) => {
+    const group = localGroups.find((g) => g.id === id);
+    if (!group) return;
+    const nextActive = activeGroupId === id ? "" : id;
+    const saved = await rt.saveSettings({
+      activeRouteGroupId: nextActive,
+      fallbackChain: nextActive ? group.members : rt.settings?.fallbackChain ?? [],
+    });
+    setActiveGroupId(saved?.activeRouteGroupId ?? nextActive);
+    setLocalChain(nextActive ? group.members : rt.settings?.fallbackChain ?? []);
+    notify(nextActive ? `已启用「${group.name}」` : "已停用路由组，回到原备用链");
   };
 
   const inChain = (providerId: string, model: string) =>
@@ -254,6 +316,41 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
             </div>
 
             {!addOpen && (
+              <>
+              <div className="model-groups">
+                <div className="model-fallback-head">
+                  <b>路由组</b>
+                  {activeGroup && <span>{activeGroup.name}</span>}
+                </div>
+                <p className="model-fallback-hint">
+                  把已配端点编成组；只在当前模型失败后按策略换路，不改主模型。
+                </p>
+                {GROUP_TEMPLATES.map((t) => {
+                  const existing = localGroups.find((g) => g.id === t.kind);
+                  const on = activeGroupId === t.kind;
+                  return (
+                    <div className={`model-group-card ${on ? "on" : ""}`} key={t.kind}>
+                      <div className="model-group-head">
+                        <b>{t.name}</b>
+                        <span className="model-group-tag">{t.strategy}</span>
+                      </div>
+                      <p>{t.description}</p>
+                      <div className="model-group-actions">
+                        {existing ? (
+                          <button disabled={busy} onClick={() => void toggleGroup(t.kind)}>
+                            {on ? "停用" : "启用"}
+                          </button>
+                        ) : (
+                          <>
+                            <button disabled={busy} onClick={() => void applyTemplate(t, true)}>添加</button>
+                            <button disabled={busy} onClick={() => void applyTemplate(t, false)}>先编辑</button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
               <div className="model-fallback">
                 <div className="model-fallback-head">
                   <b>备用顺序</b>
@@ -296,6 +393,7 @@ export function ModelPicker({ rt, notify, onOpenSettings }: {
                     ))
                 )}
               </div>
+              </>
             )}
 
             </div>
