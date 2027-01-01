@@ -71,6 +71,53 @@ export const MAX_REVOCATIONS = 200;
  */
 export const MIN_VARIANT_CHARS = 12;
 
+/**
+ * 否定翻转保护。
+ *
+ * 归一化只剥空白标点、保留词序，于是英文 `do not use X` 归一化后
+ * 变成 `donotuseX` —— 它**包含** `useX`，会被当成"拉长变体"拦下。
+ * 但那恰恰是用户撤回「用 X」后写下的相反意志（「不要用 X」），
+ * 必须放行。中文否定因语序不同天然不会包含，中英混排同样会中招。
+ *
+ * 判定只看**匹配段之前**的否定词：
+ * - `do not use X` / `不要 use X` → 否定修饰整个断言 → 放行；
+ * - `use X，不要只改源码` → 否定在匹配段之后（附加从句）→ 仍按变体拦截。
+ *
+ * 英文词用 \b 边界，避免 `note`/`normal` 里的 no/not 误触发。
+ */
+const NEGATION_RE =
+  /(?:\bnot\b|\bnever\b|\bno\b|\bdon'?t\b|\bdoesn'?t\b|\bdidn'?t\b|\bcan(?:not|'t)\b|\bwont\b|\bwithout\b|\bavoid\b|\bprohibit\b|不要|不用|不准|不可|不能|不该|勿|禁止|禁用|停用|取消|避免|不是|无需|不再)/giu;
+
+function hasNegation(text: string): boolean {
+  NEGATION_RE.lastIndex = 0;
+  return NEGATION_RE.test(String(text ?? ""));
+}
+
+function hasNegationBefore(text: string, endIndex: number): boolean {
+  NEGATION_RE.lastIndex = 0;
+  return NEGATION_RE.test(String(text ?? "").slice(0, Math.max(0, endIndex)));
+}
+
+/**
+ * 与 normalizeFact 同规则，但保留「归一化字符 → 原文 UTF-16 下标」映射，
+ * 用于定位匹配段之前的否定词。按码点遍历（与 /gu 正则一致），
+ * 避免 emoji 这类代理对在逐单元判断时被当成两个普通字符留下。
+ */
+function normalizeWithMap(text: string): { norm: string; map: number[] } {
+  const lower = String(text ?? "").toLowerCase();
+  let norm = "";
+  const map: number[] = [];
+  let offset = 0;
+  for (const ch of lower) {
+    if (!/[\s\p{P}\p{S}]/u.test(ch)) {
+      norm += ch;
+      map.push(offset);
+    }
+    offset += ch.length;
+  }
+  return { norm, map };
+}
+
 /** 空索引。 */
 export function emptyRevocations(): RevocationsFile {
   return { version: 1, revoked: {} };
@@ -161,12 +208,30 @@ export function matchRevocation(
   if (!body) return null;
   const fp = factFingerprint(body);
   if (fp && revoked[fp]) return { fingerprint: fp, kind: "exact" };
-  const norm = normalizeFact(body);
+  const cand = normalizeWithMap(body);
+  const norm = cand.norm;
   if (norm.length < MIN_VARIANT_CHARS) return null;
   for (const [key, entry] of Object.entries(revoked)) {
-    const revokedNorm = normalizeFact(entry?.text ?? "");
-    if (revokedNorm.length < MIN_VARIANT_CHARS) continue;
-    if (revokedNorm.includes(norm) || norm.includes(revokedNorm)) {
+    const oldText = String(entry?.text ?? "");
+    const old = normalizeWithMap(oldText);
+    if (old.norm.length < MIN_VARIANT_CHARS) continue;
+
+    // 撤回包含候选（模型缩短说法）：否定若出现在撤回句的匹配段之前，
+    // 说明候选把「不要 X」翻转成了「X」——新意志，放行。
+    if (old.norm.includes(norm)) {
+      const startInOld = old.map[old.norm.indexOf(norm)];
+      if (hasNegationBefore(oldText, startInOld) && !hasNegation(body)) continue;
+      return { fingerprint: key, kind: "variant" };
+    }
+
+    // 候选包含撤回（模型拉长说法）：同理，否定若在匹配段之前，
+    // 是「不要用 X」这类相反断言，不是同一条事实的变体。
+    if (norm.includes(old.norm)) {
+      const startInNew = cand.map[norm.indexOf(old.norm)];
+      // 不检查 oldText 自身是否含否定词：撤回句自带的「不要…」是原断言的
+      // 一部分（如「要求贴原文，不要改写」），候选在它前面再加「不要」
+      // 才是真正的翻转。作用域只看候选匹配段之前。
+      if (hasNegationBefore(body, startInNew)) continue;
       return { fingerprint: key, kind: "variant" };
     }
   }

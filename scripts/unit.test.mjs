@@ -4002,3 +4002,41 @@ test("空会话：今天和昨天分开折叠", () => {
     assert.ok(reasons.filter((r) => r === "user-revoked").length >= 2, `实际 reasons=${JSON.stringify(reasons)}`);
   });
 }
+
+/* ── U. variant 误伤护栏：否定翻转放行，附加否定从句仍拦 ── */
+{
+  const { matchRevocation } = await import("../dist-electron/plugins/enterprise/memory/memory-revocations.js");
+  const { normalizeFact } = await import("../dist-electron/plugins/enterprise/memory/memory-domains.js");
+  const reg = (text) => ({ fp1: { text, at: new Date().toISOString(), source: "ui-delete" } });
+  const en = "use npm run build:ui to rebuild dist2";
+
+  test("英文否定翻转：撤回 use X，do not use X 是相反意志 → 放行", () => {
+    assert.equal(matchRevocation("do not use npm run build:ui to rebuild dist2 in ci", reg(en)), null);
+    assert.equal(matchRevocation("dont use npm run build:ui to rebuild dist2", reg(en)), null);
+    assert.equal(matchRevocation("never use npm run build:ui to rebuild dist2", reg(en)), null);
+  });
+
+  test("英文肯定变体仍拦；note/normal 里的 no/not 不算否定", () => {
+    assert.ok(matchRevocation("please use npm run build:ui to rebuild dist2 now", reg(en)));
+    assert.ok(matchRevocation("note that use npm run build:ui to rebuild dist2 works", reg(en)));
+  });
+
+  test("附加否定从句仍拦：否定出现在匹配段之后，不是翻转断言", () => {
+    assert.ok(matchRevocation(`${en}, do not only change source`, reg(en)));
+    const zh = "走 npm run build:ui 构建";
+    assert.ok(matchRevocation(`${zh}，不要只改源码`, reg(zh)));
+  });
+
+  test("中文否定翻转双向放行：撤回 X → 不要用 X；撤回 不要用 X → 用 X", () => {
+    const zh = "走 npm run build:ui 构建";
+    assert.equal(matchRevocation(`不要${zh}`, reg(zh)), null);
+    assert.equal(matchRevocation(zh, reg(`不要${zh}`)), null);
+  });
+
+  test("归一化映射与 normalizeFact 同规则（含 emoji 的码点边界）", () => {
+    // 码点级遍历与 /gu 正则一致：emoji 被剥掉后剩余文本仍按原规则匹配
+    const base = "构建走 npm run build:ui 构建 🚀";
+    assert.equal(normalizeFact(base).includes("🚀"), false);
+    assert.ok(matchRevocation("构建走 npm run build:ui 构建，不要只改源码 🚀", reg(base)));
+  });
+}

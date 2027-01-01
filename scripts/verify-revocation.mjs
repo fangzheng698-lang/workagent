@@ -164,6 +164,23 @@ check("解除后模型 ADD 同一条恢复放行",
   mo.applyMemoryOps(afterDelete, [{ op: "ADD", layer: targetLayer, text: target }], targetLayer, afterClear)
     .applied.length === 1);
 
+/* ── 阶段 E：variant 误伤护栏（否定翻转 vs 附加否定从句） ── */
+console.log("\n阶段 E：variant 误伤护栏");
+const at = new Date().toISOString();
+const negZh = { fpneg: { text: target, at, source: "ui-delete" } };
+check("真实事实的否定改写不被误拦",
+  matchRevocation(`不要${target}`, negZh) === null);
+const negEn = "use npm run build:ui to rebuild dist2";
+const negEnReg = { fpen: { text: negEn, at, source: "ui-delete" } };
+check("英文否定翻转放行（do not use X）",
+  matchRevocation("do not use npm run build:ui to rebuild dist2 in ci", negEnReg) === null);
+check("英文肯定变体仍拦（please use X）",
+  matchRevocation("please use npm run build:ui to rebuild dist2 now", negEnReg) !== null);
+check("附加否定从句仍拦（X, do not only change source）",
+  matchRevocation(`${negEn}, do not only change source`, negEnReg) !== null);
+check("note/normal 中的 no/not 不算否定词",
+  matchRevocation(`note that ${negEn} works`, negEnReg) !== null);
+
 /* ── 阶段 D：真实文件守恒 ── */
 console.log("\n阶段 D：真实文件守恒");
 for (const [p, h] of beforeHashes) {
