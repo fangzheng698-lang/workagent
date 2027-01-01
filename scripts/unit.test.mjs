@@ -3943,9 +3943,8 @@ test("空会话：今天和昨天分开折叠", () => {
     assert.deepEqual(d.removed, ["事实甲：构建走 npm run build:ui"]);
     const d2 = manualSaveDiff(before, ["事实乙：测试跑 npm test", "事实丙：部署走 codeup"]);
     assert.deepEqual(d2.removed, ["事实甲：构建走 npm run build:ui"]);
-    const d3 = manualSaveDiff(d2.removed.map((t) => t + "！"), before.map((t) => t));
-    // before 含甲乙丙，after 是 d2.removed 的变体 + 全部原条目 —— 只测 readded 非空即可
-    assert.ok(Array.isArray(d3.readded));
+    // 修复后的语义：加回判定不看"上次保存里有没有"（未变更条目会误清），
+    // 而看"是否命中现存撤回登记"—— 由 applyManualSaveDiff 负责，见下一条 roundtrip
   });
 
   test("注册/解除 roundtrip（真实文件系统临时目录）", () => {

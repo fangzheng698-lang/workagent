@@ -173,11 +173,11 @@ export function matchRevocation(
   return null;
 }
 
-/** 手动保存差分的纯逻辑：被移除的登记撤回，重新出现的解除登记。 */
+/** 手动保存差分的纯逻辑：保存前有、保存后没有的条目 = 被移除。 */
 export function manualSaveDiff(
   beforeTexts: string[],
   afterTexts: string[],
-): { removed: string[]; readded: string[] } {
+): { removed: string[] } {
   const before = new Map<string, string>();
   for (const b of beforeTexts ?? []) {
     const fp = factFingerprint(String(b ?? "").trim());
@@ -189,28 +189,30 @@ export function manualSaveDiff(
     if (fp) after.add(fp);
   }
   const removed: string[] = [];
-  for (const [fp, text] of before) {
-    if (!after.has(fp)) removed.push(text);
+  for (const [, text] of before) {
+    // 注意：Map 按 fp 去重，同指纹多条只留一条 —— 差分关心的是"内容"不是行
+    if (!after.has(factFingerprint(text))) removed.push(text);
   }
-  const readded: string[] = [];
-  for (const b of afterTexts ?? []) {
-    const t = String(b ?? "").trim();
-    const fp = factFingerprint(t);
-    if (fp && before.has(fp)) readded.push(t);
-  }
-  return { removed, readded };
+  return { removed };
 }
 
 /**
- * 手动保存差分落盘：removed → 登记（source=manual-save），
- * readded → 解除登记。单条失败不中断（逐条 try，索引是增益不是闸门）。
+ * 手动保存差分落盘。
+ *
+ * - removed → 登记（source=manual-save）：用户保存时删掉的内容 = 收回；
+ * - **命中现存登记的保存内容 → 解除**：判断"用户亲手加回"的唯一可信
+ *   依据不是"这条在上次保存里有没有"（未变更条目永远都在，会误清；
+ *   而真正加回的撤回条目恰恰不在），而是"它是否正躺在撤回名单里"。
+ *   AGH 的 own-save-clears 是同语义。
+ *
+ * 单条失败不中断（逐条 try，索引是增益不是闸门）。
  */
 export function applyManualSaveDiff(
   dir: string,
   beforeTexts: string[],
   afterTexts: string[],
 ): { revoked: number; cleared: number } {
-  const { removed, readded } = manualSaveDiff(beforeTexts, afterTexts);
+  const { removed } = manualSaveDiff(beforeTexts, afterTexts);
   let revokedCount = 0;
   let clearedCount = 0;
   for (const text of removed) {
@@ -219,11 +221,16 @@ export function applyManualSaveDiff(
       if (r.ok) revokedCount += 1;
     } catch { /* 单条登记失败不中断 */ }
   }
-  for (const text of readded) {
-    try {
-      const r = clearRevocation(dir, text);
-      if (r.ok && r.cleared) clearedCount += 1;
-    } catch { /* 单条解除失败不中断 */ }
-  }
+  try {
+    const file = loadRevocations(dir);
+    for (const b of afterTexts ?? []) {
+      const fp = factFingerprint(String(b ?? "").trim());
+      if (fp && file.revoked[fp]) {
+        delete file.revoked[fp];
+        clearedCount += 1;
+      }
+    }
+    if (clearedCount > 0) saveRevocations(dir, file);
+  } catch { /* 解除失败不中断 */ }
   return { revoked: revokedCount, cleared: clearedCount };
 }
