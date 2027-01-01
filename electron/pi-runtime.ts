@@ -64,6 +64,7 @@ import { appendInjectionEntry, JOURNAL_BLOCK_NAMES } from "./core/context-journa
 import { extractDiffStat } from "./core/diff-stat.js";
 import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./core/edit-feedback.js";
 import { repeatFailure, type RepeatCall } from "./core/repeat-guard.js";
+import { RepeatFailureDetector, type RepeatFailureCandidate } from "./core/repeat-failure.js";
 import { slowToolSample, toolEndTrace } from "./core/tool-end-trace.js";
 import { contextWindowForModel, customProviderFile, fallbackCatalog, fetchModelWindow, supportsReasoning, type ContextWindowSpec, type FallbackCatalog } from "./core/custom-provider.js";
 import {
@@ -625,6 +626,8 @@ export type RuntimeEvent =
   | { type: "workspace-changes"; snapshot: { files: Array<{ path: string; status: string; added: number; removed: number }>; totalAdded: number; totalRemoved: number; hasUntracked: boolean } }
   /** 自动记忆萃取结论（本轮沉淀进 MEMORY.md / USER.md 多少条；仅真写入时发出）。 */
   | { type: "memory-updated"; applied: number; skipped: number }
+  /** 同错两次自动复盘结论（沉淀了几条；applied=0 表示复盘跑了但无可沉淀）。 */
+  | { type: "failure-review"; tool: string; reason: string; applied: number }
   /** 技能草案。只通知，不表示已安装。preview 是步骤摘要，不是已写入的技能。 */
   | { type: "skill-draft"; action: "update" | "create"; name: string; reason: "repeat-success" | "user-correction"; preview: string }
   /**
@@ -1597,6 +1600,16 @@ export class PiRuntime {
   private approvalMeta = new Map<string, { tool: string; command: string; matchedRule?: string; ruleOrigin?: RuleOrigin; scopeProposal?: { scopeName: string; draft: string } }>();
   /** 本会话内用户选择「总是允许」的工具集合。 */
   private alwaysAllow = new Set<string>();
+  /* ── 同错两次自动复盘的状态 ── */
+  /**
+   * 失败判定器。PiRuntime 按 sessionId 构造，实例字段即会话作用域 ——
+   * 与 AGH RSI「每会话每错误只触发一次」的语义一致。
+   */
+  private failureDetector = new RepeatFailureDetector();
+  /** 一次只跑一个复盘（与 AGH 同款互斥）。 */
+  private failureReviewInFlight = false;
+  /** 自动复盘冷却 120s（与 AGH 同款；手动萃取不受它管）。 */
+  private lastFailureReviewAt = 0;
   /**
    * 本会话内用户批准过的「沙箱提权」（租约）。
    *
@@ -10777,6 +10790,174 @@ export class PiRuntime {
     return { applied, skipped };
   }
 
+  /**
+   * 同错两次自动复盘（触发语义见 core/repeat-failure.ts）。
+   *
+   * ## 与常规萃取的区别
+   *
+   * runMemoryExtract 靠轮次节流（everyNTurns），而"同一工具连败两次"
+   * 意味着模型正卡在同一个坑里 —— 等下一轮萃取可能已经错 5 次了。
+   * 复盘拿**失败证据**（trace 里的报错原文 + 最近轮次）单独问一次模型，
+   * 结论走同一条落盘管线（parseMemoryDiff → applyMemoryOps → 主域
+   * MEMORY.md），所以去重、体积压力、逐条新鲜度全部继承，不另立规矩。
+   *
+   * ## fail-open 三原则（与自评/萃取同款）
+   *
+   * 不抛、不阻塞（appendTrace 里 void 调用）、失败只打日志。
+   * 互斥与冷却：一次只跑一个；跑完后 120s 内不再自动触发
+   * （与 AGH RSI 的 automatic cooldown 同款）——连环失败时
+   * 第 2 次失败的复盘刚写进记忆，第 3 次失败很可能就是同一根因，
+   * 立刻再复盘只会产出重复条目。
+   */
+  private async runFailureReview(cand: RepeatFailureCandidate): Promise<void> {
+    const gw = this.extractGateway();
+    if (!gw) return; // 没网关 = 没得复盘，fail-open
+    if (this.opts.memoryAutoExtract === false) return; // 记忆萃取关了 = 复盘没落点
+    if (this.failureReviewInFlight || Date.now() - this.lastFailureReviewAt < 120_000) return;
+    this.failureReviewInFlight = true;
+    try {
+      /**
+       * 证据：本会话 trace 里同工具的失败行（最近 5 条，含 ts 与报错原文）
+       * + 最近几条历史。归一化指纹相同的失败才算同一坑 —— 但证据里
+       * 保留原文，模型看到的是差异中稳定的部分。
+       */
+      const failures = this.traceTail(200)
+        .filter((r) => r.type === "tool" && r.ok === false && r.tool === cand.tool && r.reason)
+        .slice(-5)
+        .map((r, i) => `${i + 1}. [${r.ts}] ${r.tool}: ${String(r.reason).slice(0, 400)}`);
+      const recent = this.history()
+        .slice(-6)
+        .map((h) => `${h.kind}: ${(h.text ?? "").slice(0, 300)}`);
+      const transcript = [...failures, "", ...recent].join("\n").trim();
+      if (!transcript) return;
+
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 30_000);
+      let raw = "";
+      try {
+        const res = await fetch(`${gw.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+          method: "POST",
+          signal: ctrl.signal,
+          headers: {
+            "content-type": "application/json",
+            ...(gw.apiKey ? { authorization: `Bearer ${gw.apiKey}` } : {}),
+          },
+          body: JSON.stringify({
+            model: gw.model,
+            temperature: 0,
+            max_tokens: 512,
+            messages: [
+              {
+                role: "system",
+                content: "你是复盘助手。同一工具在本会话连续失败两次，分析根因并沉淀可复用经验。只输出记忆 diff 行，不要任何多余文字。",
+              },
+              {
+                role: "user",
+                content: [
+                  "失败证据与最近上下文：",
+                  "",
+                  transcript,
+                  "",
+                  "要求：",
+                  "- 只输出 semantic 层的 ADD / UPDATE 行，格式：`ADD semantic: 结论`，每条 ≤60 字。",
+                  "- 优先 UPDATE：若下面已有记忆里有能修正的条目，更新它而不是新增。",
+                  "- 只写「下次怎么避免再犯」级别的结论（正确的命令、参数、前置检查），不写本次任务的临时状态。",
+                  "- 没有值得沉淀的就输出空内容。",
+                ].join("\n"),
+              },
+            ],
+          }),
+        });
+        if (!res.ok) {
+          console.warn(`[failure-review] HTTP ${res.status}，跳过（fail-open）`);
+          return;
+        }
+        const payload = (await res.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+        };
+        raw = (payload.choices?.[0]?.message?.content ?? "").trim();
+      } catch (e) {
+        console.warn(`[failure-review] 请求失败：${(e as Error).message}`);
+        return; // 超时/网络错误：不影响主链路
+      } finally {
+        clearTimeout(timer);
+      }
+      if (!raw) {
+        this.emit({ type: "failure-review", tool: cand.tool, reason: cand.reason, applied: 0 });
+        this.outcomes?.append("failure_review", {
+          tool: cand.tool,
+          fingerprint: cand.fingerprint,
+          applied: 0,
+          reason: cand.reason.slice(0, 300),
+        });
+        return;
+      }
+
+      /**
+       * 落盘走萃取同一条管线：截断防护 → 只收 semantic 的 ADD/UPDATE →
+       * applyMemoryOps（去重 + 写满拒绝）→ 主域文件。
+       */
+      const { ops, dropped } = dropTruncatedTail(parseMemoryDiff(raw));
+      if (dropped > 0) {
+        console.warn(`[failure-review] 尾部操作疑似被截断，已丢弃（保留 ${ops.length} 条）`);
+      }
+      const kept = ops.filter((op) => op.op === "ADD" || op.op === "UPDATE");
+      if (kept.length === 0) {
+        this.emit({ type: "failure-review", tool: cand.tool, reason: cand.reason, applied: 0 });
+        this.outcomes?.append("failure_review", {
+          tool: cand.tool,
+          fingerprint: cand.fingerprint,
+          applied: 0,
+          reason: cand.reason.slice(0, 300),
+        });
+        return;
+      }
+      const sem = applyMemoryOps(this.readMemory(), kept, "semantic");
+      if (sem.applied.length === 0) {
+        // 写满/去重跳过：如实报告，不再追问模型腾房间（复盘不该有第二跳）
+        this.emit({ type: "failure-review", tool: cand.tool, reason: cand.reason, applied: 0 });
+        this.outcomes?.append("failure_review", {
+          tool: cand.tool,
+          fingerprint: cand.fingerprint,
+          applied: 0,
+          skipped: sem.skipped.length + sem.rejected.length,
+          reason: cand.reason.slice(0, 300),
+        });
+        return;
+      }
+      const semPath = this.primaryMemoryPath();
+      if (semPath) {
+        try {
+          fs.mkdirSync(path.dirname(semPath), { recursive: true });
+          fs.writeFileSync(semPath, sem.text);
+        } catch (e) {
+          console.warn(`[failure-review] 写入失败，跳过：${(e as Error).message}`);
+          return;
+        }
+      }
+      this.stampFactsFreshness(sem.applied.map((op) => op.text));
+      /* 复盘落盘不得刷新已发给模型的快照 —— 与萃取同一纪律。 */
+      if (shouldInvalidateSnapshot("extract")) this.invalidateMemorySnapshot("extract");
+      this.emit({
+        type: "failure-review",
+        tool: cand.tool,
+        reason: cand.reason,
+        applied: sem.applied.length,
+      });
+      this.outcomes?.append("failure_review", {
+        tool: cand.tool,
+        fingerprint: cand.fingerprint,
+        applied: sem.applied.length,
+        reason: cand.reason.slice(0, 300),
+      });
+    } catch {
+      /* 复盘任何环节出错都只当没跑过，绝不影响主流程 */
+    } finally {
+      this.failureReviewInFlight = false;
+      this.lastFailureReviewAt = Date.now();
+    }
+  }
+
   /* ─────────── 日记（每轮自动记录） ─────────── */
 
   /**
@@ -13025,6 +13206,14 @@ export class PiRuntime {
       fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
       // T2：落盘成功才发信号。emit 是 fail-open（无 sink / 治理静音期不影响写盘）
       try { this.emit({ type: "trace-updated" }); } catch { /* 信号失败不回滚证据 */ }
+      // 同错两次自动复盘：只喂真实执行的失败（blocked/审批类在这里根本不落 tool 行）。
+      // 判定本身 fail-open：观察器出错绝不能影响证据链写入。
+      if (rec.type === "tool" && rec.ok === false && rec.reason) {
+        try {
+          const cand = this.failureDetector.observe(rec.tool, rec.reason);
+          if (cand) void this.runFailureReview(cand);
+        } catch { /* 触发器异常不影响主流程 */ }
+      }
     } catch {
       /* 证据链写失败不能影响主流程；但要能看出来（日志） */
       console.warn("[cerebro] trace 写入失败");

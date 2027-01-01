@@ -655,6 +655,22 @@ export function usePiRuntime(opts: {
           setSelfReview(e.result);
           return;
 
+        case "failure-review":
+          // 同错两次自动复盘：落成 notice 块。applied=0 也展示 ——
+          // 触发本身每会话每错误只有一次，噪音有界；"跑了但没沉淀"同样是信号。
+          setBlocks((prev) => [
+            ...closeOpenThinking(prev),
+            {
+              id: nextId(),
+              kind: "notice",
+              text: e.applied > 0
+                ? `同一错误连续两次（${e.tool}）：已自动复盘，沉淀 ${e.applied} 条经验进记忆`
+                : `同一错误连续两次（${e.tool}）：已自动复盘，本次没有可沉淀的经验`,
+              at: Date.now(),
+            },
+          ]);
+          return;
+
         case "workspace-changes":
           // 本轮工作区改动快照：覆盖式（一轮一份），渲染层画折叠卡
           setWorkspaceChanges(e.snapshot);

@@ -41,6 +41,8 @@ export type RuntimeEvent =
   | { type: "completion-gate"; gate: { decision: "pass" | "fail" | "skip" | "unverified"; failures: string[]; reason: string } }
   /** 自动记忆萃取结论（本轮沉淀进 MEMORY.md / USER.md 多少条；仅真写入时发出）。 */
   | { type: "memory-updated"; applied: number; skipped: number }
+  /** 同错两次自动复盘结论（沉淀了几条；applied=0 表示复盘跑了但无可沉淀）。 */
+  | { type: "failure-review"; tool: string; reason: string; applied: number }
   /** 技能草案。只通知，不表示已安装。 */
   | { type: "skill-draft"; action: "update" | "create"; name: string; reason: "repeat-success" | "user-correction"; preview: string }
   /**

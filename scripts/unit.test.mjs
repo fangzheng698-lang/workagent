@@ -3818,3 +3818,78 @@ test("空会话：今天和昨天分开折叠", () => {
     assert.ok(!wt.looksLikeWriteCommand("git diff HEAD~1"));
   });
 }
+
+/* ── S. 同错两次自动复盘（core/repeat-failure.ts：归一比对 + 每会话去重） ── */
+{
+  const rf = await import("../dist-electron/core/repeat-failure.js");
+  const det = () => new rf.RepeatFailureDetector();
+
+  test("归一化：路径/数字/长hex/UUID/时间戳/空白大小写 都不算新错误", () => {
+    const a = rf.normalizeErrorFingerprint("ECONNREFUSED 127.0.0.1:8080 at /Users/qz/foo/bar.ts:42");
+    const b = rf.normalizeErrorFingerprint("econnrefused  127.0.0.1:9999 at /Users/qz/other/baz.ts:7");
+    assert.equal(a, b);
+    const c = rf.normalizeErrorFingerprint("hash mismatch: a1b2c3d4e5f6a7b8 (2026-12-19T18:00:01Z) id=550e8400-e29b-41d4-a716-446655440000");
+    const d = rf.normalizeErrorFingerprint("Hash Mismatch: deadbeefcafebabe (2026-01-02T03:04:05Z) id=123e4567-e89b-12d3-a456-426614174000");
+    assert.equal(c, d);
+    assert.ok(a.includes("<path>"));
+    assert.ok(a.includes("<n>"));
+    assert.ok(c.includes("<hex>"));
+    assert.ok(c.includes("<time>"));
+    assert.ok(c.includes("<uuid>"));
+  });
+
+  test("拒绝类不计失败：审批/权限/凭据/预算/中止/暂停/空串", () => {
+    for (const r of [
+      "用户拒绝了该操作", "permission denied", "unauthorized: invalid api key",
+      "budget exceeded: max_tokens", "maximum context length: 40000 tokens",
+      "已中止", "cancelled by user", "已暂停",
+    ]) {
+      assert.ok(rf.isRefusalError(r), r);
+    }
+    assert.ok(rf.isRefusalError(""));
+    // 超时是真实失败，不是拒绝 —— 正是复盘该看的
+    assert.ok(!rf.isRefusalError("command timed out after 120s"));
+    assert.ok(!rf.isRefusalError("ECONNREFUSED 127.0.0.1:8080"));
+  });
+
+  test("阈值：同工具同指纹第 2 次触发一次，第 3 次不重复触发", () => {
+    const d = det();
+    assert.equal(d.observe("bash", "command timed out after 120s (pid 100)"), null);
+    const first = d.observe("bash", "command timed out after 300s (pid 200)");
+    assert.ok(first);
+    assert.equal(first.tool, "bash");
+    assert.equal(first.count, 2);
+    assert.equal(first.reason.includes("300s"), true);
+    assert.equal(d.observe("bash", "command timed out after 999s (pid 300)"), null);
+  });
+
+  test("不同工具同错误互不触发；同工具不同错误各自触发", () => {
+    const d = det();
+    assert.equal(d.observe("bash", "command timed out"), null);
+    assert.equal(d.observe("browser", "command timed out"), null);
+    const crossTool = d.observe("browser", "command timed out");
+    assert.ok(crossTool);
+    const other = d.observe("bash", "ECONNREFUSED 127.0.0.1:8080");
+    assert.equal(other, null);
+    const other2 = d.observe("bash", "ECONNREFUSED 127.0.0.1:9090");
+    assert.ok(other2);
+    assert.notEqual(other2.fingerprint, crossTool.fingerprint);
+  });
+
+  test("指纹为空的报错不触发（纯路径/纯数字等于没有信息）", () => {
+    const d = det();
+    assert.equal(d.observe("bash", "/Users/qz/x"), null);
+    assert.equal(d.observe("bash", "42"), null);
+    // 纯数字/纯路径归一后只剩占位符，但没有实际词 —— 观察器不触发
+    assert.equal(d.observe("bash", "/tmp/a"), null);
+  });
+
+  test("reset：换会话从零计数，同一错误可再次触发", () => {
+    const d = det();
+    d.observe("bash", "command timed out");
+    assert.ok(d.observe("bash", "command timed out"));
+    d.reset();
+    assert.equal(d.observe("bash", "command timed out"), null);
+    assert.ok(d.observe("bash", "command timed out"));
+  });
+}
