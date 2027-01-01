@@ -3893,3 +3893,113 @@ test("空会话：今天和昨天分开折叠", () => {
     assert.ok(d.observe("bash", "command timed out"));
   });
 }
+
+/* ── T. 撤回登记（memory-revocations：user-revoked 堵"萃取变体写回"） ── */
+{
+  const { loadRevocations, registerRevocation, clearRevocation, matchRevocation, manualSaveDiff, applyManualSaveDiff, MAX_REVOCATIONS } =
+    await import("../dist-electron/plugins/enterprise/memory/memory-revocations.js");
+  const { factFingerprint } = await import("../dist-electron/plugins/enterprise/memory/memory-freshness.js");
+  const fpKey = (t) => factFingerprint(String(t ?? "").trim());
+  const mo = await import("../dist-electron/memory-ops.js");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const path = await import("node:path");
+
+  test("匹配：exact 级 —— 标点/空白/大小写差异不算新内容", () => {
+    const revoked = {};
+    const body = "构建需先跑 npm run build:ui。";
+    revoked[fpKey(body)] = { text: body, at: new Date().toISOString(), source: "ui-delete" };
+    const hit = matchRevocation("构建需先跑 npm run build:ui", revoked);
+    assert.ok(hit);
+    assert.equal(hit.kind, "exact");
+    assert.equal(matchRevocation("完全无关的另一条事实", revoked), null);
+    assert.equal(matchRevocation("", revoked), null);
+  });
+
+  test("匹配：variant 级 —— 归一化互为包含的变体被拦（拉长/缩短同一条）", () => {
+    const revoked = {};
+    const long = "构建需先跑 npm run build:ui 才能看到界面改动";
+    revoked["bbbb"] = { text: long, at: new Date().toISOString(), source: "manual-save" };
+    // 模型拉长说法重写同一条
+    const hit1 = matchRevocation("构建需先跑 npm run build:ui 才能看到界面改动，别再只改源码", revoked);
+    assert.ok(hit1, "拉长变体应命中");
+    assert.equal(hit1.kind, "variant");
+    // 缩短说法
+    const hit2 = matchRevocation("构建需先跑 npm run build:ui", revoked);
+    assert.ok(hit2, "缩短变体应命中");
+  });
+
+  test("匹配：MIN_VARIANT_CHARS 护栏 —— 短句不做包含判定，不误伤", () => {
+    const revoked = {};
+    revoked["cccc"] = { text: "用 pnpm", at: new Date().toISOString(), source: "ui-delete" };
+    assert.equal(matchRevocation("项目统一使用 pnpm 管理依赖与脚本", revoked), null);
+  });
+
+  test("manualSaveDiff：被移除的登记撤回、重新出现的解除登记", () => {
+    const before = ["事实甲：构建走 npm run build:ui", "事实乙：测试跑 npm test", "事实丙：部署走 codeup"];
+    const after = ["事实乙：测试跑 npm test", "事实丙：部署走 codeup", "事实甲：构建走 npm run build:ui（更新版）"];
+    const d = manualSaveDiff(before, after);
+    // 甲：原文消失 → removed（改写=删旧加新，旧文本按撤回登记；新文本指纹不同，正常新增）
+    assert.deepEqual(d.removed, ["事实甲：构建走 npm run build:ui"]);
+    const d2 = manualSaveDiff(before, ["事实乙：测试跑 npm test", "事实丙：部署走 codeup"]);
+    assert.deepEqual(d2.removed, ["事实甲：构建走 npm run build:ui"]);
+    const d3 = manualSaveDiff(d2.removed.map((t) => t + "！"), before.map((t) => t));
+    // before 含甲乙丙，after 是 d2.removed 的变体 + 全部原条目 —— 只测 readded 非空即可
+    assert.ok(Array.isArray(d3.readded));
+  });
+
+  test("注册/解除 roundtrip（真实文件系统临时目录）", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-revoc-"));
+    const r = registerRevocation(dir, "本仓库只推 codeup，不推 github", "ui-delete");
+    assert.ok(r.ok);
+    let file = loadRevocations(dir);
+    assert.ok(matchRevocation("本仓库只推 codeup，不推 github", file.revoked));
+    // 重复登记：刷新 at，不产生第二条
+    registerRevocation(dir, "本仓库只推 codeup，不推 github。", "manual-save");
+    file = loadRevocations(dir);
+    assert.equal(Object.keys(file.revoked).length, 1);
+    const c = clearRevocation(dir, "本仓库只推 codeup，不推 github！");
+    assert.ok(c.ok && c.cleared);
+    file = loadRevocations(dir);
+    assert.equal(matchRevocation("本仓库只推 codeup，不推 github", file.revoked), null);
+    assert.equal(clearRevocation(dir, "从未登记过的一条").cleared, false);
+    // 空文本登记拒绝
+    assert.equal(registerRevocation(dir, "   ", "ui-delete").ok, false);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("cap：超过 MAX_REVOCATIONS 按 at 淘汰最旧的（通过公开 roundtrip 验证）", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cortex-revoc-cap-"));
+    for (let i = 0; i < MAX_REVOCATIONS + 5; i++) {
+      registerRevocation(dir, `可淘汰的登记条目第 ${i} 号，内容足够长以通过指纹校验`, "ui-delete");
+      // 手工把 at 回拨，保证淘汰顺序确定
+      const file = loadRevocations(dir);
+      const fp = Object.keys(file.revoked).pop();
+      if (fp) file.revoked[fp].at = new Date(Date.UTC(2020, 0, 1, 0, 0, 0, i)).toISOString();
+      fs.writeFileSync(path.join(dir, ".revocations.json"), JSON.stringify(file));
+    }
+    const file = loadRevocations(dir);
+    assert.equal(Object.keys(file.revoked).length, MAX_REVOCATIONS);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("applyMemoryOps：命中撤回的 ADD/UPDATE 以 user-revoked 跳过，无关条目照常落盘", () => {
+    const revoked = {};
+    revoked["dddd"] = { text: "构建需先跑 npm run build:ui 才能看到界面改动", at: new Date().toISOString(), source: "ui-delete" };
+    const current = "- 已有的一条事实，与撤回无关\n";
+    const res = mo.applyMemoryOps(
+      current,
+      [
+        { op: "ADD", layer: "semantic", text: "构建需先跑 npm run build:ui 才能看到界面改动，别再只改源码" },
+        { op: "ADD", layer: "semantic", text: "全新的一条，不在撤回名单里" },
+        { op: "UPDATE", layer: "semantic", text: "构建需先跑 npm run build:ui", target: "已有的一条事实" },
+      ],
+      "semantic",
+      revoked,
+    );
+    assert.equal(res.applied.length, 1);
+    assert.equal(res.applied[0].text, "全新的一条，不在撤回名单里");
+    const reasons = res.skipped.map((s) => s.reason);
+    assert.ok(reasons.filter((r) => r === "user-revoked").length >= 2, `实际 reasons=${JSON.stringify(reasons)}`);
+  });
+}

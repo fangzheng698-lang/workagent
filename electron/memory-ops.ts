@@ -12,6 +12,8 @@
  * 这两步写错不会报错、只会静默丢记忆。放这里可以被 node --test 直接打。
  */
 
+import { matchRevocation, type RevocationsFile } from "./plugins/enterprise/memory/memory-revocations.js";
+
 export type MemoryLayer = "working" | "semantic" | "user" | "episodic";
 export type MemoryOpName = "ADD" | "UPDATE" | "DELETE";
 
@@ -322,6 +324,7 @@ export function applyMemoryOps(
   currentText: string,
   ops: MemoryOp[],
   layer: MemoryLayer,
+  revoked?: RevocationsFile["revoked"],
 ): ApplyResult {
   const start = String(currentText ?? "");
   const { bullets } = splitBullets(start);
@@ -339,6 +342,19 @@ export function applyMemoryOps(
     }
 
     if (op.op === "ADD") {
+      /**
+       * 撤回登记（user-revoked）：用户收回过的内容，模型不得写回。
+       * exact（同指纹）与 variant（归一化互为包含的变体）两级匹配 ——
+       * 这是堵"萃取换个说法把删掉的事实加回来"的那道闸。
+       * 放在最前：登记过的内容连"判重"都不配进，更不该碰容量。
+       */
+      if (revoked) {
+        const hit = matchRevocation(op.text, revoked);
+        if (hit) {
+          skipped.push({ ...op, reason: "user-revoked" });
+          continue;
+        }
+      }
       if (bullets.includes(op.text)) {
         skipped.push({ ...op, reason: "duplicate" });
         continue;
@@ -376,6 +392,14 @@ export function applyMemoryOps(
       continue;
     }
     if (op.op === "UPDATE") {
+      /** UPDATE 的新文本同样不得命中撤回登记 —— 换个说法覆盖旧条目也算写回。 */
+      if (revoked) {
+        const hit = matchRevocation(op.text, revoked);
+        if (hit) {
+          skipped.push({ ...op, reason: "user-revoked" });
+          continue;
+        }
+      }
       const delta = Buffer.byteLength(op.text, "utf8") - Buffer.byteLength(bullets[idx], "utf8");
       if (size + delta > MAX_MEMORY_BYTES) {
         rejected.push({ ...op, reason: "size-cap", bytesNeeded: size + delta - MAX_MEMORY_BYTES });
@@ -412,10 +436,11 @@ export function retryRejectedAdds(
   rejected: MemoryOp[],
   roomOps: MemoryOp[],
   layer: MemoryLayer,
+  revoked?: RevocationsFile["revoked"],
 ): ApplyResult {
   const room = (roomOps ?? []).filter((op) => op.layer === layer && op.op !== "ADD");
-  const made = applyMemoryOps(currentText, room, layer);
-  const again = applyMemoryOps(made.text, rejected ?? [], layer);
+  const made = applyMemoryOps(currentText, room, layer, revoked);
+  const again = applyMemoryOps(made.text, rejected ?? [], layer, revoked);
   return {
     text: again.text,
     applied: [...made.applied, ...again.applied],

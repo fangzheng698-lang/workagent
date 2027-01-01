@@ -1,0 +1,229 @@
+/**
+ * 撤回登记（user-revoked）—— 用户收回的内容，模型不得再写回。
+ *
+ * ## 它堵的是什么洞
+ *
+ * 记忆的去重只看"文件里有没有这条"（applyMemoryOps 的
+ * duplicate / redundant 两道检查）。用户删掉一条事实后，文件里
+ * 确实没有了，但萃取模型下一轮可能把同一件事**换个说法**再 ADD
+ * 进来 —— 严格去重拦不住变体，于是用户看到"我明明删了，它又回来了"。
+ *
+ * AGH RSI 的对应机制叫 taking it back：撤回优先于一切自动保存，
+ * 同内容（含空白/大小写差异）此后一律拒绝（user-revoked）。
+ *
+ * ## 登记来源（v1 只认两个确定性入口）
+ *
+ * 1. **UI 删除**（memoryDelete）—— 用户点了删除按钮，意图最明确；
+ * 2. **手动保存差分**（saveMemory / saveUserProfile）—— 保存前后
+ *    逐条对比：被移除的条目视为撤回，重新出现的条目视为用户自己
+ *    收回了撤回（clear）。
+ *
+ * 模型 DELETE **不**登记：那不是用户撤回，是萃取的自我修正。
+ * 直接手改文件（不经 UI）v1 不检测 —— 没有可信的"删除时刻"信号，
+ * 硬猜会把跨会话的系统写入误判成撤回。已知限制，文档如实标注。
+ *
+ * ## 撤回的解除
+ *
+ * 用户亲手把同一条加回来（手动保存差分里重新出现）→ 清除登记。
+ * 用户的最新意志永远赢过历史登记，与 AGH 的 own-save-clears 同语义。
+ *
+ * ## 存储
+ *
+ * `<memory>/.revocations.json`，与 .meta.json 同级同风格：
+ *   { "version": 1, "revoked": { "<指纹>": { "text", "at", "source" } } }
+ * 指纹与新鲜度索引用同一个 factFingerprint（归一化后哈希），
+ * 标点/空白差异不算新内容。损坏/丢失按空索引处理（fail-open）：
+ * 登记只是增益，绝不能反过来弄坏记忆本身。
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { factFingerprint } from "./memory-freshness.js";
+import { normalizeFact } from "./memory-domains.js";
+
+/** 一条撤回登记。text 留原文，供变体包含判定与人工排查。 */
+export interface RevocationEntry {
+  text: string;
+  /** 撤回时间（ISO）。超限时按它淘汰最旧的。 */
+  at: string;
+  /** 登记来源：UI 删除 / 手动保存差分。 */
+  source: "ui-delete" | "manual-save";
+}
+
+export interface RevocationsFile {
+  version: 1;
+  revoked: Record<string, RevocationEntry>;
+}
+
+/** 索引文件名（与 .meta.json 同级，前导点避免被当事实文件扫描）。 */
+export const REVOCATIONS_FILENAME = ".revocations.json";
+
+/**
+ * 登记上限。撤回名单是黑名单不是档案：超过上限按 `at` 淘汰最旧的，
+ * 保证"最近撤回的内容"永远被记住，而不让三年前的撤回挤占空间。
+ */
+export const MAX_REVOCATIONS = 200;
+
+/**
+ * 变体包含判定的最小归一化长度（两侧都要求）。
+ * 归一化后低于它的文本不做包含匹配 —— "用 pnpm" 这类短句
+ * 几乎是任何条目的子串，放开匹配会大面积误伤。
+ */
+export const MIN_VARIANT_CHARS = 12;
+
+/** 空索引。 */
+export function emptyRevocations(): RevocationsFile {
+  return { version: 1, revoked: {} };
+}
+
+/** 读索引。文件不存在/损坏 → 空索引（fail-open：登记丢了不能坏记忆）。 */
+export function loadRevocations(dir: string): RevocationsFile {
+  try {
+    const raw = fs.readFileSync(path.join(dir, REVOCATIONS_FILENAME), "utf8");
+    const parsed = JSON.parse(raw) as RevocationsFile;
+    if (parsed?.version !== 1 || typeof parsed.revoked !== "object" || !parsed.revoked) {
+      return emptyRevocations();
+    }
+    return parsed;
+  } catch {
+    return emptyRevocations();
+  }
+}
+
+/** 写索引。写失败向上抛（调用方决定要不要吞）——静默丢登记比报错更隐蔽。 */
+export function saveRevocations(dir: string, file: RevocationsFile): void {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, REVOCATIONS_FILENAME), `${JSON.stringify(file, null, 2)}\n`, "utf8");
+}
+
+/** 按撤回时间淘汰最旧的，保证 revoked 不超过 MAX_REVOCATIONS。 */
+function capRevocations(file: RevocationsFile): void {
+  const entries = Object.entries(file.revoked);
+  if (entries.length <= MAX_REVOCATIONS) return;
+  entries.sort((a, b) => String(a[1]?.at ?? "").localeCompare(String(b[1]?.at ?? "")));
+  file.revoked = Object.fromEntries(entries.slice(entries.length - MAX_REVOCATIONS));
+}
+
+/** 登记（fp 已存在时只刷新 at/source，text 保留首次原文）。 */
+export function registerRevocation(
+  dir: string,
+  text: string,
+  source: RevocationEntry["source"],
+): { ok: true; fingerprint: string } | { ok: false; reason: "empty" } {
+  const body = String(text ?? "").trim();
+  const fp = factFingerprint(body);
+  if (!fp) return { ok: false, reason: "empty" };
+  const file = loadRevocations(dir);
+  const prev = file.revoked[fp];
+  file.revoked[fp] = {
+    text: prev?.text ?? body,
+    at: new Date().toISOString(),
+    source,
+  };
+  capRevocations(file);
+  saveRevocations(dir, file);
+  return { ok: true, fingerprint: fp };
+}
+
+/** 解除登记（用户亲手加回）。不存在时返回 cleared=false，不算错误。 */
+export function clearRevocation(
+  dir: string,
+  text: string,
+): { ok: true; cleared: boolean } {
+  const fp = factFingerprint(String(text ?? "").trim());
+  if (!fp) return { ok: true, cleared: false };
+  const file = loadRevocations(dir);
+  if (!file.revoked[fp]) return { ok: true, cleared: false };
+  delete file.revoked[fp];
+  saveRevocations(dir, file);
+  return { ok: true, cleared: true };
+}
+
+export type RevocationMatch = { fingerprint: string; kind: "exact" | "variant" };
+
+/**
+ * 一条待写入的记忆是否命中撤回登记。
+ *
+ * 两级匹配：
+ * 1. **exact** —— 归一化指纹相同（标点/空白/大小写差异不算新内容）；
+ * 2. **variant** —— 归一化文本互为包含（模型换个说法重写同一条事实，
+ *    核心断言几乎必然保留：要么被旧文本覆盖，要么覆盖旧文本）。
+ *    两侧归一化长度都必须 ≥ MIN_VARIANT_CHARS，短句不参与，
+ *    防止"用 pnpm"匹配一切。
+ *
+ * @returns null = 未命中，可以写。
+ */
+export function matchRevocation(
+  text: unknown,
+  revoked: Record<string, RevocationEntry>,
+): RevocationMatch | null {
+  const body = String(text ?? "").trim();
+  if (!body) return null;
+  const fp = factFingerprint(body);
+  if (fp && revoked[fp]) return { fingerprint: fp, kind: "exact" };
+  const norm = normalizeFact(body);
+  if (norm.length < MIN_VARIANT_CHARS) return null;
+  for (const [key, entry] of Object.entries(revoked)) {
+    const revokedNorm = normalizeFact(entry?.text ?? "");
+    if (revokedNorm.length < MIN_VARIANT_CHARS) continue;
+    if (revokedNorm.includes(norm) || norm.includes(revokedNorm)) {
+      return { fingerprint: key, kind: "variant" };
+    }
+  }
+  return null;
+}
+
+/** 手动保存差分的纯逻辑：被移除的登记撤回，重新出现的解除登记。 */
+export function manualSaveDiff(
+  beforeTexts: string[],
+  afterTexts: string[],
+): { removed: string[]; readded: string[] } {
+  const before = new Map<string, string>();
+  for (const b of beforeTexts ?? []) {
+    const fp = factFingerprint(String(b ?? "").trim());
+    if (fp) before.set(fp, String(b).trim());
+  }
+  const after = new Set<string>();
+  for (const b of afterTexts ?? []) {
+    const fp = factFingerprint(String(b ?? "").trim());
+    if (fp) after.add(fp);
+  }
+  const removed: string[] = [];
+  for (const [fp, text] of before) {
+    if (!after.has(fp)) removed.push(text);
+  }
+  const readded: string[] = [];
+  for (const b of afterTexts ?? []) {
+    const t = String(b ?? "").trim();
+    const fp = factFingerprint(t);
+    if (fp && before.has(fp)) readded.push(t);
+  }
+  return { removed, readded };
+}
+
+/**
+ * 手动保存差分落盘：removed → 登记（source=manual-save），
+ * readded → 解除登记。单条失败不中断（逐条 try，索引是增益不是闸门）。
+ */
+export function applyManualSaveDiff(
+  dir: string,
+  beforeTexts: string[],
+  afterTexts: string[],
+): { revoked: number; cleared: number } {
+  const { removed, readded } = manualSaveDiff(beforeTexts, afterTexts);
+  let revokedCount = 0;
+  let clearedCount = 0;
+  for (const text of removed) {
+    try {
+      const r = registerRevocation(dir, text, "manual-save");
+      if (r.ok) revokedCount += 1;
+    } catch { /* 单条登记失败不中断 */ }
+  }
+  for (const text of readded) {
+    try {
+      const r = clearRevocation(dir, text);
+      if (r.ok && r.cleared) clearedCount += 1;
+    } catch { /* 单条解除失败不中断 */ }
+  }
+  return { revoked: revokedCount, cleared: clearedCount };
+}

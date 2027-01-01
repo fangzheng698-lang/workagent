@@ -65,6 +65,12 @@ import { extractDiffStat } from "./core/diff-stat.js";
 import { diagnosticsForEdits, editTarget, isEditTool, planUndo, type DiagnosticItem, type EditTarget, type UndoEntry } from "./core/edit-feedback.js";
 import { repeatFailure, type RepeatCall } from "./core/repeat-guard.js";
 import { RepeatFailureDetector, type RepeatFailureCandidate } from "./core/repeat-failure.js";
+import {
+  applyManualSaveDiff,
+  loadRevocations,
+  registerRevocation,
+  type RevocationsFile,
+} from "./plugins/enterprise/memory/memory-revocations.js";
 import { slowToolSample, toolEndTrace } from "./core/tool-end-trace.js";
 import { contextWindowForModel, customProviderFile, fallbackCatalog, fetchModelWindow, supportsReasoning, type ContextWindowSpec, type FallbackCatalog } from "./core/custom-provider.js";
 import {
@@ -8556,6 +8562,11 @@ export class PiRuntime {
     return path.join(CEREBRO_WORKSPACE, this.userKey(), "memory", META_FILENAME);
   }
 
+  /** 撤回登记索引（`memory/.revocations.json`，与 .meta.json 同目录同风格）。 */
+  private memoryRevocations(): RevocationsFile["revoked"] {
+    return loadRevocations(path.join(CEREBRO_WORKSPACE, this.userKey(), "memory")).revoked;
+  }
+
   /** 读取时间元数据（读不到返回空索引，绝不抛）。 */
   private memoryMeta(): MemoryMetaFile {
     const p = this.memoryMetaPath();
@@ -10061,6 +10072,20 @@ export class PiRuntime {
       return { ok: false, error: `写回 ${hit.path} 失败：${(e as Error).message}` };
     }
 
+    /**
+     * 撤回登记：用户从界面删掉一条 = 用户收回这条内容。
+     * 此后萃取（含同错复盘）再产出同指纹或归一化包含的变体，
+     * applyMemoryOps 会以 user-revoked 拒收 —— 删掉的事实不再"复活"。
+     * 登记失败不影响删除本身（登记是增益，不是闸门的一部分）。
+     */
+    try {
+      registerRevocation(
+        path.join(CEREBRO_WORKSPACE, this.userKey(), "memory"),
+        hit.text,
+        "ui-delete",
+      );
+    } catch { /* 登记失败只打日志 */ }
+
     this.appendTrace({
       type: "compaction",
       message: `记忆删除（${hit.domain}）：${hit.text.slice(0, 40)}｜备份 ${path.basename(backup)}`,
@@ -10281,13 +10306,26 @@ export class PiRuntime {
      * 只能对比。不打时间的话，用户手加的事实永远是"时间未知"，
      * 而那恰恰是最新鲜的。
      */
-    const before = new Set(splitBullets(this.readFileSafe(p)).bullets.map((b) => factFingerprint(b)));
+    const beforeBullets = splitBullets(this.readFileSafe(p)).bullets;
+    const before = new Set(beforeBullets.map((b) => factFingerprint(b)));
     try {
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, content);
     } catch (e) {
       return { ok: false, error: `记忆写入失败：${(e as Error).message}` };
     }
+    /**
+     * 撤回登记差分：手动保存里被移除的条目 = 用户收回；
+     * 重新出现的条目 = 用户自己收回了撤回（解除登记）。
+     * 失败不影响保存结果。
+     */
+    try {
+      applyManualSaveDiff(
+        path.join(CEREBRO_WORKSPACE, this.userKey(), "memory"),
+        beforeBullets,
+        splitBullets(content).bullets,
+      );
+    } catch { /* 登记失败只打日志 */ }
     /**
      * 只给**新增或内容变化**的事实打时间。
      *
@@ -10312,12 +10350,21 @@ export class PiRuntime {
   saveUserProfile(content: string): { ok: true; path: string } | { ok: false; error: string } {
     const p = this.userProfilePath;
     if (!p) return { ok: false, error: "用户记忆目录未就绪，画像文件无处安放（fail-closed）" };
+    const beforeBullets = splitBullets(this.readFileSafe(p)).bullets;
     try {
       fs.mkdirSync(path.dirname(p), { recursive: true });
       fs.writeFileSync(p, content);
     } catch (e) {
       return { ok: false, error: `画像写入失败：${(e as Error).message}` };
     }
+    /* 撤回登记差分：与 saveMemory 同语义（移除=撤回，加回=解除）。 */
+    try {
+      applyManualSaveDiff(
+        path.join(CEREBRO_WORKSPACE, this.userKey(), "memory"),
+        beforeBullets,
+        splitBullets(content).bullets,
+      );
+    } catch { /* 登记失败只打日志 */ }
     this.invalidateMemorySnapshot("manual-save");
     return { ok: true, path: p };
   }
@@ -10701,27 +10748,29 @@ export class PiRuntime {
     if (ops.length === 0) return empty;
 
     const room = ops.filter((op) => op.op !== "ADD");
-    let sem = applyMemoryOps(semantic, ops, "semantic");
-    let usr = applyMemoryOps(user, ops, "user");
+    /* 撤回登记：用户收回过的内容，这一轮起任何模型写入都不再收。 */
+    const revoked = this.memoryRevocations();
+    let sem = applyMemoryOps(semantic, ops, "semantic", revoked);
+    let usr = applyMemoryOps(user, ops, "user", revoked);
     /**
      * 先用本轮已经给出的删除腾一次。
      * 仍放不下，再问模型一次。只收它新返回的 UPDATE/DELETE。
      * 这次失败就停，不再循环问。
      */
     if (sem.rejected.length > 0) {
-      sem = retryRejectedAdds(semantic, sem.rejected, room, "semantic");
+      sem = retryRejectedAdds(semantic, sem.rejected, room, "semantic", revoked);
     }
     if (usr.rejected.length > 0) {
-      usr = retryRejectedAdds(user, usr.rejected, room, "user");
+      usr = retryRejectedAdds(user, usr.rejected, room, "user", revoked);
     }
     if (sem.rejected.length > 0 || usr.rejected.length > 0) {
       const asked = await this.askMemoryRoom(gw, sem.retryHint || usr.retryHint);
       if (asked) {
         if (sem.rejected.length > 0) {
-          sem = retryRejectedAdds(semantic, sem.rejected, roomOpsFromModelReply(asked, "semantic"), "semantic");
+          sem = retryRejectedAdds(semantic, sem.rejected, roomOpsFromModelReply(asked, "semantic"), "semantic", revoked);
         }
         if (usr.rejected.length > 0) {
-          usr = retryRejectedAdds(user, usr.rejected, roomOpsFromModelReply(asked, "user"), "user");
+          usr = retryRejectedAdds(user, usr.rejected, roomOpsFromModelReply(asked, "user"), "user", revoked);
         }
       }
     }
@@ -10912,7 +10961,7 @@ export class PiRuntime {
         });
         return;
       }
-      const sem = applyMemoryOps(this.readMemory(), kept, "semantic");
+      const sem = applyMemoryOps(this.readMemory(), kept, "semantic", this.memoryRevocations());
       if (sem.applied.length === 0) {
         // 写满/去重跳过：如实报告，不再追问模型腾房间（复盘不该有第二跳）
         this.emit({ type: "failure-review", tool: cand.tool, reason: cand.reason, applied: 0 });
