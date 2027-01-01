@@ -19,10 +19,14 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { PanelView } from "./bridge";
+import type { PanelDataResponse, PanelView } from "./bridge";
 
-/** panel → host 消息白名单。加类型 = 先在这里列出来，再写消费逻辑。 */
-const PANEL_MESSAGE_TYPES = new Set(["ready"]);
+/**
+ * panel → host 消息白名单。加类型 = 先在这里列出来，再写消费逻辑。
+ * T1 加了 request：数据请求，kind 裁决在主进程（panel-data.ts 白名单），
+ * 渲染层只验信封形态（isPanelMessage 只认 type，不解析 kind）。
+ */
+const PANEL_MESSAGE_TYPES = new Set(["ready", "request"]);
 
 function isPanelMessage(data: unknown): data is { type: string; payload?: unknown } {
 	if (!data || typeof data !== "object" || Array.isArray(data)) return false;
@@ -35,8 +39,43 @@ function PanelFrame({ panel }: { panel: PanelView }) {
 	const [ready, setReady] = useState(false);
 	const onMessage = useCallback((e: MessageEvent) => {
 		if (e.source !== iframeRef.current?.contentWindow) return;
-		if (isPanelMessage(e.data) && e.data.type === "ready") setReady(true);
-	}, []);
+		if (!isPanelMessage(e.data)) return;
+		if (e.data.type === "ready") {
+			setReady(true);
+			return;
+		}
+		// T1 数据通道：只验信封（type=request），kind/参数裁决全在主进程。
+		// 面板侧并发请求靠 requestId 回填；超时 8s 由这里兜底，面板不会等死。
+		const body = e.data as { type: string; requestId?: unknown; payload?: unknown };
+		if (typeof body.requestId !== "string" || body.requestId.length === 0 || body.requestId.length > 64) return;
+		if (typeof body.payload !== "object" || body.payload === null || Array.isArray(body.payload)) return;
+		const kind = (body.payload as Record<string, unknown>).kind;
+		if (typeof kind !== "string") return;
+		const api = window.cerebro?.panelData;
+		if (!api) return;
+		const win = iframeRef.current?.contentWindow;
+		let settled = false;
+		// 超时兜底（面板永远等不到响应时至少拿到一条明确错误）
+		const timer = window.setTimeout(() => {
+			if (settled || !win) return;
+			settled = true;
+			win.postMessage({ type: "response", requestId: body.requestId, ok: false, error: "数据请求超时（8s）" }, "*");
+		}, 8_000);
+		void api({ pluginId: panel.pluginId, panelId: panel.panelId, requestId: body.requestId, kind })
+			.then((resp: PanelDataResponse) => {
+				if (settled || !win) return;
+				settled = true;
+				window.clearTimeout(timer);
+				// 只回给发请求的那个 frame（e.source 已验过 === 本 iframe）
+				win.postMessage({ type: "response", ...resp }, "*");
+			})
+			.catch((err: unknown) => {
+				if (settled || !win) return;
+				settled = true;
+				window.clearTimeout(timer);
+				win.postMessage({ type: "response", requestId: body.requestId, ok: false, error: err instanceof Error ? err.message : "数据通道失败" }, "*");
+			});
+	}, [panel.pluginId, panel.panelId]);
 	const iframeRef = useRef<HTMLIFrameElement>(null);
 	useEffect(() => {
 		window.addEventListener("message", onMessage);

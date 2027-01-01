@@ -52,6 +52,7 @@ const transpile = (src, out) => {
 };
 const manifestMod = await import(transpile("electron/core/plugin-manifest.ts", "plugin-manifest.mjs"));
 const approvalsMod = await import(transpile("electron/core/panel-approvals.ts", "panel-approvals.mjs"));
+const panelDataMod = await import(transpile("electron/core/panel-data.ts", "panel-data.mjs"));
 
 const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\/\/.*$/gm, " ");
 const mainCode = stripComments(fs.readFileSync(path.resolve("electron/main.ts"), "utf8"));
@@ -232,6 +233,60 @@ check("bridge / preload 透传齐全", () => {
 	assert.match(preloadCode, /cerebro:panels:list/);
 	assert.match(preloadCode, /cerebro:panels:approve/);
 	assert.match(preloadCode, /cerebro:panels:revoke/);
+});
+
+/* ══════════ ⑤ 数据通道（T1）：kind 白名单裁决在主进程 ══════════ */
+
+const { parsePanelDataRequest, panelDataOk, panelDataError, PANEL_DATA_KINDS, PANEL_REQUEST_TIMEOUT_MS } = panelDataMod;
+
+check("★ 信封解析：合法 request 通过，kind 必须在白名单", () => {
+	assert.deepEqual(PANEL_DATA_KINDS, ["trajectory"], "T1 白名单恰为 trajectory，加类型必须改这里+main.ts 两处");
+	const ok = parsePanelDataRequest({ type: "request", requestId: "r1", payload: { kind: "trajectory" } });
+	assert.ok(ok && ok.kind === "trajectory" && ok.requestId === "r1");
+});
+
+check("★ 信封拒绝：非 request / requestId 超限 / payload 形态坏 / 未知 kind → 全部 null", () => {
+	assert.equal(parsePanelDataRequest({ type: "ready" }), null);
+	assert.equal(parsePanelDataRequest({ type: "request", requestId: "x".repeat(65), payload: { kind: "trajectory" } }), null);
+	assert.equal(parsePanelDataRequest({ type: "request", requestId: "", payload: { kind: "trajectory" } }), null);
+	assert.equal(parsePanelDataRequest({ type: "request", requestId: "r2", payload: "not-an-object" }), null);
+	assert.equal(parsePanelDataRequest({ type: "request", requestId: "r3", payload: { kind: "readAnyFile" } }), null, "白名单外 kind 必须拒");
+	assert.equal(parsePanelDataRequest({ type: "request", requestId: "r4", payload: { kind: "trajectory", args: [1, 2] } }), null, "数组形态 args 拒");
+});
+
+check("★ 响应信封：成功带 data，失败带 error（截 200 字）且都回 requestId", () => {
+	assert.deepEqual(panelDataOk("r5", { a: 1 }), { requestId: "r5", ok: true, data: { a: 1 } });
+	const err = panelDataError("r6", "x".repeat(500));
+	assert.equal(err.ok, false);
+	assert.ok(err.error.length <= 200, "错误文本必须截断，防面板塞爆内存");
+	assert.equal(err.requestId, "r6");
+});
+
+check("★ main.ts：panel:data handler 在位，复用 runtime 轨迹投影，不自己读文件路径", () => {
+	assert.match(mainCode, /ipcMain\.handle\("cerebro:panel:data"/);
+	const at = mainCode.indexOf('"cerebro:panel:data"');
+	const handler = mainCode.slice(at, mainCode.indexOf("ipcMain.handle", at + 20));
+	assert.match(handler, /parsePanelDataRequest/, "信封校验必须走 panel-data.ts 纯函数");
+	assert.match(handler, /runtime\?\.call\("trajectory"\)/, "数据源必须复用 runtime 只读投影");
+	assert.ok(!/readFileSync|readdir|path\.join\(/.test(handler), "handler 里不许出现文件读取/路径拼接——面板没有任意读权限");
+});
+
+check("★ 渲染层：request 进白名单、转发校验 requestId、超时兜底在位", () => {
+	const setAt = renderSrc.indexOf("PANEL_MESSAGE_TYPES");
+	const setBlock = renderSrc.slice(setAt, renderSrc.indexOf("}", setAt) + 1);
+	assert.match(setBlock, /"request"/);
+	assert.match(renderSrc, /body\.requestId\.length === 0/, "空 requestId 必须丢弃");
+	assert.match(renderSrc, /body\.requestId\.length > 64/, "超长 requestId 必须丢弃");
+	assert.match(renderSrc, /window\.cerebro\?\.panelData/, "转发必须走主进程 IPC，渲染层不许自己读");
+	assert.match(renderSrc, /type: "response"/, "响应必须回填到 iframe");
+	assert.match(renderSrc, /超时/, "超时兜底文案在位");
+	assert.ok(PANEL_REQUEST_TIMEOUT_MS === 8_000);
+});
+
+check("bridge / preload：panelData 透传齐全", () => {
+	assert.match(bridgeSrc, /panelData\(req:/);
+	assert.match(bridgeSrc, /type PanelDataResponse/);
+	assert.match(preloadCode, /cerebro:panel:data/);
 });
 
 /* ── 收尾 ── */

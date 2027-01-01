@@ -475,6 +475,9 @@ contextBridge.exposeInMainWorld("cerebro", {
   panelsList: () => ipcRenderer.invoke("cerebro:panels:list"),
   panelsApprove: (pluginId: string, panelId: string) => ipcRenderer.invoke("cerebro:panels:approve", pluginId, panelId),
   panelsRevoke: (pluginId: string, panelId: string) => ipcRenderer.invoke("cerebro:panels:revoke", pluginId, panelId),
+  /** 面板数据通道：渲染层透传信封，kind 裁决在主进程（panel-data.ts 白名单）。 */
+  panelData: (req: { pluginId: string; panelId: string; requestId: string; kind: string }) =>
+    ipcRenderer.invoke("cerebro:panel:data", req),
   setPluginHooks: (id: string, enabled: boolean) => ipcRenderer.invoke("cerebro:plugins:set-hooks", id, enabled),
   ...(IS_E2E ? {
     /** 门禁专用：用真实判定链路问一次"会不会被拦"。 */

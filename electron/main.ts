@@ -3383,6 +3383,30 @@ app.whenReady().then(async () => {
     return r.ok ? { ok: true as const } : { ok: false as const, error: "撤销写入失败，请重试" };
   });
 
+  /**
+   * 面板数据通道（T1）：panel iframe 的请求经渲染层转发到这里裁决。
+   *
+   * kind 白名单在主进程（不是渲染层）——即使渲染层被篡改，白名单外的
+   * 数据也拿不到。T1 只有一个 trajectory：runtime 的只读投影
+   * （trace.jsonl + outcomes.jsonl 合并），面板零写权限，加数据类型
+   * 必须先在 panel-data.ts 的 PANEL_DATA_KINDS 登记并过门禁。
+   */
+  ipcMain.handle("cerebro:panel:data", async (_e, req: { pluginId?: unknown; requestId?: unknown; kind?: unknown }) => {
+    const { parsePanelDataRequest, panelDataOk, panelDataError } = await import("./core/panel-data.js");
+    const parsed = parsePanelDataRequest({ type: "request", requestId: req?.requestId, payload: { kind: req?.kind } });
+    if (!parsed) return panelDataError("", "请求信封不合法");
+    try {
+      if (parsed.kind === "trajectory") {
+        const empty = { events: [] as unknown[], summary: {} as Record<string, unknown> };
+        const data = (await runtime?.call("trajectory")) ?? empty;
+        return panelDataOk(parsed.requestId, data);
+      }
+      return panelDataError(parsed.requestId, `未知的 data kind：${parsed.kind}`);
+    } catch (err) {
+      return panelDataError(parsed.requestId, err instanceof Error ? err.message : String(err));
+    }
+  });
+
   ipcMain.handle("cerebro:hooks-info", async () => {
     const { loadUserHooks, hooksPath } = await import("./core/user-hooks-runner.js");
     const dir = process.env.CEREBRO_USER_DATA ?? app.getPath("userData");

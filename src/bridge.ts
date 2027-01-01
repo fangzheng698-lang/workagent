@@ -1243,6 +1243,8 @@ export interface CerebroBridge {
   panelsApprove(pluginId: string, panelId: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** 撤销面板审批（幂等，未批过也返回成功）。 */
   panelsRevoke(pluginId: string, panelId: string): Promise<{ ok: true } | { ok: false; error: string }>;
+  /** 面板数据通道：kind 白名单裁决在主进程，渲染层只透传信封。 */
+  panelData(req: { pluginId: string; panelId: string; requestId: string; kind: string }): Promise<PanelDataResponse>;
   /** 只改该插件的钩子开关。下次启动生效，不改钩子命令。 */
   setPluginHooks(id: string, enabled: boolean): Promise<{ ok: true; enabled: boolean; declared: number } | { ok: false; error: string }>;
   /** 记忆分域迁移：默认只出计划（dryRun），确认后才落盘。 */
@@ -1720,6 +1722,11 @@ export interface PanelView {
   /** 仅 approved 返回；其余状态不给加载地址。 */
   abs: string | null;
 }
+
+/** 面板数据通道的响应信封（与 electron/core/panel-data.ts 同构，渲染层独立声明）。 */
+export type PanelDataResponse =
+  | { requestId: string; ok: true; data: unknown }
+  | { requestId: string; ok: false; error: string };
 
 export type AccountMutation =
   | { ok: true; account: { id: string; name: string; workspaceKey: string } | null }
