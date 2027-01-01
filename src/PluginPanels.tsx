@@ -34,6 +34,19 @@ function isPanelMessage(data: unknown): data is { type: string; payload?: unknow
 	return typeof t === "string" && PANEL_MESSAGE_TYPES.has(t);
 }
 
+/**
+ * host → panel 推送事件白名单（T2：推信号、拉数据）。
+ * 事件零载荷——面板收到 name 后自行走 request 通道拉数据。
+ * 主进程只广播名单内的事件名（main.ts 治理观察口），渲染层再过滤一次
+ * （双保险：任何一侧漏了名单更新，面板也拿不到名单外的事件）。
+ */
+const PANEL_EVENT_NAMES = new Set(["trace-updated"]);
+
+/** 面板侧消息形态：ready / request。host→panel 的 event 只发给已 ready 的 frame。 */
+function isPanelEventName(name: unknown): name is string {
+	return typeof name === "string" && PANEL_EVENT_NAMES.has(name);
+}
+
 /** 单个面板的 iframe 包装。key 用 abs：abs 变了（重新审批）iframe 强制重载。 */
 function PanelFrame({ panel }: { panel: PanelView }) {
 	const [ready, setReady] = useState(false);
@@ -81,6 +94,18 @@ function PanelFrame({ panel }: { panel: PanelView }) {
 		window.addEventListener("message", onMessage);
 		return () => window.removeEventListener("message", onMessage);
 	}, [onMessage]);
+	// T2：订阅主进程推送事件（零载荷信号），白名单过滤后转给本面板。
+	// 活跃面板自持订阅：切走时组件卸载、退订函数自动跑。
+	useEffect(() => {
+		const api = window.cerebro?.onPanelEvent;
+		if (!api) return;
+		return api((e) => {
+			if (!isPanelEventName(e?.name)) return;
+			const win = iframeRef.current?.contentWindow;
+			if (!win) return;
+			win.postMessage({ type: "event", name: e.name }, "*");
+		});
+	}, []);
 	return (
 		<div className="plugin-panel-frame" style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
 			{!ready && <div className="plugin-panel-loading">面板加载中…</div>}

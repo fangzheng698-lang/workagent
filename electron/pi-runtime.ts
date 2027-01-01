@@ -641,9 +641,15 @@ export type RuntimeEvent =
    *
    * 必须在联合里显式声明，且属于治理事件（session-host 对它绕过停放
    * 缓冲）——停放会话的任务跑完/失败，主进程的任务面板要实时知道。
-   * 事件本身不带数据：收到后拉一次快照（cerebro:tasks:snapshot）。
+    * 事件本身不带数据：收到后拉一次快照（cerebro:tasks:snapshot）。
    */
   | { type: "bg-tasks-changed" }
+  /**
+   * 证据链落盘信号（面板数据通道 T2：推信号、拉数据）。
+   * appendTrace 每成功写一行发一次；事件零载荷——面板收到后自行走
+   * panel:data 拉轨迹投影，推送通道里没有任何数据可偷。
+   */
+  | { type: "trace-updated" }
   /** 绕过审计（隔离方案的可验证性，仅在有需要提醒的项时发出）。 */
   | { type: "bypass-audit"; findings: Array<{ ruleId: string; evidence: string; severity: "critical" | "warning" | "info"; remediation: string }> }
   /**
@@ -13017,6 +13023,8 @@ export class PiRuntime {
         ...rec,
       };
       fs.appendFileSync(file, `${JSON.stringify(row)}\n`);
+      // T2：落盘成功才发信号。emit 是 fail-open（无 sink / 治理静音期不影响写盘）
+      try { this.emit({ type: "trace-updated" }); } catch { /* 信号失败不回滚证据 */ }
     } catch {
       /* 证据链写失败不能影响主流程；但要能看出来（日志） */
       console.warn("[cerebro] trace 写入失败");

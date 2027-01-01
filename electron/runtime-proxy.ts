@@ -137,7 +137,7 @@ export function setGovernanceEventSink(fn: GovernanceSink | null): void {
 }
 
 /** 与 session-host.ts 的 GOVERNANCE_EVENT_TYPES 保持同一份清单。 */
-const GOVERNANCE_EVENT_TYPES = new Set(["approval-request", "approval-resolved", "bg-tasks-changed"]);
+const GOVERNANCE_EVENT_TYPES = new Set(["approval-request", "approval-resolved", "bg-tasks-changed", "trace-updated"]);
 
 /** 每条代理的回包序号从不同区间起，避免共享端口上 seq 撞车。 */
 let proxySeqBase = 1;

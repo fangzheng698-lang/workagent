@@ -103,7 +103,7 @@ function post(msg: HostMessage): void {
  * ——多会话治理 P1/P2 的核心场景直接失效。渲染层的卡面重建不依赖事件
  * 重放（replayPendingApprovals 兜底），所以绕过缓冲不会漏 UI 状态。
  */
-const GOVERNANCE_EVENT_TYPES = new Set(["approval-request", "approval-resolved", "bg-tasks-changed"]);
+const GOVERNANCE_EVENT_TYPES = new Set(["approval-request", "approval-resolved", "bg-tasks-changed", "trace-updated"]);
 
 function emitFor(id: string, e: unknown): void {
   const live = sessions.get(id);

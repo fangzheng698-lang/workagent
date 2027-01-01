@@ -478,6 +478,12 @@ contextBridge.exposeInMainWorld("cerebro", {
   /** 面板数据通道：渲染层透传信封，kind 裁决在主进程（panel-data.ts 白名单）。 */
   panelData: (req: { pluginId: string; panelId: string; requestId: string; kind: string }) =>
     ipcRenderer.invoke("cerebro:panel:data", req),
+  /** 面板事件订阅：主进程只广播事件名（零载荷），返回退订函数。 */
+  onPanelEvent: (cb: (e: { name: string }) => void) => {
+    const listener = (_e: unknown, payload: { name: string }) => cb(payload);
+    ipcRenderer.on("panel:event", listener as never);
+    return () => ipcRenderer.removeListener("panel:event", listener as never);
+  },
   setPluginHooks: (id: string, enabled: boolean) => ipcRenderer.invoke("cerebro:plugins:set-hooks", id, enabled),
   ...(IS_E2E ? {
     /** 门禁专用：用真实判定链路问一次"会不会被拦"。 */

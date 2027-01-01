@@ -289,6 +289,52 @@ check("bridge / preload：panelData 透传齐全", () => {
 	assert.match(preloadCode, /cerebro:panel:data/);
 });
 
+/* ══════════ ⑥ 事件推送（T2）：推信号、拉数据 ══════════ */
+
+check("★ RuntimeEvent 有 trace-updated 类型，appendTrace 落盘成功后才 emit", () => {
+	const rtSrc = stripComments(fs.readFileSync(path.resolve("electron/pi-runtime.ts"), "utf8"));
+	assert.match(rtSrc, /\| \{ type: "trace-updated" \}/);
+	const at = rtSrc.indexOf("private appendTrace");
+	const body = rtSrc.slice(at, rtSrc.indexOf("private traceCount", at));
+	const emitAt = body.indexOf("trace-updated");
+	assert.ok(emitAt > body.indexOf("appendFileSync"), "emit 必须在 appendFileSync 成功之后");
+	assert.ok(body.indexOf("appendFileSync") < emitAt && emitAt < body.indexOf("} catch"), "emit 在 append 与 catch 之间");
+});
+
+check("★ 治理清单双处登记 trace-updated（session-host 绕停放缓冲 + proxy 转发）", () => {
+	for (const f of ["electron/session-host.ts", "electron/runtime-proxy.ts"]) {
+		const src = stripComments(fs.readFileSync(path.resolve(f), "utf8"));
+		assert.match(src, /"trace-updated"/, `${f} 缺 trace-updated——停放会话的轨迹信号会被缓冲吞掉`);
+	}
+});
+
+check("★ main：panel:event 广播在治理观察口（非 pushFrom），零数据载荷", () => {
+	const at = mainCode.indexOf("e.type === \"trace-updated\"");
+	assert.ok(at > 0, "治理 sink 缺 trace-updated 分支");
+	const block = mainCode.slice(at, at + 400);
+	assert.match(block, /send\("panel:event"/);
+	assert.match(block, /name: "trace-updated"/);
+	const pushFromAt = mainCode.indexOf("function pushFrom");
+	const pushFromBody = mainCode.slice(pushFromAt, mainCode.indexOf("function applyPreset"));
+	assert.ok(!/trace-updated/.test(pushFromBody), "trace-updated 不能走 pushFrom——那里 source!==runtime 会吞掉停放会话信号");
+});
+
+check("★ 渲染层：事件白名单过滤 + 只发白名单名 + 零载荷信封", () => {
+	assert.match(renderSrc, /PANEL_EVENT_NAMES = new Set\(/);
+	const setAt = renderSrc.indexOf("PANEL_EVENT_NAMES");
+	const setBlock = renderSrc.slice(setAt, renderSrc.indexOf("}", setAt) + 1);
+	assert.match(setBlock, /"trace-updated"/);
+	assert.match(renderSrc, /isPanelEventName\(e\?\.name\)/, "非白名单事件名必须丢弃");
+	assert.match(renderSrc, /type: "event", name: e\.name/, "转发信封只有事件名，不带任何数据");
+	assert.ok(!/postMessage\(\{ type: "event"[^}]*payload/.test(renderSrc), "event 信封不许带 payload");
+});
+
+check("bridge / preload：onPanelEvent 订阅与退订在位", () => {
+	assert.match(bridgeSrc, /onPanelEvent\(cb: \(e: \{ name: string \}\) => void\): \(\) => void/);
+	assert.match(preloadCode, /ipcRenderer\.on\("panel:event"/);
+	assert.match(preloadCode, /removeListener\("panel:event"/, "必须返回退订函数");
+});
+
 /* ── 收尾 ── */
 fs.rmSync(tmpDir, { recursive: true, force: true });
 console.log(fails === 0 ? "\n全部通过" : `\n${fails} 项失败`);

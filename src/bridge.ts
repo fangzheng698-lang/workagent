@@ -1245,6 +1245,8 @@ export interface CerebroBridge {
   panelsRevoke(pluginId: string, panelId: string): Promise<{ ok: true } | { ok: false; error: string }>;
   /** 面板数据通道：kind 白名单裁决在主进程，渲染层只透传信封。 */
   panelData(req: { pluginId: string; panelId: string; requestId: string; kind: string }): Promise<PanelDataResponse>;
+  /** 面板事件订阅（零载荷信号）；返回退订函数。 */
+  onPanelEvent(cb: (e: { name: string }) => void): () => void;
   /** 只改该插件的钩子开关。下次启动生效，不改钩子命令。 */
   setPluginHooks(id: string, enabled: boolean): Promise<{ ok: true; enabled: boolean; declared: number } | { ok: false; error: string }>;
   /** 记忆分域迁移：默认只出计划（dryRun），确认后才落盘。 */

@@ -280,6 +280,15 @@ setGovernanceEventSink((key, e) => {
     win?.webContents.send("tasks:updated");
   }
   /**
+   * 面板事件推送（T2：推信号、拉数据）。这里只广播事件名，零数据载荷——
+   * 面板收到后自行走 panel:data 拉数据，通道里没有可偷的东西。
+   * 挂在治理观察口而非 pushFrom：面板是全局的，要收所有会话的
+   * 轨迹信号（含停放会话），pushFrom 的 source!==runtime 过滤会吞掉它们。
+   */
+  if (e.type === "trace-updated") {
+    win?.webContents.send("panel:event", { name: "trace-updated" });
+  }
+  /**
    * 写冲突黄条（设计方案 P3 / A5）：写类工具的审批卡上提示
    * 「该仓库正被别的会话使用」。
    *
