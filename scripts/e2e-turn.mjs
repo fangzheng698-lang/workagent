@@ -59,12 +59,13 @@ execFileSync(
     "--jsx=automatic",
     "--loader:.css=css",
     /**
-     * `TurnView` 的身份行引入了熊图（src/assets/cortex-bear.png）。
-     * 门禁打包的是挂载页而不是 vite，esbuild 默认不认 .png —— 不加这条
-     * 会在打包阶段直接报 "No loader is configured for .png"，整个门禁
+     * `TurnView` 的身份行引入了猫动图（src/assets/cortex-cat.gif）。
+     * 门禁打包的是挂载页而不是 vite，esbuild 默认不认 .png/.gif —— 不加这条
+     * 会在打包阶段直接报 "No loader is configured for .png/.gif"，整个门禁
      * 连页面都渲染不出来。用 dataurl 内联，不产生额外文件。
      */
     "--loader:.png=dataurl",
+    "--loader:.gif=dataurl",
     "--define:process.env.NODE_ENV=\"production\"",
     `--outfile=${bundle}`,
   ],

@@ -44,7 +44,7 @@ import type { ChatBlock } from "./usePiRuntime";
 import { splitUserAttachments } from "./attachment-note";
 import { BlockView, fmtDuration, SentFileChips } from "./components";
 import { deliverablesFrom } from "./deliverables";
-import bearUrl from "./assets/cortex-bear.png";
+import catUrl from "./assets/cortex-cat.gif";
 import { MessageBody } from "./Markdown";
 import { shortFile } from "./edit-group";
 import {
@@ -814,16 +814,18 @@ export function TurnView({
 }
 
 /**
- * 一轮的身份行：熊 + 「Cortex」。
+ * 一轮的身份行：猫 + 「Cortex」。
  *
  * 不走 `CortexAvatar`。那个组件是应用图标（侧栏、欢迎页、菜单都用它），
  * 对话里换脸不应该把那些地方一起换掉。这张图只服务这一行。
  * 不报时长、不报思考状态 —— 那些归折叠体。
+ *
+ * 头像是一张循环 GIF（眨眼 + 弯眼笑 + 左右耳抖），img 原生播放动图，无需额外状态机。
  */
 function AssistantIdentity() {
   return (
     <div className="asst-identity">
-      <img className="asst-mark" src={bearUrl} width={22} height={22} alt="" draggable={false} />
+      <img className="asst-mark" src={catUrl} width={22} height={22} alt="" draggable={false} />
       <span>Cortex</span>
     </div>
   );
