@@ -2523,7 +2523,11 @@ export default function ChatPage({
     return (
       <div className={`chat-page${dragging ? " dragging" : ""}`} {...pageDnd}>
         <div className="welcome">
-          <div className="orb"><CortexAvatar variant="welcome" /></div>
+          <div className="orb">
+            <span className="orb-glow" aria-hidden />
+            <span className="orb-shadow" aria-hidden />
+            <CortexAvatar variant="welcome" />
+          </div>
           <h2>你好，Cortex</h2>
           <p>
             {rt.conn === "ready"

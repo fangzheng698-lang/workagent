@@ -662,13 +662,19 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
 }
 .welcome { text-align: center; padding: 6px 0 18px; }
 /*
- * 头像本体 —— 用户给的机器人图（透明背景，无圆形底座）。
+ * 入场编排：吉祥物 → 标题 → 说明 → 能力标签，依次浮起，一次性。
+ * 文案变化（连接状态切换）不重建节点，动画只播一次不闪。
+ */
+.welcome > * { animation: welcome-rise .55s cubic-bezier(.22, .9, .34, 1) both; }
+.welcome > :nth-child(2) { animation-delay: .06s; }
+.welcome > :nth-child(3) { animation-delay: .12s; }
+.welcome > :nth-child(4) { animation-delay: .18s; }
+
+/*
+ * 头像本体 —— 吉祥物图（透明背景，无圆形底座）。
  *
- * 只显示机器人本身，四周透明。不再叠浅蓝白圆形底 —— 用户要的是
- * "只留机器人"；深蓝玻璃在浅色页面上直接浮着，比套一圈浅蓝底更干净。
- *
- * 阴影也一起去掉：没有圆形轮廓后，box-shadow 会贴着方形 img 走出一圈
- * 方形阴影，反而脏。
+ * 只显示形象本身，四周透明。不再叠浅蓝白圆形底 —— 用户要的是
+ * "只留形象"；底色直接浮在页面上，比套一圈浅蓝底更干净。
  */
 .cortex-avatar {
   display: block; object-fit: cover;
@@ -676,28 +682,82 @@ html[data-theme="dark"] .recent-item.selected:hover .recent-more {
 }
 
 /*
- * 欢迎页头像的底座：只负责居中与间距，**没有底色**。
+ * 欢迎页吉祥物舞台：透明底的猫 + 柔光晕 + 落地投影。
  *
- * 底色由头像自己带（见 `.cortex-avatar`）。底座再加一层就会被读成
- * "圆外面还有一个圆" —— 头像套一个淡蓝浅圈，正是用户要去掉的那种脏感。
+ * 依然遵守"不要硬底座"的约定（2026-10-26）：光晕是径向渐变的环境光，
+ * 不是描边圆盘；投影是猫脚下的椭圆软阴影，随漂浮同步缩放，
+ * 让猫"坐在"页面上而不是贴在页面上。
+ *
+ * 光晕/投影是 span，不挂在 img 上 —— box-shadow 会贴着方形 img 走出
+ * 方形阴影；filter drop-shadow 能贴轮廓但没落地感，两者各司其职。
  */
 .orb {
-  width: 108px; height: 108px; margin: 0 auto 14px; display: grid; place-items: center;
+  position: relative;
+  width: 128px; height: 128px; margin: 0 auto 18px;
+  display: grid; place-items: center;
+}
+.orb-glow {
+  position: absolute; inset: -30%;
+  background: radial-gradient(closest-side,
+    rgba(167, 194, 151, .30), rgba(167, 194, 151, .12) 52%, transparent 74%);
+  animation: orb-breathe 4.8s ease-in-out infinite;
+}
+.orb-shadow {
+  position: absolute; left: 50%; bottom: -12px;
+  width: 62%; height: 15px;
+  transform: translateX(-50%);
+  background: radial-gradient(ellipse closest-side, rgba(62, 78, 56, .18), transparent 78%);
+  animation: cat-shadow 3.6s ease-in-out infinite;
 }
 /*
  * 底座里的头像铺满底座（尺寸由 `.orb` 决定）。
  *
- * 为什么不让 size prop 决定：`.orb` 在窄屏会被媒体查询缩到 68px，
+ * 为什么不让 size prop 决定：`.orb` 在窄屏会被媒体查询缩小，
  * 而 prop 是写死的 —— 两个来源各说一套，窄屏上头像就会顶出底座。
  * 这里让容器做唯一真源，缩放时头像自然跟着走。
+ * position: relative 让 img 压在光晕/投影之上（都在同一层叠上下文按 DOM 序绘制）。
  */
-.orb .cortex-avatar { width: 100%; height: 100%; border-radius: 0; }
-.welcome h2 { font-size: 25px; margin: 0 0 8px; letter-spacing: -.8px; }
-.welcome p { margin: 0; color: var(--ink-4); font-size: 13px; }
+.orb .cortex-avatar {
+  position: relative;
+  width: 100%; height: 100%; border-radius: 0;
+  animation: cat-float 3.6s ease-in-out infinite;
+  filter: drop-shadow(0 3px 8px rgba(74, 92, 66, .14));
+}
+@keyframes cat-float {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-9px); }
+}
+/* 投影与漂浮同周期反相：猫升到最高时影子最小最淡，落地时最实 */
+@keyframes cat-shadow {
+  0%, 100% { opacity: 1; transform: translateX(-50%) scale(1); }
+  50%      { opacity: .5; transform: translateX(-50%) scale(.8); }
+}
+@keyframes orb-breathe {
+  0%, 100% { opacity: .8; }
+  50%      { opacity: 1; }
+}
+@keyframes welcome-rise {
+  from { opacity: 0; transform: translateY(12px); }
+  to   { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .welcome > *, .orb .cortex-avatar, .orb-shadow, .orb-glow { animation: none; }
+}
+.welcome h2 { font-size: 26px; margin: 0 0 9px; letter-spacing: -.6px; }
+.welcome p { margin: 0; color: var(--ink-4); font-size: 13px; line-height: 1.7; }
 .capability-row { display: flex; justify-content: center; gap: 8px; margin-top: 17px; flex-wrap: wrap; }
 .capability-row span {
   display: flex; align-items: center; gap: 6px; padding: 8px 11px;
   border: 1px solid #e9eef8; background: var(--surface-canvas); border-radius: 22px; color: var(--text-muted); font-size: 11px;
+  transition: border-color .16s ease, background .16s ease, box-shadow .16s ease, transform .16s ease;
+}
+/* 猫的叶绿色带进标签图标，吉祥物的配色在页面里成体系 */
+.capability-row span svg { color: #7c9a5e; }
+.capability-row span:hover {
+  transform: translateY(-1px);
+  border-color: #ccdcb4;
+  background: #fff;
+  box-shadow: 0 4px 12px rgba(96, 118, 78, .12);
 }
 
 /* 输入区 */
@@ -4379,7 +4439,8 @@ body { min-width: 0; min-height: 560px; }
 
 @media (max-height: 720px) {
   .welcome { padding: 2px 0 10px; }
-  .orb { width: 68px; height: 68px; margin-bottom: 9px; }
+  .orb { width: 96px; height: 96px; margin-bottom: 14px; }
+  .orb-shadow { bottom: -9px; height: 12px; }
   .welcome h2 { font-size: 20px; }
   .suggestion-grid { gap: 8px; }
   .suggestion-card { padding: 10px 9px; }
@@ -6633,13 +6694,22 @@ body { min-width: 0; min-height: 560px; }
   user-select: none;
 }
 .boot-orb {
+  position: relative;
   width: 96px;
   height: 96px;
   display: grid;
   place-items: center;
   animation: boot-float 2.4s ease-in-out infinite;
 }
-.boot-orb svg, .boot-orb img { width: 100%; height: 100%; }
+/* 与欢迎页同源的环境光晕：启动等待也是吉祥物出场的一部分 */
+.boot-orb::before {
+  content: "";
+  position: absolute;
+  inset: -30%;
+  background: radial-gradient(closest-side,
+    rgba(167, 194, 151, .26), rgba(167, 194, 151, .10) 52%, transparent 74%);
+}
+.boot-orb svg, .boot-orb img { position: relative; width: 100%; height: 100%; }
 .boot-title {
   font-size: 20px;
   font-weight: 650;
